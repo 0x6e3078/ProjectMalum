@@ -240,6 +240,7 @@ bool kpi_IOBlockStorageDevice_init(void *self, ravyn::OSDictionary *props);
 
 /* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
 void kpi_IOUserClient_ctor(void *self, const ravyn::OSMetaClass *mc);
+ravyn::IOReturn kpi_IOUserClient_clientHasPrivilege(void *securityToken, const char *privilegeName);
 bool kpi_IOUserClient_initWithTask4(void *self, ravyn::task_t task, void *securityID,
                                     uint32_t type, ravyn::OSDictionary *properties);
 void kpi_IOAccelerator_ctor(void *self, const ravyn::OSMetaClass *mc);

@@ -38,6 +38,8 @@ SOURCES = [
     "eth_rp1_macb.cpp",
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
+    "sdio_bcm2712.cpp",
+    "wifi_bcm43455.cpp",
     "malum_pi5_entry.cpp",
 ]
 

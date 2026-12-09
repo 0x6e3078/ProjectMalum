@@ -12,6 +12,7 @@
 
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "wifi_bcm43455.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
@@ -78,6 +79,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
             ravyn::xhci::register_usb();
+
+            ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+            ravyn::wifi::register_wifi();
             if (sd_ok || nvme_ok) {
                 ravyn::udelay(300000u);
             }
