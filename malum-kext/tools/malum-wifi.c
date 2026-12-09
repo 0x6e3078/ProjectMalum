@@ -9,6 +9,9 @@
  *     malum-wifi.c -o malum-wifi
  */
 
+#include <CommonCrypto/CommonCrypto.h>
+#include <CommonCrypto/CommonKeyDerivation.h>
+#include <CommonCrypto/CommonSymmetricKeywrap.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <ctype.h>
@@ -17,6 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <net/bpf.h>
+#include <sys/resource.h>
+#include <net/if.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 
 enum {
     kSelGetInfo = 0,
@@ -27,6 +37,7 @@ enum {
     kSelScanResults = 5,
     kSelJoin = 6,
     kSelLeave = 7,
+    kSelSetKey = 8,
 };
 
 struct __attribute__((packed)) WifiInfoOut {
@@ -45,6 +56,10 @@ struct __attribute__((packed)) WifiInfoOut {
     uint8_t mac[6];
     uint8_t reserved[2];
     char ssid[36];
+    uint32_t rx_errors;
+    uint32_t scan_status;
+    uint32_t psk_sup_status;
+    uint32_t tx_credit_waits;
 };
 
 struct __attribute__((packed)) ScanEntryOut {
@@ -65,6 +80,18 @@ struct __attribute__((packed)) JoinReqIn {
     char ssid[36];
     char psk[68];
 };
+
+struct __attribute__((packed)) KeyIn {
+    uint32_t index;
+    uint32_t len;
+    uint32_t algo;
+    uint32_t flags;
+    uint8_t ea[6];
+    uint8_t pad[2];
+    uint8_t data[32];
+};
+
+static int cmd_status(io_connect_t conn);
 
 static io_connect_t open_wifi_client(void) {
     CFMutableDictionaryRef match = IOServiceMatching("RavynPi5WiFi");
@@ -194,8 +221,12 @@ static int cmd_status(io_connect_t conn) {
     printf("Link:      %s", info.link_up ? "UP" : "DOWN");
     if (info.ssid[0]) printf(" (SSID=\"%s\")", info.ssid);
     printf("\n");
-    printf("Counters:  tx=%u rx=%u events=%u scan_bsses=%u\n", info.tx_packets, info.rx_packets,
-           info.rx_events, info.scan_count);
+    printf("Counters:  tx=%u rx=%u events=%u scan_bsses=%u rx_errors=%u tx_credit_waits=%u\n",
+           info.tx_packets, info.rx_packets, info.rx_events, info.scan_count, info.rx_errors,
+           info.tx_credit_waits);
+    if (info.psk_sup_status != 0xFFFFFFFFu)
+        printf("PSK_SUP:   status=%u%s\n", info.psk_sup_status,
+               info.psk_sup_status == 6u ? " (handshake complete)" : "");
     return 0;
 }
 
@@ -250,16 +281,23 @@ static int cmd_scan(io_connect_t conn) {
         fprintf(stderr, "malum-wifi: ScanStart failed (0x%x)\n", kr);
         return 1;
     }
-    for (int i = 0; i < 40; i++) {
-        usleep(150000);
-        struct WifiInfoOut info;
+    /* A full active 2.4 + 5 GHz scan takes several seconds; wait for the firmware's completion event. */
+    struct WifiInfoOut info;
+    memset(&info, 0, sizeof(info));
+    int done = 0;
+    for (int i = 0; i < 100 && !done; i++) {
+        usleep(200000);
         size_t sz = sizeof(info);
         if (IOConnectCallMethod(conn, kSelGetInfo, NULL, 0, NULL, 0, NULL, NULL, &info, &sz) ==
                 KERN_SUCCESS &&
             !info.scan_active) {
-            break;
+            done = 1;
         }
     }
+    if (done)
+        printf("Scan complete (status=%u)\n", info.scan_status);
+    else
+        printf("Scan still running after 20 s; partial results\n");
     struct ScanEntryOut list[64];
     size_t out_sz = sizeof(list);
     uint64_t sc_out[2] = {0, 0};
@@ -282,6 +320,284 @@ static int cmd_scan(io_connect_t conn) {
     return 0;
 }
 
+/* ---- WPA2-PSK (CCMP) host supplicant --------------------------------------------------------
+ * The Pi's CYW43455 firmware has no in-dongle supplicant, so the 4-way handshake runs here, as
+ * wpa_supplicant does on Linux: EAPOL frames come and go through BPF on en1, the derived keys are
+ * installed with kSelSetKey. Group-key rekeying (EAPOL group handshake) is not handled yet. */
+
+/* RSN IE the kernel puts in the association request (wifi_bcm43455.cpp kRsnIePskCcmp). */
+static const uint8_t kRsnIe[22] = {0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00,
+                                   0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00};
+
+enum {
+    kKiVersionMask = 0x0007, /* 2 = HMAC-SHA1 MIC + AES key wrap */
+    kKiPairwise = 0x0008,
+    kKiInstall = 0x0040,
+    kKiAck = 0x0080,
+    kKiMic = 0x0100,
+    kKiSecure = 0x0200,
+    kKiEncKeyData = 0x1000,
+};
+
+/* Offsets inside an EAPOL-Key frame, counted from the 802.1X header (version byte). */
+enum {
+    kEkInfo = 5,
+    kEkReplay = 9,
+    kEkNonce = 17,
+    kEkMic = 81,
+    kEkDataLen = 97,
+    kEkData = 99,
+};
+
+static int bpf_open_en1(void) {
+    char dev[32];
+    int fd = -1;
+    for (int i = 0; i < 64 && fd < 0; i++) {
+        snprintf(dev, sizeof(dev), "/dev/bpf%d", i);
+        fd = open(dev, O_RDWR);
+    }
+    if (fd < 0) return -1;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strlcpy(ifr.ifr_name, "en1", sizeof(ifr.ifr_name));
+    u_int one = 1;
+    if (ioctl(fd, BIOCSETIF, &ifr) < 0 || ioctl(fd, BIOCIMMEDIATE, &one) < 0 ||
+        ioctl(fd, BIOCSHDRCMPLT, &one) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* Wait for an EAPOL-Key frame from the AP; returns its length (802.1X header onward), 0 on timeout. */
+static size_t bpf_wait_eapol(int fd, uint8_t *bpfbuf, size_t bufsz, uint8_t *out, size_t outsz, uint8_t aa[6],
+                             int timeout_ms) {
+    for (int waited = 0; waited < timeout_ms; waited += 100) {
+        struct pollfd p = {fd, POLLIN, 0};
+        if (poll(&p, 1, 100) <= 0) continue;
+        ssize_t n = read(fd, bpfbuf, bufsz);
+        size_t got = 0;
+        for (ssize_t off = 0; off < n;) {
+            const struct bpf_hdr *bh = (const struct bpf_hdr *)(bpfbuf + off);
+            const uint8_t *pkt = bpfbuf + off + bh->bh_hdrlen;
+            const size_t cap = bh->bh_caplen;
+            off += BPF_WORDALIGN(bh->bh_hdrlen + bh->bh_caplen);
+            if (cap < 14 + kEkData || pkt[12] != 0x88 || pkt[13] != 0x8E || pkt[15] != 3) continue;
+            size_t len = 4u + (size_t)((pkt[16] << 8) | pkt[17]); /* 802.1X body length, no padding */
+            if (len > cap - 14 || len > outsz) continue;
+            memcpy(out, pkt + 14, len);
+            memcpy(aa, pkt + 6, 6);
+            got = len;
+        }
+        if (got) return got;
+    }
+    return 0;
+}
+
+static int bpf_send_eapol(int fd, const uint8_t aa[6], const uint8_t spa[6], const uint8_t *eapol,
+                          size_t len) {
+    uint8_t frame[14 + 256];
+    if (len > 256) return -1;
+    memcpy(frame, aa, 6);
+    memcpy(frame + 6, spa, 6);
+    frame[12] = 0x88;
+    frame[13] = 0x8E;
+    memcpy(frame + 14, eapol, len);
+    return write(fd, frame, 14 + len) == (ssize_t)(14 + len) ? 0 : -1;
+}
+
+/* IEEE 802.11 PRF-384 (HMAC-SHA1) for "Pairwise key expansion". */
+static void prf384(const uint8_t pmk[32], const uint8_t *data, size_t dlen, uint8_t out[48]) {
+    static const char label[] = "Pairwise key expansion";
+    uint8_t buf[sizeof(label) + 100 + 1];
+    uint8_t digest[CC_SHA1_DIGEST_LENGTH];
+    memcpy(buf, label, sizeof(label)); /* includes the 0x00 separator */
+    memcpy(buf + sizeof(label), data, dlen);
+    for (int i = 0, pos = 0; pos < 48; i++) {
+        buf[sizeof(label) + dlen] = (uint8_t)i;
+        CCHmac(kCCHmacAlgSHA1, pmk, 32, buf, sizeof(label) + dlen + 1, digest);
+        int take = (48 - pos) < CC_SHA1_DIGEST_LENGTH ? (48 - pos) : CC_SHA1_DIGEST_LENGTH;
+        memcpy(out + pos, digest, take);
+        pos += take;
+    }
+}
+
+static void eapol_mic(const uint8_t kck[16], uint8_t *eapol, size_t len) {
+    uint8_t digest[CC_SHA1_DIGEST_LENGTH];
+    memset(eapol + kEkMic, 0, 16);
+    CCHmac(kCCHmacAlgSHA1, kck, 16, eapol, len, digest);
+    memcpy(eapol + kEkMic, digest, 16);
+}
+
+static int eapol_mic_ok(const uint8_t kck[16], const uint8_t *eapol, size_t len) {
+    uint8_t copy[512];
+    if (len > sizeof(copy)) return 0;
+    memcpy(copy, eapol, len);
+    eapol_mic(kck, copy, len);
+    return memcmp(copy + kEkMic, eapol + kEkMic, 16) == 0;
+}
+
+/* Build message 2 or 4 (version/replay copied from the AP's frame). */
+static size_t eapol_build(uint8_t *out, const uint8_t *from_ap, uint16_t info, const uint8_t *nonce,
+                          const uint8_t *kd, uint16_t kdlen) {
+    const size_t body = 95 + kdlen;
+    memset(out, 0, 4 + body);
+    out[0] = from_ap[0]; /* 802.1X version as the AP used */
+    out[1] = 3;          /* EAPOL-Key */
+    out[2] = (uint8_t)(body >> 8);
+    out[3] = (uint8_t)body;
+    out[4] = 2; /* RSN key descriptor */
+    out[kEkInfo] = (uint8_t)(info >> 8);
+    out[kEkInfo + 1] = (uint8_t)info;
+    memcpy(out + kEkReplay, from_ap + kEkReplay, 8);
+    if (nonce) memcpy(out + kEkNonce, nonce, 32);
+    out[kEkDataLen] = (uint8_t)(kdlen >> 8);
+    out[kEkDataLen + 1] = (uint8_t)kdlen;
+    if (kdlen) memcpy(out + kEkData, kd, kdlen);
+    return 4 + body;
+}
+
+static int install_key(io_connect_t conn, uint32_t index, const uint8_t *key, const uint8_t ea[6],
+                       int pairwise) {
+    struct KeyIn k;
+    memset(&k, 0, sizeof(k));
+    k.index = index;
+    k.len = 16;
+    k.algo = 4; /* CRYPTO_ALGO_AES_CCM */
+    k.flags = pairwise ? 2u : 0u;
+    if (ea) memcpy(k.ea, ea, 6);
+    memcpy(k.data, key, 16);
+    kern_return_t kr = IOConnectCallMethod(conn, kSelSetKey, NULL, 0, &k, sizeof(k), NULL, NULL, NULL, NULL);
+    memset(&k, 0, sizeof(k));
+    return kr == KERN_SUCCESS ? 0 : -1;
+}
+
+static int is_msg1(uint16_t info) {
+    return (info & (kKiPairwise | kKiAck | kKiMic)) == (kKiPairwise | kKiAck);
+}
+
+/* Derive the PTK from message 1 and answer it with message 2 (same SNonce for every retransmission). */
+static int answer_msg1(int bpf, const uint8_t pmk[32], const uint8_t *m1, const uint8_t aa[6],
+                       const uint8_t spa[6], const uint8_t snonce[32], uint8_t ptk[48]) {
+    uint8_t data[6 + 6 + 32 + 32], tx[256];
+    const int a_lt = memcmp(aa, spa, 6) < 0;
+    memcpy(data, a_lt ? aa : spa, 6);
+    memcpy(data + 6, a_lt ? spa : aa, 6);
+    const int n_lt = memcmp(m1 + kEkNonce, snonce, 32) < 0;
+    memcpy(data + 12, n_lt ? m1 + kEkNonce : snonce, 32);
+    memcpy(data + 44, n_lt ? snonce : m1 + kEkNonce, 32);
+    prf384(pmk, data, sizeof(data), ptk); /* KCK = ptk[0..15], KEK = [16..31], TK = [32..47] */
+    /* Message 2: SNonce + our RSN IE, MIC'd with the KCK; echoes message 1's replay counter */
+    size_t tl = eapol_build(tx, m1, (uint16_t)(2 | kKiPairwise | kKiMic), snonce, kRsnIe, sizeof(kRsnIe));
+    eapol_mic(ptk, tx, tl);
+    return bpf_send_eapol(bpf, aa, spa, tx, tl);
+}
+
+static int wpa2_handshake(io_connect_t conn, int bpf, const uint8_t pmk_in[32], const uint8_t spa[6]) {
+    uint8_t pmk[32], ptk[48], snonce[32], m[512], tx[256], aa[6];
+    static uint8_t bpfbuf[65536];
+    u_int blen = 0;
+    if (ioctl(bpf, BIOCGBLEN, &blen) < 0 || blen > sizeof(bpfbuf)) blen = sizeof(bpfbuf);
+    memcpy(pmk, pmk_in, sizeof(pmk));
+    arc4random_buf(snonce, sizeof(snonce));
+    int rc = -1;
+    static uint8_t m2buf[512];
+    uint8_t aa2[6];
+
+    /* Message 1: ANonce from the AP */
+    size_t n = bpf_wait_eapol(bpf, bpfbuf, blen, m, sizeof(m), aa, 12000);
+    uint16_t info = n ? (uint16_t)((m[kEkInfo] << 8) | m[kEkInfo + 1]) : 0;
+    if (!n || !is_msg1(info)) {
+        fprintf(stderr, "wpa2: no message 1 from the AP (got %zu bytes, info=0x%04x)\n", n, info);
+        goto out;
+    }
+    /* If we were slow, the AP has retransmitted: answer the newest message 1 (its replay counter). */
+    for (size_t n2; (n2 = bpf_wait_eapol(bpf, bpfbuf, blen, m2buf, sizeof(m2buf), aa2, 1)) != 0;) {
+        if (is_msg1((uint16_t)((m2buf[kEkInfo] << 8) | m2buf[kEkInfo + 1]))) {
+            memcpy(m, m2buf, n2);
+            memcpy(aa, aa2, 6);
+            n = n2;
+        }
+    }
+    printf("WPA2: message 1 from %02x:%02x:%02x:%02x:%02x:%02x\n", aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
+    if (answer_msg1(bpf, pmk, m, aa, spa, snonce, ptk) != 0) {
+        fprintf(stderr, "wpa2: sending message 2 failed\n");
+        goto out;
+    }
+
+    /* Message 3: install + encrypted key data carrying the GTK */
+    for (;;) {
+        n = bpf_wait_eapol(bpf, bpfbuf, blen, m, sizeof(m), aa, 8000);
+        if (!n) {
+            fprintf(stderr, "wpa2: no message 3 (wrong passphrase?)\n");
+            goto out;
+        }
+        info = (uint16_t)((m[kEkInfo] << 8) | m[kEkInfo + 1]);
+        if ((info & (kKiPairwise | kKiAck | kKiMic | kKiInstall)) ==
+            (kKiPairwise | kKiAck | kKiMic | kKiInstall))
+            break;
+        if (is_msg1(info)) { /* retransmitted message 1: answer it again (wpa_supplicant does too) */
+            printf("WPA2: message 1 retransmitted, answering again\n");
+            (void)answer_msg1(bpf, pmk, m, aa, spa, snonce, ptk);
+        }
+    }
+    if (!eapol_mic_ok(ptk, m, n)) {
+        fprintf(stderr, "wpa2: message 3 MIC mismatch (wrong passphrase)\n");
+        goto out;
+    }
+    uint8_t gtk[32];
+    int gtk_len = 0, gtk_idx = 0;
+    {
+        const size_t kdlen = (size_t)((m[kEkDataLen] << 8) | m[kEkDataLen + 1]);
+        uint8_t plain[256];
+        size_t plen = sizeof(plain);
+        if (!(info & kKiEncKeyData) || kdlen < 24 || kdlen > 256 || kEkData + kdlen > n ||
+            CCSymmetricKeyUnwrap(kCCWRAPAES, CCrfc3394_iv, CCrfc3394_ivLen, ptk + 16, 16, m + kEkData, kdlen,
+                                 plain, &plen) != kCCSuccess) {
+            fprintf(stderr, "wpa2: could not unwrap message 3 key data\n");
+            goto out;
+        }
+        for (size_t p = 0; p + 2 <= plen;) { /* find the GTK KDE: dd len 00-0f-ac 01 keyid rsvd gtk */
+            const uint8_t id = plain[p], l = plain[p + 1];
+            if (p + 2 + l > plen) break;
+            if (id == 0xDD && l >= 6 + 16 && plain[p + 2] == 0x00 && plain[p + 3] == 0x0F &&
+                plain[p + 4] == 0xAC && plain[p + 5] == 0x01) {
+                gtk_idx = plain[p + 6] & 3;
+                gtk_len = l - 6;
+                if (gtk_len > 32) gtk_len = 32;
+                memcpy(gtk, plain + p + 8, (size_t)gtk_len);
+            }
+            p += 2u + l;
+        }
+        memset(plain, 0, sizeof(plain));
+    }
+    if (gtk_len != 16) {
+        fprintf(stderr, "wpa2: no CCMP GTK in message 3 (len %d)\n", gtk_len);
+        goto out;
+    }
+
+    /* Message 4, then install keys (M4 must leave unencrypted) */
+    size_t tl = eapol_build(tx, m, (uint16_t)(2 | kKiPairwise | kKiMic | kKiSecure), NULL, NULL, 0);
+    eapol_mic(ptk, tx, tl);
+    if (bpf_send_eapol(bpf, aa, spa, tx, tl) != 0) {
+        fprintf(stderr, "wpa2: sending message 4 failed\n");
+        goto out;
+    }
+    usleep(100000);
+    if (install_key(conn, 0, ptk + 32, aa, 1) != 0 ||
+        install_key(conn, (uint32_t)gtk_idx, gtk, NULL, 0) != 0) {
+        fprintf(stderr, "wpa2: key install failed\n");
+        goto out;
+    }
+    printf("WPA2: 4-way handshake complete, PTK + GTK (index %d) installed\n", gtk_idx);
+    rc = 0;
+out:
+    memset(pmk, 0, sizeof(pmk));
+    memset(ptk, 0, sizeof(ptk));
+    memset(gtk, 0, sizeof(gtk));
+    return rc;
+}
+
 static int cmd_join(io_connect_t conn, const char *ssid, const char *psk) {
     struct JoinReqIn req;
     memset(&req, 0, sizeof(req));
@@ -291,40 +607,90 @@ static int cmd_join(io_connect_t conn, const char *ssid, const char *psk) {
         return 1;
     }
     memcpy(req.ssid, ssid, req.ssid_len);
-    if (psk && psk[0]) {
-        req.psk_len = (uint32_t)strlen(psk);
-        if (req.psk_len < 8 || req.psk_len > 64) {
-            fprintf(stderr, "malum-wifi: WPA2 passphrase must be 8..64 chars\n");
+    char pskbuf[80];
+    memset(pskbuf, 0, sizeof(pskbuf));
+    if (psk && psk[0] == '@') { /* @file: read the passphrase from a file (keeps it out of argv) */
+        FILE *fp = fopen(psk + 1, "r");
+        if (!fp || !fgets(pskbuf, sizeof(pskbuf), fp)) {
+            fprintf(stderr, "malum-wifi: cannot read passphrase file\n");
+            if (fp) fclose(fp);
             return 1;
         }
-        memcpy(req.psk, psk, req.psk_len);
+        fclose(fp);
+        pskbuf[strcspn(pskbuf, "\r\n")] = '\0';
+        psk = pskbuf;
+    }
+    if (psk && psk[0]) {
+        size_t pl = strlen(psk);
+        if (pl < 8 || pl > 63) {
+            fprintf(stderr, "malum-wifi: WPA2 passphrase must be 8..63 chars\n");
+            return 1;
+        }
+        req.psk_len = (uint32_t)pl; /* the kernel no longer uses it; kept for the ABI */
         req.security = 1;
     }
     req.timeout_ms = 10000;
-    kern_return_t kr =
-        IOConnectCallMethod(conn, kSelJoin, NULL, 0, &req, sizeof(req), NULL, NULL, NULL, NULL);
-    if (kr != KERN_SUCCESS) {
-        fprintf(stderr, "malum-wifi: Join failed (0x%x)\n", kr);
+
+    struct WifiInfoOut info;
+    size_t sz = sizeof(info);
+    if (IOConnectCallMethod(conn, kSelGetInfo, NULL, 0, NULL, 0, NULL, NULL, &info, &sz) != KERN_SUCCESS)
+        return 1;
+    uint8_t spa[6];
+    memcpy(spa, info.mac, 6);
+
+    int bpf = -1;
+    uint8_t pmk[32] = {0};
+    (void)setpriority(PRIO_PROCESS, 0, -20);
+    /* PMK before associating: message 1 arrives right after association and the AP gives up quickly */
+    if (req.security && CCKeyDerivationPBKDF(kCCPBKDF2, psk, strlen(psk), (const uint8_t *)ssid, strlen(ssid),
+                                             kCCPRFHmacAlgSHA1, 4096, pmk, sizeof(pmk)) != kCCSuccess) {
+        fprintf(stderr, "wpa2: PBKDF2 failed\n");
         return 1;
     }
-    for (int i = 0; i < 40; i++) {
-        usleep(250000);
-        struct WifiInfoOut info;
-        size_t sz = sizeof(info);
-        if (IOConnectCallMethod(conn, kSelGetInfo, NULL, 0, NULL, 0, NULL, NULL, &info, &sz) ==
-                KERN_SUCCESS &&
-            info.link_up) {
-            printf("Connected to \"%s\"!\n", ssid);
-            return cmd_status(conn);
+    if (req.security) {
+        bpf = bpf_open_en1(); /* before associating: message 1 follows association immediately */
+        if (bpf < 0) {
+            fprintf(stderr, "malum-wifi: cannot open BPF on en1\n");
+            return 1;
         }
     }
-    printf("Association requested; current status:\n");
-    return cmd_status(conn);
+    int rc = 1;
+    for (int attempt = 1; attempt <= 3 && rc != 0; attempt++) {
+        kern_return_t kr =
+            IOConnectCallMethod(conn, kSelJoin, NULL, 0, &req, sizeof(req), NULL, NULL, NULL, NULL);
+        if (kr != KERN_SUCCESS) {
+            fprintf(stderr, "malum-wifi: Join failed (0x%x)\n", kr);
+            break;
+        }
+        printf("Join attempt %d: association requested\n", attempt);
+        if (req.security) {
+            rc = wpa2_handshake(conn, bpf, pmk, spa) == 0 ? 0 : 1;
+        } else {
+            rc = 0;
+        }
+        if (rc != 0) usleep(500000);
+    }
+    if (bpf >= 0) close(bpf);
+    memset(pskbuf, 0, sizeof(pskbuf));
+    memset(pmk, 0, sizeof(pmk));
+    if (rc == 0) {
+        for (int i = 0; i < 40; i++) { /* LINK event */
+            usleep(250000);
+            sz = sizeof(info);
+            if (IOConnectCallMethod(conn, kSelGetInfo, NULL, 0, NULL, 0, NULL, NULL, &info, &sz) ==
+                    KERN_SUCCESS &&
+                info.link_up)
+                break;
+        }
+        printf("Connected to \"%s\"\n", ssid);
+    }
+    cmd_status(conn);
+    return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk]|leave>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk|@file]|leave>\n", argv[0]);
         return 2;
     }
     io_connect_t conn = open_wifi_client();
@@ -344,7 +710,7 @@ int main(int argc, char **argv) {
                  ? 0
                  : 1;
     } else {
-        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk]|leave>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk|@file]|leave>\n", argv[0]);
     }
     IOServiceClose(conn);
     return rc;

@@ -19,6 +19,7 @@
 
 #include "wifi_bcm43455.hpp"
 #include "sdio_bcm2712.hpp"
+#include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::wifi {
@@ -102,10 +103,13 @@ inline constexpr uint32_t kWlcSetWsec = 134u;
 inline constexpr uint32_t kWlcSetWpaAuth = 165u;
 inline constexpr uint32_t kWlcGetVar = 262u;
 inline constexpr uint32_t kWlcSetVar = 263u;
-inline constexpr uint32_t kWlcSetWsecPmk = 268u;
 
 // Broadcom async event codes (Linux brcmfmac/fweh.h)
 inline constexpr uint32_t kEvtSetSsid = 0u;
+inline constexpr uint32_t kEvtJoin = 1u;
+inline constexpr uint32_t kEvtAuth = 3u;
+inline constexpr uint32_t kEvtAssoc = 7u;
+inline constexpr uint32_t kEvtReassoc = 9u;
 inline constexpr uint32_t kEvtDeauthInd = 6u;
 inline constexpr uint32_t kEvtDisassocInd = 12u;
 inline constexpr uint32_t kEvtLink = 16u;
@@ -119,6 +123,11 @@ inline constexpr uint32_t kMaxClmBytes = 64u * 1024u;
 inline constexpr uint32_t kMaxScanResults = 64u;
 inline constexpr uint32_t kMaxIoctlPayload = 2048u;
 inline constexpr uint32_t kMaxFrameBytes = 2048u;
+// Largest SDPCM frame accepted from the chip (escan results with big IE sets can pass 2 KiB).
+inline constexpr uint32_t kMaxRxFrameBytes = 4096u;
+// F2 block size (sdio_bcm2712 kDefaultF2BlkSz): frames longer than one block are padded to whole
+// blocks so each goes out as a single block-mode CMD53, as brcmfmac does.
+inline constexpr uint32_t kF2BlockBytes = 512u;
 
 // UserClient externalMethod selectors
 inline constexpr uint32_t kSelGetInfo = 0u;
@@ -129,6 +138,9 @@ inline constexpr uint32_t kSelScanStart = 4u;
 inline constexpr uint32_t kSelScanResults = 5u;
 inline constexpr uint32_t kSelJoin = 6u;
 inline constexpr uint32_t kSelLeave = 7u;
+inline constexpr uint32_t kSelSetKey = 8u; // install a pairwise/group key from the host supplicant
+inline constexpr uint32_t kCryptoAlgoAesCcm = 4u;
+inline constexpr uint32_t kWsecPrimaryKey = 1u << 1;
 
 inline constexpr uint32_t kIfTypeEthernet = 6u;
 inline constexpr uint32_t kIfFamilyEthernet = 2u;
@@ -160,6 +172,10 @@ struct __attribute__((packed)) WifiInfoOut {
     uint8_t mac[6];
     uint8_t reserved[2];
     char ssid[36];
+    uint32_t rx_errors;       // bad SDPCM headers / oversize frames dropped
+    uint32_t scan_status;     // last escan completion status (0 = success, 0xFFFFFFFF = none)
+    uint32_t psk_sup_status;  // last PSK_SUP status (6 = firmware supplicant done)
+    uint32_t tx_credit_waits; // sends that had to wait for SDPCM credit
 };
 
 struct __attribute__((packed)) ScanEntryOut {
@@ -180,6 +196,23 @@ struct __attribute__((packed)) JoinReqIn {
     char ssid[36];
     char psk[68];
 };
+
+// malum-wifi -> kernel key install request (the tool runs the WPA2 4-way handshake itself)
+struct __attribute__((packed)) KeyIn {
+    uint32_t index;
+    uint32_t len;
+    uint32_t algo;
+    uint32_t flags;
+    uint8_t ea[6];
+    uint8_t pad[2];
+    uint8_t data[32];
+};
+
+// RSN IE advertised in the association request and echoed in EAPOL message 2:
+// version 1, group CCMP, 1 pairwise CCMP, 1 AKM PSK, capabilities 0. Must match malum-wifi.
+inline constexpr uint8_t kRsnIePskCcmp[22] = {0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04,
+                                              0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00,
+                                              0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00};
 
 struct __attribute__((packed)) BcdcDcmdHdr {
     uint32_t cmd;
@@ -223,9 +256,10 @@ struct Driver {
     // SDPCM & BCDC protocol state
     uint8_t tx_seq;
     uint8_t rx_seq;
+    uint8_t tx_max; // SDPCM credit: highest sequence the chip will accept
     uint16_t req_id;
-    uint8_t tx_buf[kMaxFrameBytes + 64u];
-    uint8_t rx_buf[kMaxFrameBytes + 64u];
+    uint8_t tx_buf[kMaxFrameBytes + kF2BlockBytes + 64u];
+    uint8_t rx_buf[kMaxRxFrameBytes + 64u];
 
     // Control reply mailbox populated by SDPCM RX loop
     uint8_t ctrl_reply[kMaxIoctlPayload + 32u];
@@ -244,9 +278,17 @@ struct Driver {
     uint8_t mac[6];
     char ssid[36];
     ifnet_t ifp;
+    // Received packets built under bus_lock, handed to the stack only after it is dropped
+    mbuf_t rxq[64];
+    uint32_t rxq_count;
+    uint32_t rxq_bytes;
     uint32_t tx_packets;
     uint32_t rx_packets;
     uint32_t rx_events;
+    uint32_t rx_errors;
+    uint32_t scan_status;
+    uint32_t psk_sup_status;
+    uint32_t tx_credit_waits;
 
     // Live RF scan table
     ScanEntryOut scan_entries[kMaxScanResults];
@@ -511,7 +553,8 @@ void record_scan_bss(const uint8_t *bss, uint32_t len) noexcept {
     const uint16_t cap = rd_le16(bss + 16u);
     const uint16_t chanspec = rd_le16(bss + 72u);
     const int16_t rssi = static_cast<int16_t>(rd_le16(bss + 78u));
-    const uint8_t channel = static_cast<uint8_t>(chanspec & 0xFFu);
+    // chanspec carries the center channel for 40/80 MHz BSSes; ctl_ch is the primary channel
+    const uint8_t channel = bss[88] != 0u ? bss[88] : static_cast<uint8_t>(chanspec & 0xFFu);
 
     uint32_t sec = (cap & 0x0010u) ? 1u : 0u; // Privacy bit
     const uint16_t ie_off = rd_le16(bss + 116u);
@@ -577,6 +620,9 @@ void handle_brcm_event(const uint8_t *eth, uint32_t len) noexcept {
     const uint32_t dlen = (datalen < avail) ? datalen : avail;
 
     g_wifi->rx_events++;
+    if (evt != kEvtEscanResult) {
+        klog("[PI5-WIFI] evt=%u status=%u reason=%u flags=0x%x\n", evt, status, rd_be32(msg + 12u), flags);
+    }
 
     if (evt == kEvtEscanResult) {
         if (status == 8u && dlen >= 12u) { // WLC_E_STATUS_PARTIAL
@@ -585,7 +631,9 @@ void handle_brcm_event(const uint8_t *eth, uint32_t len) noexcept {
                 record_scan_bss(data + 12u, dlen - 12u);
             }
         } else {
+            g_wifi->scan_status = status;
             g_wifi->scan_active = false;
+            klog("[PI5-WIFI] escan done status=%u bsses=%u\n", status, g_wifi->scan_count);
         }
     } else if (evt == kEvtLink) {
         const bool up = (flags & 0x01u) != 0u;
@@ -598,17 +646,33 @@ void handle_brcm_event(const uint8_t *eth, uint32_t len) noexcept {
         g_wifi->assoc_status = status;
         g_wifi->assoc_done = true;
         klog("[PI5-WIFI] Event SET_SSID status=%u\n", status);
+    } else if (evt == kEvtPskSup) {
+        // brcmfmac: status 6 (FWSUP_COMPLETED) = 4-way handshake done, data can flow
+        g_wifi->psk_sup_status = status;
+        klog("[PI5-WIFI] Event PSK_SUP status=%u reason=%u\n", status, rd_be32(msg + 12u));
     } else if (evt == kEvtDisassocInd || evt == kEvtDeauthInd) {
+        klog("[PI5-WIFI] Event %s reason=%u\n", evt == kEvtDeauthInd ? "DEAUTH_IND" : "DISASSOC_IND",
+             rd_be32(msg + 12u));
         g_wifi->link_up = false;
         if (g_wifi->ifp) kpi_ifnet_set_flags(g_wifi->ifp, 0u, kIffRunning);
     }
 }
 
 void deliver_eth_to_bsd(const uint8_t *eth, uint32_t len) noexcept {
+    if (len >= 14u && rd_be16(eth + 12u) == 0x888Eu) {
+        klog("[PI5-WIFI] EAPOL rx len=%u (handshake frame delivered to host)\n", len);
+    }
     if (!g_wifi->ifp || len < 14u || len > 1522u) return;
 
+    // One contiguous buffer: with maxchunks == nullptr xnu may return a chain of small mbufs, and the
+    // linear copy below would then overrun into the next mbuf's header (MCHECK m_type panic on free).
     mbuf_t m = nullptr;
-    if (kpi_mbuf_allocpacket(kMbufDontWait, len + 2u, nullptr, &m) != 0 || !m) return;
+    unsigned int one_chunk = 1u;
+    if (kpi_mbuf_allocpacket(kMbufDontWait, len + 2u, &one_chunk, &m) != 0 || !m) return;
+    if (kpi_mbuf_next(m) != nullptr) {
+        kpi_mbuf_freem(m);
+        return;
+    }
 
     auto *raw = static_cast<uint8_t *>(kpi_mbuf_data(m));
     uint8_t *hdr = raw + 2u;
@@ -621,13 +685,40 @@ void deliver_eth_to_bsd(const uint8_t *eth, uint32_t len) noexcept {
     kpi_mbuf_pkthdr_setrcvif(m, g_wifi->ifp);
     kpi_mbuf_setnextpkt(m, nullptr);
 
-    kpi_bpf_tap_in(g_wifi->ifp, kDltEn10mb, m, hdr, 14u);
-
-    ifnet_stat_increment_param st{};
-    st.packets_in = 1u;
-    st.bytes_in = len;
-    kpi_ifnet_input_extended(g_wifi->ifp, m, m, &st);
+    // Callers hold bus_lock. Neither the BPF tap nor the stack may run under it: bpf_tap_in takes BPF's lock,
+    // which a BPF writer (the malum-wifi supplicant) holds while its frame reaches wifi_if_output -> bus_lock
+    // (ABBA deadlock), and the stack may answer synchronously through wifi_if_output. flush_rx_queue() delivers.
+    if (g_wifi->rxq_count >= sizeof(g_wifi->rxq) / sizeof(g_wifi->rxq[0])) {
+        kpi_mbuf_freem(m);
+        g_wifi->rx_errors++;
+        return;
+    }
+    g_wifi->rxq[g_wifi->rxq_count++] = m;
+    g_wifi->rxq_bytes += len;
     g_wifi->rx_packets++;
+}
+
+// Tap and deliver queued receive packets. Must be called WITHOUT bus_lock held.
+void flush_rx_queue() noexcept {
+    if (!g_wifi || !g_wifi->ifp) return;
+    mbuf_t q[sizeof(g_wifi->rxq) / sizeof(g_wifi->rxq[0])];
+    kpi_IOLockLock(g_wifi->bus_lock);
+    const uint32_t n = g_wifi->rxq_count;
+    ifnet_stat_increment_param st{};
+    st.packets_in = n;
+    st.bytes_in = g_wifi->rxq_bytes;
+    for (uint32_t i = 0u; i < n; ++i)
+        q[i] = g_wifi->rxq[i];
+    g_wifi->rxq_count = 0u;
+    g_wifi->rxq_bytes = 0u;
+    kpi_IOLockUnlock(g_wifi->bus_lock);
+    if (n == 0u) return;
+    for (uint32_t i = 0u; i < n; ++i) {
+        // mbuf data starts right after the 14-byte Ethernet header (set in deliver_eth_to_bsd)
+        kpi_bpf_tap_in(g_wifi->ifp, kDltEn10mb, q[i], static_cast<uint8_t *>(kpi_mbuf_data(q[i])) - 14u, 14u);
+        if (i > 0u) kpi_mbuf_setnextpkt(q[i - 1u], q[i]);
+    }
+    kpi_ifnet_input_extended(g_wifi->ifp, q[0], q[n - 1u], &st);
 }
 
 // Poll and drain one pending SDPCM frame from SDIO Function 2 (caller holds bus_lock).
@@ -638,8 +729,9 @@ bool poll_one_rx_frame_locked() noexcept {
     const uint16_t len = rd_le16(hdr + 0u);
     const uint16_t check = rd_le16(hdr + 2u);
     if (len == 0u && check == 0u) return false;
-    if (static_cast<uint16_t>(len ^ check) != 0xFFFFu || len < kSdpcmHdrLen || len > kMaxFrameBytes) {
+    if (static_cast<uint16_t>(len ^ check) != 0xFFFFu || len < kSdpcmHdrLen || len > kMaxRxFrameBytes) {
         // Abort bad frame cleanly
+        g_wifi->rx_errors++;
         (void)sdio::cmd52_write(1u, kSbFrameCtrl, 0x01u); // SFC_RF_TERM
         return false;
     }
@@ -647,11 +739,15 @@ bool poll_one_rx_frame_locked() noexcept {
     const uint32_t sw0 = rd_le32(hdr + 4u);
     const uint8_t chan = static_cast<uint8_t>((sw0 >> 8) & 0x0Fu);
     const uint8_t doff = static_cast<uint8_t>((sw0 >> 24) & 0xFFu);
+    // brcmf_sdio_hdparse: hw header byte 9 = tx window; ignore implausible jumps (> 0x40)
+    const uint8_t win = hdr[9];
+    if (static_cast<uint8_t>(win - g_wifi->tx_seq) <= 0x40u) g_wifi->tx_max = win;
 
     const uint32_t rem = len - 12u;
     uint32_t rd_rem = (rem + 3u) & ~3u;
-    if (rd_rem > kMaxFrameBytes) rd_rem = kMaxFrameBytes;
+    if (rd_rem > kMaxRxFrameBytes) rd_rem = kMaxRxFrameBytes;
     if (rd_rem > 0u && !sdio::cmd53_read(2u, 0u, false, g_wifi->rx_buf, rd_rem)) {
+        g_wifi->rx_errors++;
         (void)sdio::cmd52_write(1u, kSbFrameCtrl, 0x01u);
         return false;
     }
@@ -688,9 +784,23 @@ bool poll_one_rx_frame_locked() noexcept {
 }
 
 bool send_sdpcm_frame_locked(uint8_t chan, const uint8_t *payload, uint32_t plen) noexcept {
-    if (plen + kSdpcmHdrLen + 64u > sizeof(g_wifi->tx_buf)) return false;
     const uint32_t raw_len = kSdpcmHdrLen + plen;
-    const uint32_t xfer_len = (raw_len + 3u) & ~3u;
+    uint32_t xfer_len = (raw_len + 3u) & ~3u;
+    if (xfer_len > kF2BlockBytes) xfer_len = (xfer_len + kF2BlockBytes - 1u) & ~(kF2BlockBytes - 1u);
+    if (xfer_len > sizeof(g_wifi->tx_buf)) return false;
+
+    // brcmf_sdio_txctl / data_ok: only send while tx_seq is inside the chip's credit window.
+    auto has_credit = [] {
+        const uint8_t d = static_cast<uint8_t>(g_wifi->tx_max - g_wifi->tx_seq);
+        return d != 0u && (d & 0x80u) == 0u;
+    };
+    if (!has_credit()) {
+        g_wifi->tx_credit_waits++;
+        for (int i = 0; i < 100 && !has_credit(); ++i) {
+            if (!poll_one_rx_frame_locked()) udelay(1000u);
+        }
+        if (!has_credit()) return false;
+    }
 
     uint8_t *f = g_wifi->tx_buf;
     mem_zero(f, kSdpcmHdrLen);
@@ -797,7 +907,7 @@ bool iovar_set_u32_locked(const char *name, uint32_t val) noexcept {
 // =========================================================================
 errno_t wifi_if_output(ifnet_t ifp, mbuf_t m) noexcept {
     if (!m) return 0;
-    if (!g_wifi || !g_wifi->fw_booted || !g_wifi->link_up) {
+    if (!g_wifi || !g_wifi->fw_booted) {
         kpi_mbuf_freem(m);
         return 0;
     }
@@ -827,6 +937,13 @@ errno_t wifi_if_output(ifnet_t ifp, mbuf_t m) noexcept {
         copied += static_cast<uint32_t>(take);
     }
     kpi_mbuf_freem(m);
+
+    const bool eapol = copied >= 14u && rd_be16(pkt + 4u + 12u) == 0x888Eu;
+    if (!g_wifi->link_up && !eapol) {
+        kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
+        return 0;
+    }
+    if (eapol) klog("[PI5-WIFI] EAPOL tx len=%u\n", copied);
 
     kpi_IOLockLock(g_wifi->bus_lock);
     const bool ok = send_sdpcm_frame_locked(kSdpcmChanData, pkt, 4u + copied);
@@ -922,6 +1039,7 @@ void wifi_rx_worker(void *) noexcept {
                 }
             }
             kpi_IOLockUnlock(g_wifi->bus_lock);
+            flush_rx_queue();
         }
         kpi_IOSleep(g_wifi && (g_wifi->link_up || g_wifi->scan_active) ? 2u : 25u);
     }
@@ -972,6 +1090,10 @@ bool boot_firmware() noexcept {
     }
 
     kpi_IOLockLock(g_wifi->bus_lock);
+    g_wifi->tx_seq = 0u;
+    g_wifi->tx_max = 4u; // brcmfmac's initial window until the chip reports one
+    g_wifi->scan_status = 0xFFFFFFFFu;
+    g_wifi->psk_sup_status = 0xFFFFFFFFu;
 
     // 1. Put ARM CR4 & D11 into passive reset, ensure ALP clock active
     (void)request_alp_clock_locked();
@@ -1030,6 +1152,28 @@ bool boot_firmware() noexcept {
             for (int i = 0; i < 6; ++i)
                 g_wifi->mac[i] = mac[i];
         }
+        // The NVRAM file only carries a placeholder MAC. Raspberry Pi boards assign the Wi-Fi MAC as the
+        // board (Ethernet) MAC + 1; the firmware normally passes it to Linux via the device tree.
+        uint8_t board[6] = {};
+        if (mbox::get_board_mac(board)) {
+            uint32_t nic =
+                (static_cast<uint32_t>(board[3]) << 16) | (static_cast<uint32_t>(board[4]) << 8) | board[5];
+            nic = (nic + 1u) & 0xFFFFFFu;
+            uint8_t want[6] = {board[0],
+                               board[1],
+                               board[2],
+                               static_cast<uint8_t>(nic >> 16),
+                               static_cast<uint8_t>(nic >> 8),
+                               static_cast<uint8_t>(nic)};
+            if (iovar_set_locked("cur_etheraddr", want, 6u)) {
+                for (int i = 0; i < 6; ++i)
+                    g_wifi->mac[i] = want[i];
+            } else {
+                klog("[PI5-WIFI] cur_etheraddr set failed; keeping NVRAM MAC\n");
+            }
+        } else {
+            klog("[PI5-WIFI] board MAC unavailable from mailbox; keeping NVRAM MAC\n");
+        }
         upload_clm_locked();
 
         // Enable event_msgs for LINK, SET_SSID, DISASSOC_IND, DEAUTH_IND, PSK_SUP, ESCAN_RESULT
@@ -1041,6 +1185,10 @@ bool boot_firmware() noexcept {
         set_evt_bit(kEvtLink);
         set_evt_bit(kEvtPskSup);
         set_evt_bit(kEvtEscanResult);
+        set_evt_bit(kEvtJoin);
+        set_evt_bit(kEvtAuth);
+        set_evt_bit(kEvtAssoc);
+        set_evt_bit(kEvtReassoc);
         (void)iovar_set_locked("event_msgs", evmask, sizeof(evmask));
         (void)iovar_set_u32_locked("mpc", 0u);
         (void)iovar_set_u32_locked("roam_off", 1u);
@@ -1054,6 +1202,13 @@ bool boot_firmware() noexcept {
             }
             klog("[PI5-WIFI] FW LIVE! ver=\"%s\" MAC=%02x:%02x:%02x:%02x:%02x:%02x\n", ver, g_wifi->mac[0],
                  g_wifi->mac[1], g_wifi->mac[2], g_wifi->mac[3], g_wifi->mac[4], g_wifi->mac[5]);
+        }
+        char cap[256] = {};
+        if (iovar_get_locked("cap", cap, sizeof(cap) - 1u)) {
+            for (char &c : cap) {
+                if (c == '\n' || c == '\r') c = ' ';
+            }
+            klog("[PI5-WIFI] cap=\"%s\"\n", cap);
         }
         g_wifi->fw_booted = true;
     }
@@ -1082,6 +1237,7 @@ bool start_escan() noexcept {
     kpi_IOLockLock(g_wifi->scan_lock);
     g_wifi->scan_count = 0u;
     g_wifi->scan_active = true;
+    g_wifi->scan_status = 0xFFFFFFFFu;
     kpi_IOLockUnlock(g_wifi->scan_lock);
 
     // struct brcmf_escan_params_le (version=1, action=START(1), sync_id=0x1234, scan_params_le)
@@ -1114,6 +1270,7 @@ bool join_network(const JoinReqIn &req) noexcept {
 
     kpi_IOLockLock(g_wifi->bus_lock);
     g_wifi->link_up = false;
+    g_wifi->psk_sup_status = 0xFFFFFFFFu;
     g_wifi->assoc_done = false;
     g_wifi->assoc_status = 0xFFFFFFFFu;
 
@@ -1122,22 +1279,18 @@ bool join_network(const JoinReqIn &req) noexcept {
     uint32_t wsec = (req.security != 0u) ? 4u : 0u;        // AES_ENABLED=4
     uint32_t wpa_auth = (req.security != 0u) ? 0x80u : 0u; // WPA2_AUTH_PSK=0x80
 
-    (void)bcdc_dcmd_locked(true, kWlcSetInfra, &infra, 4u);
-    (void)bcdc_dcmd_locked(true, kWlcSetAuth, &auth, 4u);
-    (void)bcdc_dcmd_locked(true, kWlcSetWsec, &wsec, 4u);
-    (void)iovar_set_u32_locked("sup_wpa", req.security != 0u ? 1u : 0u);
-    (void)bcdc_dcmd_locked(true, kWlcSetWpaAuth, &wpa_auth, 4u);
+    const bool r_infra = bcdc_dcmd_locked(true, kWlcSetInfra, &infra, 4u);
+    const bool r_auth = bcdc_dcmd_locked(true, kWlcSetAuth, &auth, 4u);
+    const bool r_wsec = bcdc_dcmd_locked(true, kWlcSetWsec, &wsec, 4u);
+    const bool r_sup = iovar_set_u32_locked("sup_wpa", req.security != 0u ? 1u : 0u);
+    const bool r_wpa = bcdc_dcmd_locked(true, kWlcSetWpaAuth, &wpa_auth, 4u);
+    bool r_ie = true;
 
-    if (req.security != 0u && req.psk_len >= 8u) {
-        // struct brcmf_wsec_pmk_le: key_len(2), flags(2=WSEC_PASSPHRASE=1), key[64]
-        uint8_t pmk[4u + 128u] = {};
-        wr_le16(pmk + 0u, static_cast<uint16_t>(req.psk_len));
-        wr_le16(pmk + 2u, 1u); // BRCMF_WSEC_PASSPHRASE
-        for (uint32_t i = 0u; i < req.psk_len; ++i)
-            pmk[4u + i] = static_cast<uint8_t>(req.psk[i]);
-        (void)bcdc_dcmd_locked(true, kWlcSetWsecPmk, pmk, sizeof(pmk));
+    if (req.security != 0u) {
+        // No in-dongle supplicant on this firmware (sup_wpa/WSEC_PMK are rejected): the host runs the
+        // 4-way handshake, as brcmfmac + wpa_supplicant do; the firmware only needs our RSN IE.
+        r_ie = iovar_set_locked("wpaie", kRsnIePskCcmp, sizeof(kRsnIePskCcmp));
     }
-
     uint8_t ssid_cmd[36] = {};
     wr_le32(ssid_cmd + 0u, req.ssid_len);
     for (uint32_t i = 0u; i < req.ssid_len; ++i) {
@@ -1147,6 +1300,8 @@ bool join_network(const JoinReqIn &req) noexcept {
     g_wifi->ssid[req.ssid_len] = '\0';
 
     const bool ok = bcdc_dcmd_locked(true, kWlcSetSsid, ssid_cmd, sizeof(ssid_cmd));
+    klog("[PI5-WIFI] join \"%s\": infra=%d auth=%d wsec=%d sup_wpa=%d wpa_auth=%d wpaie=%d set_ssid=%d\n",
+         g_wifi->ssid, r_infra, r_auth, r_wsec, r_sup, r_wpa, r_ie, ok);
     kpi_IOLockUnlock(g_wifi->bus_lock);
     return ok;
 }
@@ -1196,6 +1351,10 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         out->tx_packets = g_wifi->tx_packets;
         out->rx_packets = g_wifi->rx_packets;
         out->rx_events = g_wifi->rx_events;
+        out->rx_errors = g_wifi->rx_errors;
+        out->scan_status = g_wifi->scan_status;
+        out->psk_sup_status = g_wifi->psk_sup_status;
+        out->tx_credit_waits = g_wifi->tx_credit_waits;
         for (int i = 0; i < 6; ++i)
             out->mac[i] = g_wifi->mac[i];
         for (int i = 0; i < 36; ++i)
@@ -1321,6 +1480,38 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         for (size_t i = 0u; i < sizeof(req); ++i)
             dst[i] = src[i];
         return join_network(req) ? kIOReturnSuccess : kIOReturnError;
+    }
+
+    case kSelSetKey: {
+        if (!g_wifi->fw_booted || !args->structureInput || args->structureInputSize < sizeof(KeyIn))
+            return kIOReturnBadArgument;
+        KeyIn in{};
+        const auto *src = static_cast<const uint8_t *>(args->structureInput);
+        auto *dst = reinterpret_cast<uint8_t *>(&in);
+        for (size_t i = 0u; i < sizeof(in); ++i)
+            dst[i] = src[i];
+        if (in.len == 0u || in.len > 32u || in.index > 3u || in.algo != kCryptoAlgoAesCcm)
+            return kIOReturnBadArgument;
+        // struct brcmf_wsec_key_le (fwil_types.h): 164 bytes, sent as the "wsec_key" iovar
+        uint8_t k[164] = {};
+        wr_le32(k + 0u, in.index);
+        wr_le32(k + 4u, in.len);
+        for (uint32_t i = 0u; i < in.len; ++i)
+            k[8u + i] = in.data[i];
+        wr_le32(k + 112u, in.algo);
+        wr_le32(k + 116u, in.flags & kWsecPrimaryKey);
+        for (int i = 0; i < 6; ++i)
+            k[156 + i] = in.ea[i];
+        kpi_IOLockLock(g_wifi->bus_lock);
+        const bool ok = iovar_set_locked("wsec_key", k, sizeof(k));
+        kpi_IOLockUnlock(g_wifi->bus_lock);
+        for (uint8_t &b : k)
+            b = 0u;
+        for (uint8_t &b : in.data)
+            b = 0u;
+        klog("[PI5-WIFI] wsec_key idx=%u %s -> %d\n", in.index,
+             (in.flags & kWsecPrimaryKey) ? "pairwise" : "group", ok);
+        return ok ? kIOReturnSuccess : kIOReturnError;
     }
 
     case kSelLeave: {

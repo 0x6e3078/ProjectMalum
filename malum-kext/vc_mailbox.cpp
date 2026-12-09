@@ -21,6 +21,7 @@ inline constexpr uint32_t kMboxEmpty     = 0x40000000u;
 inline constexpr uint32_t kPropChannel   = 8u;
 
 inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
+inline constexpr uint32_t kTagGetBoardMac = 0x00010003u;
 inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
 inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
 inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
@@ -398,6 +399,19 @@ bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept {
     if (!g.ready) return false;
     uint32_t req[8] = {32u, 0u, kTagSetRtcReg, 8u, 8u, reg_id, val, 0u};
     return call_property(req, 8u) && ((req[4] & 0x80000000u) != 0u);
+}
+
+bool get_board_mac(uint8_t out_mac[6]) noexcept {
+    if (!g.ready || !out_mac) return false;
+    uint32_t req[8] = {32u, 0u, kTagGetBoardMac, 8u, 0u, 0u, 0u, 0u};
+    if (!call_property(req, 8u) || (req[4] & 0x80000000u) == 0u) return false;
+    const auto *b = reinterpret_cast<const uint8_t *>(&req[5]);
+    uint8_t any = 0u;
+    for (int i = 0; i < 6; ++i) {
+        out_mac[i] = b[i];
+        any |= b[i];
+    }
+    return any != 0u && (b[0] & 0x01u) == 0u; /* reject all-zero and multicast */
 }
 
 uint32_t v3d_target_hz() noexcept { return g.v3d_target_hz; }
