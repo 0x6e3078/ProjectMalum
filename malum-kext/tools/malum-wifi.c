@@ -38,6 +38,7 @@ enum {
     kSelJoin = 6,
     kSelLeave = 7,
     kSelSetKey = 8,
+    kSelAssocIes = 9,
 };
 
 struct __attribute__((packed)) WifiInfoOut {
@@ -472,6 +473,9 @@ static int install_key(io_connect_t conn, uint32_t index, const uint8_t *key, co
     return kr == KERN_SUCCESS ? 0 : -1;
 }
 
+static uint8_t g_rsn_ie[64];
+static size_t g_rsn_ie_len;
+
 static int is_msg1(uint16_t info) {
     return (info & (kKiPairwise | kKiAck | kKiMic)) == (kKiPairwise | kKiAck);
 }
@@ -488,7 +492,9 @@ static int answer_msg1(int bpf, const uint8_t pmk[32], const uint8_t *m1, const 
     memcpy(data + 44, n_lt ? snonce : m1 + kEkNonce, 32);
     prf384(pmk, data, sizeof(data), ptk); /* KCK = ptk[0..15], KEK = [16..31], TK = [32..47] */
     /* Message 2: SNonce + our RSN IE, MIC'd with the KCK; echoes message 1's replay counter */
-    size_t tl = eapol_build(tx, m1, (uint16_t)(2 | kKiPairwise | kKiMic), snonce, kRsnIe, sizeof(kRsnIe));
+    const uint8_t *ie = g_rsn_ie_len ? g_rsn_ie : kRsnIe;
+    const uint16_t ie_len = (uint16_t)(g_rsn_ie_len ? g_rsn_ie_len : sizeof(kRsnIe));
+    size_t tl = eapol_build(tx, m1, (uint16_t)(2 | kKiPairwise | kKiMic), snonce, ie, ie_len);
     eapol_mic(ptk, tx, tl);
     return bpf_send_eapol(bpf, aa, spa, tx, tl);
 }
@@ -520,6 +526,36 @@ static int wpa2_handshake(io_connect_t conn, int bpf, const uint8_t pmk_in[32], 
         }
     }
     printf("WPA2: message 1 from %02x:%02x:%02x:%02x:%02x:%02x\n", aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
+    printf("WPA2: M1 info=0x%04x replay=%02x%02x%02x%02x%02x%02x%02x%02x len=%zu\n", info, m[kEkReplay],
+           m[kEkReplay + 1], m[kEkReplay + 2], m[kEkReplay + 3], m[kEkReplay + 4], m[kEkReplay + 5],
+           m[kEkReplay + 6], m[kEkReplay + 7], n);
+    {
+        /* The IEs the firmware really put in the association request: our M2 RSN IE must match its RSN IE */
+        uint8_t ies[4 + 512];
+        size_t isz = sizeof(ies);
+        if (IOConnectCallMethod(conn, kSelAssocIes, NULL, 0, NULL, 0, NULL, NULL, ies, &isz) ==
+            KERN_SUCCESS) {
+            const uint32_t il = (uint32_t)ies[0] | ((uint32_t)ies[1] << 8);
+            printf("WPA2: assoc req IEs (%u B):", il);
+            for (uint32_t i = 0; i < il && i < 512; i++)
+                printf(" %02x", ies[4 + i]);
+            printf("\n");
+            g_rsn_ie_len = 0;
+            for (uint32_t p = 0; p + 2 <= il && p + 2 <= 512;) {
+                const uint32_t el = ies[4 + p + 1];
+                if (p + 2 + el > il || p + 2 + el > 512) break;
+                if (ies[4 + p] == 0x30 && 2 + el <= sizeof(g_rsn_ie)) {
+                    memcpy(g_rsn_ie, ies + 4 + p, 2 + el);
+                    g_rsn_ie_len = 2 + el;
+                }
+                p += 2 + el;
+            }
+            printf("WPA2: M2 RSN IE: %s (%zu B)\n", g_rsn_ie_len ? "firmware's" : "built-in",
+                   g_rsn_ie_len ? g_rsn_ie_len : sizeof(kRsnIe));
+        } else {
+            printf("WPA2: assoc_req_ies unavailable\n");
+        }
+    }
     if (answer_msg1(bpf, pmk, m, aa, spa, snonce, ptk) != 0) {
         fprintf(stderr, "wpa2: sending message 2 failed\n");
         goto out;
@@ -689,6 +725,7 @@ static int cmd_join(io_connect_t conn, const char *ssid, const char *psk) {
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0); /* progress must reach a log file even if we hang */
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk|@file]|leave>\n", argv[0]);
         return 2;

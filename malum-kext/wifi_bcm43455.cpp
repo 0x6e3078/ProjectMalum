@@ -138,7 +138,8 @@ inline constexpr uint32_t kSelScanStart = 4u;
 inline constexpr uint32_t kSelScanResults = 5u;
 inline constexpr uint32_t kSelJoin = 6u;
 inline constexpr uint32_t kSelLeave = 7u;
-inline constexpr uint32_t kSelSetKey = 8u; // install a pairwise/group key from the host supplicant
+inline constexpr uint32_t kSelSetKey = 8u;   // install a pairwise/group key from the host supplicant
+inline constexpr uint32_t kSelAssocIes = 9u; // IEs of our last association request (diagnostics)
 inline constexpr uint32_t kCryptoAlgoAesCcm = 4u;
 inline constexpr uint32_t kWsecPrimaryKey = 1u << 1;
 
@@ -1026,6 +1027,7 @@ void attach_bsd_en1() noexcept {
 }
 
 void wifi_rx_worker(void *) noexcept {
+    uint64_t last_beat = 0u;
     while (true) {
         if (g_wifi && g_wifi->fw_booted) {
             kpi_IOLockLock(g_wifi->bus_lock);
@@ -1040,6 +1042,14 @@ void wifi_rx_worker(void *) noexcept {
             }
             kpi_IOLockUnlock(g_wifi->bus_lock);
             flush_rx_queue();
+            // Heartbeat while associated: shows on the UART whether this worker and the credit window are alive.
+            const uint64_t now = now_usec();
+            if (g_wifi->link_up && now - last_beat >= 5000000u) {
+                last_beat = now;
+                klog("[PI5-WIFI] beat tx=%u rx=%u rx_err=%u credit_waits=%u seq=%u max=%u\n",
+                     g_wifi->tx_packets, g_wifi->rx_packets, g_wifi->rx_errors, g_wifi->tx_credit_waits,
+                     g_wifi->tx_seq, g_wifi->tx_max);
+            }
         }
         kpi_IOSleep(g_wifi && (g_wifi->link_up || g_wifi->scan_active) ? 2u : 25u);
     }
@@ -1334,6 +1344,26 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
     if (!g_wifi || !args) return kIOReturnBadArgument;
 
     switch (selector) {
+    case kSelAssocIes: {
+        // brcmf_get_assoc_ies: "assoc_info" = {__le32 req_len, __le32 resp_len}, then "assoc_req_ies".
+        // Output: __le32 len + up to 512 bytes of the IEs the firmware actually sent.
+        if (!g_wifi->fw_booted || !args->structureOutput || args->structureOutputSize < 4u + 512u)
+            return kIOReturnBadArgument;
+        auto *out = static_cast<uint8_t *>(args->structureOutput);
+        mem_zero(out, 4u + 512u);
+        uint8_t info[512];
+        mem_zero(info, sizeof(info));
+        kpi_IOLockLock(g_wifi->bus_lock);
+        bool ok = iovar_get_locked("assoc_info", info, sizeof(info));
+        uint32_t req_len = ok ? rd_le32(info) : 0u;
+        if (req_len > 512u) req_len = 512u;
+        if (ok && req_len > 0u) ok = iovar_get_locked("assoc_req_ies", out + 4u, 512u);
+        kpi_IOLockUnlock(g_wifi->bus_lock);
+        klog("[PI5-WIFI] assoc_info ok=%d req_len=%u\n", ok, req_len);
+        wr_le32(out, ok ? req_len : 0u);
+        return ok ? kIOReturnSuccess : kIOReturnError;
+    }
+
     case kSelGetInfo: {
         if (!args->structureOutput || args->structureOutputSize < sizeof(WifiInfoOut))
             return kIOReturnBadArgument;
