@@ -12,6 +12,7 @@
 
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "iomfb_pi5.hpp"
 #include "vc_mailbox.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -676,6 +677,8 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     klog("[RAVYN-ETH] Registered IOEthernetInterface stub (MAC 2c:cf:67:6e:16:c1) for IOTimeSyncClockManager!\n");
 }
 
+void fb_flip(uint32_t index) noexcept { (void)mbox::set_virtual_offset(0u, index * g_fb.height); }
+
 void register_mobile_framebuffer(IOService *prov) noexcept {
     if (g_mfb_instance || !prov || !g_fb_md) return;
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
@@ -686,9 +689,38 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     if (!has_mfb) return;
 
     g_fb_lock = kpi_IOLockAlloc();
-    g_fb_map = kpi_IOMemoryDescriptor_map(g_fb_md, 0u);
+    /* kIOMapWriteCombineCache: Normal non-cacheable. The default for physical memory outside the kernel's RAM is
+     * Device-nGnRE, where every store goes out uncached and an unaligned 8-byte store faults. */
+    constexpr uint32_t kIOMapWriteCombineCache = 0x400u;
+    g_fb_map = kpi_IOMemoryDescriptor_map(g_fb_md, kIOMapWriteCombineCache);
     if (g_fb_map) {
         g_fb_pixels = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(g_fb_map));
+    }
+
+    /* Native path: Apple's IOMobileFramebufferLegacy drives WindowServer; iomfb_pi5 supplies the scanout. */
+    uint32_t use_old = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_iomfb_old", &use_old, sizeof(use_old));
+    if (use_old == 0u && g_fb_pixels) {
+        iomfb::Scanout so{};
+        so.pixels = g_fb_pixels;
+        so.width = g_fb.width;
+        so.height = g_fb.height;
+        so.stride = g_fb.stride;
+        so.frame_bytes = g_fb_frame_bytes ? g_fb_frame_bytes : g_fb.stride * g_fb.height;
+        so.double_buffered = g_fb_double_buffered;
+        so.flip = fb_flip;
+        so.lock = g_fb_lock;
+        so.refresh_mhz = (g_has_edid && g_edid_mode.width == g_fb.width && g_edid_mode.height == g_fb.height)
+                             ? g_edid_mode.refresh_mhz
+                             : 60000u;
+        so.width_cm = g_has_edid ? g_edid_mode.width_cm : 0u;
+        so.height_cm = g_has_edid ? g_edid_mode.height_cm : 0u;
+        so.manufacturer = g_has_edid ? g_edid_mode.manufacturer : "";
+        so.product_name = g_has_edid ? g_edid_mode.monitor_name : "";
+        so.edid = g_has_edid ? g_edid_block0 : nullptr;
+        g_mfb_instance = iomfb::start(prov, so);
+        if (g_mfb_instance) return;
+        klog("[RAVYN-IOMFB] native framebuffer could not be created; using the user-client path\n");
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");

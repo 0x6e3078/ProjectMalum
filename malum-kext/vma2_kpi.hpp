@@ -252,6 +252,39 @@ void kpi_IOMobileFramebuffer_ctor(void *self, const ravyn::OSMetaClass *mc);
 void kpi_IOMobileFramebufferLegacy_ctor(void *self, const ravyn::OSMetaClass *mc);
 void kpi_IOEthernetInterface_ctor(void *self, const ravyn::OSMetaClass *mc);
 
+/* IOMobileFramebufferLegacy display driver (iomfb_pi5.cpp) */
+bool kpi_IOMobileFramebufferLegacy_init(void *self, ravyn::OSDictionary *props);
+void kpi_IOMFBLegacy_update_swap_info_state_gated(void *self, void *swap_request, uint32_t state);
+void kpi_IOMFBLegacy_swap_info_notify_dispatch_gated(void *self, void *swap_info_blob);
+ravyn::IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *reference, ravyn::IOReturn result,
+                                                             uint64_t *args, uint32_t num_args, uint32_t options);
+ravyn::OSObject *kpi_IOAVVideoTimingElement_withData(const void *timing_data, uint32_t standard_type,
+                                                    uint32_t timing_standard);
+ravyn::OSObject *kpi_IOAVVideoColorElement_withCapabilities(uint32_t standard_type, uint32_t depth,
+                                                           uint32_t pixel_encoding, uint32_t dynamic_range,
+                                                           uint32_t eotf, uint32_t colorimetry, bool dsc,
+                                                           const ravyn::OSDictionary *a, const ravyn::OSDictionary *b,
+                                                           const ravyn::OSDictionary *c, const void *set);
+ravyn::OSObject *kpi_OSArray_withCapacity(unsigned int capacity);
+bool kpi_OSArray_setObject(ravyn::OSObject *array, const ravyn::OSObject *object);
+ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int capacity);
+bool kpi_OSDictionary_setObject(ravyn::OSObject *dict, const char *key, const ravyn::OSObject *object);
+/* XNU declares these as `OSBoolean * const &`: the symbol holds the address of the singleton pointer. */
+extern ravyn::OSObject *const *const kpi_kOSBooleanTrue;
+extern ravyn::OSObject *const *const kpi_kOSBooleanFalse;
+uint32_t kpi_IOSurface_getLockSeed(const ravyn::IOSurface *surf);
+/* IOSurface::getImageOriginAndExtents() returns this 24-byte struct indirectly (x8), in surface pixels. */
+struct IOSurfaceImageExtents {
+    uint32_t origin_x, origin_y;
+    uint32_t width, height;
+    uint32_t hotspot_x, hotspot_y;
+};
+IOSurfaceImageExtents kpi_IOSurface_getImageOriginAndExtents(ravyn::IOSurface *surf);
+/* Records a vertical blank: frame counter, VBL timestamp and interval (the swap-done notification carries it). */
+void kpi_IOMFBLegacy_note_vbl_ISR(void *self, uint32_t nominal_period_ns);
+void *kpi_memcpy(void *dst, const void *src, size_t len);
+void kpi_bzero(void *dst, size_t len);
+
 /* IOSurface */
 ravyn::IOSurface *kpi_IOSurfaceRoot_lookupSurface(ravyn::IOSurfaceRoot *root, uint32_t surfaceID, ravyn::task_t task);
 ravyn::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const ravyn::IOSurface *surf);
@@ -260,6 +293,14 @@ uint32_t kpi_IOSurface_getHeight(const ravyn::IOSurface *surf);
 uint32_t kpi_IOSurface_getBytesPerRow(const ravyn::IOSurface *surf);
 uint32_t kpi_IOSurface_getBytesPerElement(const ravyn::IOSurface *surf);
 uint32_t kpi_IOSurface_getPixelFormat(const ravyn::IOSurface *surf);
+/* Returns a retained object (caller releases) or null. */
+ravyn::OSObject *kpi_IOSurface_copyValue(const ravyn::IOSurface *surf, const char *key, uint32_t *err);
+/* Fills an IOSurfaceColorAndSpatialKeysStruct (private layout); *size is in/out. */
+int32_t kpi_IOSurface_getBulkAttachments(const ravyn::IOSurface *surf, void *out, unsigned long *size);
+const char *kpi_OSMetaClass_getClassName(const ravyn::OSMetaClass *meta);
+const char *kpi_OSString_getCStringNoCopy(const ravyn::OSObject *str);
+const void *kpi_OSData_getBytesNoCopy(const ravyn::OSObject *data);
+unsigned int kpi_OSData_getLength(const ravyn::OSObject *data);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap */
 ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(
