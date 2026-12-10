@@ -1439,9 +1439,12 @@ static inline uint32_t ravyn_read_px_bgra_a(const uint8_t *row, const uint8_t *a
         const uint16_t *p = (const uint16_t *)(row + (x << 3));
         uint32_t r, g, b, a;
         if (pf == 115u) {
-            r = ravyn_fp16_linear_to_srgb_u8(p[0]);
-            g = ravyn_fp16_linear_to_srgb_u8(p[1]);
-            b = ravyn_fp16_linear_to_srgb_u8(p[2]);
+            /* WindowServer's RGBA16Float surfaces are tagged with the sRGB transfer function: the halves already
+             * hold gamma-encoded values (ravyn_write_px_from_bgra stores u8/255 unchanged). Encoding again here
+             * brightened every read-modify-write until the desktop washed out to white. */
+            r = ravyn_fp16_to_u8(p[0]);
+            g = ravyn_fp16_to_u8(p[1]);
+            b = ravyn_fp16_to_u8(p[2]);
             a = ravyn_fp16_to_u8(p[3]);
         } else if (pf == 552u || pf == 553u) {
             /* BGRA10_XR / BGRA10_XR_sRGB: 4x16b with 10-bit XR in bits [15:6] */
