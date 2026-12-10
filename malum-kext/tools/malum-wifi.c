@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <net/bpf.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <net/if.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -61,6 +62,14 @@ struct __attribute__((packed)) WifiInfoOut {
     uint32_t scan_status;
     uint32_t psk_sup_status;
     uint32_t tx_credit_waits;
+    uint32_t rx_drop_qfull;
+    uint32_t rx_bad_hdr;
+    uint32_t rx_read_fail;
+    uint32_t rx_cycles;
+    uint32_t rx_cap_hits;
+    uint64_t rx_read_us;
+    uint64_t rx_read_bytes;
+    uint64_t rx_prof_start_us;
 };
 
 struct __attribute__((packed)) ScanEntryOut {
@@ -225,6 +234,14 @@ static int cmd_status(io_connect_t conn) {
     printf("Counters:  tx=%u rx=%u events=%u scan_bsses=%u rx_errors=%u tx_credit_waits=%u\n",
            info.tx_packets, info.rx_packets, info.rx_events, info.scan_count, info.rx_errors,
            info.tx_credit_waits);
+    printf("RX errors: queue-full=%u bad-header=%u read-fail=%u\n", info.rx_drop_qfull, info.rx_bad_hdr,
+           info.rx_read_fail);
+    if (info.rx_cycles)
+        printf(
+            "RX worker: wakes=%u at-cap=%u (%.1f%%) sdio-read=%.3f s for %.1f MB (%.2f MB/s while reading)\n",
+            info.rx_cycles, info.rx_cap_hits, 100.0 * info.rx_cap_hits / info.rx_cycles,
+            info.rx_read_us / 1e6, info.rx_read_bytes / 1e6,
+            info.rx_read_us ? (double)info.rx_read_bytes / (double)info.rx_read_us : 0.0);
     if (info.psk_sup_status != 0xFFFFFFFFu)
         printf("PSK_SUP:   status=%u%s\n", info.psk_sup_status,
                info.psk_sup_status == 6u ? " (handshake complete)" : "");
@@ -481,6 +498,12 @@ static int is_msg1(uint16_t info) {
 }
 
 /* Derive the PTK from message 1 and answer it with message 2 (same SNonce for every retransmission). */
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
 static int answer_msg1(int bpf, const uint8_t pmk[32], const uint8_t *m1, const uint8_t aa[6],
                        const uint8_t spa[6], const uint8_t snonce[32], uint8_t ptk[48]) {
     uint8_t data[6 + 6 + 32 + 32], tx[256];
@@ -570,11 +593,16 @@ static int wpa2_handshake(io_connect_t conn, int bpf, const uint8_t pmk_in[32], 
             n = n2;
         }
     }
+    const double t_m1 = now_ms();
     printf("WPA2: message 1 from %02x:%02x:%02x:%02x:%02x:%02x\n", aa[0], aa[1], aa[2], aa[3], aa[4], aa[5]);
     printf("WPA2: M1 info=0x%04x replay=%02x%02x%02x%02x%02x%02x%02x%02x len=%zu\n", info, m[kEkReplay],
            m[kEkReplay + 1], m[kEkReplay + 2], m[kEkReplay + 3], m[kEkReplay + 4], m[kEkReplay + 5],
            m[kEkReplay + 6], m[kEkReplay + 7], n);
-    {
+    if (g_rsn_ie_len) {
+        /* Same network, same firmware settings: its RSN IE does not change, and a firmware ioctl here holds the
+         * driver's bus lock while the AP's retransmit clock runs. */
+        printf("WPA2: M2 RSN IE: firmware's, cached (%zu B)\n", g_rsn_ie_len);
+    } else {
         /* The IEs the firmware really put in the association request: our M2 RSN IE must match its RSN IE */
         uint8_t ies[4 + 512];
         size_t isz = sizeof(ies);
@@ -600,11 +628,13 @@ static int wpa2_handshake(io_connect_t conn, int bpf, const uint8_t pmk_in[32], 
         } else {
             printf("WPA2: assoc_req_ies unavailable\n");
         }
+        printf("WPA2: assoc IEs read %.1f ms after message 1\n", now_ms() - t_m1);
     }
     if (answer_msg1(bpf, pmk, m, aa, spa, snonce, ptk) != 0) {
         fprintf(stderr, "wpa2: sending message 2 failed\n");
         goto out;
     }
+    printf("WPA2: message 2 sent %.1f ms after message 1\n", now_ms() - t_m1);
 
     /* Message 3: install + encrypted key data carrying the GTK */
     for (;;) {
@@ -716,12 +746,13 @@ static void stay_resident(io_connect_t conn, const struct JoinReqIn *req, int bp
                     printf("resident: no CCMP GTK in group message\n");
                 } else {
                     last_replay = replay;
+                    const double t_g = now_ms();
                     const size_t tl = eapol_build(tx, m, (uint16_t)(2 | kKiMic | kKiSecure), NULL, NULL, 0);
                     eapol_mic(ptk, tx, tl);
                     const int sent = bpf_send_eapol(bpf, aa, spa, tx, tl);
                     const int inst = install_key(conn, (uint32_t)idx, gtk, NULL, 0);
-                    printf("resident: group rekey -> GTK index %d (msg2 %s, install %s)\n", idx,
-                           sent ? "FAILED" : "sent", inst ? "FAILED" : "ok");
+                    printf("resident: group rekey -> GTK index %d (msg2 %s, install %s, %.1f ms)\n", idx,
+                           sent ? "FAILED" : "sent", inst ? "FAILED" : "ok", now_ms() - t_g);
                 }
                 memset(gtk, 0, sizeof(gtk));
             }

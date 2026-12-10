@@ -65,6 +65,8 @@ bool blank_screen(bool blank) noexcept;
 uint32_t get_num_displays() noexcept;
 bool set_display_num(uint32_t display_id) noexcept;
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept;
+/* Firmware display id the EDID came from via the per-display tag, or 0xffffffff (legacy tag / none). */
+uint32_t edid_display_id() noexcept;
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept;
 
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;

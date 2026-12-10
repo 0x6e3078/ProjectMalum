@@ -22,7 +22,7 @@ namespace {
 
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
-inline constexpr uint32_t kUcInstanceSize   = 0x280u;
+inline constexpr uint32_t kUcInstanceSize   = 0x300u;
 inline constexpr uint32_t kEthInstanceSize  = 0x200u;
 
 CustomMetaClass g_prov_meta{};
@@ -71,7 +71,21 @@ struct ScanoutRect {
     int32_t height;
 };
 
+/* One scanout layer as WindowServer last configured it. A swap only carries the layers it changes
+ * (updates bitmask); the others keep their surface and rectangles, so every frame is recomposited from
+ * this state rather than from the swap alone. */
+struct MfbLayer {
+    uint32_t sid;
+    ScanoutRect src;
+    ScanoutRect dst;
+    bool on;
+};
+
+inline constexpr uint32_t kMfbLayers = 3u;
+
 struct MfbUcState {
+    MfbLayer layers[kMfbLayers];
+    uint32_t layer_logs;
     task_t owner;
     IOLock *lock;
     bool closed;
@@ -86,6 +100,7 @@ struct MfbUcState {
 };
 
 inline constexpr uint32_t kUcStateOffset = 0x180u;
+static_assert(kUcStateOffset + sizeof(MfbUcState) <= kUcInstanceSize, "MfbUcState overflows the user client");
 
 inline MfbUcState *uc_state(void *self) noexcept {
     return reinterpret_cast<MfbUcState *>(static_cast<uint8_t *>(self) + kUcStateOffset);
@@ -294,15 +309,34 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
              in[0x54u / 4u], in[0x58u / 4u], in[0x5cu / 4u], st->background);
     }
 
+    for (uint32_t i = 0; i < kMfbLayers; ++i) {
+        MfbLayer &l = st->layers[i];
+        if (updates & (1u << i)) {
+            const MfbLayer before = l;
+            l.sid = in[0x54u / 4u + i];
+            mem_copy(&l.src, in + (0x60u / 4u) + i * 4u, sizeof(l.src));
+            mem_copy(&l.dst, in + (0xa8u / 4u) + i * 4u, sizeof(l.dst));
+            l.on = (l.sid != 0u);
+            if (st->layer_logs < 60u && (before.on != l.on || before.dst.x != l.dst.x || before.dst.y != l.dst.y ||
+                                         before.dst.width != l.dst.width || before.dst.height != l.dst.height ||
+                                         before.src.width != l.src.width || before.src.height != l.src.height)) {
+                ++st->layer_logs;
+                klog("[RAVYN-IOMFB] layer %u sid=%u src=%d,%d %dx%d dst=%d,%d %dx%d dis=0x%x\n", i, l.sid, l.src.x,
+                     l.src.y, l.src.width, l.src.height, l.dst.x, l.dst.y, l.dst.width, l.dst.height, disabled);
+            }
+        }
+        if (disabled & (1u << i)) l.on = false;
+    }
+
     IOSurfaceRoot *root = get_surface_root();
     if (g_fb_lock) kpi_IOLockLock(g_fb_lock);
     if (st->powered && g_fb_pixels) {
         const uint32_t target_idx = g_fb_double_buffered ? g_fb_back_idx : 0u;
         uint8_t *dst_fb = g_fb_pixels + static_cast<size_t>(target_idx) * g_fb_frame_bytes;
         bool drew_any = false;
-        for (uint32_t i = 0; i < 3u; ++i) {
-            if (!(updates & (1u << i)) || (disabled & (1u << i))) continue;
-            const uint32_t sid = in[0x54u / 4u + i];
+        for (uint32_t i = 0; i < kMfbLayers; ++i) {
+            if (!st->layers[i].on) continue;
+            const uint32_t sid = st->layers[i].sid;
             if (!sid || !root) continue;
             IOSurface *surf = kpi_IOSurfaceRoot_lookupSurface(root, sid, st->owner);
             if (!surf) continue;
@@ -312,10 +346,8 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                 if (mp) {
                     const uintptr_t va = kpi_IOMemoryMap_getVirtualAddress(mp);
                     if (va != 0u) {
-                        ScanoutRect src{};
-                        ScanoutRect dst{};
-                        mem_copy(&src, in + (0x60u / 4u) + i * 4u, sizeof(src));
-                        mem_copy(&dst, in + (0xa8u / 4u) + i * 4u, sizeof(dst));
+                        ScanoutRect src = st->layers[i].src;
+                        ScanoutRect dst = st->layers[i].dst;
                         const uint32_t sw = kpi_IOSurface_getWidth(surf);
                         const uint32_t sh = kpi_IOSurface_getHeight(surf);
                         const uint32_t sp = kpi_IOSurface_getBytesPerRow(surf);
@@ -342,7 +374,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                         }
                         if (surf_valid) {
                             composite_bgra_layer(dst_fb, reinterpret_cast<const uint8_t *>(va), sw, sh, sp,
-                                                 slen, src, dst, !drew_any);
+                                                 slen, src, dst, !drew_any && covers_full);
                             drew_any = true;
                         }
                     }
@@ -618,6 +650,10 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetNamePrefix, eth_if_getNamePrefix);
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetUnitNumber, eth_if_getUnitNumber);
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetIfnet, eth_if_getIfnet);
+    /* IONetworkInterface::serializeProperties reads the interface's private state (MTU, flags, ...), which a
+     * stub that never ran IONetworkInterface::init leaves NULL: any registry dump (system_profiler, ioreg -l)
+     * panicked in getMaxTransferUnit. Serialize it like a plain IOService; the values are set as properties. */
+    g_eth_if_vptr[kpi::kSlotSerializeProperties] = kpi_vtable_IOService[2u + kpi::kSlotSerializeProperties];
     auto *eth = static_cast<IOService *>(g_eth_if_instance);
     kpi_IOEthernetInterface_ctor(eth, g_eth_if_meta.as_meta());
     install_vptr(eth, g_eth_if_vptr);
@@ -743,10 +779,11 @@ bool register_display() noexcept {
     if (mbox::get_edid_block(0u, g_edid_block0) &&
         mbox::parse_edid_preferred_mode(g_edid_block0, g_edid_mode)) {
         g_has_edid = true;
-        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u\n",
+        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u fw-id=%d\n",
              g_edid_mode.manufacturer, g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name : "HDMI",
              g_edid_mode.width, g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u,
-             g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count);
+             g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count,
+             static_cast<int>(mbox::edid_display_id()));
     } else {
         klog("[PI5-DISP] EDID unavailable (headless or no monitor), displays=%u\n", g_display_count);
     }
@@ -760,7 +797,11 @@ bool register_display() noexcept {
     PE_Video vid{};
     const IOReturn kr = kpi_IOPlatformExpert_getConsoleInfo(platform, &vid);
     mbox::FramebufferInfo fbi{};
-    if (mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi, true) ||
+    // The monitor's native mode when its EDID is known (no scaling), else 1080p, else 1024x768.
+    const bool native_ok = g_has_edid && g_edid_mode.width >= 640u && g_edid_mode.width <= 2560u &&
+                           g_edid_mode.height >= 480u && g_edid_mode.height <= 1600u;
+    if ((native_ok && mbox::alloc_framebuffer(g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
+        mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi, true) ||
         mbox::alloc_framebuffer(1024u, 768u, 32u, fbi, true)) {
         mem_zero(&vid, sizeof(vid));
         vid.v_baseAddr = static_cast<unsigned long>(fbi.phys_addr);

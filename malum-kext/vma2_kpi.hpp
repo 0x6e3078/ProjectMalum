@@ -178,6 +178,9 @@ int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
+void *kpi_current_thread(void);
+int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_info, uint32_t count);
+void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
@@ -370,6 +373,26 @@ extern const ravyn::OSMetaClass kpi_gMetaClass_IORTC;
 
 namespace ravyn {
 
+/* Put the calling kernel thread on the time-constraint (real-time) policy: every `period_us` it needs up to
+ * `computation_us` of CPU. Real-time threads run ahead of every timeshare thread and their timers are not
+ * coalesced, so a saturated userspace can no longer delay a polling driver thread by seconds. XNU demotes a
+ * thread that overruns its computation budget, so a runaway loop cannot monopolise a core.
+ * Returns the kern_return_t of thread_policy_set (0 = success). */
+inline int make_current_thread_realtime(uint32_t period_us, uint32_t computation_us) noexcept {
+    constexpr uint32_t kThreadTimeConstraintPolicy = 2u; /* THREAD_TIME_CONSTRAINT_POLICY */
+    uint64_t period = 0u, computation = 0u;
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(period_us) * 1000u, &period);
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(computation_us) * 1000u, &computation);
+    /* struct thread_time_constraint_policy { period, computation, constraint; boolean_t preemptible; } */
+    const uint32_t policy[4] = {static_cast<uint32_t>(period), static_cast<uint32_t>(computation),
+                                static_cast<uint32_t>(period), 1u};
+    return kpi_thread_policy_set(kpi_current_thread(), kThreadTimeConstraintPolicy, policy, 4u);
+}
+
+} // namespace ravyn
+
+namespace ravyn {
+
 /* Minimal freestanding memory helpers (avoids compiler calls to libc memcpy/memset) */
 extern "C" void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
 
@@ -532,4 +555,4 @@ struct alignas(8) CustomMetaClass {
     }
 };
 
-}  // namespace ravyn
+} // namespace ravyn

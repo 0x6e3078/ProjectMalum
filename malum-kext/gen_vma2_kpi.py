@@ -34,6 +34,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
+    ("kpi_current_thread", "_current_thread"),
+    ("kpi_thread_policy_set", "_thread_policy_set"),
+    ("kpi_nanoseconds_to_absolutetime", "_nanoseconds_to_absolutetime"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
     # OSMetaClass & OSObject
@@ -319,6 +322,7 @@ def main() -> None:
             ("kSlotEthIsPrimary", 272), ("kSlotEthIsRegistered", 273),
             ("kSlotEthGetController", 274), ("kSlotEthGetNamePrefix", 275),
             ("kSlotEthGetUnitNumber", 276), ("kSlotEthGetIfnet", 277),
+            ("kSlotSerializeProperties", 99),
             ("kSlotMfbDisplayWidth", 272), ("kSlotMfbDisplayHeight", 273),
             ("kSlotMfbGetDisplaySize", 274), ("kSlotMfbGetFramebufferId", 275),
             ("kSlotHidNewTransportString", 275), ("kSlotHidNewManufacturerString", 276),
@@ -432,6 +436,8 @@ def main() -> None:
         ("kSlotEthGetNamePrefix", find_slot(vt_eth, addr2sym, "13getNamePrefixEv")),
         ("kSlotEthGetUnitNumber", find_slot(vt_eth, addr2sym, "13getUnitNumberEv")),
         ("kSlotEthGetIfnet", find_slot(vt_eth, addr2sym, "8getIfnetEv")),
+        # IORegistryEntry::serializeProperties (same slot in every IORegistryEntry subclass)
+        ("kSlotSerializeProperties", find_slot(vt_eth, addr2sym, "19serializePropertiesEP11OSSerialize")),
         # IOMobileFramebufferLegacy display geometry & ID
         ("kSlotMfbDisplayWidth", find_slot(vt_mfbl, addr2sym, "13display_widthEv")),
         ("kSlotMfbDisplayHeight", find_slot(vt_mfbl, addr2sym, "14display_heightEv")),

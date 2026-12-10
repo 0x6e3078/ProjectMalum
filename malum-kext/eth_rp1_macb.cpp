@@ -773,6 +773,9 @@ errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
  *   - Idle window: 1 ms sleep -> <0.1% CPU utilization
  * ========================================================================= */
 void napi_worker_thread(void *) {
+    // Same starvation as the Wi-Fi worker under a saturated userspace: run on the real-time policy.
+    const int rt = make_current_thread_realtime(2000u, 500u);
+    klog("[RAVYN-ETH] napi worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
     uint64_t last_phy_us = now_usec();
     for (;;) {
         const uint32_t rx_n = poll_rx_batch();

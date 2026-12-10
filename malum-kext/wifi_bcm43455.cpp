@@ -177,6 +177,15 @@ struct __attribute__((packed)) WifiInfoOut {
     uint32_t scan_status;     // last escan completion status (0 = success, 0xFFFFFFFF = none)
     uint32_t psk_sup_status;  // last PSK_SUP status (6 = firmware supplicant done)
     uint32_t tx_credit_waits; // sends that had to wait for SDPCM credit
+    // RX profile (rx_errors = rx_drop_qfull + rx_bad_hdr + rx_read_fail)
+    uint32_t rx_drop_qfull;    // good frames dropped: rxq full before the worker flushed
+    uint32_t rx_bad_hdr;       // SDPCM header len/check mismatch (frame terminated)
+    uint32_t rx_read_fail;     // CMD53 payload read failed (frame terminated)
+    uint32_t rx_cycles;        // RX worker wakes while associated or scanning
+    uint32_t rx_cap_hits;      // wakes that read the per-wake frame cap (more was likely pending)
+    uint64_t rx_read_us;       // time inside SDIO frame reads
+    uint64_t rx_read_bytes;    // bytes moved by those reads
+    uint64_t rx_prof_start_us; // when the counters started (first associated wake)
 };
 
 struct __attribute__((packed)) ScanEntryOut {
@@ -290,6 +299,14 @@ struct Driver {
     uint32_t scan_status;
     uint32_t psk_sup_status;
     uint32_t tx_credit_waits;
+    uint32_t rx_drop_qfull;
+    uint32_t rx_bad_hdr;
+    uint32_t rx_read_fail;
+    uint32_t rx_cycles;
+    uint32_t rx_cap_hits;
+    uint64_t rx_read_us;
+    uint64_t rx_read_bytes;
+    uint64_t rx_prof_start_us;
 
     // Live RF scan table
     ScanEntryOut scan_entries[kMaxScanResults];
@@ -692,6 +709,7 @@ void deliver_eth_to_bsd(const uint8_t *eth, uint32_t len) noexcept {
     if (g_wifi->rxq_count >= sizeof(g_wifi->rxq) / sizeof(g_wifi->rxq[0])) {
         kpi_mbuf_freem(m);
         g_wifi->rx_errors++;
+        g_wifi->rx_drop_qfull++;
         return;
     }
     g_wifi->rxq[g_wifi->rxq_count++] = m;
@@ -733,6 +751,7 @@ bool poll_one_rx_frame_locked() noexcept {
     if (static_cast<uint16_t>(len ^ check) != 0xFFFFu || len < kSdpcmHdrLen || len > kMaxRxFrameBytes) {
         // Abort bad frame cleanly
         g_wifi->rx_errors++;
+        g_wifi->rx_bad_hdr++;
         (void)sdio::cmd52_write(1u, kSbFrameCtrl, 0x01u); // SFC_RF_TERM
         return false;
     }
@@ -749,10 +768,12 @@ bool poll_one_rx_frame_locked() noexcept {
     if (rd_rem > kMaxRxFrameBytes) rd_rem = kMaxRxFrameBytes;
     if (rd_rem > 0u && !sdio::cmd53_read(2u, 0u, false, g_wifi->rx_buf, rd_rem)) {
         g_wifi->rx_errors++;
+        g_wifi->rx_read_fail++;
         (void)sdio::cmd52_write(1u, kSbFrameCtrl, 0x01u);
         return false;
     }
 
+    g_wifi->rx_read_bytes += 12u + rd_rem;
     if (doff < kSdpcmHdrLen || doff > len) return true;
     const uint8_t *payload = g_wifi->rx_buf + (doff - 12u);
     const uint32_t plen = len - doff;
@@ -821,8 +842,8 @@ bool send_sdpcm_frame_locked(uint8_t chan, const uint8_t *payload, uint32_t plen
     return true;
 }
 
-bool bcdc_dcmd_locked(bool set, uint32_t cmd, void *buf, uint32_t len,
-                      uint32_t *out_status = nullptr) noexcept {
+bool bcdc_dcmd_wait_locked(bool set, uint32_t cmd, void *buf, uint32_t len, uint32_t *out_status,
+                           uint32_t *polls) noexcept {
     if (len > kMaxIoctlPayload) return false;
     const uint16_t rid = ++g_wifi->req_id;
 
@@ -843,6 +864,7 @@ bool bcdc_dcmd_locked(bool set, uint32_t cmd, void *buf, uint32_t len,
     for (int wait = 0; wait < 400; ++wait) {
         for (int burst = 0; burst < 16; ++burst) {
             if (!poll_one_rx_frame_locked()) break;
+            ++*polls;
             if (g_wifi->ctrl_reply_ready && g_wifi->ctrl_reply_id == rid) {
                 const uint32_t rflags = rd_le32(g_wifi->ctrl_reply + 8u);
                 const uint32_t rstat = rd_le32(g_wifi->ctrl_reply + 12u);
@@ -860,6 +882,27 @@ bool bcdc_dcmd_locked(bool set, uint32_t cmd, void *buf, uint32_t len,
         udelay(2000u);
     }
     return false;
+}
+
+// Firmware ioctl under bus_lock. The receive path cannot hand frames to the stack until this returns, so
+// any call slower than 20 ms is logged (iovar name, time, frames polled meanwhile, result).
+bool bcdc_dcmd_locked(bool set, uint32_t cmd, void *buf, uint32_t len,
+                      uint32_t *out_status = nullptr) noexcept {
+    const uint64_t t0 = now_usec();
+    uint32_t polls = 0u;
+    const bool ok = bcdc_dcmd_wait_locked(set, cmd, buf, len, out_status, &polls);
+    const uint64_t dt = now_usec() - t0;
+    if (dt > 20000u) {
+        char name[17] = {};
+        if ((cmd == kWlcSetVar || cmd == kWlcGetVar) && buf) {
+            const auto *b = static_cast<const char *>(buf);
+            for (int i = 0; i < 16 && b[i] >= 0x20 && b[i] < 0x7f; ++i)
+                name[i] = b[i];
+        }
+        klog("[PI5-WIFI] slow dcmd cmd=%u%s%s set=%d took %llu us polls=%u ok=%d\n", cmd, name[0] ? " " : "",
+             name, set ? 1 : 0, static_cast<unsigned long long>(dt), polls, ok ? 1 : 0);
+    }
+    return ok;
 }
 
 bool iovar_set_locked(const char *name, const void *data, uint32_t data_len) noexcept {
@@ -1026,7 +1069,13 @@ void attach_bsd_en1() noexcept {
          g_wifi->mac[1], g_wifi->mac[2], g_wifi->mac[3], g_wifi->mac[4], g_wifi->mac[5]);
 }
 
+inline constexpr int kRxFramesPerWake = 16;
+
 void wifi_rx_worker(void *) noexcept {
+    // Under a saturated userspace (load ~170 at first boot) a timeshare worker woke ~once per 5 s, so EAPOL
+    // frames reached the supplicant seconds late and the AP deauthenticated us. 2 ms period, 0.5 ms budget.
+    const int rt = make_current_thread_realtime(2000u, 500u);
+    klog("[PI5-WIFI] rx worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
     uint64_t last_beat = 0u;
     while (true) {
         if (g_wifi && g_wifi->fw_booted) {
@@ -1036,9 +1085,14 @@ void wifi_rx_worker(void *) noexcept {
                 if (bp_read32_locked(g_wifi->sdio_core.base + kSdRegIntStatus, intst) && intst != 0u) {
                     (void)bp_write32_locked(g_wifi->sdio_core.base + kSdRegIntStatus, intst);
                 }
-                for (int i = 0; i < 16; ++i) {
-                    if (!poll_one_rx_frame_locked()) break;
-                }
+                const uint64_t r0 = now_usec();
+                if (!g_wifi->rx_prof_start_us && g_wifi->link_up) g_wifi->rx_prof_start_us = r0;
+                int frames = 0;
+                while (frames < kRxFramesPerWake && poll_one_rx_frame_locked())
+                    ++frames;
+                g_wifi->rx_read_us += now_usec() - r0;
+                g_wifi->rx_cycles++;
+                if (frames == kRxFramesPerWake) g_wifi->rx_cap_hits++;
             }
             kpi_IOLockUnlock(g_wifi->bus_lock);
             flush_rx_queue();
@@ -1046,9 +1100,14 @@ void wifi_rx_worker(void *) noexcept {
             const uint64_t now = now_usec();
             if (g_wifi->link_up && now - last_beat >= 5000000u) {
                 last_beat = now;
-                klog("[PI5-WIFI] beat tx=%u rx=%u rx_err=%u credit_waits=%u seq=%u max=%u\n",
-                     g_wifi->tx_packets, g_wifi->rx_packets, g_wifi->rx_errors, g_wifi->tx_credit_waits,
-                     g_wifi->tx_seq, g_wifi->tx_max);
+                klog("[PI5-WIFI] beat tx=%u rx=%u rx_err=%u (qfull=%u hdr=%u rd=%u) credit_waits=%u seq=%u "
+                     "max=%u "
+                     "cycles=%u cap=%u rd_us=%llu rd_bytes=%llu\n",
+                     g_wifi->tx_packets, g_wifi->rx_packets, g_wifi->rx_errors, g_wifi->rx_drop_qfull,
+                     g_wifi->rx_bad_hdr, g_wifi->rx_read_fail, g_wifi->tx_credit_waits, g_wifi->tx_seq,
+                     g_wifi->tx_max, g_wifi->rx_cycles, g_wifi->rx_cap_hits,
+                     static_cast<unsigned long long>(g_wifi->rx_read_us),
+                     static_cast<unsigned long long>(g_wifi->rx_read_bytes));
             }
         }
         kpi_IOSleep(g_wifi && (g_wifi->link_up || g_wifi->scan_active) ? 2u : 25u);
@@ -1385,6 +1444,14 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         out->scan_status = g_wifi->scan_status;
         out->psk_sup_status = g_wifi->psk_sup_status;
         out->tx_credit_waits = g_wifi->tx_credit_waits;
+        out->rx_drop_qfull = g_wifi->rx_drop_qfull;
+        out->rx_bad_hdr = g_wifi->rx_bad_hdr;
+        out->rx_read_fail = g_wifi->rx_read_fail;
+        out->rx_cycles = g_wifi->rx_cycles;
+        out->rx_cap_hits = g_wifi->rx_cap_hits;
+        out->rx_read_us = g_wifi->rx_read_us;
+        out->rx_read_bytes = g_wifi->rx_read_bytes;
+        out->rx_prof_start_us = g_wifi->rx_prof_start_us;
         for (int i = 0; i < 6; ++i)
             out->mac[i] = g_wifi->mac[i];
         for (int i = 0; i < 36; ++i)

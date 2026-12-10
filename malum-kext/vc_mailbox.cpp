@@ -313,6 +313,30 @@ bool set_display_num(uint32_t display_id) noexcept {
     return call_property(req, 7u);
 }
 
+namespace {
+uint32_t g_edid_display_id = 0xffffffffu;
+
+bool edid_sum_ok(const uint8_t *b) noexcept {
+    uint8_t sum = 0u;
+    for (uint32_t i = 0; i < 128u; ++i)
+        sum = static_cast<uint8_t>(sum + b[i]);
+    return sum == 0u;
+}
+
+bool edid_header_ok(const uint8_t *b) noexcept {
+    static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+    for (uint32_t i = 0; i < 8u; ++i)
+        if (b[i] != kHeader[i]) return false;
+    return edid_sum_ok(b);
+}
+
+bool edid_block_ok(uint32_t block_num, const uint8_t *b) noexcept {
+    return block_num == 0u ? edid_header_ok(b) : (b[0] != 0u && edid_sum_ok(b));
+}
+} // namespace
+
+uint32_t edid_display_id() noexcept { return g_edid_display_id; }
+
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     if (!g.ready || !out_block) return false;
     uint32_t req[40]{};
@@ -324,9 +348,34 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     req[5] = block_num;
     req[6] = 0u;
     req[39] = 0u;
-    if (!call_property(req, 40u) || req[6] != 0u) return false;
-    mem_copy(out_block, &req[7], 128u);
-    return true;
+    if (call_property(req, 40u) && req[6] == 0u && edid_header_ok(reinterpret_cast<const uint8_t *>(&req[7]))) {
+        mem_copy(out_block, &req[7], 128u);
+        return true;
+    }
+    /* Pi 4/5 firmware with more than one HDMI port: the per-display tag (as the Linux firmware-KMS driver uses):
+     * {block, display id, edid[128]}. Display ids come from the framebuffer display-id tag; HDMI0/HDMI1 are
+     * usually 2/7, so those are tried as well. */
+    uint32_t ids[6] = {2u, 7u, 0u, 1u, 0u, 0u};
+    uint32_t n_ids = 4u;
+    for (uint32_t idx = 0u; idx < 2u; ++idx) {
+        uint32_t q[7] = {28u, 0u, 0x00040016u, 4u, 4u, idx, 0u};
+        if (call_property(q, 7u) && q[5] != idx) ids[n_ids++] = q[5];
+    }
+    for (uint32_t i = 0u; i < n_ids; ++i) {
+        uint32_t r[40]{};
+        r[0] = sizeof(r);
+        r[2] = 0x00030023u;
+        r[3] = 136u;
+        r[4] = 8u;
+        r[5] = block_num;
+        r[6] = ids[i];
+        if (call_property(r, 40u) && edid_block_ok(block_num, reinterpret_cast<const uint8_t *>(&r[7]))) {
+            mem_copy(out_block, &r[7], 128u);
+            g_edid_display_id = ids[i];
+            return true;
+        }
+    }
+    return false;
 }
 
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept {
