@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/v3d/v3d_bufmgr.c	2026-12-09 18:09:22.006513484 -0600
++++ b/src/gallium/drivers/v3d/v3d_bufmgr.c	2026-12-09 18:09:22.026189919 -0600
+@@ -36,6 +36,13 @@
+ #include "v3d_context.h"
+ #include "v3d_screen.h"
+ 
++#ifdef __APPLE__
++/* Project Malum: BOs live behind the RavynV3DAccelerator IOKit user client, not a DRM node. libdrm-xnu maps
++ * the MMAP_BO offset back to an IOConnectMapMemory64 mapping and keeps it until GEM_CLOSE. */
++#define mmap(a, l, p, f, fd, o) malum_drm_mmap(a, l, p, f, fd, o)
++#define munmap(a, l) malum_drm_munmap(a, l)
++#endif
++
+ static bool dump_stats = false;
+ 
+ static void
