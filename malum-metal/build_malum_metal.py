@@ -70,6 +70,8 @@ exports:
       - _objc_msgSend
       - _objc_msgSendSuper2
       - _objc_getClass
+      - _class_getInstanceMethod
+      - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
       - _objc_retain

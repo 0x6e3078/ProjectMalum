@@ -2190,6 +2190,184 @@ static const char *malum_url_path(id url) {
     return object_getClassName(url);
 }
 
+/* Function constants (diagnostic). CoreAnimation specializes a few uber-shaders of QuartzCore's library
+ * (fixed_vert_*, fixed_frag_*) with MTLFunctionConstantValues; the names it asks for (TimgXhfcu_Isrc ...)
+ * are only labels. MTLFunctionConstantValues has no public getter, so its three setters are wrapped in
+ * WindowServer and what each object was given is kept here, then written to the index with the base
+ * function name when the specialized function is asked for. */
+typedef void (*MalumIMP)(void);
+extern void *class_getInstanceMethod(id cls, SEL sel);
+extern MalumIMP method_setImplementation(void *m, MalumIMP imp);
+
+typedef struct {
+    int32_t index;          /* -1: set by name */
+    uint16_t type;          /* MTLDataType */
+    uint8_t size;
+    uint8_t bytes[16];
+    char name[48];
+} MalumFC;
+typedef struct {
+    id obj;
+    uint32_t n;
+    MalumFC c[64];
+} MalumFCSet;
+static MalumFCSet gFC[96];
+static uint32_t gFCNext = 0;
+
+static unsigned malum_mtl_type_size(NSUInteger t) {
+    if (t >= 3 && t <= 6) return 4u * (unsigned)(t - 2);      /* float..float4 */
+    if (t >= 16 && t <= 19) return 2u * (unsigned)(t - 15);   /* half..half4 */
+    if (t >= 29 && t <= 32) return 4u * (unsigned)(t - 28);   /* int..int4 */
+    if (t >= 33 && t <= 36) return 4u * (unsigned)(t - 32);   /* uint..uint4 */
+    if (t >= 37 && t <= 40) return 2u * (unsigned)(t - 36);   /* short */
+    if (t >= 41 && t <= 44) return 2u * (unsigned)(t - 40);   /* ushort */
+    if (t >= 45 && t <= 48) return (unsigned)(t - 44);        /* char */
+    if (t >= 49 && t <= 52) return (unsigned)(t - 48);        /* uchar */
+    if (t >= 53 && t <= 56) return (unsigned)(t - 52);        /* bool */
+    if (t >= 81 && t <= 84) return 8u * (unsigned)(t - 80);   /* long */
+    if (t >= 85 && t <= 88) return 8u * (unsigned)(t - 84);   /* ulong */
+    return 4u;
+}
+
+static MalumFCSet *malum_fc_set(id obj, int create) {
+    for (uint32_t i = 0; i < 96u; ++i) {
+        uint32_t k = (gFCNext + 95u - i) % 96u;   /* newest first: an address can be reused */
+        if (gFC[k].obj == obj) return &gFC[k];
+    }
+    if (!create) return NULL;
+    MalumFCSet *e = &gFC[gFCNext];
+    gFCNext = (gFCNext + 1u) % 96u;
+    e->obj = obj;
+    e->n = 0;
+    return e;
+}
+
+static void malum_fc_record(id obj, const void *val, NSUInteger type, int32_t index, const char *name) {
+    MalumFCSet *e = malum_fc_set(obj, 1);
+    MalumFC *c = NULL;
+    for (uint32_t i = 0; i < e->n; ++i) {
+        if (index >= 0 ? e->c[i].index == index : (e->c[i].index < 0 && name && strcmp(e->c[i].name, name) == 0)) {
+            c = &e->c[i];
+            break;
+        }
+    }
+    if (!c) {
+        if (e->n >= 64u) return;
+        c = &e->c[e->n++];
+    }
+    unsigned sz = malum_mtl_type_size(type);
+    if (sz > 16u) sz = 16u;
+    c->index = index;
+    c->type = (uint16_t)type;
+    c->size = (uint8_t)sz;
+    for (unsigned i = 0; i < 16u; ++i) c->bytes[i] = (val && i < sz) ? ((const uint8_t *)val)[i] : 0u;
+    c->name[0] = 0;
+    if (name) snprintf(c->name, sizeof(c->name), "%s", name);
+}
+
+/* [0] MTLFunctionConstantValues, [1] MTLFunctionConstantValuesInternal (Metal hands out the subclass, which
+ * overrides the setters). An object of either class calls the original of its own class: the hook looks the
+ * class up by name, so a subclass that inherits a setter still reaches the base class's original. */
+typedef void (*MalumFCAtIndexFn)(id, SEL, const void *, NSUInteger, NSUInteger);
+typedef void (*MalumFCWithNameFn)(id, SEL, const void *, NSUInteger, id);
+typedef void (*MalumFCRangeFn)(id, SEL, const void *, NSUInteger, NSRange);
+static MalumFCAtIndexFn gOrigFCAtIndex[2];
+static MalumFCWithNameFn gOrigFCWithName[2];
+static MalumFCRangeFn gOrigFCRange[2];
+static int gFCInternalOverrides[3];   /* per selector: the Internal class has its own implementation */
+
+static int malum_fc_slot(id self, int sel) {
+    const char *cn = object_getClassName(self);
+    return (gFCInternalOverrides[sel] && cn && strcmp(cn, "MTLFunctionConstantValuesInternal") == 0) ? 1 : 0;
+}
+static void malum_fc_at_index(id self, SEL cmd, const void *val, NSUInteger type, NSUInteger index) {
+    malum_fc_record(self, val, type, (int32_t)index, NULL);
+    MalumFCAtIndexFn f = gOrigFCAtIndex[malum_fc_slot(self, 0)];
+    if (f) f(self, cmd, val, type, index);
+}
+static void malum_fc_with_name(id self, SEL cmd, const void *val, NSUInteger type, id name) {
+    const char *n = (name && [name respondsToSelector:@selector(UTF8String)]) ? [(NSString *)name UTF8String] : NULL;
+    malum_fc_record(self, val, type, -1, n ? n : "?");
+    MalumFCWithNameFn f = gOrigFCWithName[malum_fc_slot(self, 1)];
+    if (f) f(self, cmd, val, type, name);
+}
+static void malum_fc_range(id self, SEL cmd, const void *vals, NSUInteger type, NSRange r) {
+    unsigned sz = malum_mtl_type_size(type);
+    for (NSUInteger i = 0; vals && i < r.length; ++i)
+        malum_fc_record(self, (const uint8_t *)vals + i * sz, type, (int32_t)(r.location + i), NULL);
+    MalumFCRangeFn f = gOrigFCRange[malum_fc_slot(self, 2)];
+    if (f) f(self, cmd, vals, type, r);
+}
+
+static void malum_install_fc_hooks(void) {
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    id base = objc_getClass("MTLFunctionConstantValues");
+    id internal = objc_getClass("MTLFunctionConstantValuesInternal");
+    if (!base) { malum_shader_index("fc hooks: no MTLFunctionConstantValues"); return; }
+    SEL sels[3] = { @selector(setConstantValue:type:atIndex:), @selector(setConstantValue:type:withName:),
+                    @selector(setConstantValues:type:withRange:) };
+    MalumIMP hooks[3] = { (MalumIMP)malum_fc_at_index, (MalumIMP)malum_fc_with_name, (MalumIMP)malum_fc_range };
+    void *mb[3], *mi[3];
+    for (int k = 0; k < 3; ++k) {
+        mb[k] = class_getInstanceMethod(base, sels[k]);
+        mi[k] = internal ? class_getInstanceMethod(internal, sels[k]) : NULL;
+        /* the subclass's own method only when it differs from the base class's (else it is inherited) */
+        gFCInternalOverrides[k] = (mi[k] && mi[k] != mb[k]) ? 1 : 0;
+    }
+    for (int k = 0; k < 3; ++k) {
+        MalumIMP ob = mb[k] ? method_setImplementation(mb[k], hooks[k]) : NULL;
+        MalumIMP oi = gFCInternalOverrides[k] ? method_setImplementation(mi[k], hooks[k]) : NULL;
+        if (k == 0) { gOrigFCAtIndex[0] = (MalumFCAtIndexFn)ob; gOrigFCAtIndex[1] = (MalumFCAtIndexFn)oi; }
+        if (k == 1) { gOrigFCWithName[0] = (MalumFCWithNameFn)ob; gOrigFCWithName[1] = (MalumFCWithNameFn)oi; }
+        if (k == 2) { gOrigFCRange[0] = (MalumFCRangeFn)ob; gOrigFCRange[1] = (MalumFCRangeFn)oi; }
+    }
+    char line[160];
+    snprintf(line, sizeof(line), "fc hooks: base=%d/%d/%d internal=%s overrides=%d/%d/%d", mb[0] != NULL, mb[1] != NULL,
+             mb[2] != NULL, internal ? "yes" : "no", gFCInternalOverrides[0], gFCInternalOverrides[1],
+             gFCInternalOverrides[2]);
+    malum_shader_index(line);
+}
+
+/* One "spec" line per specialization, then one "c" line per constant: index (or -1 and the name),
+ * MTLDataType, and the value's bytes in hex. */
+static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
+    if (!lib) return;
+    const char *b = (base && [base respondsToSelector:@selector(UTF8String)]) ? [(NSString *)base UTF8String] : NULL;
+    const char *sp = (spec && [spec respondsToSelector:@selector(UTF8String)]) ? [(NSString *)spec UTF8String] : NULL;
+    MalumFCSet *e = vals ? malum_fc_set(vals, 0) : NULL;
+    char line[300];
+    snprintf(line, sizeof(line), "spec L%u base=%s name=%s vals=%s n=%u", lib, b ? b : "-", sp ? sp : "-",
+             vals ? object_getClassName(vals) : "nil", e ? e->n : 0u);
+    malum_shader_index(line);
+    if (vals && (!e || e->n == 0u) && [vals respondsToSelector:@selector(description)]) {
+        id d = [vals performSelector:@selector(description)];
+        const char *ds = (d && [d respondsToSelector:@selector(UTF8String)]) ? [(NSString *)d UTF8String] : NULL;
+        if (ds) {
+            /* one line per 280 bytes, newlines flattened */
+            size_t dl = strlen(ds);
+            for (size_t off = 0; off < dl && off < 4200u; off += 280u) {
+                char seg[300];
+                size_t k = 0;
+                for (size_t q = off; q < dl && q < off + 280u; ++q) seg[k++] = (ds[q] == '\n') ? '|' : ds[q];
+                seg[k] = 0;
+                snprintf(line, sizeof(line), "d %s", seg);
+                malum_shader_index(line);
+            }
+        }
+    }
+    for (uint32_t i = 0; e && i < e->n; ++i) {
+        char hex[40];
+        unsigned k = 0;
+        for (unsigned j = 0; j < e->c[i].size && k + 2 < sizeof(hex); ++j)
+            k += (unsigned)snprintf(hex + k, sizeof(hex) - k, "%02x", e->c[i].bytes[j]);
+        hex[k] = 0;
+        snprintf(line, sizeof(line), "c %d %u %s %s", e->c[i].index, e->c[i].type, hex, e->c[i].name[0] ? e->c[i].name : "-");
+        malum_shader_index(line);
+    }
+}
+
 @implementation RavynV3DMTLFunction
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc { if (_name) [_name release]; [super dealloc]; }
@@ -2242,7 +2420,9 @@ RAVYN_RESOLVE_FALLBACK
     return fn;
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals error:(NSError **)err {
-    (void)vals; if (err) *err = nil; return [self newFunctionWithName:name];
+    if (err) *err = nil;
+    malum_log_spec(_malumLibId, name, nil, vals);
+    return [self newFunctionWithName:name];
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(id)vals completionHandler:(void (^)(id, NSError *))handler {
     (void)vals;
@@ -2251,7 +2431,9 @@ RAVYN_RESOLVE_FALLBACK
     if (fn) [fn release];
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals pipelineLibrary:(id)pl error:(NSError **)err {
-    (void)vals; (void)pl; if (err) *err = nil; return [self newFunctionWithName:name];
+    (void)pl; if (err) *err = nil;
+    malum_log_spec(_malumLibId, name, nil, vals);
+    return [self newFunctionWithName:name];
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(id)vals pipelineLibrary:(id)pl completionHandler:(void (^)(id, NSError *))handler {
     (void)vals; (void)pl;
@@ -2260,17 +2442,26 @@ RAVYN_RESOLVE_FALLBACK
     if (fn) [fn release];
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals functionCache:(id)fc specializedName:(NSString *)sname error:(NSError **)err {
-    (void)vals; (void)fc; if (err) *err = nil;
+    (void)fc; if (err) *err = nil;
+    malum_log_spec(_malumLibId, name, sname, vals);
     return [self newFunctionWithName:(sname ? sname : name)];
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals options:(NSUInteger)opts error:(NSError **)err {
-    (void)vals; (void)opts; if (err) *err = nil; return [self newFunctionWithName:name];
+    (void)opts; if (err) *err = nil;
+    malum_log_spec(_malumLibId, name, nil, vals);
+    return [self newFunctionWithName:name];
 }
 - (id)newFunctionWithDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;
     NSString *nm = nil;
     if (desc && [desc respondsToSelector:@selector(specializedName)]) nm = [desc performSelector:@selector(specializedName)];
     if (!nm && desc && [desc respondsToSelector:@selector(name)]) nm = [desc performSelector:@selector(name)];
+    if (desc) {
+        id base = [desc respondsToSelector:@selector(name)] ? [desc performSelector:@selector(name)] : nil;
+        id sp = [desc respondsToSelector:@selector(specializedName)] ? [desc performSelector:@selector(specializedName)] : nil;
+        id cv = [desc respondsToSelector:@selector(constantValues)] ? [desc performSelector:@selector(constantValues)] : nil;
+        malum_log_spec(_malumLibId, base, sp, cv);
+    }
     return [self newFunctionWithName:nm];
 }
 - (void)newFunctionWithDescriptor:(id)desc completionHandler:(void (^)(id, NSError *))handler {
@@ -4199,6 +4390,7 @@ RAVYN_RESOLVE_FALLBACK
         if (getenv("RAVYN_NO_METAL_WS")) { return nil; }
         gDev.isWindowServer = 1;
         gRavynIsWS = 1;
+        malum_install_fc_hooks();
     } else if (!getenv("RAVYN_METAL_APP") && !getenv("MALUM_METAL_APP")) {
         /* Let client apps use macOS's native CPU CoreGraphics / CoreImage software renderers!
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
