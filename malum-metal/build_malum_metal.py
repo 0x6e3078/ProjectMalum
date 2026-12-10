@@ -82,6 +82,7 @@ exports:
       - _objc_storeStrong
       - _protocol_getName
       - _sel_getName
+      - _sel_registerName
       - _object_getClassName
       - __objc_empty_cache
     objc-classes:

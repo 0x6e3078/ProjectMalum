@@ -188,6 +188,14 @@ void malum_drm_close(int fd) {
 }
 
 /* MMAP_BO hands out offset = handle << 16; malum_drm_mmap() turns it back into a handle. */
+/* CPU cache mode of mapped BOs, as IOKit map options: 0x300 kIOMapCopybackCache (Normal cacheable) or 0x400
+ * kIOMapWriteCombineCache (Normal non-cacheable). V3D does not snoop the CPU caches, and Mesa reads back what the GPU wrote
+ * without any cache maintenance, so a cacheable mapping returns stale lines (a triangle that is missing or half there);
+ * the default is Device memory, which faults on Mesa's unaligned NEON stores. */
+#ifndef MALUM_BO_CACHE
+#define MALUM_BO_CACHE 0x400u
+#endif
+
 void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset) {
     (void)addr;
     (void)prot;
@@ -209,7 +217,7 @@ void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uin
         mach_vm_size_t vs = 0;
         /* 0x300 = kIOMapCopybackCache: Normal cacheable memory. The default mapping is Device memory, where Mesa's
          * unaligned 16-byte NEON stores fault (SIGBUS, BUS_ADRALN). Same flag the Metal plug-in uses. */
-        if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs, kIOMapAnywhere | 0x300u) !=
+        if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs, kIOMapAnywhere | MALUM_BO_CACHE) !=
             KERN_SUCCESS) {
             pthread_mutex_unlock(&g.lock);
             errno = ENOMEM;

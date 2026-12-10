@@ -94,6 +94,8 @@ extern void CFRelease(void *cf);
 extern const char *protocol_getName(Protocol *p);
 extern id objc_getClass(const char *name);
 extern const char *sel_getName(SEL sel);
+extern SEL sel_registerName(const char *name);
+extern id objc_msgSend(id self, SEL op, ...);
 extern const char *object_getClassName(id obj);
 extern void *_os_log_default_sym __asm__("__os_log_default");
 extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
@@ -2127,6 +2129,71 @@ static void malum_shader_index(const char *line) {
     ++gShaderIndexLines;
 }
 
+/* Write one text blob to /private/tmp/malum_shaders/<prefix>_<name>.txt, once (O_WRONLY|O_CREAT|O_EXCL), as one write so threads
+ * cannot interleave it the way the segmented index lines were. */
+static void malum_dump_text(const char *prefix, const char *name, const char *text) {
+    if (!prefix || !name || !text) return;
+    malum_shader_dir();
+    char path[200];
+    size_t k = (size_t)snprintf(path, sizeof(path), MALUM_SHADER_DIR "/%s_", prefix);
+    for (const char *p = name; *p && k + 6 < sizeof(path); ++p)
+        path[k++] = ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') ? *p : '-';
+    path[k++] = '.'; path[k++] = 't'; path[k++] = 'x'; path[k++] = 't'; path[k] = 0;
+    int fd = open(path, 0x0A01, 0666);
+    if (fd < 0) return;
+    (void)fchmod(fd, 0666);
+    size_t n = strlen(text);
+    if (n > 60000u) n = 60000u;
+    (void)write(fd, text, n);
+    close(fd);
+}
+
+/* The parts of a render pipeline descriptor the Metal-over-Gallium library needs, read field by field. -[desc description]
+ * is not used: it messages the function objects, which are ours, and an unrecognized selector there aborts WindowServer. */
+static unsigned long malum_msg_ul(id o, const char *sel) {
+    SEL s = sel_registerName(sel);
+    if (!o || ![o respondsToSelector:s]) return 0xFFFFFFFFul;
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(o, s);
+}
+static void malum_dump_pso(id desc, const char *label) {
+    char buf[3000];
+    size_t k = (size_t)snprintf(buf, sizeof(buf), "label %s\n", label);
+    id cas = [desc respondsToSelector:@selector(colorAttachments)] ? [desc performSelector:@selector(colorAttachments)] : nil;
+    for (unsigned i = 0; i < 8 && cas && k + 300 < sizeof(buf); ++i) {
+        id ca = ((id (*)(id, SEL, unsigned long))objc_msgSend)(cas, sel_registerName("objectAtIndexedSubscript:"), (unsigned long)i);
+        unsigned long pf = malum_msg_ul(ca, "pixelFormat");
+        if (pf == 0ul || pf == 0xFFFFFFFFul) continue;
+        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "color %u fmt=%lu blend=%lu op=%lu aop=%lu srgb=%lu drgb=%lu salpha=%lu dalpha=%lu mask=%lu\n", i,
+                              pf, malum_msg_ul(ca, "isBlendingEnabled"), malum_msg_ul(ca, "rgbBlendOperation"),
+                              malum_msg_ul(ca, "alphaBlendOperation"), malum_msg_ul(ca, "sourceRGBBlendFactor"),
+                              malum_msg_ul(ca, "destinationRGBBlendFactor"), malum_msg_ul(ca, "sourceAlphaBlendFactor"),
+                              malum_msg_ul(ca, "destinationAlphaBlendFactor"), malum_msg_ul(ca, "writeMask"));
+    }
+    k += (size_t)snprintf(buf + k, sizeof(buf) - k, "depth fmt=%lu stencil fmt=%lu samples=%lu\n",
+                          malum_msg_ul(desc, "depthAttachmentPixelFormat"), malum_msg_ul(desc, "stencilAttachmentPixelFormat"),
+                          malum_msg_ul(desc, "rasterSampleCount"));
+    id vd = [desc respondsToSelector:@selector(vertexDescriptor)] ? [desc performSelector:@selector(vertexDescriptor)] : nil;
+    if (vd) {
+        id attrs = [vd respondsToSelector:@selector(attributes)] ? [vd performSelector:@selector(attributes)] : nil;
+        id lays = [vd respondsToSelector:@selector(layouts)] ? [vd performSelector:@selector(layouts)] : nil;
+        for (unsigned i = 0; i < 31 && attrs && k + 120 < sizeof(buf); ++i) {
+            id a = ((id (*)(id, SEL, unsigned long))objc_msgSend)(attrs, sel_registerName("objectAtIndexedSubscript:"), (unsigned long)i);
+            unsigned long f = malum_msg_ul(a, "format");
+            if (f == 0ul || f == 0xFFFFFFFFul) continue;
+            k += (size_t)snprintf(buf + k, sizeof(buf) - k, "attr %u fmt=%lu off=%lu buf=%lu\n", i, f, malum_msg_ul(a, "offset"),
+                                  malum_msg_ul(a, "bufferIndex"));
+        }
+        for (unsigned i = 0; i < 31 && lays && k + 120 < sizeof(buf); ++i) {
+            id l = ((id (*)(id, SEL, unsigned long))objc_msgSend)(lays, sel_registerName("objectAtIndexedSubscript:"), (unsigned long)i);
+            unsigned long st = malum_msg_ul(l, "stride");
+            if (st == 0ul || st == 0xFFFFFFFFul) continue;
+            k += (size_t)snprintf(buf + k, sizeof(buf) - k, "layout %u stride=%lu step=%lu rate=%lu\n", i, st,
+                                  malum_msg_ul(l, "stepFunction"), malum_msg_ul(l, "stepRate"));
+        }
+    }
+    malum_dump_text("pso", label, buf);
+}
+
 static uint64_t malum_fnv64(const uint8_t *p, size_t n) {
     uint64_t h = 1469598103934665603ULL;
     for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
@@ -2345,6 +2412,7 @@ static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
         id d = [vals performSelector:@selector(description)];
         const char *ds = (d && [d respondsToSelector:@selector(UTF8String)]) ? [(NSString *)d UTF8String] : NULL;
         if (ds) {
+            malum_dump_text("spec", sp ? sp : (b ? b : "x"), ds);
             /* one line per 280 bytes, newlines flattened */
             size_t dl = strlen(ds);
             for (size_t off = 0; off < dl && off < 4200u; off += 280u) {
@@ -4745,6 +4813,7 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
             snprintf(line, sizeof(line), "pso label=%s v=L%u:%s f=L%u:%s", ln ? ln : "-", vl, vn ? vn : "-", fl,
                      fn ? fn : "-");
             malum_shader_index(line);
+            if (ln) malum_dump_pso(desc, ln);
         }
     }
     return pso;
