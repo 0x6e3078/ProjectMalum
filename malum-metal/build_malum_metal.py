@@ -48,6 +48,9 @@ exports:
       - _write
       - _close
       - _getpid
+      - _mkdir
+      - _chmod
+      - _fchmod
       - _sigaction
       - _dladdr
       - ___stack_chk_fail

@@ -104,6 +104,9 @@ extern long write(int fd, const void *buf, size_t count);
 extern int close(int fd);
 extern int getpid(void);
 extern size_t strlen(const char *s);
+extern int mkdir(const char *path, uint16_t mode);
+extern int chmod(const char *path, uint16_t mode);
+extern int fchmod(int fd, uint16_t mode);
 
 typedef struct {
     const char *dli_fname;
@@ -632,6 +635,7 @@ typedef struct {
 @interface RavynV3DMTLFunction : NSObject {
 @public
     NSString *_name;
+    uint32_t _malumLibId;
     RavynV3DMTLDevice *_device;
 }
 - (NSString *)name;
@@ -643,6 +647,7 @@ typedef struct {
 @public
     RavynV3DMTLDevice *_device;
     NSString *_label;
+    uint32_t _malumLibId;
 }
 - (id)newFunctionWithName:(NSString *)name;
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals error:(NSError **)err;
@@ -2082,6 +2087,109 @@ RAVYN_RESOLVE_FALLBACK
 }
 @end
 
+/* Shader capture (diagnostic). The plug-in has no Metal compiler yet: whatever a caller passes to
+ * newLibraryWith* is dropped and the built-in library answers. To build a real front end (AIR to NIR,
+ * then V3D) we need those libraries, so each distinct one is kept in /private/tmp/malum_shaders
+ * (deduplicated by hash, 128 MB at most per process), and index.txt lists every library, function and
+ * render pipeline with the process that asked. Nothing here changes what is drawn. */
+@protocol MalumShaderBytes
+- (const void *)bytes;
+- (NSUInteger)length;
+- (id)path;
+@end
+#define MALUM_SHADER_DIR "/private/tmp/malum_shaders"
+static uint32_t gShaderLibSeq = 0;
+static uint64_t gShaderDumpBytes = 0;
+static int gShaderIndexLines = 0;
+
+static void malum_shader_dir(void) {
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    (void)mkdir(MALUM_SHADER_DIR, 0777);
+    (void)chmod(MALUM_SHADER_DIR, 0777);
+}
+
+static void malum_shader_index(const char *line) {
+    if (gShaderIndexLines >= 6000 || !line) return;
+    malum_shader_dir();
+    /* O_WRONLY | O_APPEND | O_CREAT on Darwin */
+    int fd = open(MALUM_SHADER_DIR "/index.txt", 0x0209, 0666);
+    if (fd < 0) return;
+    (void)fchmod(fd, 0666);
+    char b[420];
+    int n = snprintf(b, sizeof(b), "%d %s %s\n", getpid(), getprogname(), line);
+    if (n > 0) {
+        if ((size_t)n > sizeof(b) - 1) n = (int)(sizeof(b) - 1);
+        (void)write(fd, b, (size_t)n);
+    }
+    close(fd);
+    ++gShaderIndexLines;
+}
+
+static uint64_t malum_fnv64(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+/* Logs one library (and keeps its bytes when there are any); returns the id the index uses for it. */
+static uint32_t malum_shader_capture(const char *kind, const void *bytes, size_t len, const char *what) {
+    uint32_t id = ++gShaderLibSeq;
+    char line[360];
+    if (bytes && len) {
+        uint64_t h = malum_fnv64((const uint8_t *)bytes, len);
+        if (gShaderDumpBytes + len <= (128ULL << 20)) {
+            char path[128];
+            snprintf(path, sizeof(path), MALUM_SHADER_DIR "/%s_%016llx.bin", kind, (unsigned long long)h);
+            malum_shader_dir();
+            /* O_WRONLY | O_CREAT | O_EXCL: the first process to see a library writes it */
+            int fd = open(path, 0x0A01, 0644);
+            if (fd >= 0) {
+                const uint8_t *q = (const uint8_t *)bytes;
+                size_t left = len;
+                while (left) {
+                    long w = write(fd, q, left);
+                    if (w <= 0) break;
+                    q += w;
+                    left -= (size_t)w;
+                }
+                (void)fchmod(fd, 0644);
+                close(fd);
+                gShaderDumpBytes += len;
+            }
+        }
+        snprintf(line, sizeof(line), "lib L%u %s len=%lu hash=%016llx %s", id, kind, (unsigned long)len,
+                 (unsigned long long)h, what ? what : "");
+    } else {
+        snprintf(line, sizeof(line), "lib L%u %s %s", id, kind, what ? what : "");
+    }
+    malum_shader_index(line);
+    return id;
+}
+
+static uint32_t malum_shader_capture_data(const char *kind, id data, const char *what) {
+    const void *b = NULL;
+    size_t n = 0;
+    if (data && [data respondsToSelector:@selector(bytes)] && [data respondsToSelector:@selector(length)]) {
+        b = [(id<MalumShaderBytes>)data bytes];
+        n = (size_t)[(id<MalumShaderBytes>)data length];
+    }
+    return malum_shader_capture(kind, b, n, what ? what : (data ? object_getClassName(data) : "nil"));
+}
+
+static const char *malum_url_path(id url) {
+    if (!url) return "nil";
+    if ([url respondsToSelector:@selector(path)]) {
+        id p = [(id<MalumShaderBytes>)url path];
+        if (p && [p respondsToSelector:@selector(UTF8String)]) {
+            const char *c = [(NSString *)p UTF8String];
+            if (c) return c;
+        }
+    }
+    return object_getClassName(url);
+}
+
 @implementation RavynV3DMTLFunction
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc { if (_name) [_name release]; [super dealloc]; }
@@ -2124,6 +2232,13 @@ RAVYN_RESOLVE_FALLBACK
     RavynV3DMTLFunction *fn = [[RavynV3DMTLFunction alloc] init];
     fn->_device = _device;
     fn->_name = name ? [name retain] : [[NSString stringWithUTF8String:"kernel_main"] retain];
+    fn->_malumLibId = _malumLibId;
+    if (_malumLibId) {
+        char line[300];
+        const char *n = [fn->_name UTF8String];
+        snprintf(line, sizeof(line), "fn L%u %s", _malumLibId, n ? n : "?");
+        malum_shader_index(line);
+    }
     return fn;
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals error:(NSError **)err {
@@ -4352,18 +4467,22 @@ static void ravyn_warn_stub_library(void) {
             "newLibraryWith*: caller's shader code ignored; using the built-in RavynV3D library");
     }
 }
+static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t id) {
+    if (lib) lib->_malumLibId = id;
+    return lib;
+}
 - (id)newLibraryWithSource:(NSString *)src options:(id)opts error:(NSError **)err {
-    (void)src;
     (void)opts;
     if (err) *err = nil;
     ravyn_warn_stub_library();
-    return [self newDefaultLibrary];
+    const char *c = src ? [src UTF8String] : NULL;
+    uint32_t id = malum_shader_capture("msl", c, c ? strlen(c) : 0, "source");
+    return malum_tag_library([self newDefaultLibrary], id);
 }
 - (id)newLibraryWithData:(id)data error:(NSError **)err {
-    (void)data;
     if (err) *err = nil;
     ravyn_warn_stub_library();
-    return [self newDefaultLibrary];
+    return malum_tag_library([self newDefaultLibrary], malum_shader_capture_data("air", data, NULL));
 }
 - (id)newComputePipelineStateWithFunction:(id)fn error:(NSError **)err {
     if (err) *err = nil;
@@ -4421,6 +4540,19 @@ static void ravyn_warn_stub_library(void) {
                 NSString *fn = [ff name];
                 if (fn) pso->_fragName = [fn retain];
             }
+        }
+        {
+            id vf = [desc respondsToSelector:@selector(vertexFunction)] ? [desc vertexFunction] : nil;
+            id ff = [desc respondsToSelector:@selector(fragmentFunction)] ? [desc fragmentFunction] : nil;
+            uint32_t vl = (vf && strcmp(object_getClassName(vf), "RavynV3DMTLFunction") == 0) ? ((RavynV3DMTLFunction *)vf)->_malumLibId : 0u;
+            uint32_t fl = (ff && strcmp(object_getClassName(ff), "RavynV3DMTLFunction") == 0) ? ((RavynV3DMTLFunction *)ff)->_malumLibId : 0u;
+            const char *ln = pso->_label ? [pso->_label UTF8String] : NULL;
+            const char *vn = pso->_vertName ? [pso->_vertName UTF8String] : NULL;
+            const char *fn = pso->_fragName ? [pso->_fragName UTF8String] : NULL;
+            char line[360];
+            snprintf(line, sizeof(line), "pso label=%s v=L%u:%s f=L%u:%s", ln ? ln : "-", vl, vn ? vn : "-", fl,
+                     fn ? fn : "-");
+            malum_shader_index(line);
         }
     }
     return pso;
@@ -4509,13 +4641,18 @@ static void ravyn_warn_stub_library(void) {
     (void)b; if (err) *err = nil; return [self newDefaultLibrary];
 }
 - (id)newLibraryWithFile:(NSString *)path error:(NSError **)err {
-    (void)path; if (err) *err = nil; return [self newDefaultLibrary];
+    if (err) *err = nil;
+    const char *c = path ? [path UTF8String] : NULL;
+    return malum_tag_library([self newDefaultLibrary], malum_shader_capture("file", NULL, 0, c ? c : "nil"));
 }
 - (id)newLibraryWithURL:(id)url error:(NSError **)err {
-    (void)url; if (err) *err = nil; return [self newDefaultLibrary];
+    if (err) *err = nil;
+    return malum_tag_library([self newDefaultLibrary], malum_shader_capture("url", NULL, 0, malum_url_path(url)));
 }
 - (id)newLibraryWithStitchedDescriptor:(id)desc error:(NSError **)err {
-    (void)desc; if (err) *err = nil; return [self newDefaultLibrary];
+    if (err) *err = nil;
+    return malum_tag_library([self newDefaultLibrary],
+                             malum_shader_capture("stitched", NULL, 0, desc ? object_getClassName(desc) : "nil"));
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
     (void)opts; if (refl) *refl = nil;
@@ -4541,8 +4678,16 @@ static void ravyn_warn_stub_library(void) {
     return [self newTextureWithDescriptor:desc iosurface:iosurface plane:plane];
 }
 /* Complete macOS 27 CoreAnimation / QuartzCore / SkyLight library, archive & pipeline SPIs */
-- (id)newLibraryWithDescriptor:(id)desc error:(NSError **)err { (void)desc; if (err) *err = nil; return [self newDefaultLibrary]; }
-- (id)newLibraryWithDescriptorSPI:(id)desc error:(NSError **)err { (void)desc; if (err) *err = nil; return [self newDefaultLibrary]; }
+- (id)newLibraryWithDescriptor:(id)desc error:(NSError **)err {
+    if (err) *err = nil;
+    return malum_tag_library([self newDefaultLibrary],
+                             malum_shader_capture("desc", NULL, 0, desc ? object_getClassName(desc) : "nil"));
+}
+- (id)newLibraryWithDescriptorSPI:(id)desc error:(NSError **)err {
+    if (err) *err = nil;
+    return malum_tag_library([self newDefaultLibrary],
+                             malum_shader_capture("descspi", NULL, 0, desc ? object_getClassName(desc) : "nil"));
+}
 - (void)newLibraryWithDescriptor:(id)desc completionHandler:(void (^)(id, NSError *))handler {
     (void)desc; id lib = [self newDefaultLibrary];
     if (handler) ravyn_invoke_block2((id)handler, lib, nil);
@@ -4567,7 +4712,11 @@ static void ravyn_warn_stub_library(void) {
 - (id)newLibraryWithGraphsSPI:(id)g functions:(id)f error:(NSError **)err { (void)g; (void)f; if (err) *err = nil; return [self newDefaultLibrary]; }
 - (id)newLibraryWithMPSGraphPackageURL:(id)u name:(id)n error:(NSError **)err { (void)u; (void)n; if (err) *err = nil; return [self newDefaultLibrary]; }
 - (id)newBinaryArchiveWithDescriptor:(id)desc error:(NSError **)err {
-    (void)desc; if (err) *err = nil;
+    if (err) *err = nil;
+    {
+        id url = (desc && [desc respondsToSelector:@selector(url)]) ? [desc performSelector:@selector(url)] : nil;
+        (void)malum_shader_capture("archive", NULL, 0, url ? malum_url_path(url) : "no-url");
+    }
     RavynV3DMTLBinaryArchive *a = [[RavynV3DMTLBinaryArchive alloc] init];
     a->_device = self;
     return a;
