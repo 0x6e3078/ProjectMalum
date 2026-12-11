@@ -44,6 +44,7 @@ exports:
       - __os_log_default
       - __os_log_impl
       - _snprintf
+      - _vsnprintf
       - _open
       - _write
       - _close

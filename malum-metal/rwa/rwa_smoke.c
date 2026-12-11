@@ -115,6 +115,26 @@ static void draw_test(struct rwa_device *dev, struct rwa_render *r, const struct
     }
     printf("DRAW info: vertex_buffers=%u fragment_buffers=%u fragment_textures=%u attrs=%u\n", info->vertex_buffers,
            info->fragment_buffers, info->fragment_textures, info->vertex_attribute_count);
+    /* textures the fragment stage samples: 4x4 premultiplied (0, 0.5, 0, 0.5) as BGRA8, linear clamped samplers */
+    struct rwa_texture *ftex[16] = {0};
+    struct rwa_sampler *fsmp[16] = {0};
+    unsigned nt = info->fragment_textures > 16 ? 16 : info->fragment_textures, ns = info->fragment_samplers > 16 ? 16 : info->fragment_samplers;
+    for (unsigned i = 0; i < nt; i++) {
+        struct rwa_texture_shape ts = {.pixel_format = 80, .type = 2, .width = 4, .height = 4, .depth = 1, .array_length = 1,
+                                       .mip_levels = 1, .sample_count = 1, .usage = 1};
+        ftex[i] = rwa_texture_create(dev, &ts, why, sizeof why);
+        if (!ftex[i]) { printf("DRAW src texture: %s\n", why); return; }
+        unsigned char tx[4 * 4 * 4];
+        for (int k = 0; k < 16; k++) { tx[k * 4] = 0; tx[k * 4 + 1] = 0x80; tx[k * 4 + 2] = 0; tx[k * 4 + 3] = 0x80; }
+        unsigned o3[3] = {0, 0, 0}, s3[3] = {4, 4, 1};
+        if (rwa_texture_write(ftex[i], 0, 0, o3, s3, tx, 16, why, sizeof why)) { printf("DRAW src write: %s\n", why); return; }
+    }
+    for (unsigned i = 0; i < ns; i++) {
+        struct rwa_sampler_state ss = {.address = {0, 0, 0}, .min_filter = 1, .mag_filter = 1, .mip_filter = 0, .compare_function = 0,
+                                       .max_anisotropy = 1, .normalized_coordinates = 1, .lod_min = 0, .lod_max = 1000};
+        fsmp[i] = rwa_sampler_create(dev, &ss, why, sizeof why);
+        if (!fsmp[i]) { printf("DRAW sampler: %s\n", why); return; }
+    }
     struct rwa_vertex_stream streams[2] = {{0}, {vb, 0}};
     struct rwa_draw d;
     memset(&d, 0, sizeof d);
@@ -130,6 +150,10 @@ static void draw_test(struct rwa_device *dev, struct rwa_render *r, const struct
     d.fragment.buffer_count = nb;
     d.vertex_streams = streams;
     d.vertex_stream_count = 2;
+    d.fragment.textures = ftex;
+    d.fragment.texture_count = nt;
+    d.fragment.samplers = fsmp;
+    d.fragment.sampler_count = ns;
     if (rwa_render_draw(r, &d, why, sizeof why)) { printf("DRAW refused: %.600s\n", why); return; }
     if (rwa_finish(dev, why, sizeof why)) { printf("DRAW finish: %s\n", why); return; }
     unsigned org[3] = {0, 0, 0}, size[3] = {64, 64, 1};
@@ -141,6 +165,8 @@ static void draw_test(struct rwa_device *dev, struct rwa_render *r, const struct
     printf("DRAW center bgra=%02x%02x%02x%02x corner bgra=%02x%02x%02x%02x changed=%u of 4096 (a half-size quad is 1024)\n",
            c[0], c[1], c[2], c[3], k[0], k[1], k[2], k[3], changed);
 }
+
+#include "rwa_replay.inc"
 
 static int survey(struct rwa_device *dev, const char *libpath, const char *manifest) {
     int fd = open(libpath, O_RDONLY);
@@ -211,6 +237,14 @@ static int survey(struct rwa_device *dev, const char *libpath, const char *manif
                          a < RWA_MAX_VERTEX_BUFFERS)
                     shape.vertex_layout[a] = (struct rwa_vertex_layout){.stride = b, .step_function = c, .step_rate = d};
             }
+            if (replay_dir) {
+                if (npipes_t < 200) {
+                    struct pipe_ent *pe = &pipes[npipes_t++];
+                    snprintf(pe->label, sizeof pe->label, "%s", tok[1]);
+                    pe->v = v; pe->fs = fs; pe->shape = shape;
+                }
+                continue;
+            }
             printf("P %s\n", tok[1]);
             struct rwa_render_info info;
             memset(&info, 0, sizeof info);
@@ -227,6 +261,7 @@ static int survey(struct rwa_device *dev, const char *libpath, const char *manif
             }
         }
     }
+    if (replay_dir) replay(dev);
     printf("pipelines: %u, built %u, refused %u\n", npipes, ok, bad);
     return 0;
 }
@@ -245,7 +280,8 @@ int main(int argc, char **argv) {
     if (!dev) { printf("device_open: %s\n", why); return 1; }
     printf("device: %s\n", rwa_device_name(dev));
     int rc = basic(dev);
-    if (argc >= 4) draw_label = argv[3];
+    if (argc >= 5 && !strcmp(argv[3], "replay")) { replay_dir = argv[4]; if (argc >= 6) replay_file = argv[5]; }
+    else if (argc >= 4) draw_label = argv[3];
     if (argc >= 3) rc |= survey(dev, argv[1], argv[2]);
     return rc;
 }

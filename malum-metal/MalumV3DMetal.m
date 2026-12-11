@@ -587,6 +587,9 @@ typedef struct {
     BOOL _hasOffOrigin;
     float *_depthBuf;
     NSString *_label;
+    uint32_t _swizzle;
+    int _isView;
+    id _viewParent;
 }
 - (NSUInteger)width;
 - (NSUInteger)height;
@@ -1971,6 +1974,7 @@ RAVYN_RESOLVE_FALLBACK
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
     ravyn_tex_unregister(self);
+    if (_isView) { [_viewParent release]; _viewParent = nil; [super dealloc]; return; }
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
     int hadBo = (_boHandle != 0);
     if (_uifBoHandle && _conn) { uint64_t fh = _uifBoHandle; IOConnectCallScalarMethod(_conn, 3, &fh, 1, NULL, NULL); _uifBoHandle = 0; _uifGpuVa = 0; }
@@ -2009,7 +2013,16 @@ RAVYN_RESOLVE_FALLBACK
     (void)pf; (void)tt; (void)lv; (void)sl; return [self retain];
 }
 - (id)newTextureViewWithPixelFormat:(NSUInteger)pf textureType:(NSUInteger)tt levels:(NSRange)lv slices:(NSRange)sl swizzle:(uint32_t)sw {
-    (void)pf; (void)tt; (void)lv; (void)sl; (void)sw; return [self retain];
+    (void)tt; (void)lv; (void)sl;
+    if (!sw || sw == 0x05040302u) return [self retain];
+    /* A swizzled view shares this texture's memory and remembers the swizzle: CoreAnimation reads an RG8 mask through (r,r,r,g) */
+    RavynV3DMTLTexture *v = [[RavynV3DMTLTexture alloc] init];
+    v->_device = _device; v->_conn = _conn;
+    v->_width = _width; v->_height = _height; v->_pitch = _pitch; v->_bytesLen = _bytesLen;
+    v->_pixelFormat = pf ? pf : _pixelFormat;
+    v->_contents = _contents; v->_alphaContents = _alphaContents; v->_alphaPitch = _alphaPitch; v->_alphaLen = _alphaLen;
+    v->_swizzle = sw; v->_isView = 1; v->_viewParent = [self retain];
+    return v;
 }
 - (NSUInteger)width { return _width; }
 - (NSUInteger)height { return _height; }
@@ -3804,8 +3817,179 @@ static int gRavynDumpedIcon = 0;
     if (srcRetained && src) [src release];
 }
 
+/* ---- Project Malum: one WindowServer frame, recorded for replay through the Metal-over-Gallium library ------------------
+ * While the present counter is MALUM_CAP_SEQ, every render pass and draw goes to /private/tmp/malum_frame/frame.txt, with the
+ * bytes they read (vertex streams, constant buffers, textures, index data) as content-addressed blobs b<hash>_<len>.bin.
+ * rwa_smoke replays it: the same command stream is what a GPU daemon will be sent. Lines:
+ *   PASS <rt> <w> <h> <fmt> <pitch> <load 0/1/2> <r> <g> <b> <a>      then RTINIT <blob> when the load action is Load
+ *   DRAW <label> <prim> <start> <count> <indexed 0/1> <index type> <index blob> <instances>
+ *   VP x y w h znear zfar / SC x y w h / VB|FB <index> <blob> <len> / FT <index> RT <rt> / FT <index> TX <id> w h fmt pitch blob alphablob
+ *   END
+ */
+#define MALUM_CAP_DIR "/private/tmp/malum_frame"
+static const int kCapSeqs[] = {40, 75, 95, 130};
+extern int vsnprintf(char *, size_t, const char *, __builtin_va_list);
+static NSUInteger gCapInst = 1, gCapBI;
+static int gCapLock;
+static int gCapFd = -1;
+static int gCapCur = -1;
+static uint64_t gCapRT[96];
+static unsigned gCapNRT;
+static uint64_t gCapTXid[96];
+static char gCapTXname[96][64], gCapTXalpha[96][64];
+static unsigned gCapNTX;
+
+static int malum_cap_on(void) {
+    if (!gRavynIsWS) return 0;
+    int want = -1;
+    for (unsigned i = 0; i < sizeof(kCapSeqs) / sizeof(kCapSeqs[0]); i++) if (kCapSeqs[i] == gRavynPresentSeq) want = (int)i;
+    if (want != gCapCur) {
+        if (gCapFd >= 0) { close(gCapFd); gCapFd = -1; }
+        gCapCur = want;
+        gCapNRT = 0;
+        gCapNTX = 0;
+        if (want >= 0) {
+            char path[96];
+            (void)mkdir(MALUM_CAP_DIR, 0777);
+            (void)chmod(MALUM_CAP_DIR, 0777);
+            snprintf(path, sizeof(path), MALUM_CAP_DIR "/frame_%d.txt", kCapSeqs[want]);
+            gCapFd = open(path, 0x0601 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
+            if (gCapFd >= 0) (void)fchmod(gCapFd, 0666);
+        }
+    }
+    return gCapFd >= 0;
+}
+
+static void malum_cap_lock(void) { while (__sync_lock_test_and_set(&gCapLock, 1)) { } }
+static void malum_cap_unlock(void) { __sync_lock_release(&gCapLock); }
+
+static void malum_cap_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void malum_cap_line(const char *fmt, ...) {
+    char b[512];
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b) - 1, fmt, ap);
+    __builtin_va_end(ap);
+    if (n <= 0) return;
+    if ((size_t)n > sizeof(b) - 2) n = (int)(sizeof(b) - 2);
+    b[n++] = '\n';
+    (void)write(gCapFd, b, (size_t)n);
+}
+
+/* bytes -> blob file named by their FNV-1a hash and length; the name is written to out */
+static void malum_cap_blob(const void *p, size_t n, char *out, size_t outsz) {
+    if (!p || !n) { snprintf(out, outsz, "-"); return; }
+    uint64_t h = malum_fnv64((const uint8_t *)p, n);
+    snprintf(out, outsz, "b%016llx_%zu.bin", (unsigned long long)h, n);
+    char path[160];
+    snprintf(path, sizeof(path), MALUM_CAP_DIR "/%s", out);
+    int fd = open(path, 0x0A01 /* O_WRONLY|O_CREAT|O_EXCL */, 0666);
+    if (fd < 0) return;   /* already there */
+    (void)fchmod(fd, 0666);
+    const uint8_t *q = (const uint8_t *)p;
+    size_t left = n;
+    while (left) {
+        long w = write(fd, q, left > (1u << 20) ? (1u << 20) : left);
+        if (w <= 0) break;
+        q += w; left -= (size_t)w;
+    }
+    close(fd);
+}
+
+static uint64_t malum_cap_texid(RavynV3DMTLTexture *t) { return t->_resId ? t->_resId : (uint64_t)(uintptr_t)t; }
+static int malum_cap_has(const uint64_t *tab, unsigned n, uint64_t id) {
+    for (unsigned i = 0; i < n; i++) if (tab[i] == id) return 1;
+    return 0;
+}
+
+static void malum_cap_pass(RavynV3DMTLTexture *tex, NSUInteger load, double r, double g, double b, double a) {
+    if (!tex || !malum_cap_on()) return;
+    malum_cap_lock();
+    uint64_t id = malum_cap_texid(tex);
+    malum_cap_line("PASS %llu %lu %lu %lu %lu %lu %g %g %g %g", (unsigned long long)id, (unsigned long)tex->_width,
+                   (unsigned long)tex->_height, (unsigned long)tex->_pixelFormat, (unsigned long)tex->_pitch, (unsigned long)load,
+                   r, g, b, a);
+    if (load == 1 && tex->_contents && tex->_bytesLen && tex->_bytesLen <= (24u << 20) && !malum_cap_has(gCapRT, gCapNRT, id)) {
+        char bl[64];
+        malum_cap_blob(tex->_contents, tex->_bytesLen, bl, sizeof(bl));
+        malum_cap_line("RTINIT %s", bl);
+    }
+    if (!malum_cap_has(gCapRT, gCapNRT, id) && gCapNRT < 96) gCapRT[gCapNRT++] = id;
+    malum_cap_unlock();
+}
+
+static void malum_cap_bufs(const char *tag, RavynV3DMTLBuffer *const *bufs, const NSUInteger *offs, const uint8_t (*bytes)[512],
+                           const NSUInteger *blen, const BOOL *hasBytes) {
+    for (int i = 0; i < 16; i++) {
+        char bl[64];
+        if (i < 8 && hasBytes[i] && blen[i]) {
+            malum_cap_blob(bytes[i], blen[i], bl, sizeof(bl));
+            malum_cap_line("%s %d %s %lu 0", tag, i, bl, (unsigned long)blen[i]);
+        } else if (bufs[i] && bufs[i]->_contents && bufs[i]->_length > offs[i]) {
+            size_t len = bufs[i]->_length - offs[i];
+            if (len > (256u << 10)) len = 256u << 10;
+            malum_cap_blob((const uint8_t *)bufs[i]->_contents + offs[i], len, bl, sizeof(bl));
+            malum_cap_line("%s %d %s %lu %lu", tag, i, bl, (unsigned long)len, (unsigned long)offs[i]);
+        }
+    }
+}
+
+static void malum_cap_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, NSUInteger start, NSUInteger count, int indexed,
+                           NSUInteger itype, RavynV3DMTLBuffer *ib, NSUInteger ibo, NSUInteger inst, long bv, NSUInteger bi) {
+    if (!e || !e->_colorTex || !malum_cap_on()) return;
+    malum_cap_lock();
+    const char *label = e->_pso && e->_pso->_label ? [e->_pso->_label UTF8String] : "-";
+    char ibl[64] = "-";
+    if (indexed && ib && ib->_contents) {
+        size_t isz = itype == 0 ? 2 : 4, len = count * isz;
+        if (ibo + len <= ib->_length) malum_cap_blob((const uint8_t *)ib->_contents + ibo, len, ibl, sizeof(ibl));
+    }
+    malum_cap_line("DRAW %s %lu %lu %lu %d %lu %s %lu %ld %lu", label, (unsigned long)prim, (unsigned long)start, (unsigned long)count,
+                   indexed, (unsigned long)itype, ibl, (unsigned long)(inst ? inst : 1), bv, (unsigned long)bi);
+    if (e->_hasVp) malum_cap_line("VP %g %g %g %g %g %g", e->_vp.originX, e->_vp.originY, e->_vp.width, e->_vp.height, e->_vp.znear, e->_vp.zfar);
+    if (e->_hasScissor) malum_cap_line("SC %lu %lu %lu %lu", (unsigned long)e->_scissor.x, (unsigned long)e->_scissor.y,
+                                       (unsigned long)e->_scissor.width, (unsigned long)e->_scissor.height);
+    malum_cap_bufs("VB", e->_vbufs, e->_voffs, e->_vbytes, e->_vlen, e->_hasVbytes);
+    malum_cap_bufs("FB", e->_fbufs, e->_foffs, e->_fbytes, e->_flen, e->_hasFbytes);
+    for (int i = 0; i < 32; i++) {
+        RavynV3DMTLTexture *t = e->_fragTex[i];
+        if (!t) continue;
+        uint64_t id = malum_cap_texid(t);
+        if (malum_cap_has(gCapRT, gCapNRT, id)) {
+            malum_cap_line("FT %d RT %llu", i, (unsigned long long)id);
+        } else if (t->_contents && t->_bytesLen && t->_bytesLen <= (24u << 20)) {
+            char bl[64], al[64] = "-";
+            unsigned k = 0;
+            while (k < gCapNTX && gCapTXid[k] != id) k++;
+            if (k < gCapNTX) {
+                snprintf(bl, sizeof(bl), "%s", gCapTXname[k]);
+                snprintf(al, sizeof(al), "%s", gCapTXalpha[k]);
+            } else {
+                malum_cap_blob(t->_contents, t->_bytesLen, bl, sizeof(bl));
+                if (t->_alphaContents && t->_alphaLen && t->_alphaLen <= (8u << 20)) malum_cap_blob(t->_alphaContents, t->_alphaLen, al, sizeof(al));
+                if (gCapNTX < 96) {
+                    gCapTXid[gCapNTX] = id;
+                    snprintf(gCapTXname[gCapNTX], 64, "%s", bl);
+                    snprintf(gCapTXalpha[gCapNTX], 64, "%s", al);
+                    gCapNTX++;
+                }
+            }
+            malum_cap_line("FT %d TX %llu %lu %lu %lu %lu %s %s %u", i, (unsigned long long)id, (unsigned long)t->_width,
+                           (unsigned long)t->_height, (unsigned long)t->_pixelFormat, (unsigned long)t->_pitch, bl, al, (unsigned)t->_swizzle);
+        } else {
+            malum_cap_line("FT %d NONE %llu %lu %lu %lu", i, (unsigned long long)id, (unsigned long)t->_width, (unsigned long)t->_height,
+                           (unsigned long)t->_pixelFormat);
+        }
+    }
+    malum_cap_line("END");
+    malum_cap_unlock();
+}
+/* ---- end frame capture ---- */
+
 - (void)drawPrimitives:(NSUInteger)primType vertexStart:(NSUInteger)vstart vertexCount:(NSUInteger)vcount {
     (void)primType;
+    malum_cap_draw(self, primType, vstart, vcount, 0, 0, nil, 0, gCapInst, 0, gCapBI);
+    gCapInst = 1; gCapBI = 0;
     if (!_colorTex || !_colorTex->_contents) return;
     int W = (int)_colorTex->_width, H = (int)_colorTex->_height;
     int stridePx = (int)(_colorTex->_pitch >> 2);
@@ -3973,13 +4157,14 @@ static int gRavynDumpedIcon = 0;
     }
 }
 - (void)drawPrimitives:(NSUInteger)primType vertexStart:(NSUInteger)vstart vertexCount:(NSUInteger)vcount instanceCount:(NSUInteger)icount {
-    (void)icount; [self drawPrimitives:primType vertexStart:vstart vertexCount:vcount];
+    gCapInst = icount; [self drawPrimitives:primType vertexStart:vstart vertexCount:vcount];
 }
 - (void)drawPrimitives:(NSUInteger)primType vertexStart:(NSUInteger)vstart vertexCount:(NSUInteger)vcount instanceCount:(NSUInteger)icount baseInstance:(NSUInteger)bi {
-    (void)icount; (void)bi; [self drawPrimitives:primType vertexStart:vstart vertexCount:vcount];
+    gCapInst = icount; gCapBI = bi; [self drawPrimitives:primType vertexStart:vstart vertexCount:vcount];
 }
 - (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo {
     (void)pt;
+    malum_cap_draw(self, pt, 0, ic, 1, it, (ib && ravyn_is_cls(ib, "RavynV3DMTLBuffer") ? (RavynV3DMTLBuffer *)ib : nil), ibo, 1, 0, 0);
     if (!gRavynIsWS && _hwPassActive && gDev.hwCtx.inPass && _vbufs[0] && _vbufs[0]->_contents &&
         ravyn_is_cls(ib, "RavynV3DMTLBuffer") && ic >= 3) {
         RavynV3DMTLBuffer *idxBuf = (RavynV3DMTLBuffer *)ib;
@@ -4072,6 +4257,7 @@ static int gRavynDumpedIcon = 0;
 }
 - (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo instanceCount:(NSUInteger)inst {
     (void)inst;
+    malum_cap_draw(self, pt, 0, ic, 1, it, (ib && ravyn_is_cls(ib, "RavynV3DMTLBuffer") ? (RavynV3DMTLBuffer *)ib : nil), ibo, inst, 0, 0);
     if (!gRavynIsWS && _hwPassActive && gDev.hwCtx.inPass) {
         [self drawIndexedPrimitives:pt indexCount:ic indexType:it indexBuffer:ib indexBufferOffset:ibo];
         return;
@@ -4080,6 +4266,7 @@ static int gRavynDumpedIcon = 0;
 }
 - (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo instanceCount:(NSUInteger)inst baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
     (void)inst; (void)bv; (void)bi;
+    malum_cap_draw(self, pt, 0, ic, 1, it, (ib && ravyn_is_cls(ib, "RavynV3DMTLBuffer") ? (RavynV3DMTLBuffer *)ib : nil), ibo, inst, (long)bv, bi);
     if (!gRavynIsWS && _hwPassActive && gDev.hwCtx.inPass) {
         [self drawIndexedPrimitives:pt indexCount:ic indexType:it indexBuffer:ib indexBufferOffset:ibo];
         return;
@@ -4202,6 +4389,11 @@ static int gRavynCommitLog = 0;
             id rawTex = [att0 texture];
             ravyn_assign_retained((id *)&e->_colorTex, rawTex, "RavynV3DMTLTexture");
             RavynV3DMTLTexture *tex = e->_colorTex;
+            {
+                NSUInteger la_ = [att0 respondsToSelector:@selector(loadAction)] ? [att0 loadAction] : 2;
+                MTLClearColor cc_ = [att0 respondsToSelector:@selector(clearColor)] ? [att0 clearColor] : (MTLClearColor){0, 0, 0, 0};
+                malum_cap_pass(tex, la_, cc_.red, cc_.green, cc_.blue, cc_.alpha);
+            }
             if (tex && tex->_iosurface && tex->_width >= 640 && tex->_height >= 400 &&
                 (ravyn_bpp(tex->_pixelFormat) == 4 || ravyn_bpp(tex->_pixelFormat) == 8)) {
                 if (_presentTex) [_presentTex release];
