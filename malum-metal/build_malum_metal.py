@@ -49,10 +49,11 @@ exports:
       - _poll
       - _fcntl
       - ___error
-      - _socket
-      - _connect
-      - _setsockopt
+      - _clock_gettime_nsec_np
+      - _os_unfair_lock_lock
+      - _os_unfair_lock_unlock
       - _mmap
+      - _munmap
       - _open
       - _write
       - _close
