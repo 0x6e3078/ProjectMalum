@@ -4003,6 +4003,7 @@ extern long read(int, void *, size_t);
 extern int setsockopt(int, int, int, const void *, unsigned);
 extern void *mmap(void *, size_t, int, int, int, long);
 extern uint32_t IOSurfaceGetSeed(void *surface);
+extern int *__error(void);
 
 struct mg_sockaddr_un { uint8_t len, family; char path[104]; };
 struct mg_timeval { long sec; int usec; };
@@ -4060,6 +4061,14 @@ static int malum_gpu_reply(struct mg_reply *r) {
     return malum_gpu_rd(r, sizeof *r);
 }
 
+static unsigned gGpuFails;
+static void malum_gpu_fail(const char *what, int err) {
+    if (gGpuFails++ >= 8) return;
+    char b[128];
+    snprintf(b, sizeof b, "gpu daemon: %s failed, errno %d (try %u)", what, err, gGpuTry);
+    ravyn_public_log(b);
+}
+
 static int malum_gpu_ready(void) {
     if (gGpuFd >= 0) return 1;
     if (gGpuOff || !gRavynIsWS) return 0;
@@ -4067,12 +4076,12 @@ static int malum_gpu_ready(void) {
     int nf = open("/private/tmp/malum_nogpu", 0, 0);
     if (nf >= 0) { close(nf); gGpuOff = 1; return 0; }
     int fd = socket(1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0);
-    if (fd < 0) return 0;
+    if (fd < 0) { malum_gpu_fail("socket", *__error()); return 0; }
     struct mg_sockaddr_un sa;
     memset(&sa, 0, sizeof sa);
     sa.len = sizeof sa; sa.family = 1;
     snprintf(sa.path, sizeof sa.path, "%s", MG_SOCK);
-    if (connect(fd, &sa, sizeof sa) != 0) { close(fd); return 0; }
+    if (connect(fd, &sa, sizeof sa) != 0) { malum_gpu_fail("connect", *__error()); close(fd); return 0; }
     int on = 1;
     setsockopt(fd, 0xffff, 0x1022 /* SO_NOSIGPIPE */, &on, sizeof on);
     struct mg_timeval tv = {20, 0};
@@ -4080,7 +4089,7 @@ static int malum_gpu_ready(void) {
     setsockopt(fd, 0xffff, 0x1005 /* SO_SNDTIMEO */, &tv, sizeof tv);
     gGpuFd = fd;
     struct mg_reply rep;
-    if (malum_gpu_msg(MG_HELLO, NULL, 0, NULL, 0) || malum_gpu_reply(&rep)) return 0;
+    if (malum_gpu_msg(MG_HELLO, NULL, 0, NULL, 0) || malum_gpu_reply(&rep)) { malum_gpu_fail("hello", *__error()); return 0; }
     if (!gGpuFb) {
         int ff = open(MG_FB, 0 /* O_RDONLY */, 0);
         if (ff >= 0) {
@@ -4089,7 +4098,7 @@ static int malum_gpu_ready(void) {
             close(ff);
         }
     }
-    if (!gGpuFb) { malum_gpu_drop(); return 0; }
+    if (!gGpuFb) { malum_gpu_fail("map " MG_FB, *__error()); malum_gpu_drop(); return 0; }
     ++gGpuEpoch;
     char b[96];
     snprintf(b, sizeof b, "gpu daemon connected (epoch %u)", gGpuEpoch);
@@ -4247,7 +4256,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
 
 /* the frame is done: the daemon finishes, and the pixels that changed are copied to the scanout framebuffer; 1 when that happened */
 static int malum_gpu_present(RavynV3DMTLTexture *tex) {
-    if (!tex || gGpuFd < 0 || tex->_gpuRT != gGpuEpoch || !gGpuFb || !gDev.fbCpu) return 0;
+    if (!tex || gGpuFd < 0 || tex->_gpuRT != gGpuEpoch || !gGpuFb) return 0;
     malum_gpu_lock();
     int ok = 0;
     struct mg_present p;
@@ -4256,12 +4265,14 @@ static int malum_gpu_present(RavynV3DMTLTexture *tex) {
     p.w = (uint32_t)tex->_width; p.h = (uint32_t)tex->_height;
     struct mg_reply r;
     if (gGpuFd >= 0 && malum_gpu_msg(MG_PRESENT, &p, sizeof p, NULL, 0) == 0 && malum_gpu_reply(&r) == 0 && r.status == 0) {
+        size_t bpp = (tex->_pixelFormat == 115u || tex->_pixelFormat == 113u) ? 8 : 4;
         uint32_t x1 = r.x + r.w, y1 = r.y + r.h;
-        if (x1 > gDev.fbW) x1 = gDev.fbW;
-        if (y1 > gDev.fbH) y1 = gDev.fbH;
-        for (uint32_t y = r.y; y < y1; y++)
-            if (r.x < x1) memcpy((uint8_t *)gDev.fbCpu + (size_t)y * gDev.fbPitch + (size_t)r.x * 4,
-                                 gGpuFb + (size_t)y * MG_FB_STRIDE + (size_t)r.x * 4, (size_t)(x1 - r.x) * 4);
+        if (x1 > tex->_width) x1 = (uint32_t)tex->_width;
+        if (y1 > tex->_height) y1 = (uint32_t)tex->_height;
+        if (tex->_contents && r.x < x1 && (size_t)x1 * bpp <= MG_FB_STRIDE && (size_t)(y1 - 1) * tex->_pitch + (size_t)x1 * bpp <= tex->_bytesLen)
+            for (uint32_t y = r.y; y < y1; y++)
+                memcpy((uint8_t *)tex->_contents + (size_t)y * tex->_pitch + (size_t)r.x * bpp,
+                       gGpuFb + (size_t)y * MG_FB_STRIDE + (size_t)r.x * bpp, (size_t)(x1 - r.x) * bpp);
         ok = 1;
         if (((++gGpuStat[2]) % 20) == 1) {
             char b[160];

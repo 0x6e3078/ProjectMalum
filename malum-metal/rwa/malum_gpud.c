@@ -491,30 +491,16 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     if (x >= e->w || y >= e->h) { rep->status = 3; return; }
     if (x + w > e->w) w = e->w - x;
     if (y + h > e->h) h = e->h - y;
-    if (w > MG_FB_STRIDE / 4 || h > MG_FB_ROWS) { rep->status = 4; return; }
+    if ((size_t)(x + w) * e->bpp > MG_FB_STRIDE || y + h > MG_FB_ROWS) { rep->status = 4; return; }
     size_t need = (size_t)w * h * e->bpp;
     if (need > rb_cap) { free(rb_buf); rb_buf = malloc(need); rb_cap = rb_buf ? need : 0; }
     if (!rb_buf) { rep->status = 5; return; }
     unsigned o3[3] = {x, y, 0}, s3[3] = {w, h, 1};
     if (rwa_texture_read(e->t, 0, 0, o3, s3, rb_buf, w * e->bpp, why, sizeof why)) { printf("present read: %s\n", why); rep->status = 6; return; }
-    for (unsigned r = 0; r < h; r++) {
-        uint8_t *dst = fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * 4;
-        const unsigned char *src = rb_buf + (size_t)r * w * e->bpp;
-        if (e->fmt == 115) {
-            const uint16_t *hp = (const uint16_t *)src;
-            for (unsigned c = 0; c < w; c++, hp += 4, dst += 4) {
-                float R = half_to_f(hp[0]), G = half_to_f(hp[1]), B = half_to_f(hp[2]);
-                dst[0] = (uint8_t)((B > 1 ? 1 : B) * 255.0f + 0.5f);
-                dst[1] = (uint8_t)((G > 1 ? 1 : G) * 255.0f + 0.5f);
-                dst[2] = (uint8_t)((R > 1 ? 1 : R) * 255.0f + 0.5f);
-                dst[3] = 255;
-            }
-        } else if (e->fmt == 70) {
-            for (unsigned c = 0; c < w; c++, src += 4, dst += 4) { dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = 255; }
-        } else {
-            memcpy(dst, src, (size_t)w * 4);
-        }
-    }
+    /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
+     * which the display (IOMFB) composes from */
+    for (unsigned r = 0; r < h; r++)
+        memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp, (size_t)w * e->bpp);
     pool_reset();
     evict();
     rep->x = x; rep->y = y; rep->w = w; rep->h = h;

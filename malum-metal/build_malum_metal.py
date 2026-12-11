@@ -46,6 +46,7 @@ exports:
       - _snprintf
       - _vsnprintf
       - _read
+      - ___error
       - _socket
       - _connect
       - _setsockopt
