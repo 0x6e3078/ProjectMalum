@@ -59,6 +59,18 @@ static struct rwa_buffer *buf_from_blob(struct rwa_device *dev, const char *name
     return b;
 }
 
+static unsigned replay_bpp(unsigned fmt) {
+    if (fmt == 1 || fmt == 10 || fmt == 11) return 1;
+    if (fmt == 30 || fmt == 31) return 2;
+    if (fmt == 115) return 8;
+    return 4;
+}
+
+static int replay_blob_fits(size_t len, unsigned w, unsigned h, unsigned fmt, unsigned pitch) {
+    size_t row = (size_t)w * replay_bpp(fmt);
+    return w && h && pitch >= row && len >= row && h - 1 <= (len - row) / pitch;
+}
+
 static struct rtex *tex_new(struct rwa_device *dev, uint64_t id, unsigned w, unsigned h, unsigned fmt, int is_rt, char *why, size_t ws) {
     if (nrtex >= 400) return NULL;
     struct rwa_texture_shape sh = {.pixel_format = fmt, .type = 2, .width = w, .height = h, .depth = 1, .array_length = 1,
@@ -76,6 +88,13 @@ static float half_to_f(uint16_t h) {
     return h & 0x8000 ? -v : v;
 }
 
+enum rp_texture_kind {
+    RP_TEXTURE_UNBOUND,
+    RP_TEXTURE_TARGET,
+    RP_TEXTURE_BLOB,
+    RP_TEXTURE_UNCAPTURED,
+};
+
 struct rp_state {
     char label[200];
     unsigned prim, start, count, indexed, itype, inst;
@@ -85,7 +104,7 @@ struct rp_state {
     float vp[6];
     unsigned sc[4];
     char vb[16][96], fb[16][96];
-    struct { int kind; uint64_t id; unsigned w, h, fmt, pitch, sw; char blob[96], alpha[96]; } ft[32];
+    struct { enum rp_texture_kind kind; uint64_t id; unsigned w, h, fmt, pitch, sw; char blob[96], alpha[96]; } ft[32];
 };
 
 static unsigned rp_ndraw, rp_ok, rp_nopipe, rp_refused;
@@ -159,25 +178,56 @@ static void rp_exec(struct rwa_device *dev, struct rp_state *s, struct rtex *cur
     struct rwa_texture *ftex[32] = {0};
     unsigned nft = 0;
     for (unsigned i = 0; i < 32; i++) {
-        if (!s->ft[i].kind) continue;
+        if (s->ft[i].kind == RP_TEXTURE_UNBOUND) continue;
+        if (s->ft[i].kind == RP_TEXTURE_UNCAPTURED) {
+            rp_refused++;
+            snprintf(why, sizeof why, "texture slot %u was bound but its contents were not captured", i);
+            rp_note(s->label, why);
+            return;
+        }
         struct rtex *e = rt_find(s->ft[i].id);
-        if (!e && s->ft[i].kind == 2) {
+        if (!e && s->ft[i].kind == RP_TEXTURE_BLOB) {
             size_t n = 0;
             void *p = blob_load(s->ft[i].blob, &n);
             unsigned fmt = s->ft[i].fmt, pitch = s->ft[i].pitch;
             unsigned char *baked = NULL;
-            if (p && s->ft[i].sw && s->ft[i].sw != 0x05040302u) {
+            if (!p || !replay_blob_fits(n, s->ft[i].w, s->ft[i].h, fmt, pitch)) {
+                free(p);
+                rp_refused++;
+                rp_note(s->label, "missing or short sampled texture blob");
+                return;
+            }
+            if (s->ft[i].sw && s->ft[i].sw != 0x05040302u) {
                 baked = bake_swizzle(p, fmt, s->ft[i].w, s->ft[i].h, pitch, s->ft[i].sw);
                 if (baked) { free(p); p = baked; fmt = 70; pitch = s->ft[i].w * 4; }
             }
             e = tex_new(dev, s->ft[i].id, s->ft[i].w, s->ft[i].h, fmt, 0, why, sizeof why);
-            if (e && p) {
-                unsigned o3[3] = {0, 0, 0}, s3[3] = {e->w, e->h, 1};
-                if (rwa_texture_write(e->t, 0, 0, o3, s3, p, pitch, why, sizeof why)) rp_note("texture write", why);
-            } else if (!e) rp_note("texture create", why);
+            if (!e) {
+                free(p);
+                rp_refused++;
+                rp_note(s->label, why);
+                return;
+            }
+            unsigned o3[3] = {0, 0, 0}, s3[3] = {e->w, e->h, 1};
+            int rc = rwa_texture_write(e->t, 0, 0, o3, s3, p, pitch, why, sizeof why);
             free(p);
+            if (rc) {
+                rwa_texture_destroy(e->t);
+                nrtex--;
+                rp_refused++;
+                rp_note(s->label, why);
+                return;
+            }
         }
-        if (e) { ftex[i] = e->t; nft = i + 1; }
+        if (!e || (s->ft[i].kind == RP_TEXTURE_TARGET && !e->is_rt)) {
+            rp_refused++;
+            snprintf(why, sizeof why, "texture slot %u refers to render target %llu with no recorded producer",
+                     i, (unsigned long long)s->ft[i].id);
+            rp_note(s->label, why);
+            return;
+        }
+        ftex[i] = e->t;
+        nft = i + 1;
     }
     struct rwa_sampler *fsmp[16] = {0};
     static struct rwa_sampler *dflt;
@@ -218,6 +268,8 @@ static void rp_exec(struct rwa_device *dev, struct rp_state *s, struct rtex *cur
 static void rp_dump(struct rwa_device *dev) {
     char why[300] = "";
     if (rwa_finish(dev, why, sizeof why)) printf("replay finish: %s\n", why);
+    const char *out_dir = getenv("RWA_REPLAY_OUT");
+    if (!out_dir || !*out_dir) out_dir = "/private/tmp";
     unsigned shown = 0;
     /* the three largest render targets, as PPM */
     unsigned order[400], n = 0;
@@ -231,8 +283,13 @@ static void rp_dump(struct rwa_device *dev) {
         unsigned char *px = malloc((size_t)e->w * e->h * bpp);
         unsigned o3[3] = {0, 0, 0}, s3[3] = {e->w, e->h, 1};
         if (!px || rwa_texture_read(e->t, 0, 0, o3, s3, px, e->w * bpp, why, sizeof why)) { printf("replay read %ux%u fmt %u: %s\n", e->w, e->h, e->fmt, why); free(px); continue; }
-        char path[200];
-        snprintf(path, sizeof path, "/private/tmp/rwa_replay_%s_%u.ppm", replay_file, shown);
+        char path[512];
+        int len = snprintf(path, sizeof path, "%s/rwa_replay_%s_%u.ppm", out_dir, replay_file, shown);
+        if (len < 0 || (size_t)len >= sizeof path) {
+            printf("replay output path is too long\n");
+            free(px);
+            return;
+        }
         FILE *f = fopen(path, "wb");
         if (f) {
             fprintf(f, "P6\n%u %u\n255\n", e->w, e->h);
@@ -261,12 +318,17 @@ static void replay(struct rwa_device *dev) {
     struct rp_state s;
     memset(&s, 0, sizeof s);
     struct rtex *cur = NULL;
-    unsigned npass = 0;
+    unsigned npass = 0, pitch = 0;
+    int awaiting_init = 0;
     while (fgets(line, sizeof line, f)) {
         char *t[24];
         unsigned nt = 0;
         for (char *p = strtok(line, " \r\n"); p && nt < 24; p = strtok(NULL, " \r\n")) t[nt++] = p;
         if (!nt) continue;
+        if (awaiting_init && strcmp(t[0], "RTINIT")) {
+            rp_note("pass load", "initial render-target contents were not captured");
+            awaiting_init = 0;
+        }
         if (!strcmp(t[0], "PASS") && nt >= 11) {
             npass++;
             uint64_t id = strtoull(t[1], NULL, 10);
@@ -279,6 +341,8 @@ static void replay(struct rwa_device *dev) {
                 if (!cur) { printf("PASS texture %ux%u fmt %u: %s\n", w, h, fmt, why); continue; }
             }
             cur->is_rt = 1;
+            pitch = (unsigned)strtoul(t[5], NULL, 10);
+            awaiting_init = fresh && load == 1;
             struct rwa_texture *const col[1] = {cur->t};
             float c4[1][4] = {{(float)atof(t[7]), (float)atof(t[8]), (float)atof(t[9]), (float)atof(t[10])}};
             if (load == 2 || (fresh && load != 1)) {
@@ -288,12 +352,13 @@ static void replay(struct rwa_device *dev) {
         } else if (!strcmp(t[0], "RTINIT") && nt >= 2 && cur) {
             size_t n = 0;
             void *p = blob_load(t[1], &n);
-            if (p) {
-                unsigned bpp = cur->fmt == 115 ? 8 : 4, o3[3] = {0, 0, 0}, s3[3] = {cur->w, cur->h, 1};
-                if (n >= (size_t)cur->w * cur->h * bpp && rwa_texture_write(cur->t, 0, 0, o3, s3, p, n / cur->h, why, sizeof why))
-                    printf("RTINIT write: %s\n", why);
-                free(p);
-            }
+            awaiting_init = 0;
+            unsigned o3[3] = {0, 0, 0}, s3[3] = {cur->w, cur->h, 1};
+            if (!p || !replay_blob_fits(n, cur->w, cur->h, cur->fmt, pitch))
+                rp_note("pass load", "missing or short initial render-target blob");
+            else if (rwa_texture_write(cur->t, 0, 0, o3, s3, p, pitch, why, sizeof why))
+                rp_note("pass load", why);
+            free(p);
         } else if (!strcmp(t[0], "DRAW") && nt >= 11) {
             memset(&s, 0, sizeof s);
             snprintf(s.label, sizeof s.label, "%s", t[1]);
@@ -313,10 +378,11 @@ static void replay(struct rwa_device *dev) {
         } else if (!strcmp(t[0], "FT") && nt >= 3) {
             unsigned i = (unsigned)atoi(t[1]);
             if (i >= 32) continue;
-            if (!strcmp(t[2], "RT") && nt >= 4) { s.ft[i].kind = 1; s.ft[i].id = strtoull(t[3], NULL, 10); }
+            if (!strcmp(t[2], "RT") && nt >= 4) { s.ft[i].kind = RP_TEXTURE_TARGET; s.ft[i].id = strtoull(t[3], NULL, 10); }
+            else if (!strcmp(t[2], "NONE")) s.ft[i].kind = RP_TEXTURE_UNCAPTURED;
             else if (!strcmp(t[2], "TX") && nt >= 10) {
                 s.ft[i].sw = nt >= 11 ? (unsigned)strtoul(t[10], NULL, 10) : 0;
-                s.ft[i].kind = 2; s.ft[i].id = strtoull(t[3], NULL, 10);
+                s.ft[i].kind = RP_TEXTURE_BLOB; s.ft[i].id = strtoull(t[3], NULL, 10);
                 s.ft[i].w = (unsigned)atoi(t[4]); s.ft[i].h = (unsigned)atoi(t[5]); s.ft[i].fmt = (unsigned)atoi(t[6]);
                 s.ft[i].pitch = (unsigned)atoi(t[7]);
                 snprintf(s.ft[i].blob, 96, "%s", t[8]); snprintf(s.ft[i].alpha, 96, "%s", t[9]);
@@ -325,6 +391,7 @@ static void replay(struct rwa_device *dev) {
             rp_exec(dev, &s, cur);
         }
     }
+    if (awaiting_init) rp_note("pass load", "initial render-target contents were not captured");
     fclose(f);
     printf("replay: %u passes, %u draws: %u drawn, %u without a pipeline, %u refused\n", npass, rp_ndraw, rp_ok, rp_nopipe, rp_refused);
     for (unsigned i = 0; i < rp_nsent; i++) printf("  x%u  %s\n", rp_sentence_n[i], rp_sentences[i]);
