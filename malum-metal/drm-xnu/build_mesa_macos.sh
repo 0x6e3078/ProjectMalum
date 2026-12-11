@@ -14,8 +14,13 @@ T=(-target arm64-apple-macos15.0 -isysroot "$MACOS_SDK")
 mkdir -p "$WORK/pc" "$WORK/out"
 if [ ! -d "$WORK/src" ]; then
     git -C "$MESA_SRC" worktree add --detach "$WORK/src" HEAD
-    git -C "$WORK/src" apply "$HERE"/mesa-patches/*.patch
 fi
+for patch in "$HERE"/mesa-patches/*.patch; do
+    if git -C "$WORK/src" apply --reverse --check "$patch" 2>/dev/null; then
+        continue
+    fi
+    git -C "$WORK/src" apply "$patch"
+done
 
 cat > "$WORK/pc/libdrm.pc" <<PC
 Name: libdrm
