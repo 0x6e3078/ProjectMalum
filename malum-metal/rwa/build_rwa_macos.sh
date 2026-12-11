@@ -12,7 +12,7 @@ DRM=$(cd "$HERE/../drm-xnu" && pwd)
 T=(-target arm64-apple-macos15.0 -isysroot "$MACOS_SDK")
 OUT="$WORK/out/rwa"
 mkdir -p "$OUT"
-INC=(-I"$HERE/shim" -I"$DRM" -I"$DRM/include" -I"$AIR_SRC" -I"$WORK/src/include" -I"$WORK/src/src" -I"$WORK/src/src/gallium/include"
+INC=(-I"$HERE/.." -I"$HERE/shim" -I"$DRM" -I"$DRM/include" -I"$AIR_SRC" -I"$WORK/src/include" -I"$WORK/src/src" -I"$WORK/src/src/gallium/include"
      -I"$WORK/src/src/gallium/auxiliary" -I"$WORK/src/src/gallium/winsys" -I"$WORK/src/src/gallium/drivers"
      -I"$WORK/src/src/compiler" -I"$WORK/src/src/compiler/nir"
      -I"$WORK/build/src" -I"$WORK/build/src/util" -I"$WORK/build/src/compiler" -I"$WORK/build/src/compiler/nir"
@@ -42,3 +42,9 @@ mapfile -t LIBS < <(ninja -t targets all |
 clang "${CF[@]}" "${INC[@]}" -c "$HERE/rwa_smoke.c" -o "$OUT/rwa_smoke.o"
 clang++ "${T[@]}" -fuse-ld=lld "$OUT/rwa_smoke.o" "$OUT/libmalum_rwa.a" "${LIBS[@]/#/$WORK/build/}"     -framework IOKit -framework CoreFoundation -lz -o "$OUT/rwa_smoke"
 echo "built $OUT/rwa_smoke"
+
+# malum_gpud: the GPU daemon the WindowServer plug-in talks to (see ../malum_gpu_proto.h)
+clang "${CF[@]}" "${INC[@]}" -c "$HERE/malum_gpud.c" -o "$OUT/malum_gpud.o"
+clang++ "${T[@]}" -fuse-ld=lld "$OUT/malum_gpud.o" "$OUT/libmalum_rwa.a" "${LIBS[@]/#/$WORK/build/}" \
+    -framework IOKit -framework CoreFoundation -lz -o "$OUT/malum_gpud"
+echo "built $OUT/malum_gpud"

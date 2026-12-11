@@ -45,6 +45,11 @@ exports:
       - __os_log_impl
       - _snprintf
       - _vsnprintf
+      - _read
+      - _socket
+      - _connect
+      - _setsockopt
+      - _mmap
       - _open
       - _write
       - _close
@@ -145,6 +150,7 @@ exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
       - _IOSurfaceGetID
+      - _IOSurfaceGetSeed
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress
