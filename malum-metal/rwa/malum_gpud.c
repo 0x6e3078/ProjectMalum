@@ -713,11 +713,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
     switch (h->type) {
     case MG_HELLO: {
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
-        reset_state();
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
         client_caps &= MG_CAP_TEX_RELEASE;
-        if (client_caps & MG_CAP_TEX_RELEASE) printf("client requested texture release support\n");
+        printf("client hello (texture release %s)\n", client_caps ? "enabled" : "disabled");
         memset(rep, 0, sizeof *rep);
         rep->draws = client_caps;
         reply = 1;
@@ -770,6 +769,7 @@ static int serve(int rfd, int fd, int keeper) {
     do { ready = poll(&request, 1, -1); } while (ready < 0 && errno == EINTR);
     close(keeper);
     if (ready < 0 || !(request.revents & POLLIN)) return 0;
+    int reset_pending = 0;
     for (;;) {
         struct mg_hdr h;
         if (read_full(rfd, &h, sizeof h)) return 0;
@@ -782,9 +782,22 @@ static int serve(int rfd, int fd, int keeper) {
         }
         if (h.len && read_full(rfd, buf, h.len)) return 0;
         struct mg_reply rep;
-        if (h.type != MG_DRAW) pipe_enter();
-        int reply = dispatch(&h, buf, &rep);
-        if (h.type != MG_DRAW) pipe_leave();
+        int reply;
+        if (h.type == MG_HELLO) {
+            /* Answer without waiting on compilation. Discard old GPU resources before the next command. */
+            reply = dispatch(&h, buf, &rep);
+            reset_pending = 1;
+        } else {
+            if (reset_pending) {
+                pipe_enter();
+                reset_state();
+                pipe_leave();
+                reset_pending = 0;
+            }
+            if (h.type != MG_DRAW) pipe_enter();
+            reply = dispatch(&h, buf, &rep);
+            if (h.type != MG_DRAW) pipe_leave();
+        }
         if (reply < 0) return 1;
         if (reply) {
             struct mg_hdr rh = {MG_MAGIC, MG_REPLY, sizeof rep, h.seq};
