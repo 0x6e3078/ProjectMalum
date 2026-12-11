@@ -542,19 +542,21 @@ static int write_full(int fd, const void *buf, size_t n) {
     return 0;
 }
 
-static void serve(int fd) {
-    uint8_t *buf = NULL;
-    size_t cap = 0;
-    reset_state();
+/* 0: the client went away (its reply end closed); 1: the request stream is broken (the daemon then exits and launchd
+ * restarts it with fresh FIFOs) */
+static int serve(int rfd, int fd) {
+    static uint8_t *buf;
+    static size_t cap;
     for (;;) {
         struct mg_hdr h;
-        if (read_full(fd, &h, sizeof h) || h.magic != MG_MAGIC || h.len > (96u << 20)) break;
-        if (h.len > cap) { free(buf); buf = malloc(h.len); cap = buf ? h.len : 0; if (!buf) break; }
-        if (h.len && read_full(fd, buf, h.len)) break;
+        if (read_full(rfd, &h, sizeof h)) return 1;
+        if (h.magic != MG_MAGIC || h.len > (96u << 20)) { printf("bad request header (magic %08x len %u)\n", h.magic, h.len); return 1; }
+        if (h.len > cap) { free(buf); buf = malloc(h.len); cap = buf ? h.len : 0; if (!buf) return 1; }
+        if (h.len && read_full(rfd, buf, h.len)) return 1;
         struct mg_reply rep;
         int reply = 0;
         switch (h.type) {
-        case MG_HELLO: memset(&rep, 0, sizeof rep); reply = 1; break;
+        case MG_HELLO: reset_state(); memset(&rep, 0, sizeof rep); reply = 1; break;
         case MG_PASS:
             if (h.len >= sizeof(struct mg_pass)) on_pass((struct mg_pass *)buf, buf + sizeof(struct mg_pass));
             break;
@@ -574,11 +576,9 @@ static void serve(int fd) {
         }
         if (reply) {
             struct mg_hdr rh = {MG_MAGIC, MG_REPLY, sizeof rep, h.seq};
-            if (write_full(fd, &rh, sizeof rh) || write_full(fd, &rep, sizeof rep)) break;
+            if (write_full(fd, &rh, sizeof rh) || write_full(fd, &rep, sizeof rep)) { printf("client gone\n"); return 0; }
         }
     }
-    free(buf);
-    printf("client gone\n");
 }
 
 static void crash(int sig, siginfo_t *si, void *uc) {
@@ -619,21 +619,21 @@ int main(int argc, char **argv) {
     if (fb_map == MAP_FAILED) { perror("mmap fb"); return 1; }
 
     unlink(MG_SOCK);
-    int ls = socket(AF_UNIX, SOCK_STREAM, 0);
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", MG_SOCK);
-    if (bind(ls, (struct sockaddr *)&addr, sizeof addr) || listen(ls, 2)) { perror("socket"); return 1; }
-    chmod(MG_SOCK, 0666);
-    printf("listening on %s\n", MG_SOCK);
+    unlink(MG_REQ);
+    unlink(MG_REP);
+    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) { perror("mkfifo"); return 1; }
+    chmod(MG_REQ, 0666);
+    chmod(MG_REP, 0666);
+    int rq = open(MG_REQ, O_RDWR);   /* held for good: a client's O_NONBLOCK write open succeeds exactly while we run */
+    if (rq < 0) { perror(MG_REQ); return 1; }
+    printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
-        int c = accept(ls, NULL, NULL);
-        if (c < 0) { if (errno == EINTR) continue; perror("accept"); break; }
-        int on = 1;
-        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-        serve(c);
-        close(c);
+        int rp = open(MG_REP, O_WRONLY);   /* blocks until a client opens its reply end */
+        if (rp < 0) { if (errno == EINTR) continue; perror(MG_REP); return 1; }
+        fcntl(rp, F_SETNOSIGPIPE, 1);
+        printf("client connected\n");
+        int broken = serve(rq, rp);
+        close(rp);
+        if (broken) { printf("request stream broken; exiting for a clean restart\n"); return 1; }
     }
-    return 0;
 }

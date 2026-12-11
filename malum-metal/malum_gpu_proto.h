@@ -15,7 +15,12 @@
 #define MALUM_GPU_PROTO_H
 #include <stdint.h>
 
-#define MG_SOCK "/private/tmp/malum-gpu.sock"
+#define MG_SOCK "/private/tmp/malum-gpu.sock"   /* unused: WindowServer's sandbox refuses unix-socket connects (EPERM) */
+/* The transport: two FIFOs, which the sandbox treats as files. The daemon keeps MG_REQ open read-write (so a client's
+ * non-blocking write open succeeds exactly when the daemon runs) and answers on MG_REP. Every client begins with MG_HELLO,
+ * which resets the daemon's state. */
+#define MG_REQ "/private/tmp/malum-gpu.req"
+#define MG_REP "/private/tmp/malum-gpu.rep"
 #define MG_FB "/private/tmp/malum-gpu.fb"
 #define MG_FB_STRIDE (4096u * 4u)           /* bytes per row of the shared frame */
 #define MG_FB_ROWS 2304u

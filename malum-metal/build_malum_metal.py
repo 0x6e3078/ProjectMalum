@@ -46,6 +46,8 @@ exports:
       - _snprintf
       - _vsnprintf
       - _read
+      - _poll
+      - _fcntl
       - ___error
       - _socket
       - _connect

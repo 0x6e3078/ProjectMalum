@@ -4004,12 +4004,15 @@ extern int setsockopt(int, int, int, const void *, unsigned);
 extern void *mmap(void *, size_t, int, int, int, long);
 extern uint32_t IOSurfaceGetSeed(void *surface);
 extern int *__error(void);
+extern int fcntl(int, int, ...);
+extern int poll(void *, unsigned, int);
+struct mg_pollfd { int fd; short events, revents; };
 
 struct mg_sockaddr_un { uint8_t len, family; char path[104]; };
 struct mg_timeval { long sec; int usec; };
 
 static uint64_t malum_gpu_id(RavynV3DMTLTexture *t) { return (uint64_t)(uintptr_t)t; }
-static int gGpuFd = -1;
+static int gGpuFd = -1, gGpuWr = -1, gGpuHello;   /* gGpuFd: replies (MG_REP), gGpuWr: requests (MG_REQ) */
 static int gGpuLock;
 static int gGpuOff;
 static uint32_t gGpuEpoch, gGpuSeq, gGpuTry;
@@ -4023,13 +4026,21 @@ static void malum_gpu_unlock(void) { __sync_lock_release(&gGpuLock); }
 
 static void malum_gpu_drop(void) {
     if (gGpuFd >= 0) close(gGpuFd);
-    gGpuFd = -1;
+    if (gGpuWr >= 0) close(gGpuWr);
+    gGpuFd = gGpuWr = -1;
+}
+
+/* wait until fd is readable (ev 1) or writable (ev 4); 20 s at most, so a stuck daemon cannot stall WindowServer for long */
+static int malum_gpu_wait(int fd, short ev) {
+    struct mg_pollfd p = {fd, ev, 0};
+    return poll(&p, 1, 20000) == 1 && (p.revents & ev);
 }
 
 static int malum_gpu_wr(const void *p, size_t n) {
     const uint8_t *q = (const uint8_t *)p;
     while (n) {
-        long w = write(gGpuFd, q, n > (1u << 20) ? (1u << 20) : n);
+        if (!malum_gpu_wait(gGpuWr, 4)) { malum_gpu_drop(); return -1; }
+        long w = write(gGpuWr, q, n > (1u << 20) ? (1u << 20) : n);
         if (w <= 0) { malum_gpu_drop(); return -1; }
         q += w; n -= (size_t)w;
     }
@@ -4039,7 +4050,14 @@ static int malum_gpu_wr(const void *p, size_t n) {
 static int malum_gpu_rd(void *p, size_t n) {
     uint8_t *q = (uint8_t *)p;
     while (n) {
-        long r = read(gGpuFd, q, n);
+        long r;
+        for (int k = 0;; k++) {
+            struct mg_pollfd pf = {gGpuFd, 1, 0};
+            r = poll(&pf, 1, 20000) == 1 ? read(gGpuFd, q, n) : -1;   /* readable, or hung up (then read says 0) */
+            /* right after opening, the daemon may not have opened its end yet: a FIFO without a writer reads as EOF */
+            if (r == 0 && gGpuHello && k < 150) { poll(NULL, 0, 20); continue; }
+            break;
+        }
         if (r <= 0) { malum_gpu_drop(); return -1; }
         q += r; n -= (size_t)r;
     }
@@ -4075,21 +4093,20 @@ static int malum_gpu_ready(void) {
     if ((gGpuTry++ & 15) != 0) return 0;
     int nf = open("/private/tmp/malum_nogpu", 0, 0);
     if (nf >= 0) { close(nf); gGpuOff = 1; return 0; }
-    int fd = socket(1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0);
-    if (fd < 0) { malum_gpu_fail("socket", *__error()); return 0; }
-    struct mg_sockaddr_un sa;
-    memset(&sa, 0, sizeof sa);
-    sa.len = sizeof sa; sa.family = 1;
-    snprintf(sa.path, sizeof sa.path, "%s", MG_SOCK);
-    if (connect(fd, &sa, sizeof sa) != 0) { malum_gpu_fail("connect", *__error()); close(fd); return 0; }
-    int on = 1;
-    setsockopt(fd, 0xffff, 0x1022 /* SO_NOSIGPIPE */, &on, sizeof on);
-    struct mg_timeval tv = {20, 0};
-    setsockopt(fd, 0xffff, 0x1006 /* SO_RCVTIMEO */, &tv, sizeof tv);
-    setsockopt(fd, 0xffff, 0x1005 /* SO_SNDTIMEO */, &tv, sizeof tv);
-    gGpuFd = fd;
+    /* replies first (a read open never blocks), then requests: the daemon keeps MG_REQ open, so without a daemon this fails ENXIO */
+    int rf = open(MG_REP, 0 /* O_RDONLY */ | 4 /* O_NONBLOCK */, 0);
+    if (rf < 0) { malum_gpu_fail("open " MG_REP, *__error()); return 0; }
+    int wf = open(MG_REQ, 1 /* O_WRONLY */ | 4 /* O_NONBLOCK */, 0);
+    if (wf < 0) { malum_gpu_fail("open " MG_REQ, *__error()); close(rf); return 0; }
+    fcntl(rf, 4 /* F_SETFL */, 0);
+    fcntl(wf, 4 /* F_SETFL */, 0);
+    fcntl(wf, 73 /* F_SETNOSIGPIPE */, 1);
+    gGpuFd = rf; gGpuWr = wf;
     struct mg_reply rep;
-    if (malum_gpu_msg(MG_HELLO, NULL, 0, NULL, 0) || malum_gpu_reply(&rep)) { malum_gpu_fail("hello", *__error()); return 0; }
+    gGpuHello = 1;
+    int hok = malum_gpu_msg(MG_HELLO, NULL, 0, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0;
+    gGpuHello = 0;
+    if (!hok) { malum_gpu_fail("hello", *__error()); malum_gpu_drop(); return 0; }
     if (!gGpuFb) {
         int ff = open(MG_FB, 0 /* O_RDONLY */, 0);
         if (ff >= 0) {
