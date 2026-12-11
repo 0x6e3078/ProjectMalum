@@ -159,7 +159,8 @@ static void dirty_add(struct tex *t, long x, long y, long w, long h) {
 static struct tex texs[1024];
 static unsigned ntex;
 static uint64_t frame_no;
-static struct tex *cur;
+static uint32_t client_caps;
+static uint64_t textures_released;
 static int dirty_since_finish;
 
 static struct tex *tex_find(uint64_t id) {
@@ -185,9 +186,7 @@ static void finish(void) {
 static void tex_drop(struct tex *e) {
     finish();
     rwa_texture_destroy(e->t);
-    if (cur == e) cur = NULL;
     *e = texs[--ntex];
-    if (cur == &texs[ntex]) cur = e;
 }
 
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
@@ -209,7 +208,9 @@ static uint64_t tex_bytes(void) {
 
 static void evict(void) {
     const uint64_t limit = 700ull << 20, target = 500ull << 20;
-    if (tex_bytes() < limit) return;
+    /* Legacy clients never send releases. A negotiated client retains texture
+     * IDs across presents, including render targets reused by later passes. */
+    if ((client_caps & MG_CAP_TEX_RELEASE) || tex_bytes() < limit) return;
     while (tex_bytes() > target) {
         struct tex *old = NULL;
         for (unsigned i = 0; i < ntex; i++)
@@ -311,11 +312,10 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     if (!e) {
         e = tex_make(m->id, m->w, m->h, m->fmt, 1, why, sizeof why);
         fresh = 1;
-        if (!e) { printf("pass target %ux%u fmt %u: %s\n", m->w, m->h, m->fmt, why); cur = NULL; return; }
+        if (!e) { printf("pass target %ux%u fmt %u: %s\n", m->w, m->h, m->fmt, why); return; }
     }
     e->rt = 1;
     e->last_use = frame_no;
-    cur = e;
     if (fresh || m->load != 1) dirty_full(e);
     struct rwa_texture *const col[1] = {e->t};
     float c4[1][4] = {{m->clear[0], m->clear[1], m->clear[2], m->clear[3]}};
@@ -564,17 +564,17 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     evict();
     rep->x = x; rep->y = y; rep->w = w; rep->h = h;
     rep->draws = n_draws; rep->drawn = n_ok; rep->refused = n_refused;
-    if ((frame_no % 30) == 1) printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB\n",
+    if ((frame_no % 30) == 1) printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB, %llu released\n",
                                      (unsigned long long)frame_no, e->w, e->h, x, y, w, h, n_draws, n_ok, n_refused, ntex,
-                                     (unsigned long long)(tex_bytes() >> 20));
+                                     (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
     n_draws = n_ok = n_refused = 0;
 }
 
 static void reset_state(void) {
     finish();
     while (ntex) { rwa_texture_destroy(texs[--ntex].t); }
-    cur = NULL;
     pool_reset();
+    textures_released = 0;
     printf("client connected: state reset\n");
 }
 
@@ -615,7 +615,29 @@ static int serve(int rfd, int fd) {
         struct mg_reply rep;
         int reply = 0;
         switch (h.type) {
-        case MG_HELLO: reset_state(); memset(&rep, 0, sizeof rep); reply = 1; break;
+        case MG_HELLO: {
+            if (h.len != 0 && h.len != sizeof client_caps) return 1;
+            reset_state();
+            client_caps = 0;
+            if (h.len) memcpy(&client_caps, buf, sizeof client_caps);
+            client_caps &= MG_CAP_TEX_RELEASE;
+            if (client_caps & MG_CAP_TEX_RELEASE) printf("client requested texture release support\n");
+            memset(&rep, 0, sizeof rep);
+            rep.draws = client_caps;
+            reply = 1;
+            break;
+        }
+        case MG_TEX_RELEASE: {
+            uint64_t id;
+            if (!(client_caps & MG_CAP_TEX_RELEASE) || h.len != sizeof id) return 1;
+            memcpy(&id, buf, sizeof id);
+            struct tex *e = tex_find(id);
+            if (e) {
+                tex_drop(e);
+                textures_released++;
+            }
+            break;
+        }
         case MG_PASS:
             if (h.len >= sizeof(struct mg_pass)) on_pass((struct mg_pass *)buf, buf + sizeof(struct mg_pass));
             break;

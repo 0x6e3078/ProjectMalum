@@ -13,6 +13,15 @@
 | `malum_v3d_3d_game.m` | Native `Metal.framework` 3D hardware showcase & benchmark (rotating 3D torus + bilinear-textured cube + orbiting Z-buffered spheres + Liquid Glass HUD at `1280×720` and `1920×1080`) |
 | `build_malum_metal.py` | Freestanding cross-compiler (`clang` → `ld64.lld` → `arm64e` USERLAND24 chained-fixup converter → universal fat Mach-O + ad-hoc `CDHash` generator) |
 
+## WindowServer Gallium path
+
+The arm64e plug-in sends render commands to the arm64 `rwa/malum_gpud` daemon. The daemon
+links the MIT-licensed HakiOS Metal-over-Gallium AIR library (Copyright © 2026 HakiOS
+contributors), ported to Mesa by DarwinTV, and uses Gallium V3D through [libdrm-xnu](drm-xnu/README.md).
+See [AIR tools and licensing](air/README.md) for the source. When both ends negotiate explicit
+texture releases, the daemon keeps offscreen render targets across presents until their Metal
+textures are released. Older peers use the original wire behavior.
+
 ## Hardware Pipeline Features
 
 - **Real Hardware 3D:** Perspective-correct bilinear texturing, per-pixel Blinn-Phong specular lighting, hardware 32-bit float Z-buffer (`EARLY_Z_DIRECTION_LT_LE`), hardware backface culling, and hardware alpha blending.

@@ -2,10 +2,9 @@
  * Project Malum -- wire protocol between the WindowServer Metal plug-in (RavynV3DMetal, arm64e, freestanding) and the
  * GPU daemon (malum_gpud, arm64, Mesa v3d + the HakiOS/DarwinTV Metal-over-Gallium library).
  *
- * One unix socket, one client. The plug-in sends the Metal command stream (render passes, draws, texture data) and a
- * PRESENT per frame; the daemon replies with the damaged rectangle, which it has written as BGRA8 into the shared
- * file MG_FB at the same position and stride as the screen (row stride MG_FB_STRIDE bytes), so the plug-in copies it
- * to the scanout framebuffer.
+ * The plug-in sends rendering commands to one daemon. PRESENT replies with the damaged rectangle written
+ * into MG_FB in the drawable's pixel format and at the shared row stride MG_FB_STRIDE. The plug-in copies it
+ * back into the drawable.
  *
  * Everything is little-endian and naturally aligned; every payload begins with its struct, then the byte runs the
  * struct's *_len fields announce, in the order of the fields.
@@ -28,13 +27,16 @@
 #define MG_MAGIC 0x4d475055u                /* 'MGPU' */
 
 enum {
-    MG_HELLO = 1,   /* client -> daemon, empty; daemon answers MG_REPLY {status 0} */
+    MG_HELLO = 1,   /* empty for legacy clients or uint32_t feature mask; accepted bits in mg_reply.draws */
     MG_PASS = 2,    /* a render pass begins on a target */
     MG_TEX = 3,     /* texture contents (new or changed) */
     MG_DRAW = 4,
     MG_PRESENT = 5, /* finish the queued work, answer with the damage rectangle */
     MG_REPLY = 6,
+    MG_TEX_RELEASE = 7, /* uint64_t texture ID, when MG_CAP_TEX_RELEASE was accepted */
 };
+
+#define MG_CAP_TEX_RELEASE (1u << 0)
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;

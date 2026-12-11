@@ -1975,9 +1975,12 @@ RAVYN_RESOLVE_FALLBACK
 }
 @end
 
+static void malum_gpu_tex_release(RavynV3DMTLTexture *tex);
+
 @implementation RavynV3DMTLTexture
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
+    if (_gpuRT || _gpuTX) malum_gpu_tex_release(self);
     ravyn_tex_unregister(self);
     if (_isView) { [_viewParent release]; _viewParent = nil; [super dealloc]; return; }
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
@@ -4015,7 +4018,7 @@ static uint64_t malum_gpu_id(RavynV3DMTLTexture *t) { return (uint64_t)(uintptr_
 static int gGpuFd = -1, gGpuWr = -1, gGpuHello;   /* gGpuFd: replies (MG_REP), gGpuWr: requests (MG_REQ) */
 static int gGpuLock;
 static int gGpuOff;
-static uint32_t gGpuEpoch, gGpuSeq, gGpuTry;
+static uint32_t gGpuEpoch, gGpuSeq, gGpuTry, gGpuCaps;
 static const uint8_t *gGpuFb;
 static uint8_t *gGpuBuf;
 static size_t gGpuBufCap;
@@ -4028,6 +4031,7 @@ static void malum_gpu_drop(void) {
     if (gGpuFd >= 0) close(gGpuFd);
     if (gGpuWr >= 0) close(gGpuWr);
     gGpuFd = gGpuWr = -1;
+    gGpuCaps = 0;
 }
 
 /* wait until fd is readable (ev 1) or writable (ev 4); 20 s at most, so a stuck daemon cannot stall WindowServer for long */
@@ -4072,6 +4076,15 @@ static int malum_gpu_msg(uint32_t type, const void *a, size_t alen, const void *
     return 0;
 }
 
+static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
+    malum_gpu_lock();
+    if ((gGpuCaps & MG_CAP_TEX_RELEASE) && (tex->_gpuRT == gGpuEpoch || tex->_gpuTX == gGpuEpoch)) {
+        uint64_t id = malum_gpu_id(tex);
+        malum_gpu_msg(MG_TEX_RELEASE, &id, sizeof id, NULL, 0);
+    }
+    malum_gpu_unlock();
+}
+
 static int malum_gpu_reply(struct mg_reply *r) {
     struct mg_hdr h;
     if (malum_gpu_rd(&h, sizeof h)) return -1;
@@ -4104,7 +4117,9 @@ static int malum_gpu_ready(void) {
     gGpuFd = rf; gGpuWr = wf;
     struct mg_reply rep;
     gGpuHello = 1;
-    int hok = malum_gpu_msg(MG_HELLO, NULL, 0, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0;
+    uint32_t caps = MG_CAP_TEX_RELEASE;
+    int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 &&
+              malum_gpu_reply(&rep) == 0 && rep.status == 0;
     gGpuHello = 0;
     if (!hok) { malum_gpu_fail("hello", *__error()); malum_gpu_drop(); return 0; }
     if (!gGpuFb) {
@@ -4116,6 +4131,7 @@ static int malum_gpu_ready(void) {
         }
     }
     if (!gGpuFb) { malum_gpu_fail("map " MG_FB, *__error()); malum_gpu_drop(); return 0; }
+    gGpuCaps = rep.draws & caps;
     ++gGpuEpoch;
     char b[96];
     snprintf(b, sizeof b, "gpu daemon connected (epoch %u)", gGpuEpoch);
@@ -4154,8 +4170,9 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
 
 /* a render pass begins; 1 when the daemon is taking this encoder */
 static int malum_gpu_pass(RavynV3DMTLTexture *tex, NSUInteger load, double r, double g, double b, double a) {
-    if (!tex || !malum_gpu_ready()) return 0;
+    if (!tex) return 0;
     malum_gpu_lock();
+    if (!malum_gpu_ready()) { malum_gpu_unlock(); return 0; }
     struct mg_pass m;
     memset(&m, 0, sizeof m);
     m.id = malum_gpu_id(tex);
