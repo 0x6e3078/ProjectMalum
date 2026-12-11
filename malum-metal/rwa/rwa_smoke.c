@@ -76,6 +76,72 @@ static struct spec *find_spec(const char *name) {
     return NULL;
 }
 
+/* One real draw: a quad of four vertices in stream 1 (position float4 @0, two float2, a half4 colour @32, stride 48,
+ * the layout WindowServer's fixed_vert_* pipelines were captured with) over a blue 64x64 target, then a readback. */
+static const char *draw_label;
+static void draw_test(struct rwa_device *dev, struct rwa_render *r, const struct rwa_render_info *info) {
+    char why[1024] = "";
+    struct rwa_texture_shape sh = {.pixel_format = 80, .type = 2, .width = 64, .height = 64, .depth = 1,
+                                   .array_length = 1, .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};
+    struct rwa_texture *t = rwa_texture_create(dev, &sh, why, sizeof why);
+    if (!t) { printf("DRAW texture: %s\n", why); return; }
+    const float blue[4] = {0, 0, 1, 1};
+    struct rwa_texture *const col[1] = {t};
+    if (rwa_clear_pass(col, 1, 1, &blue, NULL, NULL, NULL, why, sizeof why)) { printf("DRAW clear: %s\n", why); return; }
+
+    struct rwa_buffer *vb = rwa_buffer_create(dev, 4 * 48, why, sizeof why);
+    if (!vb) { printf("DRAW vb: %s\n", why); return; }
+    float *v = rwa_buffer_map(vb);
+    const float pos[4][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {-0.5f, 0.5f}, {0.5f, 0.5f}};
+    memset(v, 0, 4 * 48);
+    for (int i = 0; i < 4; i++) {
+        float *e = v + i * 12;
+        e[0] = pos[i][0]; e[1] = pos[i][1]; e[2] = 0; e[3] = 1;
+        uint16_t *h = (uint16_t *)(e + 8);
+        h[0] = 0x3c00; h[1] = 0x3800; h[2] = 0; h[3] = 0x3c00;   /* half4 (1, 0.5, 0, 1) */
+    }
+    unsigned nb = info->vertex_buffers > info->fragment_buffers ? info->vertex_buffers : info->fragment_buffers;
+    if (nb < 2) nb = 2;
+    if (nb > 16) nb = 16;
+    struct rwa_buffer *bufs[16] = {0}, *vbufs[16] = {0};
+    for (unsigned i = 0; i < nb; i++) {
+        bufs[i] = rwa_buffer_create(dev, 4096, why, sizeof why);
+        if (bufs[i]) {
+            float *f = rwa_buffer_map(bufs[i]);
+            memset(f, 0, 4096);
+            for (int k = 0; k < 4; k++) f[k * 5 < 16 ? k * 5 : 0] = 1.0f;   /* identity-ish in case it is a matrix */
+        }
+        vbufs[i] = i == 1 ? NULL : bufs[i];
+    }
+    printf("DRAW info: vertex_buffers=%u fragment_buffers=%u fragment_textures=%u attrs=%u\n", info->vertex_buffers,
+           info->fragment_buffers, info->fragment_textures, info->vertex_attribute_count);
+    struct rwa_vertex_stream streams[2] = {{0}, {vb, 0}};
+    struct rwa_draw d;
+    memset(&d, 0, sizeof d);
+    d.color = col;
+    d.color_count = 1;
+    d.primitive = 4;   /* triangle strip */
+    d.vertex_start = 0;
+    d.vertex_count = 4;
+    d.instance_count = 1;
+    d.vertex.buffers = vbufs;
+    d.vertex.buffer_count = nb;
+    d.fragment.buffers = bufs;
+    d.fragment.buffer_count = nb;
+    d.vertex_streams = streams;
+    d.vertex_stream_count = 2;
+    if (rwa_render_draw(r, &d, why, sizeof why)) { printf("DRAW refused: %.600s\n", why); return; }
+    if (rwa_finish(dev, why, sizeof why)) { printf("DRAW finish: %s\n", why); return; }
+    unsigned org[3] = {0, 0, 0}, size[3] = {64, 64, 1};
+    static unsigned char px[64 * 64 * 4];
+    if (rwa_texture_read(t, 0, 0, org, size, px, 64 * 4, why, sizeof why)) { printf("DRAW read: %s\n", why); return; }
+    unsigned changed = 0;
+    for (int i = 0; i < 64 * 64; i++) if (px[i * 4] != 0xff || px[i * 4 + 1] || px[i * 4 + 2]) changed++;
+    const unsigned char *c = px + (32 * 64 + 32) * 4, *k = px + (2 * 64 + 2) * 4;
+    printf("DRAW center bgra=%02x%02x%02x%02x corner bgra=%02x%02x%02x%02x changed=%u of 4096 (a half-size quad is 1024)\n",
+           c[0], c[1], c[2], c[3], k[0], k[1], k[2], k[3], changed);
+}
+
 static int survey(struct rwa_device *dev, const char *libpath, const char *manifest) {
     int fd = open(libpath, O_RDONLY);
     struct stat st;
@@ -123,6 +189,7 @@ static int survey(struct rwa_device *dev, const char *libpath, const char *manif
             struct spec *v = find_spec(tok[2]), *fs = find_spec(tok[3]);
             char why[1024] = "";
             if (!v || !fs || !v->bc || !fs->bc) { printf("SKIP %s (spec missing)\n", tok[1]); bad++; continue; }
+            if (draw_label && strcmp(draw_label, tok[1])) continue;   /* a draw test builds just its pipeline */
             struct rwa_render_shape shape;
             memset(&shape, 0, sizeof shape);
             shape.color_format[0] = (unsigned)atoi(tok[4]);
@@ -152,6 +219,7 @@ static int survey(struct rwa_device *dev, const char *libpath, const char *manif
             if (r) {
                 ok++;
                 printf("OK   %s\n", tok[1]);
+                if (draw_label && !strcmp(draw_label, tok[1])) draw_test(dev, r, &info);
                 rwa_render_destroy(r);
             } else {
                 bad++;
@@ -177,6 +245,7 @@ int main(int argc, char **argv) {
     if (!dev) { printf("device_open: %s\n", why); return 1; }
     printf("device: %s\n", rwa_device_name(dev));
     int rc = basic(dev);
+    if (argc >= 4) draw_label = argv[3];
     if (argc >= 3) rc |= survey(dev, argv[1], argv[2]);
     return rc;
 }
