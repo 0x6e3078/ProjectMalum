@@ -12,6 +12,8 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,9 +44,13 @@ struct pipe_ent {
 static struct pipe_ent pipes[256];
 static unsigned npipes;
 
+enum pipeline_state { PIPE_QUEUED, PIPE_BUILDING, PIPE_READY };
+
 struct rcache {
-    char label[160];
+    const struct pipe_ent *pipeline;
     unsigned fmt;
+    enum pipeline_state state;
+    int requested, warm;
     struct rwa_render *r;
     struct rwa_render_info info;
     struct rwa_texture_decl td[16];   /* the fragment stage's textures, as the module declares them */
@@ -52,7 +58,14 @@ struct rcache {
     char why[600];
 };
 static struct rcache rcaches[512];
-static unsigned nrcache;
+static unsigned nrcache, nwarm;
+static pthread_mutex_t pipeline_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipeline_work = PTHREAD_COND_INITIALIZER;
+
+/* RWA takes this lock during the Gallium phase of creation. AIR translation can run beside drawing. */
+static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
+static void pipe_enter(void) { pthread_mutex_lock(&pipe_lock); }
+static void pipe_leave(void) { pthread_mutex_unlock(&pipe_lock); }
 
 static unsigned hexval(const char *h, uint8_t *out) {
     unsigned n = (unsigned)strlen(h) / 2;
@@ -268,6 +281,7 @@ static void pool_reset(void) {
 
 /* ---- draw accounting --------------------------------------------------------------------------------------------- */
 static unsigned n_draws, n_ok, n_refused;
+static int logged_drawn;
 static char sentences[32][220];
 static unsigned sentence_n[32], nsent;
 
@@ -366,23 +380,52 @@ static double now_ms(void) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
-static struct rcache *render_for(const char *label, unsigned fmt) {
-    for (unsigned i = 0; i < nrcache; i++) if (rcaches[i].fmt == fmt && !strcmp(rcaches[i].label, label)) return &rcaches[i];
-    if (nrcache >= 512) return NULL;
-    struct pipe_ent *pe = NULL;
-    for (unsigned i = 0; i < npipes; i++) if (!strcmp(pipes[i].label, label)) { pe = &pipes[i]; break; }
+static const struct pipe_ent *find_pipeline(const char *label) {
+    for (unsigned i = 0; i < npipes; i++)
+        if (!strcmp(pipes[i].label, label)) return &pipes[i];
+    return NULL;
+}
+
+/* The entries never move, and the worker alone writes build results before publishing PIPE_READY. */
+static struct rcache *pipeline_slot(const struct pipe_ent *pipeline, unsigned fmt) {
+    for (unsigned i = 0; i < nrcache; i++)
+        if (rcaches[i].pipeline == pipeline && rcaches[i].fmt == fmt) return &rcaches[i];
+    if (nrcache == sizeof rcaches / sizeof *rcaches) return NULL;
     struct rcache *rc = &rcaches[nrcache++];
-    memset(rc, 0, sizeof *rc);
-    snprintf(rc->label, sizeof rc->label, "%s", label);
+    rc->pipeline = pipeline;
     rc->fmt = fmt;
-    if (!pe) { snprintf(rc->why, sizeof rc->why, "no pipeline in the manifest"); return rc; }
+    rc->state = PIPE_QUEUED;
+    return rc;
+}
+
+static struct rcache *render_for(const struct pipe_ent *pipeline, unsigned fmt, const char **why) {
+    pthread_mutex_lock(&pipeline_lock);
+    struct rcache *rc = pipeline_slot(pipeline, fmt);
+    if (!rc) {
+        *why = "pipeline table full";
+    } else if (rc->state != PIPE_READY) {
+        rc->requested = 1;
+        pthread_cond_signal(&pipeline_work);
+        *why = "pipeline build pending";
+        rc = NULL;
+    } else if (!rc->r) {
+        *why = rc->why;
+        rc = NULL;
+    }
+    pthread_mutex_unlock(&pipeline_lock);
+    return rc;
+}
+
+static void build_pipeline(struct rcache *rc) {
+    const struct pipe_ent *pe = rc->pipeline;
+    const char *label = pe->label;
     struct rwa_render_shape shape = pe->shape;
-    shape.color_format[0] = fmt;
+    shape.color_format[0] = rc->fmt;
     double t0 = now_ms();
     rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize, pe->fs->base, &shape, &rc->info,
                               rc->why, sizeof rc->why);
     double dt = now_ms() - t0;
-    if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, fmt, dt);
+    if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, rc->fmt, dt);
     if (rc->r) {
         char w2[400] = "";
         if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2, sizeof w2)) {
@@ -390,7 +433,59 @@ static struct rcache *render_for(const char *label, unsigned fmt) {
             rc->ntd = 0;
         }
     }
-    return rc;
+}
+
+static struct rcache *queued_pipeline(void) {
+    struct rcache *warm = NULL;
+    for (unsigned i = 0; i < nrcache; i++) {
+        struct rcache *rc = &rcaches[i];
+        if (rc->state != PIPE_QUEUED) continue;
+        if (rc->requested) return rc;
+        if (!warm) warm = rc;
+    }
+    return warm;
+}
+
+static void *pipeline_worker(void *unused) {
+    (void)unused;
+    unsigned warmed = 0, refused = 0;
+    double start = now_ms();
+    pthread_mutex_lock(&pipeline_lock);
+    for (;;) {
+        struct rcache *rc = queued_pipeline();
+        if (!rc) {
+            pthread_cond_wait(&pipeline_work, &pipeline_lock);
+            continue;
+        }
+        rc->state = PIPE_BUILDING;
+        pthread_mutex_unlock(&pipeline_lock);
+        build_pipeline(rc);
+        if (rc->warm) {
+            if (rc->r) warmed++;
+            else {
+                refused++;
+                printf("warm %s fmt %u: %s\n", rc->pipeline->label, rc->fmt, rc->why);
+            }
+            if (warmed + refused == nwarm)
+                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused, (now_ms() - start) / 1e3);
+        }
+        pthread_mutex_lock(&pipeline_lock);
+        rc->state = PIPE_READY;
+    }
+    return NULL;
+}
+
+static int start_pipeline_worker(void) {
+    for (unsigned i = 0; i < npipes; i++) {
+        const struct pipe_ent *pe = find_pipeline(pipes[i].label);
+        unsigned fmt = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
+        pipeline_slot(pe, fmt)->warm = 1;  /* at most npipes entries, fewer than the cache capacity */
+    }
+    nwarm = nrcache;
+    pthread_t worker;
+    int error = pthread_create(&worker, NULL, pipeline_worker, NULL);
+    if (error) { fprintf(stderr, "pipeline worker: %s\n", strerror(error)); return -1; }
+    return 0;
 }
 
 /* What a declared slot gets when CoreAnimation bound nothing the daemon has, or bound a 2D texture where the shader wants
@@ -420,25 +515,18 @@ static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
     return cache[ti][ei] = t;
 }
 
-static void on_draw(const struct mg_draw *m, const uint8_t *data) {
+static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex *rt, struct rcache *rc) {
     char why[1024] = "";
-    n_draws++;
-    struct tex *rt = tex_find(m->rt_id);
-    if (!rt) { n_refused++; note(m->label, "no render target"); return; }
-    struct rcache *rc = render_for(m->label, rt->fmt);
-    if (!rc || !rc->r) { n_refused++; note(m->label, rc ? rc->why : "pipeline table full"); return; }
-    struct pipe_ent *pe = NULL;
-    for (unsigned i = 0; i < npipes; i++) if (!strcmp(pipes[i].label, m->label)) { pe = &pipes[i]; break; }
+    const struct pipe_ent *pe = rc->pipeline;
 
     int is_stream[16] = {0};
     unsigned nstreams = 0;
-    if (pe)
-        for (unsigned k = 0; k < RWA_MAX_VERTEX_ATTRIBUTES; k++)
-            if (pe->shape.vertex_attribute[k].format && pe->shape.vertex_attribute[k].buffer_index < 16) {
-                unsigned bi = pe->shape.vertex_attribute[k].buffer_index;
-                is_stream[bi] = 1;
-                if (bi + 1 > nstreams) nstreams = bi + 1;
-            }
+    for (unsigned k = 0; k < RWA_MAX_VERTEX_ATTRIBUTES; k++)
+        if (pe->shape.vertex_attribute[k].format && pe->shape.vertex_attribute[k].buffer_index < 16) {
+            unsigned bi = pe->shape.vertex_attribute[k].buffer_index;
+            is_stream[bi] = 1;
+            if (bi + 1 > nstreams) nstreams = bi + 1;
+        }
     struct rwa_buffer *vbufs[16] = {0}, *fbufs[16] = {0};
     struct rwa_buffer_bind vtab[16], ftab[16];
     struct rwa_vertex_stream streams[16];
@@ -520,6 +608,20 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     else dirty_full(rt);
 }
 
+static void on_draw(const struct mg_draw *m, const uint8_t *data) {
+    n_draws++;
+    struct tex *rt = tex_find(m->rt_id);
+    if (!rt) { n_refused++; note(m->label, "no render target"); return; }
+    const struct pipe_ent *pe = find_pipeline(m->label);
+    if (!pe) { n_refused++; note(m->label, "no pipeline in the manifest"); return; }
+    const char *why;
+    struct rcache *rc = render_for(pe, rt->fmt, &why);
+    if (!rc) { n_refused++; note(m->label, why); return; }
+    pipe_enter();
+    draw_ready(m, data, rt, rc);
+    pipe_leave();
+}
+
 static uint8_t *fb_map;
 static unsigned char *rb_buf;
 static size_t rb_cap;
@@ -537,6 +639,8 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);
     finish();
+    rep->draws = n_draws; rep->drawn = n_ok; rep->refused = n_refused;
+    n_draws = n_ok = n_refused = 0;
     struct tex *e = tex_find(m->id);
     frame_no++;
     if (!e) { rep->status = 1; return; }
@@ -560,14 +664,15 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
      * which the display (IOMFB) composes from */
     for (unsigned r = 0; r < h; r++)
         memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp, (size_t)w * e->bpp);
+    rep->x = x; rep->y = y; rep->w = w; rep->h = h;
+    if ((rep->drawn && !logged_drawn) || (frame_no % 30) == 1)
+        printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB, %llu released\n",
+               (unsigned long long)frame_no, e->w, e->h, x, y, w, h,
+               rep->draws, rep->drawn, rep->refused, ntex,
+               (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
+    if (rep->drawn) logged_drawn = 1;
     pool_reset();
     evict();
-    rep->x = x; rep->y = y; rep->w = w; rep->h = h;
-    rep->draws = n_draws; rep->drawn = n_ok; rep->refused = n_refused;
-    if ((frame_no % 30) == 1) printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB, %llu released\n",
-                                     (unsigned long long)frame_no, e->w, e->h, x, y, w, h, n_draws, n_ok, n_refused, ntex,
-                                     (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
-    n_draws = n_ok = n_refused = 0;
 }
 
 static void reset_state(void) {
@@ -575,6 +680,8 @@ static void reset_state(void) {
     while (ntex) { rwa_texture_destroy(texs[--ntex].t); }
     pool_reset();
     textures_released = 0;
+    n_draws = n_ok = n_refused = 0;
+    logged_drawn = 0;
     printf("client connected: state reset\n");
 }
 
@@ -601,63 +708,87 @@ static int write_full(int fd, const void *buf, size_t n) {
     return 0;
 }
 
-/* 0: the client went away (its reply end closed); 1: the request stream is broken (the daemon then exits and launchd
- * restarts it with fresh FIFOs) */
-static int serve(int rfd, int fd) {
+static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) {
+    int reply = 0;
+    switch (h->type) {
+    case MG_HELLO: {
+        if (h->len != 0 && h->len != sizeof client_caps) return -1;
+        reset_state();
+        client_caps = 0;
+        if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
+        client_caps &= MG_CAP_TEX_RELEASE;
+        if (client_caps & MG_CAP_TEX_RELEASE) printf("client requested texture release support\n");
+        memset(rep, 0, sizeof *rep);
+        rep->draws = client_caps;
+        reply = 1;
+        break;
+    }
+    case MG_TEX_RELEASE: {
+        uint64_t id;
+        if (!(client_caps & MG_CAP_TEX_RELEASE) || h->len != sizeof id) return -1;
+        memcpy(&id, buf, sizeof id);
+        struct tex *e = tex_find(id);
+        if (e) {
+            tex_drop(e);
+            textures_released++;
+        }
+        break;
+    }
+    case MG_PASS:
+        if (h->len >= sizeof(struct mg_pass)) on_pass((struct mg_pass *)buf, buf + sizeof(struct mg_pass));
+        break;
+    case MG_TEX:
+        if (h->len >= sizeof(struct mg_tex)) {
+            struct mg_tex *t = (struct mg_tex *)buf;
+            if (h->len >= sizeof *t + t->len) on_tex(t, buf + sizeof *t);
+        }
+        break;
+    case MG_DRAW:
+        if (h->len >= sizeof(struct mg_draw)) {
+            const struct mg_draw *draw = (const struct mg_draw *)buf;
+            size_t need = (size_t)draw->ib_len + sizeof *draw;
+            for (unsigned i = 0; i < 16; i++) need += (size_t)draw->vb_len[i] + draw->fb_len[i];
+            if (need > h->len || !memchr(draw->label, 0, sizeof draw->label)) return -1;
+            on_draw(draw, buf + sizeof *draw);
+        }
+        break;
+    case MG_PRESENT:
+        if (h->len >= sizeof(struct mg_present)) { on_present((struct mg_present *)buf, rep); reply = 1; }
+        break;
+    default: break;
+    }
+    return reply;
+}
+
+/* Keep MG_REQ open for nonblocking client opens until the first request has bytes.
+ * Then let client close (including a partial packet) produce EOF on the real reader. */
+static int serve(int rfd, int fd, int keeper) {
     static uint8_t *buf;
     static size_t cap;
+    struct pollfd request = {.fd = rfd, .events = POLLIN};
+    int ready;
+    do { ready = poll(&request, 1, -1); } while (ready < 0 && errno == EINTR);
+    close(keeper);
+    if (ready < 0 || !(request.revents & POLLIN)) return 0;
     for (;;) {
         struct mg_hdr h;
-        if (read_full(rfd, &h, sizeof h)) return 1;
+        if (read_full(rfd, &h, sizeof h)) return 0;
         if (h.magic != MG_MAGIC || h.len > (96u << 20)) { printf("bad request header (magic %08x len %u)\n", h.magic, h.len); return 1; }
-        if (h.len > cap) { free(buf); buf = malloc(h.len); cap = buf ? h.len : 0; if (!buf) return 1; }
-        if (h.len && read_full(rfd, buf, h.len)) return 1;
+        if (h.len > cap) {
+            free(buf);
+            buf = malloc(h.len);
+            cap = buf ? h.len : 0;
+            if (!buf) return 1;
+        }
+        if (h.len && read_full(rfd, buf, h.len)) return 0;
         struct mg_reply rep;
-        int reply = 0;
-        switch (h.type) {
-        case MG_HELLO: {
-            if (h.len != 0 && h.len != sizeof client_caps) return 1;
-            reset_state();
-            client_caps = 0;
-            if (h.len) memcpy(&client_caps, buf, sizeof client_caps);
-            client_caps &= MG_CAP_TEX_RELEASE;
-            if (client_caps & MG_CAP_TEX_RELEASE) printf("client requested texture release support\n");
-            memset(&rep, 0, sizeof rep);
-            rep.draws = client_caps;
-            reply = 1;
-            break;
-        }
-        case MG_TEX_RELEASE: {
-            uint64_t id;
-            if (!(client_caps & MG_CAP_TEX_RELEASE) || h.len != sizeof id) return 1;
-            memcpy(&id, buf, sizeof id);
-            struct tex *e = tex_find(id);
-            if (e) {
-                tex_drop(e);
-                textures_released++;
-            }
-            break;
-        }
-        case MG_PASS:
-            if (h.len >= sizeof(struct mg_pass)) on_pass((struct mg_pass *)buf, buf + sizeof(struct mg_pass));
-            break;
-        case MG_TEX:
-            if (h.len >= sizeof(struct mg_tex)) {
-                struct mg_tex *t = (struct mg_tex *)buf;
-                if (h.len >= sizeof *t + t->len) on_tex(t, buf + sizeof *t);
-            }
-            break;
-        case MG_DRAW:
-            if (h.len >= sizeof(struct mg_draw)) on_draw((struct mg_draw *)buf, buf + sizeof(struct mg_draw));
-            break;
-        case MG_PRESENT:
-            if (h.len >= sizeof(struct mg_present)) { on_present((struct mg_present *)buf, &rep); reply = 1; }
-            break;
-        default: break;
-        }
+        if (h.type != MG_DRAW) pipe_enter();
+        int reply = dispatch(&h, buf, &rep);
+        if (h.type != MG_DRAW) pipe_leave();
+        if (reply < 0) return 1;
         if (reply) {
             struct mg_hdr rh = {MG_MAGIC, MG_REPLY, sizeof rep, h.seq};
-            if (write_full(fd, &rh, sizeof rh) || write_full(fd, &rep, sizeof rep)) { printf("client gone\n"); return 0; }
+            if (write_full(fd, &rh, sizeof rh) || write_full(fd, &rep, sizeof rep)) return 0;
         }
     }
 }
@@ -675,6 +806,17 @@ static void crash(int sig, siginfo_t *si, void *uc) {
     _exit(128 + sig);
 }
 
+static int open_listener(void) {
+    unlink(MG_REQ);
+    unlink(MG_REP);
+    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) { perror("mkfifo"); return -1; }
+    chmod(MG_REQ, 0666);
+    chmod(MG_REP, 0666);
+    int keeper = open(MG_REQ, O_RDWR);
+    if (keeper < 0) perror(MG_REQ);
+    return keeper;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc < 3) { fprintf(stderr, "usage: malum_gpud LIB.metallib MANIFEST\n"); return 2; }
@@ -686,6 +828,10 @@ int main(int argc, char **argv) {
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+
+    unlink(MG_SOCK);
+    int keeper = open_listener();
+    if (keeper < 0) return 1;
 
     char why[512] = "";
     dev = rwa_device_open(why, sizeof why);
@@ -699,34 +845,28 @@ int main(int argc, char **argv) {
     fb_map = mmap(NULL, MG_FB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ffd, 0);
     if (fb_map == MAP_FAILED) { perror("mmap fb"); return 1; }
 
-    unlink(MG_SOCK);
-    unlink(MG_REQ);
-    unlink(MG_REP);
-    {
-        /* each pipeline for the target format WindowServer made it for (the manifest records it) */
-        double t0 = now_ms();
-        unsigned ok = 0, bad = 0;
-        for (unsigned i = 0; i < npipes; i++) {
-            unsigned f = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
-            struct rcache *rc = render_for(pipes[i].label, f);
-            if (rc && rc->r) ok++; else { bad++; if (rc) printf("warm %s fmt %u: %s\n", pipes[i].label, f, rc->why); }
-        }
-        printf("warmed %u pipelines (%u refused) in %.1f s\n", ok, bad, (now_ms() - t0) / 1e3);
-    }
-    unlink(MG_REP);
-    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) { perror("mkfifo"); return 1; }
-    chmod(MG_REQ, 0666);
-    chmod(MG_REP, 0666);
-    int rq = open(MG_REQ, O_RDWR);   /* held for good: a client's O_NONBLOCK write open succeeds exactly while we run */
-    if (rq < 0) { perror(MG_REQ); return 1; }
+    close(ffd);
+    rwa_set_pipe_lock(pipe_enter, pipe_leave);
+    if (start_pipeline_worker()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
-        int rp = open(MG_REP, O_WRONLY);   /* blocks until a client opens its reply end */
-        if (rp < 0) { if (errno == EINTR) continue; perror(MG_REP); return 1; }
-        fcntl(rp, F_SETNOSIGPIPE, 1);
+        int rq = open(MG_REQ, O_RDONLY);
+        if (rq < 0) { perror(MG_REQ); return 1; }
+        int rp;
+        do { rp = open(MG_REP, O_WRONLY); } while (rp < 0 && errno == EINTR);
+        if (rp < 0) { perror(MG_REP); return 1; }
         printf("client connected\n");
-        int broken = serve(rq, rp);
+        int broken = serve(rq, rp, keeper);
         close(rp);
-        if (broken) { printf("request stream broken; exiting for a clean restart\n"); return 1; }
+        close(rq);
+        if (broken) {
+            printf("request stream broken; reopening FIFOs\n");
+            keeper = open_listener();
+        } else {
+            printf("client gone\n");
+            keeper = open(MG_REQ, O_RDWR);
+            if (keeper < 0) perror(MG_REQ);
+        }
+        if (keeper < 0) return 1;
     }
 }
