@@ -1,0 +1,127 @@
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index 03fb589..a532ec7 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -373,8 +373,34 @@ struct v3d_key {
+         bool robust_image_access;
+         bool robust_image_access_2;
+         bool null_descriptor;
++        bool texture_indexed_sampler_formats;
+ };
+
++static inline unsigned
++v3d_tex_return_index(const struct v3d_key *key, const nir_tex_instr *tex)
++{
++        if (key->texture_indexed_sampler_formats)
++                return tex->texture_index;
++
++        return nir_tex_instr_need_sampler(tex) ?
++                tex->sampler_index : tex->backend_flags;
++}
++
++/* P1 hardware flags occupy bits 0–2. Gallium uses bits 16–23 to
++ * retain the view index alongside the sampler index in bits 24–31.
++ */
++static inline unsigned
++v3d_tmu_p1_texture_index(uint32_t data)
++{
++        return (data >> 16) & 0xff;
++}
++
++static inline uint32_t
++v3d_tmu_p1_flags(uint32_t data)
++{
++        return data & 0x7;
++}
++
+ struct v3d_fs_key {
+         struct v3d_key base;
+         bool is_points;
+diff --git a/src/broadcom/compiler/v3d_tex.c b/src/broadcom/compiler/v3d_tex.c
+index 7c159c9..303f304 100644
+--- a/src/broadcom/compiler/v3d_tex.c
++++ b/src/broadcom/compiler/v3d_tex.c
+@@ -231,18 +231,12 @@ v3d_vir_emit_tex(struct v3d_compile *c, nir_tex_instr *instr)
+ {
+         unsigned texture_idx = instr->texture_index;
+
+-        /* For instructions that don't have a sampler (i.e. txf) we bind
+-         * default sampler state via the backend_flags to handle precision.
+-         */
+-        unsigned sampler_idx = nir_tex_instr_need_sampler(instr) ?
+-                               instr->sampler_index : instr->backend_flags;
+-
+         /* Even if the texture operation doesn't need a sampler by
+          * itself, we still need to add the sampler configuration
+          * parameter if the output is 32 bit
+          */
+         bool output_type_32_bit =
+-                (c->key->sampler_is_32b & (1 << sampler_idx));
++                (c->key->sampler_is_32b & (1u << v3d_tex_return_index(c->key, instr)));
+
+         struct V3D42_TMU_CONFIG_PARAMETER_0 p0_unpacked = {
+         };
+@@ -343,7 +337,9 @@ v3d_vir_emit_tex(struct v3d_compile *c, nir_tex_instr *instr)
+                          * driver to decide which sampler to put in the actual
+                          * address field.
+                          */
+-                        p1_packed |= sampler_idx << 24;
++                        p1_packed |= instr->sampler_index << 24;
++                        if (c->key->texture_indexed_sampler_formats)
++                                p1_packed |= texture_idx << 16;
+
+                         vir_WRTMUC(c, QUNIFORM_TMU_CONFIG_P1, p1_packed);
+                 } else {
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 780448e..9b9cb55 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -634,8 +634,7 @@ lower_tex_packing_cb(const nir_tex_instr *tex, const void *data)
+ {
+    struct v3d_compile *c = (struct v3d_compile *) data;
+
+-   int sampler_index = nir_tex_instr_need_sampler(tex) ?
+-      tex->sampler_index : tex->backend_flags;
++   unsigned sampler_index = v3d_tex_return_index(c->key, tex);
+
+    return (c->key->sampler_is_32b & (1 << sampler_index)) ?
+       nir_lower_tex_packing_none : nir_lower_tex_packing_16;
+diff --git a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
+index 7040ed1..47f9a6d 100644
+--- a/src/gallium/drivers/v3d/v3d_program.c
++++ b/src/gallium/drivers/v3d/v3d_program.c
+@@ -579,6 +579,7 @@ static void
+ v3d_setup_shared_key(struct v3d_context *v3d, struct v3d_key *key,
+                      struct v3d_texture_stateobj *texstate)
+ {
++        key->texture_indexed_sampler_formats = true;
+         const struct v3d_device_info *devinfo = &v3d->screen->devinfo;
+
+         for (int i = 0; i < texstate->num_textures; i++) {
+diff --git a/src/gallium/drivers/v3d/v3d_uniforms.c b/src/gallium/drivers/v3d/v3d_uniforms.c
+index a6a1b1e..c7369cd 100644
+--- a/src/gallium/drivers/v3d/v3d_uniforms.c
++++ b/src/gallium/drivers/v3d/v3d_uniforms.c
+@@ -186,10 +186,11 @@ write_tmu_p1(struct v3d_job *job,
+              struct v3d_texture_stateobj *texstate,
+              uint32_t data)
+ {
+-        uint32_t unit = v3d_unit_data_get_unit(data);
+-        struct pipe_sampler_state *psampler = texstate->samplers[unit];
++        unsigned sampler_idx = v3d_unit_data_get_unit(data);
++        unsigned texture_idx = v3d_tmu_p1_texture_index(data);
++        struct pipe_sampler_state *psampler = texstate->samplers[sampler_idx];
+         struct v3d_sampler_state *sampler = v3d_sampler_state(psampler);
+-        struct pipe_sampler_view *psview = texstate->textures[unit];
++        struct pipe_sampler_view *psview = texstate->textures[texture_idx];
+         struct v3d_sampler_view *sview = v3d_sampler_view(psview);
+         int variant = 0;
+
+@@ -205,6 +206,6 @@ write_tmu_p1(struct v3d_job *job,
+         if (sampler->border_color_variants)
+                 variant = sview->sampler_variant;
+
+-        uint32_t p1_packed = v3d_unit_data_get_offset(data);
++        uint32_t p1_packed = v3d_tmu_p1_flags(data);
+         v3d_pack_unnormalized_coordinates(&job->v3d->screen->devinfo, &p1_packed,
+                                           sampler->base.unnormalized_coords);

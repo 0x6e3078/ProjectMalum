@@ -3,7 +3,7 @@
 Mesa's Gallium `v3d` driver expects a Linux DRM render node. Malum's GPU is driven by the
 `RavynV3DAccelerator` IOKit user client (`malum-kext/malum_v3d_service.cpp`). `libdrm-xnu` is the small
 slice of libdrm that Mesa's v3d code calls (`drmIoctl`, `drmSyncobj*`, `drmPrime*`, `drmGetVersion`,
-`drmGetCap`), implemented on top of that user client. Mesa itself needs only two small patches.
+`drmGetCap`), implemented on top of that user client.
 
 | DRM ioctl | Kernel selector |
 |---|---|
@@ -30,6 +30,8 @@ Not provided yet: perf counters, the CPU job queue, multisync, timeline syncobjs
 - `mesa-patches/0001`: `v3d_bufmgr.c` maps BOs through `malum_drm_mmap` on Apple platforms.
 - `mesa-patches/0002`: meson looks up libdrm on darwin when v3d is built, and counts darwin + v3d as a
   graphics frontend (otherwise NIR and cso are built as stubs).
+- `mesa-patches/0003`: Gallium V3D selects the view and sampler independently for Metal shaders.
+  The texture format controls return packing and the sampler slot supplies filtering and addressing.
 - `build_mesa_macos.sh`: cross-builds the driver for arm64 macOS on Linux (clang + ld64.lld + meson)
   and links `gallium_tri`.
 - `drm_selftest.c`: exercises the shim without Mesa (idents, BO create/map, a TFU copy, syncobjs, handle churn).
@@ -48,4 +50,4 @@ The DRM uapi headers it compiles against are Mesa's copies (MIT).
 
 - Mesa 27.0-devel Gallium v3d, the V3D compiler, NIR and the Gallium auxiliary code all build for
   arm64-apple-macos, and `gallium_tri` links.
-- On-device results for `drm_selftest` and `gallium_tri` are not in yet.
+- On the Pi 5, both the plain and split-sampler triangle pass on V3D 7.1.7.0.

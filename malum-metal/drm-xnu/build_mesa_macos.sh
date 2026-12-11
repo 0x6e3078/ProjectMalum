@@ -70,9 +70,12 @@ ninja "${LIBS[@]}"
 
 INC=(-I"$HERE" -I"$HERE/include" -I"$WORK/src/include" -I"$WORK/src/src" -I"$WORK/src/src/gallium/include"
      -I"$WORK/src/src/gallium/auxiliary" -I"$WORK/src/src/gallium/winsys" -I"$WORK/src/src/gallium/drivers"
-     -I"$WORK/build/src" -I"$WORK/build/src/util" -I"$WORK/build/src/compiler" -I"$WORK/build/src/compiler/nir"
+     -I"$WORK/src/src/compiler/nir" -I"$WORK/build/src" -I"$WORK/build/src/util" -I"$WORK/build/src/compiler" -I"$WORK/build/src/compiler/nir"
      -I"$WORK/build/src/gallium/auxiliary")
-clang "${T[@]}" -O2 -std=gnu11 -Wall -Wno-unused-function "${INC[@]}" -c "$HERE/gallium_tri.c" -o "$WORK/out/gallium_tri.o"
+# The NIR headers need the same feature macros as the driver that consumes them.
+mapfile -t MESA_DEFS < <(ninja -t commands src/gallium/drivers/v3d/libv3d.a.p/v3d_context.c.o |
+    tail -1 | tr ' ' '\n' | grep -E '^-D' | grep -v PACKAGE_VERSION | sort -u)
+clang "${T[@]}" "${MESA_DEFS[@]}" -O2 -std=gnu11 -Wall -Wno-unused-function "${INC[@]}" -c "$HERE/gallium_tri.c" -o "$WORK/out/gallium_tri.o"
 clang "${T[@]}" -O2 -std=gnu11 -Wall "${INC[@]}" -c "$HERE/malum_drm_xnu.c" -o "$WORK/out/malum_drm_xnu.o"
 clang++ "${T[@]}" -fuse-ld=lld "$WORK/out/gallium_tri.o" "$WORK/out/malum_drm_xnu.o" "${LIBS[@]/#/$WORK/build/}" \
     -framework IOKit -framework CoreFoundation -lz -o "$WORK/out/gallium_tri"

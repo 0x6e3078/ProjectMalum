@@ -1,7 +1,7 @@
 /* First Mesa rendering on Project Malum: Gallium v3d over libdrm-xnu.
  * Clears a 256x256 RGBA8 render target to blue, draws a red triangle with Gallium's pass-through shaders,
  * reads it back through the CPU, checks a few pixels, and writes a PPM.
- *   usage: gallium_tri [out.ppm] */
+ *   usage: gallium_tri [out.ppm] [--split-sampler] */
 #include <execinfo.h>
 #include <signal.h>
 #include <mach/arm/thread_status.h>
@@ -10,12 +10,14 @@
 #include <unistd.h>
 
 #include "cso_cache/cso_context.h"
+#include "compiler/nir/nir_builder.h"
 #include "pipe/p_context.h"
 #include "pipe/p_screen.h"
 #include "pipe/p_state.h"
 #include "util/box.h"
 #include "util/u_draw_quad.h"
 #include "util/u_inlines.h"
+#include "util/u_sampler.h"
 #include "util/u_simple_shaders.h"
 #include "v3d/drm/v3d_drm_public.h"
 #include "util/driconf.h"
@@ -43,10 +45,39 @@ static void crash(int sig, siginfo_t *si, void *uc) {
 }
 #define STEP(s) do { printf("step: %s\n", s); } while (0)
 
-enum { W = 256, H = 256 };
+enum { W = 256, H = 256, TEXTURE_SLOT = 3, SAMPLER_SLOT = 1 };
+
+static void *split_sampler_shader(struct pipe_context *ctx) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+        ctx->screen->nir_options[MESA_SHADER_FRAGMENT], "split sampler triangle");
+    nir_tex_instr *tex = nir_tex_instr_create(b.shader, 1);
+    tex->op = nir_texop_tex;
+    tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+    tex->coord_components = 2;
+    tex->dest_type = nir_type_float32;
+    tex->texture_index = TEXTURE_SLOT;
+    tex->sampler_index = SAMPLER_SLOT;
+    tex->src[0].src_type = nir_tex_src_coord;
+    tex->src[0].src = nir_src_for_ssa(nir_imm_vec2(&b, 0.5f, 0.5f));
+    nir_def_init(&tex->instr, &tex->def, 4, 32);
+    nir_builder_instr_insert(&b, &tex->instr);
+    BITSET_SET(b.shader->info.textures_used, TEXTURE_SLOT);
+    BITSET_SET(b.shader->info.samplers_used, SAMPLER_SLOT);
+    b.shader->info.num_textures = TEXTURE_SLOT + 1;
+    nir_variable *out = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "color");
+    out->data.location = FRAG_RESULT_DATA0;
+    nir_store_var(&b, out, &tex->def, 0xf);
+    struct pipe_shader_state state = {.type = PIPE_SHADER_IR_NIR, .ir.nir = b.shader};
+    return ctx->create_fs_state(ctx, &state);
+}
 
 int main(int argc, char **argv) {
     const char *out = argc > 1 ? argv[1] : "tri.ppm";
+    const bool split_sampler = argc == 3 && !strcmp(argv[2], "--split-sampler");
+    if (argc > 2 && !split_sampler) {
+        fprintf(stderr, "usage: gallium_tri [out.ppm] [--split-sampler]\n");
+        return 2;
+    }
     struct sigaction sa = {0};
     sa.sa_sigaction = crash;
     sa.sa_flags = SA_SIGINFO;
@@ -145,7 +176,7 @@ int main(int argc, char **argv) {
     const enum tgsi_semantic sem[2] = {TGSI_SEMANTIC_POSITION, TGSI_SEMANTIC_COLOR};
     const unsigned idx[2] = {0, 0};
     void *vs = util_make_vertex_passthrough_shader(ctx, 2, sem, idx, false);
-    void *fs =
+    void *fs = split_sampler ? split_sampler_shader(ctx) :
         util_make_fragment_passthrough_shader(ctx, TGSI_SEMANTIC_COLOR, TGSI_INTERPOLATE_PERSPECTIVE, true);
     if (!vs || !fs) {
         fprintf(stderr, "FAIL shader creation (vs %p fs %p)\n", vs, fs);
@@ -170,6 +201,41 @@ int main(int argc, char **argv) {
         {{0.8f, -0.8f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}},
         {{0.0f, 0.8f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}},
     };
+    struct pipe_sampler_view *views[TEXTURE_SLOT + 1] = {0};
+    void *samplers[SAMPLER_SLOT + 1] = {0};
+    if (split_sampler) {
+        struct pipe_resource sample_template = templ;
+        sample_template.width0 = sample_template.height0 = 1;
+        sample_template.format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+        sample_template.bind = PIPE_BIND_SAMPLER_VIEW;
+        struct pipe_resource *sample = screen->resource_create(screen, &sample_template);
+        if (!sample) {
+            fprintf(stderr, "FAIL sample texture allocation\n");
+            return 1;
+        }
+        const float red_sample[4] = {1.f, 0.f, 0.f, 1.f};
+        struct pipe_box sample_box;
+        u_box_2d(0, 0, 1, 1, &sample_box);
+        ctx->texture_subdata(ctx, sample, 0, PIPE_MAP_WRITE, &sample_box,
+                             red_sample, sizeof red_sample, sizeof red_sample);
+        struct pipe_sampler_view view_template;
+        u_sampler_view_default_template(&view_template, sample, sample_template.format);
+        views[TEXTURE_SLOT] = ctx->create_sampler_view(ctx, sample, &view_template);
+        pipe_resource_reference(&sample, NULL);
+        struct pipe_sampler_state sampler_template = {
+            .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+            .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+            .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
+        };
+        samplers[SAMPLER_SLOT] = ctx->create_sampler_state(ctx, &sampler_template);
+        if (!views[TEXTURE_SLOT] || !samplers[SAMPLER_SLOT]) {
+            fprintf(stderr, "FAIL split sampler state creation\n");
+            return 1;
+        }
+        ctx->set_sampler_views(ctx, MESA_SHADER_FRAGMENT, 0, ARRAY_SIZE(views), 0, views);
+        ctx->bind_sampler_states(ctx, MESA_SHADER_FRAGMENT, 0, ARRAY_SIZE(samplers), samplers);
+    }
+
     STEP("vertex elements set");
     util_draw_user_vertex_buffer(cso, verts, MESA_PRIM_TRIANGLES, 3, 2);
 
@@ -213,11 +279,21 @@ int main(int argc, char **argv) {
                 fwrite(px + y * xfer->stride + x * 4, 1, 3, f);
         fclose(f);
     }
-    ctx->texture_unmap(ctx, xfer);
 
     /* expected triangle area: 0.5 * (0.8*W) * (0.8*H) = 20972 px for 256x256 */
     const int ok = c[0] > 200 && c[2] < 40 && k[2] > 200 && k[0] < 40 && red > 18000 && red < 24000;
-    printf("%s: Mesa gallium v3d triangle\n", ok ? "PASS" : "FAIL");
+    ctx->texture_unmap(ctx, xfer);
+    printf("%s: Mesa gallium v3d triangle%s\n", ok ? "PASS" : "FAIL",
+           split_sampler ? " (separate texture and sampler indices)" : "");
+
+    if (split_sampler) {
+        void *sampler = samplers[SAMPLER_SLOT];
+        memset(samplers, 0, sizeof samplers);
+        ctx->bind_sampler_states(ctx, MESA_SHADER_FRAGMENT, 0, ARRAY_SIZE(samplers), samplers);
+        ctx->set_sampler_views(ctx, MESA_SHADER_FRAGMENT, 0, 0, ARRAY_SIZE(views), NULL);
+        ctx->delete_sampler_state(ctx, sampler);
+        pipe_sampler_view_reference(&views[TEXTURE_SLOT], NULL);
+    }
 
     cso_destroy_context(cso);
     ctx->delete_vs_state(ctx, vs);
