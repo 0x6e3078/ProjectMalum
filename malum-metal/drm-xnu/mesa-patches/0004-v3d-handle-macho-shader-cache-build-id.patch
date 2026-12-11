@@ -1,0 +1,23 @@
+Subject: [PATCH] v3d: use the actual build ID for shader cache keys
+
+diff --git a/src/gallium/drivers/v3d/v3d_disk_cache.c b/src/gallium/drivers/v3d/v3d_disk_cache.c
+index 83a29ce..4704c8c 100644
+--- a/src/gallium/drivers/v3d/v3d_disk_cache.c
++++ b/src/gallium/drivers/v3d/v3d_disk_cache.c
+@@ -54,10 +54,13 @@ void v3d_disk_cache_init(struct v3d_screen *screen)
+ {
+         const struct build_id_note *note =
+                 build_id_find_nhdr_for_addr(v3d_disk_cache_init);
+-        assert(note && build_id_length(note) == BUILD_ID_EXPECTED_HASH_LENGTH);
++        if (!note || !build_id_length(note) || build_id_length(note) > BLAKE3_KEY_LEN)
++                return;
+
+-        const uint8_t *id_sha1 = build_id_data(note);
+-        assert(id_sha1);
++        /* Darwin's build ID is the 16-byte Mach-O UUID. Pad the actual ID to
++         * the width the cache key formatter consumes, including on ELF. */
++        uint8_t id_sha1[BLAKE3_KEY_LEN];
++        copy_build_id_to_sha1(id_sha1, note);
+
+         char timestamp[BLAKE3_HEX_LEN];
+         _mesa_sha1_format(timestamp, id_sha1);

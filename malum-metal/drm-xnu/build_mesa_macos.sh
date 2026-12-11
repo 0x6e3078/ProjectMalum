@@ -64,7 +64,9 @@ if [ ! -f "$WORK/build/build.ninja" ]; then
     (cd "$WORK/src" && PKG_CONFIG_LIBDIR="$WORK/pc" meson setup "$WORK/build" --cross-file "$WORK/cross-arm64-macos.ini" \
         -Dgallium-drivers=v3d -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
         -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dvideo-codecs= -Dzstd=disabled \
-        -Dexpat=disabled -Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuildtype=debugoptimized)
+        -Dexpat=disabled -Dshader-cache=enabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuildtype=debugoptimized)
+else
+    meson configure "$WORK/build" -Dshader-cache=enabled
 fi
 
 cd "$WORK/build"
