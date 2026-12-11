@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <time.h>
 #include <mach/arm/thread_status.h>
 
 #include "air_metal.h"
@@ -46,6 +47,8 @@ struct rcache {
     unsigned fmt;
     struct rwa_render *r;
     struct rwa_render_info info;
+    struct rwa_texture_decl td[16];   /* the fragment stage's textures, as the module declares them */
+    unsigned ntd;
     char why[600];
 };
 static struct rcache rcaches[512];
@@ -190,7 +193,7 @@ static void tex_drop(struct tex *e) {
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
     if (ntex >= 1024) { snprintf(why, ws, "texture table full"); return NULL; }
     struct rwa_texture_shape sh = {.pixel_format = fmt, .type = 2, .width = w, .height = h, .depth = 1, .array_length = 1,
-                                   .mip_levels = 1, .sample_count = 1, .usage = 1 | (rt ? 4 : 0)};
+                                   .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};   /* read + render target: a texture CoreAnimation sent may be drawn into later */
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
     if (!t) return NULL;
     struct tex *e = &texs[ntex++];
@@ -338,7 +341,7 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     struct tex *e = tex_find(m->id);
     if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt)) { tex_drop(e); e = NULL; }
     if (e) finish();   /* queued draws must not see the new contents */
-    if (!e) e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why);
+    if (!e) { evict(); e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why); }
     if (!e) { note("texture create", why); free(baked); return; }
     e->last_use = frame_no;
     unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
@@ -357,6 +360,12 @@ static struct rwa_sampler *dflt_sampler(void) {
     return s;
 }
 
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
 static struct rcache *render_for(const char *label, unsigned fmt) {
     for (unsigned i = 0; i < nrcache; i++) if (rcaches[i].fmt == fmt && !strcmp(rcaches[i].label, label)) return &rcaches[i];
     if (nrcache >= 512) return NULL;
@@ -369,9 +378,46 @@ static struct rcache *render_for(const char *label, unsigned fmt) {
     if (!pe) { snprintf(rc->why, sizeof rc->why, "no pipeline in the manifest"); return rc; }
     struct rwa_render_shape shape = pe->shape;
     shape.color_format[0] = fmt;
+    double t0 = now_ms();
     rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize, pe->fs->base, &shape, &rc->info,
                               rc->why, sizeof rc->why);
+    double dt = now_ms() - t0;
+    if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, fmt, dt);
+    if (rc->r) {
+        char w2[400] = "";
+        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2, sizeof w2)) {
+            printf("textures of %s: %s\n", label, w2);
+            rc->ntd = 0;
+        }
+    }
     return rc;
+}
+
+/* What a declared slot gets when CoreAnimation bound nothing the daemon has, or bound a 2D texture where the shader wants
+ * another kind (the plug-in only sends 2D ones): a transparent 1x1 for 2D, and for 3D a 2x2x2 cube whose corners are
+ * their own coordinates -- with linear filtering that is the identity, so a colour LUT the daemon lacks changes nothing. */
+static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
+    static struct rwa_texture *cache[2][3];
+    unsigned ti = type == 7 ? 1 : 0, ei = element == RWA_ELEMENT_INT ? 1 : element == RWA_ELEMENT_UINT ? 2 : 0;
+    if (type != 2 && type != 7) return NULL;
+    if (cache[ti][ei]) return cache[ti][ei];
+    char why[400] = "";
+    unsigned fmt = ei == 1 ? 74 : ei == 2 ? 73 : 70;   /* RGBA8Sint, RGBA8Uint, RGBA8Unorm */
+    unsigned n = ti ? 2 : 1;
+    struct rwa_texture_shape sh = {.pixel_format = fmt, .type = type, .width = n, .height = n, .depth = ti ? 2 : 1, .array_length = 1,
+                                   .mip_levels = 1, .sample_count = 1, .usage = 1};
+    struct rwa_texture *t = rwa_texture_create(dev, &sh, why, sizeof why);
+    if (!t) { printf("dummy texture type %u: %s\n", type, why); return NULL; }
+    uint8_t px[2 * 2 * 2 * 4];
+    memset(px, 0, sizeof px);
+    if (ti)
+        for (unsigned z = 0; z < 2; z++) for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 2; x++) {
+            uint8_t *q = px + ((z * 2 + y) * 2 + x) * 4;
+            q[0] = x ? 255 : 0; q[1] = y ? 255 : 0; q[2] = z ? 255 : 0; q[3] = 255;
+        }
+    unsigned o3[3] = {0, 0, 0}, s3[3] = {n, n, ti ? 2 : 1};
+    if (rwa_texture_write(t, 0, 0, o3, s3, px, n * 4, why, sizeof why)) printf("dummy texture write: %s\n", why);
+    return cache[ti][ei] = t;
 }
 
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
@@ -428,6 +474,16 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
         struct tex *t = tex_find(m->ft_id[i]);
         if (t) { ftex[i] = t->t; nft = i + 1; t->last_use = frame_no; }
     }
+    for (unsigned k = 0; k < rc->ntd; k++) {
+        unsigned ix = rc->td[k].index;
+        if (ix >= 32) continue;
+        unsigned ty = rc->td[k].type_known ? rc->td[k].type : 2;
+        if (ftex[ix] && ty == 2) continue;
+        struct rwa_texture *dt = dummy_tex(ty, rc->td[k].element);
+        if (!dt) { n_refused++; note(m->label, "a texture slot of a kind the daemon cannot stand in for"); return; }
+        ftex[ix] = dt;
+        if (ix + 1 > nft) nft = ix + 1;
+    }
     struct rwa_sampler *fsmp[16] = {0};
     unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
     for (unsigned i = 0; i < ns; i++) fsmp[i] = dflt_sampler();
@@ -453,7 +509,10 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     }
     if (m->has_vp) d.viewport = m->vp;
     if (m->has_sc) d.scissor = m->sc;
+    double td = now_ms();
     if (rwa_render_draw(rc->r, &d, why, sizeof why)) { n_refused++; note(m->label, why); return; }
+    td = now_ms() - td;
+    if (td > 200) printf("slow draw %s fmt %u: %.0f ms\n", m->label, rt->fmt, td);
     dirty_since_finish = 1;
     n_ok++;
     if (m->has_sc) dirty_add(rt, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
@@ -620,6 +679,18 @@ int main(int argc, char **argv) {
 
     unlink(MG_SOCK);
     unlink(MG_REQ);
+    unlink(MG_REP);
+    {
+        /* each pipeline for the target format WindowServer made it for (the manifest records it) */
+        double t0 = now_ms();
+        unsigned ok = 0, bad = 0;
+        for (unsigned i = 0; i < npipes; i++) {
+            unsigned f = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
+            struct rcache *rc = render_for(pipes[i].label, f);
+            if (rc && rc->r) ok++; else { bad++; if (rc) printf("warm %s fmt %u: %s\n", pipes[i].label, f, rc->why); }
+        }
+        printf("warmed %u pipelines (%u refused) in %.1f s\n", ok, bad, (now_ms() - t0) / 1e3);
+    }
     unlink(MG_REP);
     if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) { perror("mkfifo"); return 1; }
     chmod(MG_REQ, 0666);
