@@ -29,7 +29,7 @@ for line in open(idx, encoding="utf-8", errors="replace"):
     p = line.rstrip("\n").split(" ")
     if len(p) >= 3 and p[1] == "WindowServer": lines_by_pid.append(p)
 # n>0 specs: the c lines that follow
-specs = {}; psos = []
+specs = {}; psos = []; plain_functions = set()
 i = 0
 while i < len(lines_by_pid):
     p = lines_by_pid[i]
@@ -53,6 +53,8 @@ while i < len(lines_by_pid):
                 specs[name] = (base, args)
             elif len(cs) != n:
                 print("incomplete c lines for", name, len(cs), n, file=sys.stderr)
+    elif len(p) >= 5 and p[2] == "fn" and p[3] == "L1":
+        plain_functions.add(p[4])
     elif p[2] == "pso":
         kv = dict(x.split("=", 1) for x in p[3:] if "=" in x)
         v, f = kv.get("v", ""), kv.get("f", "")
@@ -77,6 +79,13 @@ for fn in os.listdir(cap):
         if ix is None: continue
         args.append("%d=%s" % (ix, encode(t, v.split(","))))
     specs.setdefault(name, (base, args))
+# A PSO can reference a function created without function constants; the capture
+# logs those as fn records and has no named spec file for them.
+for _, vertex, fragment in psos:
+    for name in (vertex, fragment):
+        if name in plain_functions:
+            specs.setdefault(name, (name, []))
+
 res = []
 for name, (base, args) in specs.items():
     res.append("S %s %s %s" % (name, base, " ".join(args)))
