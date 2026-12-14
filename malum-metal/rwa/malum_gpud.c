@@ -93,9 +93,9 @@ static int load_manifest(const char *libpath, const char *manifest) {
     if (!f) { perror(manifest); return -1; }
     static char line[8192];
     while (fgets(line, sizeof line, f)) {
-        char *tok[48];
+        char *tok[160];
         unsigned nt = 0;
-        for (char *p = strtok(line, " \r\n"); p && nt < 48; p = strtok(NULL, " \r\n")) tok[nt++] = p;
+        for (char *p = strtok(line, " \r\n"); p && nt < 160; p = strtok(NULL, " \r\n")) tok[nt++] = p;
         if (!nt) continue;
         if (tok[0][0] == 'S' && nt >= 3 && nspecs < 256) {
             struct spec *s = &specs[nspecs++];
