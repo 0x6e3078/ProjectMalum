@@ -33,7 +33,7 @@
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
 struct spec { char name[96], base[64]; struct rwa_constant c[96]; unsigned nc; void *bc; size_t bcsize; };
-static struct spec specs[256];
+static struct spec specs[512];
 static unsigned nspecs;
 
 struct pipe_ent {
@@ -41,7 +41,7 @@ struct pipe_ent {
     struct spec *v, *fs;
     struct rwa_render_shape shape;
 };
-static struct pipe_ent pipes[256];
+static struct pipe_ent pipes[512];
 static unsigned npipes;
 
 enum pipeline_state { PIPE_QUEUED, PIPE_BUILDING, PIPE_READY };
@@ -97,7 +97,7 @@ static int load_manifest(const char *libpath, const char *manifest) {
         unsigned nt = 0;
         for (char *p = strtok(line, " \r\n"); p && nt < 160; p = strtok(NULL, " \r\n")) tok[nt++] = p;
         if (!nt) continue;
-        if (tok[0][0] == 'S' && nt >= 3 && nspecs < 256) {
+        if (tok[0][0] == 'S' && nt >= 3 && nspecs < 512) {
             struct spec *s = &specs[nspecs++];
             snprintf(s->name, sizeof s->name, "%s", tok[1]);
             snprintf(s->base, sizeof s->base, "%s", tok[2]);
@@ -118,7 +118,7 @@ static int load_manifest(const char *libpath, const char *manifest) {
                 memcpy(s->bc, fn->bitcode, s->bcsize);
                 rwa_constants_register(s->bc, s->bcsize, s->c, s->nc);
             }
-        } else if (tok[0][0] == 'P' && nt >= 5 && npipes < 256) {
+        } else if (tok[0][0] == 'P' && nt >= 5 && npipes < 512) {
             struct spec *v = find_spec(tok[2]), *fs = find_spec(tok[3]);
             if (!v || !fs || !v->bc || !fs->bc) continue;
             struct pipe_ent *pe = &pipes[npipes++];
@@ -154,7 +154,7 @@ static int load_manifest(const char *libpath, const char *manifest) {
 /* ---- device state ----------------------------------------------------------------------------------------------- */
 static struct rwa_device *dev;
 
-struct tex { uint64_t id; struct rwa_texture *t; unsigned w, h, fmt, bpp; int rt; uint64_t last_use; unsigned dx0, dy0, dx1, dy1; };
+struct tex { uint64_t id, parent_id; struct rwa_texture *t; unsigned w, h, fmt, bpp, sw; int rt, is_view; uint64_t last_use; unsigned dx0, dy0, dx1, dy1; };
 static void dirty_full(struct tex *t) { t->dx0 = 0; t->dy0 = 0; t->dx1 = t->w; t->dy1 = t->h; }
 static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     long x1 = x + w, y1 = y + h;
@@ -169,7 +169,7 @@ static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     if ((unsigned)x1 > t->dx1) t->dx1 = (unsigned)x1;
     if ((unsigned)y1 > t->dy1) t->dy1 = (unsigned)y1;
 }
-static struct tex texs[1024];
+static struct tex texs[2048];
 static unsigned ntex;
 static uint64_t frame_no;
 static uint32_t client_caps;
@@ -183,9 +183,12 @@ static struct tex *tex_find(uint64_t id) {
 
 static unsigned fmt_bpp(unsigned fmt) {
     switch (fmt) {
-    case 1: case 10: return 1;
-    case 30: return 2;
-    case 115: return 8;
+    case 1: case 10: case 11: case 12: case 13: case 14: return 1;
+    case 20: case 22: case 23: case 24: case 25:
+    case 30: case 31: case 32: case 33: case 34:
+    case 40: case 41: case 42: case 43: return 2;
+    case 110: case 112: case 113: case 114: case 115: case 550: case 551: return 8;
+    case 123: case 124: case 125: return 16;
     default: return 4;
     }
 }
@@ -197,25 +200,37 @@ static void finish(void) {
 }
 
 static void tex_drop(struct tex *e) {
+    uint64_t dropped_id = e->id;
     finish();
     rwa_texture_destroy(e->t);
     *e = texs[--ntex];
+    /* Drop any child texture views referencing the dropped backing resource. */
+    for (unsigned i = 0; i < ntex; ) {
+        if (texs[i].is_view && texs[i].parent_id == dropped_id) {
+            rwa_texture_destroy(texs[i].t);
+            texs[i] = texs[--ntex];
+        } else {
+            i++;
+        }
+    }
 }
 
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
-    if (ntex >= 1024) { snprintf(why, ws, "texture table full"); return NULL; }
+    if (ntex >= 2048) { snprintf(why, ws, "texture table full"); return NULL; }
     struct rwa_texture_shape sh = {.pixel_format = fmt, .type = 2, .width = w, .height = h, .depth = 1, .array_length = 1,
                                    .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};   /* read + render target: a texture CoreAnimation sent may be drawn into later */
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
     if (!t) return NULL;
     struct tex *e = &texs[ntex++];
+    memset(e, 0, sizeof *e);
     e->id = id; e->t = t; e->w = w; e->h = h; e->fmt = fmt; e->bpp = fmt_bpp(fmt); e->rt = rt; e->last_use = frame_no;
     return e;
 }
 
 static uint64_t tex_bytes(void) {
     uint64_t n = 0;
-    for (unsigned i = 0; i < ntex; i++) n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
+    for (unsigned i = 0; i < ntex; i++)
+        if (!texs[i].is_view) n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
     return n;
 }
 
@@ -296,27 +311,6 @@ static void note(const char *label, const char *why) {
     }
 }
 
-/* ---- texture swizzle baked into the texels (the library has none) --------------------------------------------------- */
-static unsigned char *bake_swizzle(const unsigned char *src, unsigned fmt, unsigned w, unsigned h, unsigned pitch, unsigned sw) {
-    unsigned bpp = fmt == 1 || fmt == 10 ? 1 : fmt == 30 ? 2 : (fmt == 70 || fmt == 80) ? 4 : 0;
-    if (!bpp) return NULL;
-    unsigned char *out = malloc((size_t)w * h * 4);
-    if (!out) return NULL;
-    for (unsigned y = 0; y < h; y++)
-        for (unsigned x = 0; x < w; x++) {
-            const unsigned char *p = src + (size_t)y * pitch + (size_t)x * bpp;
-            unsigned char c[6] = {0, 255, 0, 0, 0, 255};
-            if (fmt == 1) c[5] = p[0];
-            else if (fmt == 10) c[2] = p[0];
-            else if (fmt == 30) { c[2] = p[0]; c[3] = p[1]; }
-            else if (fmt == 70) { c[2] = p[0]; c[3] = p[1]; c[4] = p[2]; c[5] = p[3]; }
-            else { c[2] = p[2]; c[3] = p[1]; c[4] = p[0]; c[5] = p[3]; }
-            unsigned char *o = out + ((size_t)y * w + x) * 4;
-            for (int k = 0; k < 4; k++) { unsigned code = (sw >> (8 * k)) & 0xff; o[k] = c[code > 5 ? 2 + k : code]; }
-        }
-    return out;
-}
-
 /* ---- messages ----------------------------------------------------------------------------------------------------- */
 static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     char why[600] = "";
@@ -330,7 +324,10 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     }
     e->rt = 1;
     e->last_use = frame_no;
-    if (fresh || m->load != 1) dirty_full(e);
+    if (fresh || m->load != 1) {
+        dirty_full(e);
+        if (e->is_view) { struct tex *par = tex_find(e->parent_id); if (par) dirty_full(par); }
+    }
     struct rwa_texture *const col[1] = {e->t};
     float c4[1][4] = {{m->clear[0], m->clear[1], m->clear[2], m->clear[3]}};
     if (m->load == 2 || (fresh && !(m->load == 1 && m->init_len))) {
@@ -345,22 +342,51 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
 
 static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     char why[600] = "";
-    unsigned fmt = m->fmt, pitch = m->pitch;
-    unsigned char *baked = NULL;
-    const uint8_t *src = bytes;
-    if (m->sw && m->sw != 0x05040302u) {
-        baked = bake_swizzle(bytes, m->fmt, m->w, m->h, m->pitch, m->sw);
-        if (baked) { src = baked; fmt = 70; pitch = m->w * 4; }
-    }
+    unsigned sw = m->sw == 0x05040302u ? 0 : m->sw;
     struct tex *e = tex_find(m->id);
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt)) { tex_drop(e); e = NULL; }
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->rt || e->is_view)) { tex_drop(e); e = NULL; }
     if (e) finish();   /* queued draws must not see the new contents */
-    if (!e) { evict(); e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why); }
-    if (!e) { note("texture create", why); free(baked); return; }
+    if (!e) { evict(); e = tex_make(m->id, m->w, m->h, m->fmt, 0, why, sizeof why); }
+    if (!e) { note("texture create", why); return; }
     e->last_use = frame_no;
+    if (e->sw != sw) {
+        rwa_texture_set_swizzle(e->t, sw);
+        e->sw = sw;
+    }
     unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
-    if (rwa_texture_write(e->t, 0, 0, o3, s3, src, pitch, why, sizeof why)) note("texture write", why);
-    free(baked);
+    if (rwa_texture_write(e->t, 0, 0, o3, s3, bytes, m->pitch, why, sizeof why)) note("texture write", why);
+}
+
+static void on_tex_view(const struct mg_tex_view *m) {
+    char why[600] = "";
+    unsigned sw = m->sw == 0x05040302u ? 0 : m->sw;
+    struct tex *parent = tex_find(m->parent_id);
+    if (!parent) { note("texture view", "parent texture not found"); return; }
+    unsigned eff_fmt = m->fmt ? m->fmt : parent->fmt;
+    struct tex *e = tex_find(m->id);
+    if (e && e->is_view && e->parent_id == m->parent_id && e->fmt == eff_fmt && e->sw == sw) {
+        e->last_use = frame_no;
+        parent->last_use = frame_no;
+        return;
+    }
+    if (e) { tex_drop(e); parent = tex_find(m->parent_id); if (!parent) return; }
+    if (ntex >= 2048) { note("texture view", "texture table full"); return; }
+    struct rwa_texture *vt = rwa_texture_view_swizzle(parent->t, eff_fmt, sw, why, sizeof why);
+    if (!vt) { note("texture view", why); return; }
+    e = &texs[ntex++];
+    memset(e, 0, sizeof *e);
+    e->id = m->id;
+    e->parent_id = m->parent_id;
+    e->t = vt;
+    e->w = parent->w;
+    e->h = parent->h;
+    e->fmt = eff_fmt;
+    e->bpp = fmt_bpp(eff_fmt);
+    e->sw = sw;
+    e->rt = parent->rt;
+    e->is_view = 1;
+    e->last_use = frame_no;
+    parent->last_use = frame_no;
 }
 
 static struct rwa_sampler *dflt_sampler(void) {
@@ -560,7 +586,10 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     for (unsigned i = 0; i < 32; i++) {
         if (!m->ft_kind[i]) continue;
         struct tex *t = tex_find(m->ft_id[i]);
-        if (t) { ftex[i] = t->t; nft = i + 1; t->last_use = frame_no; }
+        if (t) {
+            ftex[i] = t->t; nft = i + 1; t->last_use = frame_no;
+            if (t->is_view) { struct tex *par = tex_find(t->parent_id); if (par) par->last_use = frame_no; }
+        }
     }
     for (unsigned k = 0; k < rc->ntd; k++) {
         unsigned ix = rc->td[k].index;
@@ -606,6 +635,14 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     if (m->has_sc) dirty_add(rt, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
     else if (m->has_vp) dirty_add(rt, (long)m->vp[0], (long)m->vp[1], (long)m->vp[2], (long)m->vp[3]);
     else dirty_full(rt);
+    if (rt->is_view) {
+        struct tex *par = tex_find(rt->parent_id);
+        if (par) {
+            if (m->has_sc) dirty_add(par, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
+            else if (m->has_vp) dirty_add(par, (long)m->vp[0], (long)m->vp[1], (long)m->vp[2], (long)m->vp[3]);
+            else dirty_full(par);
+        }
+    }
 }
 
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
@@ -715,8 +752,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= MG_CAP_TEX_RELEASE;
-        printf("client hello (texture release %s)\n", client_caps ? "enabled" : "disabled");
+        client_caps &= (MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW);
+        printf("client hello (texture release %s, texture view %s)\n",
+               (client_caps & MG_CAP_TEX_RELEASE) ? "enabled" : "disabled",
+               (client_caps & MG_CAP_TEX_VIEW) ? "enabled" : "disabled");
         memset(rep, 0, sizeof *rep);
         rep->draws = client_caps;
         reply = 1;
@@ -731,6 +770,13 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
             tex_drop(e);
             textures_released++;
         }
+        break;
+    }
+    case MG_TEX_VIEW: {
+        struct mg_tex_view mv;
+        if (!(client_caps & MG_CAP_TEX_VIEW) || h->len != sizeof mv) return -1;
+        memcpy(&mv, buf, sizeof mv);
+        on_tex_view(&mv);
         break;
     }
     case MG_PASS:

@@ -774,6 +774,7 @@ typedef struct {
     int _doneCount;
     RavynV3DMTLTexture *_presentTex;
     uint32_t _gpuPresentEpoch;
+    int _explicitPresent;
     id _userDict;
 }
 - (id)blitCommandEncoder;
@@ -1977,11 +1978,13 @@ RAVYN_RESOLVE_FALLBACK
 @end
 
 static void malum_gpu_tex_release(RavynV3DMTLTexture *tex);
+static void malum_cap_tex_release(RavynV3DMTLTexture *tex);
 
 @implementation RavynV3DMTLTexture
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
     if (_gpuRT || _gpuTX) malum_gpu_tex_release(self);
+    malum_cap_tex_release(self);
     ravyn_tex_unregister(self);
     if (_isView) { [_viewParent release]; _viewParent = nil; [super dealloc]; return; }
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
@@ -2005,11 +2008,11 @@ RAVYN_RESOLVE_FALLBACK
 - (BOOL)isAliasable { return NO; }
 - (void)makeAliasable { }
 - (BOOL)isShareable { return _iosurface != NULL; }
-- (id)parentTexture { return nil; }
+- (id)parentTexture { return _isView ? _viewParent : nil; }
 - (id)buffer { return _parentBuf; }
 - (NSUInteger)bufferOffset { return _parentBufOff; }
 - (NSUInteger)bufferBytesPerRow { return _pitch; }
-- (id)rootResource { return self; }
+- (id)rootResource { return (_isView && _viewParent) ? [(RavynV3DMTLTexture *)_viewParent rootResource] : self; }
 - (id)heap { return nil; }
 - (NSUInteger)heapOffset { return 0; }
 - (NSUInteger)allocatedSize { return _bytesLen; }
@@ -2017,19 +2020,25 @@ RAVYN_RESOLVE_FALLBACK
 - (NSUInteger)protectionOptions { return 0; }
 - (void)setResponsibleProcess:(int)pid { (void)pid; }
 - (NSUInteger)setPurgeableState:(NSUInteger)s { return s; }
-- (id)newTextureViewWithPixelFormat:(NSUInteger)pf { (void)pf; return [self retain]; }
+- (id)newTextureViewWithPixelFormat:(NSUInteger)pf {
+    return [self newTextureViewWithPixelFormat:pf textureType:2 levels:(NSRange){0, 1} slices:(NSRange){0, 1} swizzle:0];
+}
 - (id)newTextureViewWithPixelFormat:(NSUInteger)pf textureType:(NSUInteger)tt levels:(NSRange)lv slices:(NSRange)sl {
-    (void)pf; (void)tt; (void)lv; (void)sl; return [self retain];
+    return [self newTextureViewWithPixelFormat:pf textureType:tt levels:lv slices:sl swizzle:0];
 }
 - (id)newTextureViewWithPixelFormat:(NSUInteger)pf textureType:(NSUInteger)tt levels:(NSRange)lv slices:(NSRange)sl swizzle:(uint32_t)sw {
     (void)tt; (void)lv; (void)sl;
-    if (!sw || sw == 0x05040302u) return [self retain];
-    /* A swizzled view shares this texture's memory and remembers the swizzle: CoreAnimation reads an RG8 mask through (r,r,r,g) */
+    if (sw == 0x05040302u) sw = 0;
+    NSUInteger effPf = pf ? pf : _pixelFormat;
+    if (effPf == _pixelFormat && !sw) return [self retain];
+    /* A view shares the backing texture's memory (and IOSurface pointer, non-owning) while recording its own
+     * pixel format and swizzle channels (e.g. BGRA8_sRGB view or RG8 (r,r,r,g) mask view). */
     RavynV3DMTLTexture *v = [[RavynV3DMTLTexture alloc] init];
     v->_device = _device; v->_conn = _conn;
     v->_width = _width; v->_height = _height; v->_pitch = _pitch; v->_bytesLen = _bytesLen;
-    v->_pixelFormat = pf ? pf : _pixelFormat;
+    v->_pixelFormat = effPf;
     v->_contents = _contents; v->_alphaContents = _alphaContents; v->_alphaPitch = _alphaPitch; v->_alphaLen = _alphaLen;
+    v->_iosurface = _iosurface;
     v->_swizzle = sw; v->_isView = 1; v->_viewParent = [self retain];
     return v;
 }
@@ -2889,7 +2898,9 @@ RAVYN_RESOLVE_FALLBACK
         memcpy((uint8_t *)dst->_contents + dOff, (const uint8_t *)src->_contents + sOff, rowBytes);
     }
     if (dst->_boHandle) { uint64_t sh2 = dst->_boHandle; IOConnectCallScalarMethod(_cb->_conn, 7, &sh2, 1, NULL, NULL); }
-    if (dst->_iosurface && dst->_width >= 640 && dst->_height >= 400 &&
+    if (dst->_iosurface &&
+        ((gDev.fbW && gDev.fbH) ? (dst->_width == gDev.fbW && dst->_height == gDev.fbH)
+                                : (dst->_width >= 640 && dst->_height >= 400)) &&
         (ravyn_bpp(dst->_pixelFormat) == 4 || ravyn_bpp(dst->_pixelFormat) == 8) && !_cb->_presentTex) {
         _cb->_presentTex = [dst retain];
     }
@@ -3827,45 +3838,83 @@ static int gRavynDumpedIcon = 0;
     if (srcRetained && src) [src release];
 }
 
-/* ---- Project Malum: one WindowServer frame, recorded for replay through the Metal-over-Gallium library ------------------
- * While the present counter is MALUM_CAP_SEQ, every render pass and draw goes to /private/tmp/malum_frame/frame.txt, with the
- * bytes they read (vertex streams, constant buffers, textures, index data) as content-addressed blobs b<hash>_<len>.bin.
- * rwa_smoke replays it: the same command stream is what a GPU daemon will be sent. Lines:
- *   PASS <rt> <w> <h> <fmt> <pitch> <load 0/1/2> <r> <g> <b> <a>      then RTINIT <blob> when the load action is Load
- *   DRAW <label> <prim> <start> <count> <indexed 0/1> <index type> <index blob> <instances>
- *   VP x y w h znear zfar / SC x y w h / VB|FB <index> <blob> <len> / FT <index> RT <rt> / FT <index> TX <id> w h fmt pitch blob alphablob
+/* ---- Project Malum: WindowServer frame(s) recorded for offline replay through the Metal-over-Gallium library -----------
+ * By default records kCapSeqs[] = {40, 75, 95, 130}. Setting MALUM_CAP_START (and optionally MALUM_CAP_END) records a
+ * contiguous range of frames [start..end] (e.g. MALUM_CAP_START=1 MALUM_CAP_END=80) so persistent wallpaper layers,
+ * cross-command-buffer render targets, and cross-frame glass/blur backdrops are captured without gaps.
+ *
+ * Lines (backward-compatible with rwa_smoke / rwa_replay_host):
+ *   PASS <rt> <w> <h> <fmt> <pitch> <load 0/1/2> <r> <g> <b> <a>      then RTINIT <blob> when fresh and load == 1
+ *   DRAW <label> <prim> <start> <count> <indexed 0/1> <index type> <index blob> <instances> <base_vertex> <base_instance>
+ *   VP x y w h znear zfar / SC x y w h / VB|FB <index> <blob> <len> <off>
+ *   FT <index> RT <rt_id> [sw] [view_fmt]
+ *   FT <index> TX <id> w h fmt pitch blob alphablob <sw>
+ *   FT <index> NONE <id> w h fmt
  *   END
+ *   PRESENT <rt_id> <w> <h>
+ *   CB_END
  */
 #define MALUM_CAP_DIR "/private/tmp/malum_frame"
 static const int kCapSeqs[] = {40, 75, 95, 130};
 extern int vsnprintf(char *, size_t, const char *, __builtin_va_list);
+extern uint32_t IOSurfaceGetSeed(void *surface);
 static NSUInteger gCapInst = 1, gCapBI;
 static int gCapLock;
 static int gCapFd = -1;
-static int gCapCur = -1;
-static uint64_t gCapRT[96];
+static int gCapLastSeq = -1;
+static int gCapRangeInit, gCapRangeStart = -1, gCapRangeEnd = -1;
+static uint64_t gCapRT[512];
 static unsigned gCapNRT;
-static uint64_t gCapTXid[96];
-static char gCapTXname[96][64], gCapTXalpha[96][64];
+static uint64_t gCapTXid[512], gCapTXtok[512];
+static char gCapTXname[512][64], gCapTXalpha[512][64];
 static unsigned gCapNTX;
+
+static int malum_cap_parse_int(const char *s) {
+    if (!s || !*s) return -1;
+    int v = 0;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
+    return v;
+}
+
+static int malum_cap_want_seq(int seq) {
+    if (!gCapRangeInit) {
+        gCapRangeInit = 1;
+        const char *st = getenv("MALUM_CAP_START");
+        const char *en = getenv("MALUM_CAP_END");
+        if (st && *st) {
+            gCapRangeStart = malum_cap_parse_int(st);
+            gCapRangeEnd = (en && *en) ? malum_cap_parse_int(en) : (gCapRangeStart + 60);
+        }
+    }
+    if (gCapRangeStart >= 0) return seq >= gCapRangeStart && seq <= gCapRangeEnd;
+    for (unsigned i = 0; i < sizeof(kCapSeqs) / sizeof(kCapSeqs[0]); i++)
+        if (kCapSeqs[i] == seq) return 1;
+    return 0;
+}
 
 static int malum_cap_on(void) {
     if (!gRavynIsWS) return 0;
-    int want = -1;
-    for (unsigned i = 0; i < sizeof(kCapSeqs) / sizeof(kCapSeqs[0]); i++) if (kCapSeqs[i] == gRavynPresentSeq) want = (int)i;
-    if (want != gCapCur) {
+    int seq = (int)gRavynPresentSeq;
+    int want = malum_cap_want_seq(seq);
+    if (!want) {
         if (gCapFd >= 0) { close(gCapFd); gCapFd = -1; }
-        gCapCur = want;
-        gCapNRT = 0;
-        gCapNTX = 0;
-        if (want >= 0) {
-            char path[96];
-            (void)mkdir(MALUM_CAP_DIR, 0777);
-            (void)chmod(MALUM_CAP_DIR, 0777);
-            snprintf(path, sizeof(path), MALUM_CAP_DIR "/frame_%d.txt", kCapSeqs[want]);
-            gCapFd = open(path, 0x0601 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
-            if (gCapFd >= 0) (void)fchmod(gCapFd, 0666);
+        return 0;
+    }
+    if (gCapFd < 0 || seq != gCapLastSeq) {
+        if (gCapFd >= 0) { close(gCapFd); gCapFd = -1; }
+        /* Persist gCapRT/gCapTX across consecutive frames (seq == gCapLastSeq + 1) so cross-frame
+         * RT dependencies stay RT references; reset on gaps so isolated snapshots emit RTINIT. */
+        if (gCapLastSeq < 0 || seq != gCapLastSeq + 1) {
+            gCapNRT = 0;
+            gCapNTX = 0;
         }
+        gCapLastSeq = seq;
+        char path[96];
+        (void)mkdir(MALUM_CAP_DIR, 0777);
+        (void)chmod(MALUM_CAP_DIR, 0777);
+        snprintf(path, sizeof(path), MALUM_CAP_DIR "/frame_%d.txt", seq);
+        gCapFd = open(path, 0x0601 /* O_WRONLY|O_CREAT|O_TRUNC */, 0666);
+        if (gCapFd >= 0) (void)fchmod(gCapFd, 0666);
     }
     return gCapFd >= 0;
 }
@@ -3906,25 +3955,69 @@ static void malum_cap_blob(const void *p, size_t n, char *out, size_t outsz) {
     close(fd);
 }
 
-static uint64_t malum_cap_texid(RavynV3DMTLTexture *t) { return t->_resId ? t->_resId : (uint64_t)(uintptr_t)t; }
+static RavynV3DMTLTexture *malum_cap_base(RavynV3DMTLTexture *t) {
+    while (t && t->_isView && t->_viewParent) t = (RavynV3DMTLTexture *)t->_viewParent;
+    return t;
+}
+
+static uint64_t malum_cap_texid(RavynV3DMTLTexture *t) {
+    return t->_resId ? t->_resId : (uint64_t)(uintptr_t)t;
+}
+
 static int malum_cap_has(const uint64_t *tab, unsigned n, uint64_t id) {
     for (unsigned i = 0; i < n; i++) if (tab[i] == id) return 1;
     return 0;
 }
 
+static void malum_cap_tex_release(RavynV3DMTLTexture *t) {
+    if (!t || !gRavynIsWS) return;
+    uint64_t id = malum_cap_texid(t);
+    malum_cap_lock();
+    for (unsigned i = 0; i < gCapNRT; ) {
+        if (gCapRT[i] == id) gCapRT[i] = gCapRT[--gCapNRT];
+        else i++;
+    }
+    for (unsigned i = 0; i < gCapNTX; ) {
+        if (gCapTXid[i] == id) {
+            gCapTXid[i] = gCapTXid[--gCapNTX];
+            gCapTXtok[i] = gCapTXtok[gCapNTX];
+            memcpy(gCapTXname[i], gCapTXname[gCapNTX], 64);
+            memcpy(gCapTXalpha[i], gCapTXalpha[gCapNTX], 64);
+        } else i++;
+    }
+    malum_cap_unlock();
+}
+
 static void malum_cap_pass(RavynV3DMTLTexture *tex, NSUInteger load, double r, double g, double b, double a) {
     if (!tex || !malum_cap_on()) return;
     malum_cap_lock();
-    uint64_t id = malum_cap_texid(tex);
+    RavynV3DMTLTexture *base = malum_cap_base(tex);
+    uint64_t id = malum_cap_texid(base);
     malum_cap_line("PASS %llu %lu %lu %lu %lu %lu %g %g %g %g", (unsigned long long)id, (unsigned long)tex->_width,
                    (unsigned long)tex->_height, (unsigned long)tex->_pixelFormat, (unsigned long)tex->_pitch, (unsigned long)load,
                    r, g, b, a);
-    if (load == 1 && tex->_contents && tex->_bytesLen && tex->_bytesLen <= (24u << 20) && !malum_cap_has(gCapRT, gCapNRT, id)) {
+    if (load == 1 && base->_contents && base->_bytesLen && base->_bytesLen <= (24u << 20) && !malum_cap_has(gCapRT, gCapNRT, id)) {
         char bl[64];
-        malum_cap_blob(tex->_contents, tex->_bytesLen, bl, sizeof(bl));
+        malum_cap_blob(base->_contents, base->_bytesLen, bl, sizeof(bl));
         malum_cap_line("RTINIT %s", bl);
     }
-    if (!malum_cap_has(gCapRT, gCapNRT, id) && gCapNRT < 96) gCapRT[gCapNRT++] = id;
+    if (!malum_cap_has(gCapRT, gCapNRT, id) && gCapNRT < 512) gCapRT[gCapNRT++] = id;
+    malum_cap_unlock();
+}
+
+static void malum_cap_present(RavynV3DMTLTexture *tex) {
+    if (!tex || !malum_cap_on()) return;
+    malum_cap_lock();
+    RavynV3DMTLTexture *base = malum_cap_base(tex);
+    uint64_t id = malum_cap_texid(base);
+    malum_cap_line("PRESENT %llu %lu %lu", (unsigned long long)id, (unsigned long)tex->_width, (unsigned long)tex->_height);
+    malum_cap_unlock();
+}
+
+static void malum_cap_cb_end(void) {
+    if (!malum_cap_on()) return;
+    malum_cap_lock();
+    malum_cap_line("CB_END");
     malum_cap_unlock();
 }
 
@@ -3942,6 +4035,13 @@ static void malum_cap_bufs(const char *tag, RavynV3DMTLBuffer *const *bufs, cons
             malum_cap_line("%s %d %s %lu %lu", tag, i, bl, (unsigned long)len, (unsigned long)offs[i]);
         }
     }
+}
+
+static uint64_t malum_cap_tx_tok(RavynV3DMTLTexture *t) {
+    if (t->_iosurface) return (uint64_t)IOSurfaceGetSeed(t->_iosurface) | (1ull << 40);
+    if (t->_contents && t->_bytesLen && t->_bytesLen <= (1u << 20))
+        return malum_fnv64((const uint8_t *)t->_contents, t->_bytesLen);
+    return (uint64_t)gRavynPresentSeq | (2ull << 40);
 }
 
 static void malum_cap_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, NSUInteger start, NSUInteger count, int indexed,
@@ -3964,28 +4064,40 @@ static void malum_cap_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, 
     for (int i = 0; i < 32; i++) {
         RavynV3DMTLTexture *t = e->_fragTex[i];
         if (!t) continue;
-        uint64_t id = malum_cap_texid(t);
+        RavynV3DMTLTexture *base = malum_cap_base(t);
+        uint64_t id = malum_cap_texid(base);
+        unsigned sw = (unsigned)t->_swizzle;
         if (malum_cap_has(gCapRT, gCapNRT, id)) {
-            malum_cap_line("FT %d RT %llu", i, (unsigned long long)id);
-        } else if (t->_contents && t->_bytesLen && t->_bytesLen <= (24u << 20)) {
+            if (sw || t->_pixelFormat != base->_pixelFormat)
+                malum_cap_line("FT %d RT %llu %u %lu", i, (unsigned long long)id, sw, (unsigned long)t->_pixelFormat);
+            else
+                malum_cap_line("FT %d RT %llu", i, (unsigned long long)id);
+        } else if (base->_contents && base->_bytesLen && base->_bytesLen <= (24u << 20)) {
             char bl[64], al[64] = "-";
+            uint64_t tok = malum_cap_tx_tok(base);
             unsigned k = 0;
             while (k < gCapNTX && gCapTXid[k] != id) k++;
-            if (k < gCapNTX) {
+            if (k < gCapNTX && gCapTXtok[k] == tok) {
                 snprintf(bl, sizeof(bl), "%s", gCapTXname[k]);
                 snprintf(al, sizeof(al), "%s", gCapTXalpha[k]);
             } else {
-                malum_cap_blob(t->_contents, t->_bytesLen, bl, sizeof(bl));
-                if (t->_alphaContents && t->_alphaLen && t->_alphaLen <= (8u << 20)) malum_cap_blob(t->_alphaContents, t->_alphaLen, al, sizeof(al));
-                if (gCapNTX < 96) {
+                malum_cap_blob(base->_contents, base->_bytesLen, bl, sizeof(bl));
+                if (base->_alphaContents && base->_alphaLen && base->_alphaLen <= (8u << 20))
+                    malum_cap_blob(base->_alphaContents, base->_alphaLen, al, sizeof(al));
+                if (k < gCapNTX) {
+                    gCapTXtok[k] = tok;
+                    snprintf(gCapTXname[k], 64, "%s", bl);
+                    snprintf(gCapTXalpha[k], 64, "%s", al);
+                } else if (gCapNTX < 512) {
                     gCapTXid[gCapNTX] = id;
+                    gCapTXtok[gCapNTX] = tok;
                     snprintf(gCapTXname[gCapNTX], 64, "%s", bl);
                     snprintf(gCapTXalpha[gCapNTX], 64, "%s", al);
                     gCapNTX++;
                 }
             }
             malum_cap_line("FT %d TX %llu %lu %lu %lu %lu %s %s %u", i, (unsigned long long)id, (unsigned long)t->_width,
-                           (unsigned long)t->_height, (unsigned long)t->_pixelFormat, (unsigned long)t->_pitch, bl, al, (unsigned)t->_swizzle);
+                           (unsigned long)t->_height, (unsigned long)t->_pixelFormat, (unsigned long)t->_pitch, bl, al, sw);
         } else {
             malum_cap_line("FT %d NONE %llu %lu %lu %lu", i, (unsigned long long)id, (unsigned long)t->_width, (unsigned long)t->_height,
                            (unsigned long)t->_pixelFormat);
@@ -4002,7 +4114,6 @@ static void malum_cap_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, 
 extern long read(int, void *, size_t);
 extern void *mmap(void *, size_t, int, int, int, long);
 extern int munmap(void *, size_t);
-extern uint32_t IOSurfaceGetSeed(void *surface);
 extern int *__error(void);
 extern int fcntl(int, int, ...);
 extern int poll(void *, unsigned, int);
@@ -4151,7 +4262,7 @@ static int malum_gpu_ready(void) {
     }
     struct mg_reply rep;
     gGpuHelloDeadline = now + 250000000ull;
-    uint32_t caps = MG_CAP_TEX_RELEASE;
+    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_TEX_VIEW;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 &&
               malum_gpu_reply(&rep) == 0 && rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4180,9 +4291,25 @@ static uint64_t malum_gpu_hash(const void *p, size_t n) {
     return h;
 }
 
-/* make sure the daemon has t, either as a target it rendered or as texture contents of the moment; 1 target, 2 texture, 0 no */
+/* make sure the daemon has t, either as a target it rendered, a zero-copy texture view, or uploaded contents; 1 target, 2 texture, 0 no */
 static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     if (t->_gpuRT == gGpuEpoch) return 1;
+    if (t->_isView && t->_viewParent && (gGpuCaps & MG_CAP_TEX_VIEW)) {
+        RavynV3DMTLTexture *parent = (RavynV3DMTLTexture *)t->_viewParent;
+        int pk = malum_gpu_texture(parent);
+        if (!pk) return 0;
+        if (t->_gpuTX != gGpuEpoch) {
+            struct mg_tex_view mv;
+            memset(&mv, 0, sizeof mv);
+            mv.id = malum_gpu_id(t);
+            mv.parent_id = malum_gpu_id(parent);
+            mv.fmt = (uint32_t)t->_pixelFormat;
+            mv.sw = t->_swizzle;
+            if (malum_gpu_msg(MG_TEX_VIEW, &mv, sizeof mv, NULL, 0)) return 0;
+            t->_gpuTX = gGpuEpoch;
+        }
+        return pk;
+    }
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > (48u << 20)) return 0;
     uint64_t tok;
     if (t->_iosurface) tok = (uint64_t)IOSurfaceGetSeed(t->_iosurface) | (1ull << 40);
@@ -4207,6 +4334,8 @@ static uint32_t malum_gpu_pass(RavynV3DMTLTexture *tex, NSUInteger load, double 
     if (!tex) return 0;
     malum_gpu_lock();
     if (!malum_gpu_ready()) { malum_gpu_unlock(); return 0; }
+    if (tex->_isView && tex->_viewParent && (gGpuCaps & MG_CAP_TEX_VIEW) && tex->_gpuTX != gGpuEpoch)
+        (void)malum_gpu_texture(tex);
     struct mg_pass m;
     memset(&m, 0, sizeof m);
     m.id = malum_gpu_id(tex);
@@ -4772,7 +4901,9 @@ static int gRavynCommitLog = 0;
                 malum_cap_pass(tex, la_, cc_.red, cc_.green, cc_.blue, cc_.alpha);
                 if (gRavynIsWS) e->_gpuEpoch = malum_gpu_pass(tex, la_, cc_.red, cc_.green, cc_.blue, cc_.alpha);
             }
-            if (tex && tex->_iosurface && tex->_width >= 640 && tex->_height >= 400 &&
+            if (tex && tex->_iosurface && !_explicitPresent &&
+                ((gDev.fbW && gDev.fbH) ? (tex->_width == gDev.fbW && tex->_height == gDev.fbH)
+                                        : (tex->_width >= 640 && tex->_height >= 400)) &&
                 (ravyn_bpp(tex->_pixelFormat) == 4 || ravyn_bpp(tex->_pixelFormat) == 8)) {
                 if (_presentTex) [_presentTex release];
                 _presentTex = [tex retain];
@@ -4860,9 +4991,21 @@ static int gRavynCommitLog = 0;
     }
 }
 - (void)encodeWaitForEvent:(id)ev value:(uint64_t)val { RAVYN_TRACE("cb waitEv ev=%p val=%llu", ev, (unsigned long long)val); }
-- (void)presentDrawable:(id)drawable { RAVYN_TRACE("cb present d=%p", drawable); }
-- (void)presentDrawable:(id)drawable atTime:(double)t { (void)drawable; (void)t; }
-- (void)presentDrawable:(id)drawable afterMinimumDuration:(double)d { (void)drawable; (void)d; }
+- (void)presentDrawable:(id)drawable {
+    RAVYN_TRACE("cb present d=%p", drawable);
+    if (drawable && [drawable respondsToSelector:@selector(texture)]) {
+        id dt = [drawable texture];
+        if (dt && ravyn_is_cls(dt, "RavynV3DMTLTexture")) {
+            RavynV3DMTLTexture *pt = (RavynV3DMTLTexture *)dt;
+            if (_presentTex) [_presentTex release];
+            _presentTex = [pt retain];
+            _gpuPresentEpoch = pt->_gpuRT;
+            _explicitPresent = 1;
+        }
+    }
+}
+- (void)presentDrawable:(id)drawable atTime:(double)t { (void)t; [self presentDrawable:drawable]; }
+- (void)presentDrawable:(id)drawable afterMinimumDuration:(double)d { (void)d; [self presentDrawable:drawable]; }
 - (void)commitAndWaitUntilSubmitted { [self commit]; }
 - (void)commit {
     [self retain];
@@ -4882,6 +5025,8 @@ static int gRavynCommitLog = 0;
     }
     static NSUInteger gLastPresentNz = (NSUInteger)-1;
     static int gPresentLogs = 0;
+    if (_presentTex) malum_cap_present(_presentTex);
+    malum_cap_cb_end();
     if (gDev.fbCpu && _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height) {
         NSUInteger pNz = ravyn_sample_nz(_presentTex);
         ++gRavynPresentSeq;
