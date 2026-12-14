@@ -698,7 +698,8 @@ void ravyn_gic_write_eoir0(uint64_t iar) {
     }
 }
 
-/* Fix Apple's untested AppleARMGICv2::initDistributor (0xfffffe0007fb06c8) which forgot gicd_base + ! */
+/* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fb06c8): its loops call
+ * writeReg32() without the base, so they store to literal 0x408/0x808. */
 __attribute__((section(".text.gicv2")))
 void ravyn_gicv2_init_dist(uint8_t *self) {
     uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
@@ -717,7 +718,8 @@ void ravyn_gicv2_init_dist(uint8_t *self) {
     __asm__ volatile("dsb sy\nisb" ::: "memory");
 }
 
-/* Fix Apple's untested AppleARMGICv2::initCPU (0xfffffe0007fb072c) which forgot gicd_base + ! */
+/* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fb072c): same missing-base
+ * writeReg32() calls, storing to literal 0x400/0x800. */
 __attribute__((section(".text.gicv2")))
 void ravyn_gicv2_init_cpu(uint8_t *self) {
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
