@@ -19,13 +19,59 @@
 ---
 
 > [!WARNING]
-> **Active Work in Progress (WIP):** Stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to an Aqua desktop (`WindowServer` + `Finder` + `Dock` + `WallpaperAgent`) with **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration** (`0` observed crashes and `0` unimplemented Metal selector traps in the captured desktop/benchmark runs). However, Project Malum is **not yet a daily-driver OS** and has **not yet undergone a full security audit** (see [`SECURITY.md`](SECURITY.md)): Wi-Fi, PCIe NVMe boot, HDMI audio, NTP time sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)** and **[docs/EXECUTION-LEDGER.md](docs/EXECUTION-LEDGER.md)**.
+> **Active Work in Progress (WIP):** Stock Apple **macOS 27.2.1 (`26B131`)** boots bare-metal on a physical **4-core Raspberry Pi 5 (8 GB)** to an Aqua desktop (`WindowServer` + `Finder` + `Dock` + `WallpaperAgent`) with **live hardware VideoCore VII 16-QPU 3D/2D/Compute acceleration** (`0` observed crashes and `0` unimplemented Metal selector traps in the captured desktop/benchmark runs). However, Project Malum is **not yet a daily-driver OS** and has **not yet undergone a full security audit** (see [`SECURITY.md`](SECURITY.md)): PCIe NVMe boot, HDMI audio, NTP time sync, and on-device runtime `malum-air2v3d` compilation for arbitrary third-party `.metallib` binaries are still actively in progress. See **[ROADMAP.md](ROADMAP.md)** and **[docs/EXECUTION-LEDGER.md](docs/EXECUTION-LEDGER.md)**.
 
 > [!IMPORTANT]
 > **Use a proper Pi 5 power supply** (the official 27 W USB-C PSU or better). On a weak supply, such as a PC USB port, the firmware caps the CPU at 1.0 GHz and runs the V3D GPU at about half speed. macOS still boots, but everything is far slower.
 
 > [!NOTE]
 > **Known gap:** `malum-xlate/malum_pack.py` imports `appledt` and `nvram`, but those two modules are not in the repository yet, so it fails with `ModuleNotFoundError` from a fresh clone. A reproducible install guide is in progress.
+
+---
+
+## Where things stand (December 15, 2026)
+
+### New on `main`
+
+- **Desktop over native HDMI.** The kext publishes the display through Apple's own
+  `IOMobileFramebufferLegacy` (`malum-kext/iomfb_pi5.cpp`), so WindowServer drives the scanout the same way it
+  does on a Mac: 1080p from the monitor's EDID at 60 Hz.
+- **Live GPU path (experimental).** The WindowServer Metal plug-in hands its work to `malum_gpud`, which runs
+  WindowServer's pipelines on Mesa's Gallium V3D driver through `libdrm-xnu`
+  (`malum-metal/rwa`, `malum-metal/drm-xnu`). It uses the MIT-licensed HakiOS AIR library as ported to Mesa by
+  DarwinTV. It draws real desktop frames, but it is not complete; see the known issues below.
+- **Wi-Fi (experimental).** CYW43455 over BCM2712 SDIO2: firmware boot, scan, a WPA2-PSK join through a small
+  user-space supplicant (`malum-kext/tools/malum-wifi.c`), and data over `en1`. Throughput is about 2 MB/s so far.
+- **Apple's own USB stack (opt-in).** Build with `build_malum_kext.py --apple-usb` and boot with
+  `malum_usb=apple`, and Apple's `AppleUSBXHCIPCI` drives the RP1 USB controllers instead of our driver, so
+  devices go through the same drivers as on a real Mac. So far it has only been tested with a full-speed
+  keyboard and mouse. Our own xHCI driver stays the default until storage, hubs and USB 3 are tested. See
+  [`docs/APPLE-USB-STACK.md`](docs/APPLE-USB-STACK.md).
+- **RTC floor** for boards without the RTC battery, so the clock never starts in 1970.
+
+### Known issues
+
+- **Glass and blur materials** (menu bar and Dock backgrounds, popovers) draw in the wrong place or not at all
+  on the GPU path. The wallpaper can come out black, and stray pieces of menus and windows can be left on screen.
+- **RGBA16Float (pixel format 115) textures**, which include the Dock icons, have been reported to draw invisible
+  on the GPU path in some builds. These surfaces already hold sRGB-encoded values, so no path should encode
+  them a second time.
+- **An "XProtect is damaged" alert** appears on the desktop. It's safe to dismiss.
+- **The first boot after setup is slow on an SD card** (Spotlight indexing a fresh volume, caches being built).
+  Later boots are much faster, and `sudo mdutil -a -i off` helps.
+- **Setup Assistant can keep launching over a black screen** if something still tells it setup isn't finished.
+  Clearing that is what got @gitmanbloggus to the desktop; see
+  [issue #1](https://github.com/Cam396/ProjectMalum/issues/1).
+
+### For contributors: DMA and caches
+
+On this kernel, every cache maintenance routine is a no-op, because Apple silicon DMA is coherent:
+- `flush_dcache` is `dsb sy; ret`, and `IOFlushProcessorCache` calls it.
+- `IOMemoryDescriptor::performOperation` treats the incoherent-IO flush and store operations as a bare `dsb`.
+
+BCM2712 PCIe is not coherent, so any driver that DMAs on the Pi has to clean and invalidate its own buffers
+with `dc civac` (see `dcache_maintain` in `malum-kext/apple_usb.cpp`). This one issue was the whole reason
+Apple's USB stack failed to enumerate devices.
 
 ---
 
