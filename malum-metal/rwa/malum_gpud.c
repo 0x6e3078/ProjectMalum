@@ -463,6 +463,20 @@ static struct rwa_sampler *dflt_sampler(void) {
     return s;
 }
 
+/* SkyLight's SimpleVertex passes pixel coordinates (0..W, 0..H) to SimpleTextureFragment for
+ * swapchain damage-copy blits; binding a normalized sampler clamps every x>=1,y>=1 to (1,1),
+ * painting every copied rect with the bottom-right corner pixel of the screen. */
+static struct rwa_sampler *pixel_sampler(void) {
+    static struct rwa_sampler *s;
+    if (!s) {
+        char why[300] = "";
+        struct rwa_sampler_state ss = {.address = {0, 0, 0}, .min_filter = 1, .mag_filter = 1, .mip_filter = 0, .compare_function = 0,
+                                       .max_anisotropy = 1, .normalized_coordinates = 0, .lod_min = 0, .lod_max = 0};
+        s = rwa_sampler_create(dev, &ss, why, sizeof why);
+    }
+    return s;
+}
+
 static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -769,7 +783,8 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     }
     struct rwa_sampler *fsmp[16] = {0};
     unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
-    for (unsigned i = 0; i < ns; i++) fsmp[i] = dflt_sampler();
+    struct rwa_sampler *smp = !strncmp(m->label, "@skylight.SimpleTextureFragment", 31) ? pixel_sampler() : dflt_sampler();
+    for (unsigned i = 0; i < ns; i++) fsmp[i] = smp;
 
     struct rwa_texture *const col[1] = {rt->t};
     struct rwa_draw d;
