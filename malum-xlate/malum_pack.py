@@ -244,6 +244,11 @@ def main():
         # IOFindBSDRoot prefers this over rd=; APFS container numbering (iSC vs main) varies between boots
         dt.put("/device-tree/chosen", "root-matching", ROOT_MATCH_SYSTEM)
 
+    # About This Mac name and Chip; put: the stock /product node has no product-soc-name
+    dt.set("/device-tree/product", "product-name", b"Raspberry Pi 5\x00")
+    dt.set("/device-tree/product", "product-description", b"Raspberry Pi 5 running Project Malum\x00")
+    dt.put("/device-tree/product", "product-soc-name", b"Broadcom BCM2712\x00")
+
     # 4 Cortex-A76 cores (vmpidr_el2 virtualizes MPIDR=0..3 so cpuN/reg stays 0..3!)
     for i in range(4, 32):
         p_cpu = f"/device-tree/cpus/cpu{i}"
