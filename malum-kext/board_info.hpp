@@ -22,4 +22,20 @@ inline bool format_serial(uint32_t lo, uint32_t hi, char (&out)[17]) noexcept {
     return true;
 }
 
+/* raspberrypi/utils vcgencmd(1), get_throttled. Bits 0..3 describe now,
+ * 16..19 report history. Keep local history across firmware clears. */
+struct Throttle {
+    uint32_t raw;
+    uint32_t sticky;
+
+    // One transition per condition, even when both bits rise in the same poll.
+    uint32_t update(uint32_t sample) noexcept {
+        const uint32_t seen = (sample | (sample >> 16)) & 15u;
+        const uint32_t changed = ((raw ^ sample) & 15u) | (seen & ~sticky);
+        sticky |= seen;
+        raw = sample;
+        return changed;
+    }
+};
+
 } // namespace ravyn::board

@@ -34,3 +34,9 @@ class TestPi5Board(unittest.TestCase):
 
     def test_tag_reply(self):
         self.run_case("tag_reply")
+
+    def test_throttle_transitions(self):
+        self.run_case("throttle_transitions")
+
+    def test_throttle_history(self):
+        self.run_case("throttle_history")

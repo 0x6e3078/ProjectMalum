@@ -52,6 +52,7 @@ struct State {
     uint32_t v3d_target_hz;
     uint32_t core_max_hz;
     bool thermal_throttled;
+    board::Throttle throttle; /* boot, then owned by the watchdog */
 };
 
 State g{};
@@ -107,7 +108,7 @@ bool query_u32(uint32_t tag, uint32_t id, uint32_t *out) noexcept {
 
 bool query_no_id(uint32_t tag, uint32_t *out) noexcept {
     uint32_t req[7] = {28u, 0u, tag, 4u, 0u, 0u, 0u};
-    if (!call_property(req, 7u)) return false;
+    if (!call_property(req, 7u) || req[2] != tag || !board::has_reply(req[4], 4u)) return false;
     if (out) *out = req[5];
     return true;
 }
@@ -138,11 +139,28 @@ void apply_target_clocks(bool log_result) noexcept {
     }
 }
 
+/* Linux drivers/hwmon/raspberrypi-hwmon.c uses one in/out u32, not an
+ * {id, value} pair. Leave the clear mask zero to preserve firmware history. */
+bool poll_throttle() noexcept {
+    uint32_t sample;
+    if (!query_no_id(kTagGetThrottled, &sample)) return false;
+    const uint32_t changed = g.throttle.update(sample);
+    const char *names[] = {"under-voltage", "ARM frequency capped", "throttled", "soft temperature limit"};
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t bit = 1u << i;
+        if (changed & bit)
+            klog("[RAVYN-PWR] %s now=%u has occurred=%u (flags=0x%x)\n", names[i], (sample & bit) ? 1u : 0u,
+                 (g.throttle.sticky & bit) ? 1u : 0u, sample);
+    }
+    return true;
+}
+
 void thermal_watchdog_thread(void *) {
     constexpr uint32_t kHighMilliC = 82000u;
     constexpr uint32_t kLowMilliC  = 72000u;
     for (;;) {
         kpi_IOSleep(fanctl::kPollMs);
+        poll_throttle();
         const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
         uint32_t temp = 0;
         if (!get_temperature(&temp)) {
@@ -184,7 +202,7 @@ bool init() noexcept {
     g.ready = true;
 
     uint32_t arm_cur = 0, arm_meas = 0, v3d_cur = 0, core_cur = 0, emmc_cur = 0;
-    uint32_t temp = 0, max_temp = 0, throttled = 0;
+    uint32_t temp = 0, max_temp = 0;
     query_no_id(kTagGetBoardRev, &g.board_rev);
     query_u32(kTagGetClockRate, kClkArm, &arm_cur);
     query_u32(kTagGetClockMeasured, kClkArm, &arm_meas);
@@ -198,11 +216,11 @@ bool init() noexcept {
     query_u32(kTagGetClockRate, kClkEmmc2, &emmc_cur);
     query_u32(kTagGetTemperature, 0u, &temp);
     query_u32(kTagGetMaxTemp, 0u, &max_temp);
-    query_u32(kTagGetThrottled, 0u, &throttled);
+    const bool throttle_ok = poll_throttle();
 
-    klog("[RAVYN-MBOX] BCM2712 rev=0x%x temp=%u.%u C (max=%u.%u C) throttled=0x%x\n",
-              g.board_rev, temp / 1000u, (temp % 1000u) / 100u,
-              max_temp / 1000u, (max_temp % 1000u) / 100u, throttled);
+    klog("[RAVYN-MBOX] BCM2712 rev=0x%x temp=%u.%u C (max=%u.%u C) throttled=0x%x%s\n", g.board_rev,
+         temp / 1000u, (temp % 1000u) / 100u, max_temp / 1000u, (max_temp % 1000u) / 100u, g.throttle.raw,
+         throttle_ok ? "" : " (read failed)");
     klog("[RAVYN-MBOX] CLOCKS ARM=%u/%u MHz (meas=%u) V3D=%u/%u MHz CORE=%u/%u MHz EMMC2=%u MHz\n",
               arm_cur / 1000000u, g.arm_max_hz / 1000000u, arm_meas / 1000000u,
               v3d_cur / 1000000u, g.v3d_max_hz / 1000000u,
@@ -497,7 +515,7 @@ void query_telemetry(Telemetry &out) noexcept {
     query_u32(kTagGetClockRate, kClkV3d, &out.v3d_cur_hz);
     query_u32(kTagGetClockMeasured, kClkV3d, &out.v3d_meas_hz);
     query_u32(kTagGetTemperature, 0u, &out.temp_millic);
-    query_u32(kTagGetThrottled, 0u, &out.throttled);
+    query_no_id(kTagGetThrottled, &out.throttled);
 }
 
 void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
