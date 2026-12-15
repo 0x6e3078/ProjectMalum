@@ -24,6 +24,8 @@ CASES = [
     "frosty_idle_sits_at_floor",
     "frosty_load_step_reaches_full_fast",
     "quiet_settles_near_target",
+    "quiet_tolerates_sensor_noise",
+    "frosty_tolerates_sensor_noise",
     "anti_windup_recovers",
     "safeguard_latch_68_60",
     "safeguard_off_when_not_overclocked",

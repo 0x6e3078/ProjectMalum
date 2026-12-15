@@ -50,6 +50,8 @@ inline constexpr uint32_t kStallMs = 6000u;
 inline constexpr uint32_t kTachStopped = 64u; /* the register reads 0 at rest and thousands when turning */
 inline constexpr uint32_t kTempFailLimit = 3u;
 inline constexpr uint32_t kLogEveryMs = 10000u;
+/* The smoothed temperature stays within this of the raw read (about the sensor's noise envelope). */
+inline constexpr int64_t kFiltLagMilliC = 1000;
 
 /* Controller gains in duty per degree C, per degree C * s and per degree C/s (inputs are milli-C).
  * On the host thermal model they take frosty from idle to 255 within 5 s of a full-load step and settle
@@ -185,6 +187,15 @@ class Controller {
             pios_prev_ = pios_level(temp, pios_prev_);
             return pios_prev_;
         }
+        /* The sensor jitters by a 0.54 C step or two from one read to the next; at Kp that alone swings the
+         * duty by ~50. Regulate on a 1/8-weight moving average (seeded by the first read) instead, never more
+         * than kFiltLagMilliC behind the raw reading so a real load step still reaches the loop at once. The
+         * safeguard keeps the raw reading. */
+        const int64_t raw = temp;
+        filt_ = have_prev_ ? filt_ + (raw - filt_) / 8 : raw;
+        if (filt_ < raw - kFiltLagMilliC) filt_ = raw - kFiltLagMilliC;
+        if (filt_ > raw + kFiltLagMilliC) filt_ = raw + kFiltLagMilliC;
+        temp = static_cast<uint32_t>(filt_);
         const int64_t floor = floor_level();
         const int64_t err = static_cast<int64_t>(temp) - static_cast<int64_t>(target_millic());
         int64_t rate = 0; /* milli-C per second */
@@ -219,6 +230,7 @@ class Controller {
     uint32_t base_ = kFull;
     uint32_t pios_prev_ = 0;
     bool have_prev_ = false;
+    int64_t filt_ = 0; /* smoothed temperature, milli-C */
     int64_t prev_temp_ = 0;
     uint32_t prev_ms_ = 0;
     int64_t integ_ = 0; /* duty x1000 */

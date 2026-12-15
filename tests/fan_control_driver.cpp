@@ -62,6 +62,38 @@ struct Sim {
     }
 };
 
+// Sim whose sensor reads like the Pi's: +-0.5 C of deterministic jitter, quantized to the ~0.54 C steps the
+// VideoCore reports (seen on hardware: 42.7, 43.3, 44.4, 44.9, 45.5 C).
+struct NoisySim : Sim {
+    uint32_t lcg = 12345u;
+    int32_t jitter() {
+        lcg = lcg * 1103515245u + 12345u;
+        return static_cast<int32_t>((lcg >> 16) % 1001u) - 500;
+    }
+    Outputs tick(double watts) {
+        const int32_t raw = static_cast<int32_t>(m.millic()) + jitter();
+        const uint32_t q = static_cast<uint32_t>(raw < 0 ? 0 : raw) / 538u * 538u;
+        out = c.step({now, true, q, tach_for(duty)});
+        duty = out.duty;
+        m.advance(duty, watts);
+        now += 1000u;
+        return out;
+    }
+    // Duty and die range over the last `tail` of `n` one-second steps at `watts`.
+    void run(int n, int tail, double watts, uint32_t &lo_d, uint32_t &hi_d, uint32_t &lo_t, uint32_t &hi_t) {
+        lo_d = 255u, hi_d = 0u, lo_t = 0xffffffffu, hi_t = 0u;
+        for (int i = 0; i < n; ++i) {
+            tick(watts);
+            if (i < n - tail) continue;
+            const uint32_t t = m.millic();
+            lo_t = t < lo_t ? t : lo_t;
+            hi_t = t > hi_t ? t : hi_t;
+            lo_d = duty < lo_d ? duty : lo_d;
+            hi_d = duty > hi_d ? duty : hi_d;
+        }
+    }
+};
+
 // Open loop: run steps 0, 1000, ... up to `until_ms` with a fixed temperature and tach.
 Outputs run_fixed(Controller &c, uint32_t from_ms, uint32_t until_ms, uint32_t temp, uint32_t tach) {
     Outputs o{};
@@ -175,6 +207,35 @@ void quiet_settles_near_target() {
     }
     CHECK(lo_t >= 58000u && hi_t <= 62000u, "die %u..%u mC over the last 120 s", lo_t, hi_t);
     CHECK(hi_d - lo_d <= 20u && hi_d < 255u, "duty %u..%u over the last 120 s", lo_d, hi_d);
+}
+
+constexpr uint32_t kNoiseSeeds[] = {12345u, 777u, 31337u};
+
+void quiet_tolerates_sensor_noise() {
+    for (uint32_t seed : kNoiseSeeds) {
+        NoisySim s;
+        s.lcg = seed;
+        s.start(Mode::Quiet, false, 40.0);
+        uint32_t lo_d, hi_d, lo_t, hi_t;
+        s.run(900, 120, 8.0, lo_d, hi_d, lo_t, hi_t);
+        CHECK(lo_t >= 57500u && hi_t <= 62500u, "seed %u: die %u..%u mC over the last 120 s", seed, lo_t,
+              hi_t);
+        CHECK(hi_d - lo_d <= 30u, "seed %u: sensor noise swings quiet's duty %u..%u", seed, lo_d, hi_d);
+    }
+}
+
+void frosty_tolerates_sensor_noise() {
+    // 5.5 W: the floor alone would settle near 47 C, so frosty regulates at 45 C like the desktop at idle.
+    for (uint32_t seed : kNoiseSeeds) {
+        NoisySim s;
+        s.lcg = seed;
+        s.start(Mode::Frosty, true, 40.0);
+        uint32_t lo_d, hi_d, lo_t, hi_t;
+        s.run(900, 120, 5.5, lo_d, hi_d, lo_t, hi_t);
+        CHECK(lo_t >= 43500u && hi_t <= 46500u, "seed %u: die %u..%u mC over the last 120 s", seed, lo_t,
+              hi_t);
+        CHECK(hi_d - lo_d <= 40u, "seed %u: sensor noise swings frosty's duty %u..%u", seed, lo_d, hi_d);
+    }
 }
 
 void anti_windup_recovers() {
@@ -330,6 +391,8 @@ const Case kCases[] = {
     {"frosty_idle_sits_at_floor", frosty_idle_sits_at_floor},
     {"frosty_load_step_reaches_full_fast", frosty_load_step_reaches_full_fast},
     {"quiet_settles_near_target", quiet_settles_near_target},
+    {"quiet_tolerates_sensor_noise", quiet_tolerates_sensor_noise},
+    {"frosty_tolerates_sensor_noise", frosty_tolerates_sensor_noise},
     {"anti_windup_recovers", anti_windup_recovers},
     {"safeguard_latch_68_60", safeguard_latch_68_60},
     {"safeguard_off_when_not_overclocked", safeguard_off_when_not_overclocked},
