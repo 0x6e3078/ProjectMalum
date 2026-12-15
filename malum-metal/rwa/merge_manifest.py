@@ -13,6 +13,6 @@ for i, path in enumerate((old, new)):
         if i == 1 and p[0] == "P":
             added.append(p[1])
 # S lines first, so every P finds its specialisations
-lines.sort(key=lambda l: 0 if l.startswith("S ") else 1)
+lines.sort(key=lambda ln: 0 if ln.startswith("S ") else 1)
 open(out, "w", encoding="utf-8").writelines(lines)
-print("S", sum(l.startswith("S ") for l in lines), "P", sum(l.startswith("P ") for l in lines), "new pipelines:", added)
+print("S", sum(ln.startswith("S ") for ln in lines), "P", sum(ln.startswith("P ") for ln in lines), "new pipelines:", added)

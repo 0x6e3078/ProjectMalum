@@ -27,7 +27,7 @@ namespace {
 inline constexpr uint64_t kRp1DmaHiMask   = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
 inline constexpr uint32_t kNumControllers = 2u;
 inline constexpr uint32_t kMaxSlotsPerHc  = 16u;
-inline constexpr uint32_t kMaxHidDevs     = 16u;
+inline constexpr uint32_t kMaxHidDevs = 16u;
 inline constexpr uint32_t kRingTrbs       = 64u;
 inline constexpr uint32_t kHidInstanceSz  = 0x400u;
 inline constexpr uint32_t kHidStateOff    = 0x380u;
@@ -970,8 +970,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
                     static_cast<uint32_t>(in_dma >> 32), 0u,
                     (kTrbAddrDev << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
-        klog("[RAVYN-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u, speed,
-             (comp.status >> 24) & 0xFFu);
+        klog("[RAVYN-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u,
+             speed, (comp.status >> 24) & 0xFFu);
         return;
     }
 
@@ -991,10 +991,11 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             icc[1] = 0x02u; /* evaluate EP0 */
             ep0[1] = (3u << 1) | (4u << 3) | (mps0 << 16);
             __asm__ volatile("dsb st" ::: "memory");
-            if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32), 0u,
+            if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
+                            static_cast<uint32_t>(in_dma >> 32), 0u,
                             (usb::kTrbEvaluateCtx << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
-                klog("[RAVYN-USB] xHCI%u port %u: EP0 max packet %u -> %u failed cc=%u\n", hc.idx, port_idx + 1u,
-                     ep0_mps, mps0, (comp.status >> 24) & 0xFFu);
+                klog("[RAVYN-USB] xHCI%u port %u: EP0 max packet %u -> %u failed cc=%u\n", hc.idx,
+                     port_idx + 1u, ep0_mps, mps0, (comp.status >> 24) & 0xFFu);
                 return;
             }
         }
@@ -1018,8 +1019,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     }
     uint16_t total_cfg = static_cast<uint16_t>(cfg[2] | (cfg[3] << 8));
     if (total_cfg > sizeof(cfg)) {
-        klog("[RAVYN-USB] slot=%u: configuration is %u B, only the first %u B are parsed\n", slot_id, total_cfg,
-             static_cast<unsigned>(sizeof(cfg)));
+        klog("[RAVYN-USB] slot=%u: configuration is %u B, only the first %u B are parsed\n", slot_id,
+             total_cfg, static_cast<unsigned>(sizeof(cfg)));
         total_cfg = sizeof(cfg);
     }
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) {

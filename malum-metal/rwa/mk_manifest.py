@@ -67,9 +67,9 @@ for fn in os.listdir(cap):
     name = fn[5:-4]
     text = open(os.path.join(cap, fn), encoding="utf-8", errors="replace").read()
     base = None
-    for l in open(idx, encoding="utf-8", errors="replace"):
-        if (" spec L1 " in l) and ("name=%s " % name) in l:
-            base = re.search(r"base=(\S+)", l).group(1); break
+    for ln in open(idx, encoding="utf-8", errors="replace"):
+        if (" spec L1 " in ln) and ("name=%s " % name) in ln:
+            base = re.search(r"base=(\S+)", ln).group(1); break
     if base is None: continue
     nm = name_map(base)
     args = []

@@ -1,0 +1,2 @@
+# Mesa patches: blank context lines are a single space by format
+malum-metal/drm-xnu/mesa-patches/*.patch -whitespace

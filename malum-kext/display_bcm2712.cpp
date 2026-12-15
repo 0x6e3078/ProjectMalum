@@ -23,7 +23,7 @@ namespace {
 
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
-inline constexpr uint32_t kUcInstanceSize   = 0x300u;
+inline constexpr uint32_t kUcInstanceSize = 0x300u;
 inline constexpr uint32_t kEthInstanceSize  = 0x200u;
 
 CustomMetaClass g_prov_meta{};
@@ -318,12 +318,14 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             mem_copy(&l.src, in + (0x60u / 4u) + i * 4u, sizeof(l.src));
             mem_copy(&l.dst, in + (0xa8u / 4u) + i * 4u, sizeof(l.dst));
             l.on = (l.sid != 0u);
-            if (st->layer_logs < 60u && (before.on != l.on || before.dst.x != l.dst.x || before.dst.y != l.dst.y ||
-                                         before.dst.width != l.dst.width || before.dst.height != l.dst.height ||
-                                         before.src.width != l.src.width || before.src.height != l.src.height)) {
+            if (st->layer_logs < 60u &&
+                (before.on != l.on || before.dst.x != l.dst.x || before.dst.y != l.dst.y ||
+                 before.dst.width != l.dst.width || before.dst.height != l.dst.height ||
+                 before.src.width != l.src.width || before.src.height != l.src.height)) {
                 ++st->layer_logs;
-                klog("[RAVYN-IOMFB] layer %u sid=%u src=%d,%d %dx%d dst=%d,%d %dx%d dis=0x%x\n", i, l.sid, l.src.x,
-                     l.src.y, l.src.width, l.src.height, l.dst.x, l.dst.y, l.dst.width, l.dst.height, disabled);
+                klog("[RAVYN-IOMFB] layer %u sid=%u src=%d,%d %dx%d dst=%d,%d %dx%d dis=0x%x\n", i, l.sid,
+                     l.src.x, l.src.y, l.src.width, l.src.height, l.dst.x, l.dst.y, l.dst.width, l.dst.height,
+                     disabled);
             }
         }
         if (disabled & (1u << i)) l.on = false;
@@ -677,7 +679,9 @@ void register_timesync_ethernet_stub(IOService *resources) noexcept {
     klog("[RAVYN-ETH] Registered IOEthernetInterface stub (MAC 2c:cf:67:6e:16:c1) for IOTimeSyncClockManager!\n");
 }
 
-void fb_flip(uint32_t index) noexcept { (void)mbox::set_virtual_offset(0u, index * g_fb.height); }
+void fb_flip(uint32_t index) noexcept {
+    (void)mbox::set_virtual_offset(0u, index * g_fb.height);
+}
 
 void register_mobile_framebuffer(IOService *prov) noexcept {
     if (g_mfb_instance || !prov || !g_fb_md) return;
@@ -811,7 +815,8 @@ bool register_display() noexcept {
     if (mbox::get_edid_block(0u, g_edid_block0) &&
         mbox::parse_edid_preferred_mode(g_edid_block0, g_edid_mode)) {
         g_has_edid = true;
-        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u fw-id=%d\n",
+        klog("[PI5-DISP] EDID block 0: mfg=%s name='%s' native=%ux%u@%u.%03uHz (%ux%u cm) displays=%u "
+             "fw-id=%d\n",
              g_edid_mode.manufacturer, g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name : "HDMI",
              g_edid_mode.width, g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u,
              g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count,

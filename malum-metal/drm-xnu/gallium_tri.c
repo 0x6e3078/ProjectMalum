@@ -33,23 +33,26 @@ static void crash(int sig, siginfo_t *si, void *uc) {
     write(1, b, (size_t)n);
     const ucontext_t *u = uc;
     const _STRUCT_ARM_THREAD_STATE64 *r = &u->uc_mcontext->__ss;
-    n = snprintf(b, sizeof b, "pc=%p lr=%p fp=%p sp=%p x16=%p x17=%p x0=%p x1=%p\n", (void *)arm_thread_state64_get_pc(*r),
-                 (void *)arm_thread_state64_get_lr(*r), (void *)arm_thread_state64_get_fp(*r),
-                 (void *)arm_thread_state64_get_sp(*r), (void *)r->__x[16], (void *)r->__x[17],
-                 (void *)r->__x[0], (void *)r->__x[1]);
+    n = snprintf(b, sizeof b, "pc=%p lr=%p fp=%p sp=%p x16=%p x17=%p x0=%p x1=%p\n",
+                 (void *)arm_thread_state64_get_pc(*r), (void *)arm_thread_state64_get_lr(*r),
+                 (void *)arm_thread_state64_get_fp(*r), (void *)arm_thread_state64_get_sp(*r),
+                 (void *)r->__x[16], (void *)r->__x[17], (void *)r->__x[0], (void *)r->__x[1]);
     write(1, b, (size_t)n);
     void *bt[48];
     int k = backtrace(bt, 48);
     backtrace_symbols_fd(bt, k, 1);
     _exit(128 + sig);
 }
-#define STEP(s) do { printf("step: %s\n", s); } while (0)
+#define STEP(s)                                                                                              \
+    do {                                                                                                     \
+        printf("step: %s\n", s);                                                                             \
+    } while (0)
 
 enum { W = 256, H = 256, TEXTURE_SLOT = 3, SAMPLER_SLOT = 1 };
 
 static void *split_sampler_shader(struct pipe_context *ctx) {
-    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
-        ctx->screen->nir_options[MESA_SHADER_FRAGMENT], "split sampler triangle");
+    nir_builder b = nir_builder_init_simple_shader(
+        MESA_SHADER_FRAGMENT, ctx->screen->nir_options[MESA_SHADER_FRAGMENT], "split sampler triangle");
     nir_tex_instr *tex = nir_tex_instr_create(b.shader, 1);
     tex->op = nir_texop_tex;
     tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
@@ -176,8 +179,9 @@ int main(int argc, char **argv) {
     const enum tgsi_semantic sem[2] = {TGSI_SEMANTIC_POSITION, TGSI_SEMANTIC_COLOR};
     const unsigned idx[2] = {0, 0};
     void *vs = util_make_vertex_passthrough_shader(ctx, 2, sem, idx, false);
-    void *fs = split_sampler ? split_sampler_shader(ctx) :
-        util_make_fragment_passthrough_shader(ctx, TGSI_SEMANTIC_COLOR, TGSI_INTERPOLATE_PERSPECTIVE, true);
+    void *fs = split_sampler ? split_sampler_shader(ctx)
+                             : util_make_fragment_passthrough_shader(ctx, TGSI_SEMANTIC_COLOR,
+                                                                     TGSI_INTERPOLATE_PERSPECTIVE, true);
     if (!vs || !fs) {
         fprintf(stderr, "FAIL shader creation (vs %p fs %p)\n", vs, fs);
         return 1;
@@ -216,8 +220,8 @@ int main(int argc, char **argv) {
         const float red_sample[4] = {1.f, 0.f, 0.f, 1.f};
         struct pipe_box sample_box;
         u_box_2d(0, 0, 1, 1, &sample_box);
-        ctx->texture_subdata(ctx, sample, 0, PIPE_MAP_WRITE, &sample_box,
-                             red_sample, sizeof red_sample, sizeof red_sample);
+        ctx->texture_subdata(ctx, sample, 0, PIPE_MAP_WRITE, &sample_box, red_sample, sizeof red_sample,
+                             sizeof red_sample);
         struct pipe_sampler_view view_template;
         u_sampler_view_default_template(&view_template, sample, sample_template.format);
         views[TEXTURE_SLOT] = ctx->create_sampler_view(ctx, sample, &view_template);

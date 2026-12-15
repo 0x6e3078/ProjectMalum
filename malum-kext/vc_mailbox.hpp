@@ -3,6 +3,13 @@
 
 #include <stdint.h>
 
+namespace ravyn::fan {
+/* Pi 5 fan header: RP1 PWM1 channel 3 on GPIO45 (needs RP1 BAR1, i.e. after Ethernet). */
+bool init() noexcept;
+/* Called by the thermal watchdog with the die temperature; applies the fan curve. */
+void update(uint32_t temp_millic) noexcept;
+} // namespace ravyn::fan
+
 namespace ravyn::mbox {
 
 /* Clock IDs defined by Raspberry Pi firmware Property Mailbox protocol */

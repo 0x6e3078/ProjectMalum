@@ -257,14 +257,16 @@ bool kpi_IOMobileFramebufferLegacy_init(void *self, ravyn::OSDictionary *props);
 void kpi_IOMFBLegacy_update_swap_info_state_gated(void *self, void *swap_request, uint32_t state);
 void kpi_IOMFBLegacy_swap_info_notify_dispatch_gated(void *self, void *swap_info_blob);
 ravyn::IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *reference, ravyn::IOReturn result,
-                                                             uint64_t *args, uint32_t num_args, uint32_t options);
+                                                              uint64_t *args, uint32_t num_args,
+                                                              uint32_t options);
 ravyn::OSObject *kpi_IOAVVideoTimingElement_withData(const void *timing_data, uint32_t standard_type,
-                                                    uint32_t timing_standard);
+                                                     uint32_t timing_standard);
 ravyn::OSObject *kpi_IOAVVideoColorElement_withCapabilities(uint32_t standard_type, uint32_t depth,
-                                                           uint32_t pixel_encoding, uint32_t dynamic_range,
-                                                           uint32_t eotf, uint32_t colorimetry, bool dsc,
-                                                           const ravyn::OSDictionary *a, const ravyn::OSDictionary *b,
-                                                           const ravyn::OSDictionary *c, const void *set);
+                                                            uint32_t pixel_encoding, uint32_t dynamic_range,
+                                                            uint32_t eotf, uint32_t colorimetry, bool dsc,
+                                                            const ravyn::OSDictionary *a,
+                                                            const ravyn::OSDictionary *b,
+                                                            const ravyn::OSDictionary *c, const void *set);
 ravyn::OSObject *kpi_OSArray_withCapacity(unsigned int capacity);
 bool kpi_OSArray_setObject(ravyn::OSObject *array, const ravyn::OSObject *object);
 ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int capacity);

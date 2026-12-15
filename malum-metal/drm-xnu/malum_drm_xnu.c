@@ -224,8 +224,8 @@ void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, uin
         mach_vm_size_t vs = 0;
         /* 0x300 = kIOMapCopybackCache: Normal cacheable memory. The default mapping is Device memory, where Mesa's
          * unaligned 16-byte NEON stores fault (SIGBUS, BUS_ADRALN). Same flag the Metal plug-in uses. */
-        if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs, kIOMapAnywhere | MALUM_BO_CACHE) !=
-            KERN_SUCCESS) {
+        if (IOConnectMapMemory64(g.conn, handle, mach_task_self(), &va, &vs,
+                                 kIOMapAnywhere | MALUM_BO_CACHE) != KERN_SUCCESS) {
             pthread_mutex_unlock(&g.lock);
             errno = ENOMEM;
             return (void *)-1;
