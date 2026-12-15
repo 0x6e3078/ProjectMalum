@@ -87,6 +87,7 @@ bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept;
 bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept;
 /* GET_BOARD_MAC_ADDRESS (0x00010003): the board's base (Ethernet) MAC from OTP. */
 bool get_board_mac(uint8_t out_mac[6]) noexcept;
+bool get_board_serial(char (&out)[17]) noexcept;
 
 uint32_t v3d_target_hz() noexcept;
 uint32_t arm_target_hz() noexcept;

@@ -1,6 +1,7 @@
 /* Clean-room BCM2712 VideoCore Property Mailbox implementation. */
 
 #include "vc_mailbox.hpp"
+#include "board_info.hpp"
 #include "vma2_kpi.hpp"
 #include "eth_rp1_macb.hpp"
 #include "fan_control.hpp"
@@ -24,6 +25,7 @@ inline constexpr uint32_t kPropChannel   = 8u;
 
 inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
 inline constexpr uint32_t kTagGetBoardMac = 0x00010003u;
+inline constexpr uint32_t kTagGetBoardSerial = 0x00010004u;
 inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
 inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
 inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
@@ -458,6 +460,12 @@ bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept {
     if (!g.ready) return false;
     uint32_t req[8] = {32u, 0u, kTagSetRtcReg, 8u, 8u, reg_id, val, 0u};
     return call_property(req, 8u) && ((req[4] & 0x80000000u) != 0u);
+}
+
+bool get_board_serial(char (&out)[17]) noexcept {
+    uint32_t req[8] = {32u, 0u, kTagGetBoardSerial, 8u, 0u, 0u, 0u, 0u};
+    return call_property(req, 8u) && req[2] == kTagGetBoardSerial && board::has_reply(req[4], 8u) &&
+           board::format_serial(req[5], req[6], out);
 }
 
 bool get_board_mac(uint8_t out_mac[6]) noexcept {

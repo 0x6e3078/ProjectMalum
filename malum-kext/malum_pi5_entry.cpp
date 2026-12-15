@@ -70,6 +70,22 @@ __asm__(
     "  ret\n"
 );
 
+/* The platform device already exists at bsd_init. Replace only the public
+ * OSString. The device tree and the platform UUID keep their original values. */
+static void publish_board_serial() noexcept {
+    char serial[17];
+    if (!ravyn::mbox::get_board_serial(serial)) {
+        ravyn::klog("[RAVYN-ID] board serial unavailable\n");
+        return;
+    }
+    auto *match = kpi_IOService_serviceMatching("IOPlatformExpertDevice", nullptr);
+    auto *dev = match ? kpi_IOService_copyMatchingService(match) : nullptr;
+    if (match) kpi_OSObject_release(reinterpret_cast<ravyn::OSObject *>(match));
+    const bool ok = dev && kpi_IORegistryEntry_setPropStr(dev, "IOPlatformSerialNumber", serial);
+    if (dev) kpi_OSObject_release(reinterpret_cast<ravyn::OSObject *>(dev));
+    ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
+}
+
 extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize,
                                               uint32_t *rootDev, uint32_t *flags) {
     static bool s_initialized = false;
@@ -79,7 +95,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
-            ravyn::mbox::init();
+            if (ravyn::mbox::init()) publish_board_serial();
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
             ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
