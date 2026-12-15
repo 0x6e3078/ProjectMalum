@@ -15,6 +15,7 @@
 
 #include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
+#include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::eth {
@@ -1011,8 +1012,10 @@ bool register_ethernet() noexcept {
         return false;
     }
 
-    /* Extract real Pi 5 factory MAC address programmed by EEPROM in SA1B/SA1T */
-    if ((prev_sa1b != 0u || (prev_sa1t & 0xFFFFu) != 0u) && prev_sa1b != 0xFFFFFFFFu) {
+    /* Board MAC from the firmware (OTP); else whatever the bootloader left in SA1B/SA1T */
+    if (mbox::get_board_mac(g_drv->mac)) {
+        klog("[RAVYN-ETH] board MAC from firmware\n");
+    } else if ((prev_sa1b != 0u || (prev_sa1t & 0xFFFFu) != 0u) && prev_sa1b != 0xFFFFFFFFu) {
         g_drv->mac[0] = static_cast<uint8_t>(prev_sa1b & 0xFFu);
         g_drv->mac[1] = static_cast<uint8_t>((prev_sa1b >> 8) & 0xFFu);
         g_drv->mac[2] = static_cast<uint8_t>((prev_sa1b >> 16) & 0xFFu);
@@ -1020,8 +1023,8 @@ bool register_ethernet() noexcept {
         g_drv->mac[4] = static_cast<uint8_t>(prev_sa1t & 0xFFu);
         g_drv->mac[5] = static_cast<uint8_t>((prev_sa1t >> 8) & 0xFFu);
     } else {
-        static constexpr uint8_t kFallbackMac[6] = {0x2cu, 0xcfu, 0x67u, 0x6eu, 0x16u, 0xc1u};
-        mem_copy(g_drv->mac, kFallbackMac, 6u);
+        klog("[RAVYN-ETH] no board MAC from firmware or SA1B/SA1T -> en0 not registered\n");
+        return false;
     }
 
     /* Halt GEM cleanly, keep MDIO management enabled */
@@ -1182,9 +1185,8 @@ void get_mac_address(uint8_t out_mac[6]) noexcept {
     if (!out_mac) return;
     if (g_drv && g_drv->online) {
         mem_copy(out_mac, g_drv->mac, 6u);
-    } else {
-        static constexpr uint8_t kFallback[6] = {0x2cu, 0xcfu, 0x67u, 0x6eu, 0x16u, 0xc1u};
-        mem_copy(out_mac, kFallback, 6u);
+    } else if (!mbox::get_board_mac(out_mac)) {
+        mem_zero(out_mac, 6u);
     }
 }
 
