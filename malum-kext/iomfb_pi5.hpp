@@ -13,20 +13,20 @@
 namespace ravyn {
 struct IOService;
 struct IOLock;
-}  // namespace ravyn
+} // namespace ravyn
 
 namespace ravyn::display::iomfb {
 
 struct Scanout {
-    uint8_t *pixels;          /* kernel mapping of the HDMI scanout buffer (BGRA8888, alpha ignored) */
+    uint8_t *pixels; /* kernel mapping of the HDMI scanout buffer (BGRA8888, alpha ignored) */
     uint32_t width;
     uint32_t height;
-    uint32_t stride;          /* bytes per row */
-    uint32_t frame_bytes;     /* stride * height */
-    bool double_buffered;     /* a second frame follows the first; flip() selects which one scans out */
+    uint32_t stride;      /* bytes per row */
+    uint32_t frame_bytes; /* stride * height */
+    bool double_buffered; /* a second frame follows the first; flip() selects which one scans out */
     void (*flip)(uint32_t index) noexcept;
-    IOLock *lock;             /* serialises scanout writes with the rest of the display code */
-    uint32_t refresh_mhz;     /* vertical refresh in millihertz (60000 for 60 Hz) */
+    IOLock *lock;         /* serialises scanout writes with the rest of the display code */
+    uint32_t refresh_mhz; /* vertical refresh in millihertz (60000 for 60 Hz) */
     uint32_t width_cm, height_cm;
     const char *manufacturer; /* EDID PNP id, e.g. "SHP" */
     const char *product_name; /* EDID monitor name, may be empty */
@@ -37,4 +37,4 @@ struct Scanout {
  * IOSurfaceRoot). Returns the service, or null if it could not be created. */
 IOService *start(IOService *provider, const Scanout &scanout) noexcept;
 
-}  // namespace ravyn::display::iomfb
+} // namespace ravyn::display::iomfb

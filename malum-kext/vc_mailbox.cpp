@@ -337,7 +337,9 @@ bool edid_block_ok(uint32_t block_num, const uint8_t *b) noexcept {
 }
 } // namespace
 
-uint32_t edid_display_id() noexcept { return g_edid_display_id; }
+uint32_t edid_display_id() noexcept {
+    return g_edid_display_id;
+}
 
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     if (!g.ready || !out_block) return false;
@@ -350,7 +352,8 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     req[5] = block_num;
     req[6] = 0u;
     req[39] = 0u;
-    if (call_property(req, 40u) && req[6] == 0u && edid_header_ok(reinterpret_cast<const uint8_t *>(&req[7]))) {
+    if (call_property(req, 40u) && req[6] == 0u &&
+        edid_header_ok(reinterpret_cast<const uint8_t *>(&req[7]))) {
         mem_copy(out_block, &req[7], 128u);
         return true;
     }

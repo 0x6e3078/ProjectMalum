@@ -32,7 +32,13 @@
 #include "malum_gpu_proto.h"
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
-struct spec { char name[96], base[64]; struct rwa_constant c[96]; unsigned nc; void *bc; size_t bcsize; };
+struct spec {
+    char name[96], base[64];
+    struct rwa_constant c[96];
+    unsigned nc;
+    void *bc;
+    size_t bcsize;
+};
 static struct spec specs[256];
 static unsigned nspecs;
 
@@ -53,7 +59,7 @@ struct rcache {
     int requested, warm;
     struct rwa_render *r;
     struct rwa_render_info info;
-    struct rwa_texture_decl td[16];   /* the fragment stage's textures, as the module declares them */
+    struct rwa_texture_decl td[16]; /* the fragment stage's textures, as the module declares them */
     unsigned ntd;
     char why[600];
 };
@@ -64,38 +70,60 @@ static pthread_cond_t pipeline_work = PTHREAD_COND_INITIALIZER;
 
 /* RWA takes this lock during the Gallium phase of creation. AIR translation can run beside drawing. */
 static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
-static void pipe_enter(void) { pthread_mutex_lock(&pipe_lock); }
-static void pipe_leave(void) { pthread_mutex_unlock(&pipe_lock); }
+static void pipe_enter(void) {
+    pthread_mutex_lock(&pipe_lock);
+}
+static void pipe_leave(void) {
+    pthread_mutex_unlock(&pipe_lock);
+}
 
 static unsigned hexval(const char *h, uint8_t *out) {
     unsigned n = (unsigned)strlen(h) / 2;
     if (n > 32) n = 32;
-    for (unsigned i = 0; i < n; i++) { unsigned v = 0; sscanf(h + 2 * i, "%2x", &v); out[i] = (uint8_t)v; }
+    for (unsigned i = 0; i < n; i++) {
+        unsigned v = 0;
+        sscanf(h + 2 * i, "%2x", &v);
+        out[i] = (uint8_t)v;
+    }
     return n;
 }
 
 static struct spec *find_spec(const char *name) {
-    for (unsigned i = 0; i < nspecs; i++) if (!strcmp(specs[i].name, name)) return &specs[i];
+    for (unsigned i = 0; i < nspecs; i++)
+        if (!strcmp(specs[i].name, name)) return &specs[i];
     return NULL;
 }
 
 static int load_manifest(const char *libpath, const char *manifest) {
     int fd = open(libpath, O_RDONLY);
     struct stat st;
-    if (fd < 0 || fstat(fd, &st)) { perror(libpath); return -1; }
+    if (fd < 0 || fstat(fd, &st)) {
+        perror(libpath);
+        return -1;
+    }
     void *data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (data == MAP_FAILED) { perror("mmap"); return -1; }
+    if (data == MAP_FAILED) {
+        perror("mmap");
+        return -1;
+    }
     void *ctx = ralloc_context(NULL);
     struct air_metallib lib;
     const char *err = NULL;
-    if (!air_metallib_parse(ctx, data, (size_t)st.st_size, &lib, &err)) { printf("metallib: %s\n", err ? err : "?"); return -1; }
+    if (!air_metallib_parse(ctx, data, (size_t)st.st_size, &lib, &err)) {
+        printf("metallib: %s\n", err ? err : "?");
+        return -1;
+    }
     FILE *f = fopen(manifest, "r");
-    if (!f) { perror(manifest); return -1; }
+    if (!f) {
+        perror(manifest);
+        return -1;
+    }
     static char line[8192];
     while (fgets(line, sizeof line, f)) {
         char *tok[48];
         unsigned nt = 0;
-        for (char *p = strtok(line, " \r\n"); p && nt < 48; p = strtok(NULL, " \r\n")) tok[nt++] = p;
+        for (char *p = strtok(line, " \r\n"); p && nt < 48; p = strtok(NULL, " \r\n"))
+            tok[nt++] = p;
         if (!nt) continue;
         if (tok[0][0] == 'S' && nt >= 3 && nspecs < 256) {
             struct spec *s = &specs[nspecs++];
@@ -124,25 +152,34 @@ static int load_manifest(const char *libpath, const char *manifest) {
             struct pipe_ent *pe = &pipes[npipes++];
             memset(pe, 0, sizeof *pe);
             snprintf(pe->label, sizeof pe->label, "%s", tok[1]);
-            pe->v = v; pe->fs = fs;
+            pe->v = v;
+            pe->fs = fs;
             struct rwa_render_shape *shape = &pe->shape;
             shape->color_format[0] = (unsigned)atoi(tok[4]);
             shape->color_count = 1;
             shape->sample_count = 1;
             if (nt >= 12 && atoi(tok[5])) {
                 shape->color_blend_count = 1;
-                shape->color_blend[0] = (struct rwa_color_blend){.blending_enabled = 1, .rgb_blend_operation = (unsigned)atoi(tok[6]),
-                    .alpha_blend_operation = (unsigned)atoi(tok[6]), .source_rgb_blend_factor = (unsigned)atoi(tok[7]),
-                    .destination_rgb_blend_factor = (unsigned)atoi(tok[8]), .source_alpha_blend_factor = (unsigned)atoi(tok[9]),
-                    .destination_alpha_blend_factor = (unsigned)atoi(tok[10]), .write_mask = (unsigned)atoi(tok[11])};
+                shape->color_blend[0] =
+                    (struct rwa_color_blend){.blending_enabled = 1,
+                                             .rgb_blend_operation = (unsigned)atoi(tok[6]),
+                                             .alpha_blend_operation = (unsigned)atoi(tok[6]),
+                                             .source_rgb_blend_factor = (unsigned)atoi(tok[7]),
+                                             .destination_rgb_blend_factor = (unsigned)atoi(tok[8]),
+                                             .source_alpha_blend_factor = (unsigned)atoi(tok[9]),
+                                             .destination_alpha_blend_factor = (unsigned)atoi(tok[10]),
+                                             .write_mask = (unsigned)atoi(tok[11])};
             }
             for (unsigned i = 12; i < nt; i++) {
                 unsigned a, b, c, d;
                 if (tok[i][0] == 'a' && sscanf(tok[i] + 1, "%u:%u:%u:%u", &a, &b, &c, &d) == 4 &&
                     a < RWA_MAX_VERTEX_ATTRIBUTES && d < RWA_MAX_VERTEX_BUFFERS)
-                    shape->vertex_attribute[a] = (struct rwa_vertex_attribute){.format = b, .offset = c, .buffer_index = d};
-                else if (tok[i][0] == 'l' && sscanf(tok[i] + 1, "%u:%u:%u:%u", &a, &b, &c, &d) == 4 && a < RWA_MAX_VERTEX_BUFFERS)
-                    shape->vertex_layout[a] = (struct rwa_vertex_layout){.stride = b, .step_function = c, .step_rate = d};
+                    shape->vertex_attribute[a] =
+                        (struct rwa_vertex_attribute){.format = b, .offset = c, .buffer_index = d};
+                else if (tok[i][0] == 'l' && sscanf(tok[i] + 1, "%u:%u:%u:%u", &a, &b, &c, &d) == 4 &&
+                         a < RWA_MAX_VERTEX_BUFFERS)
+                    shape->vertex_layout[a] =
+                        (struct rwa_vertex_layout){.stride = b, .step_function = c, .step_rate = d};
             }
         }
     }
@@ -154,8 +191,20 @@ static int load_manifest(const char *libpath, const char *manifest) {
 /* ---- device state ----------------------------------------------------------------------------------------------- */
 static struct rwa_device *dev;
 
-struct tex { uint64_t id; struct rwa_texture *t; unsigned w, h, fmt, bpp; int rt; uint64_t last_use; unsigned dx0, dy0, dx1, dy1; };
-static void dirty_full(struct tex *t) { t->dx0 = 0; t->dy0 = 0; t->dx1 = t->w; t->dy1 = t->h; }
+struct tex {
+    uint64_t id;
+    struct rwa_texture *t;
+    unsigned w, h, fmt, bpp;
+    int rt;
+    uint64_t last_use;
+    unsigned dx0, dy0, dx1, dy1;
+};
+static void dirty_full(struct tex *t) {
+    t->dx0 = 0;
+    t->dy0 = 0;
+    t->dx1 = t->w;
+    t->dy1 = t->h;
+}
 static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     long x1 = x + w, y1 = y + h;
     if (x < 0) x = 0;
@@ -163,7 +212,13 @@ static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     if (x1 > (long)t->w) x1 = t->w;
     if (y1 > (long)t->h) y1 = t->h;
     if (x1 <= x || y1 <= y) return;
-    if (t->dx1 <= t->dx0 || t->dy1 <= t->dy0) { t->dx0 = (unsigned)x; t->dy0 = (unsigned)y; t->dx1 = (unsigned)x1; t->dy1 = (unsigned)y1; return; }
+    if (t->dx1 <= t->dx0 || t->dy1 <= t->dy0) {
+        t->dx0 = (unsigned)x;
+        t->dy0 = (unsigned)y;
+        t->dx1 = (unsigned)x1;
+        t->dy1 = (unsigned)y1;
+        return;
+    }
     if ((unsigned)x < t->dx0) t->dx0 = (unsigned)x;
     if ((unsigned)y < t->dy0) t->dy0 = (unsigned)y;
     if ((unsigned)x1 > t->dx1) t->dx1 = (unsigned)x1;
@@ -177,16 +232,22 @@ static uint64_t textures_released;
 static int dirty_since_finish;
 
 static struct tex *tex_find(uint64_t id) {
-    for (unsigned i = 0; i < ntex; i++) if (texs[i].id == id) return &texs[i];
+    for (unsigned i = 0; i < ntex; i++)
+        if (texs[i].id == id) return &texs[i];
     return NULL;
 }
 
 static unsigned fmt_bpp(unsigned fmt) {
     switch (fmt) {
-    case 1: case 10: return 1;
-    case 30: return 2;
-    case 115: return 8;
-    default: return 4;
+    case 1:
+    case 10:
+        return 1;
+    case 30:
+        return 2;
+    case 115:
+        return 8;
+    default:
+        return 4;
     }
 }
 
@@ -203,19 +264,38 @@ static void tex_drop(struct tex *e) {
 }
 
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
-    if (ntex >= 1024) { snprintf(why, ws, "texture table full"); return NULL; }
-    struct rwa_texture_shape sh = {.pixel_format = fmt, .type = 2, .width = w, .height = h, .depth = 1, .array_length = 1,
-                                   .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};   /* read + render target: a texture CoreAnimation sent may be drawn into later */
+    if (ntex >= 1024) {
+        snprintf(why, ws, "texture table full");
+        return NULL;
+    }
+    struct rwa_texture_shape sh = {
+        .pixel_format = fmt,
+        .type = 2,
+        .width = w,
+        .height = h,
+        .depth = 1,
+        .array_length = 1,
+        .mip_levels = 1,
+        .sample_count = 1,
+        .usage = 1 | 4}; /* read + render target: a texture CoreAnimation sent may be drawn into later */
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
     if (!t) return NULL;
     struct tex *e = &texs[ntex++];
-    e->id = id; e->t = t; e->w = w; e->h = h; e->fmt = fmt; e->bpp = fmt_bpp(fmt); e->rt = rt; e->last_use = frame_no;
+    e->id = id;
+    e->t = t;
+    e->w = w;
+    e->h = h;
+    e->fmt = fmt;
+    e->bpp = fmt_bpp(fmt);
+    e->rt = rt;
+    e->last_use = frame_no;
     return e;
 }
 
 static uint64_t tex_bytes(void) {
     uint64_t n = 0;
-    for (unsigned i = 0; i < ntex; i++) n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
+    for (unsigned i = 0; i < ntex; i++)
+        n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
     return n;
 }
 
@@ -234,7 +314,10 @@ static void evict(void) {
 }
 
 /* ---- upload pool: one ring of big buffers per frame, so a draw does not make a buffer object per argument --------------- */
-struct pool_buf { struct rwa_buffer *b; size_t cap, used; };
+struct pool_buf {
+    struct rwa_buffer *b;
+    size_t cap, used;
+};
 static struct pool_buf pool[64];
 static unsigned npool;
 static struct rwa_buffer *oversize[64];
@@ -251,7 +334,8 @@ static int pool_alloc(const void *bytes, size_t len, struct rwa_buffer **out, si
         if (!b) return -1;
         memcpy(rwa_buffer_map(b), bytes, len);
         oversize[noversize++] = b;
-        *out = b; *off = 0;
+        *out = b;
+        *off = 0;
         return 0;
     }
     for (unsigned i = 0; i <= npool; i++) {
@@ -265,7 +349,8 @@ static int pool_alloc(const void *bytes, size_t len, struct rwa_buffer **out, si
         }
         if (pool[i].used + need <= pool[i].cap) {
             memcpy((uint8_t *)rwa_buffer_map(pool[i].b) + pool[i].used, bytes, len);
-            *out = pool[i].b; *off = pool[i].used;
+            *out = pool[i].b;
+            *off = pool[i].used;
             pool[i].used += need;
             return 0;
         }
@@ -274,8 +359,10 @@ static int pool_alloc(const void *bytes, size_t len, struct rwa_buffer **out, si
 }
 
 static void pool_reset(void) {
-    for (unsigned i = 0; i < npool; i++) pool[i].used = 0;
-    for (unsigned i = 0; i < noversize; i++) rwa_buffer_destroy(oversize[i]);
+    for (unsigned i = 0; i < npool; i++)
+        pool[i].used = 0;
+    for (unsigned i = 0; i < noversize; i++)
+        rwa_buffer_destroy(oversize[i]);
     noversize = 0;
 }
 
@@ -288,7 +375,11 @@ static unsigned sentence_n[32], nsent;
 static void note(const char *label, const char *why) {
     char key[220];
     snprintf(key, sizeof key, "%.60s: %.150s", label, why);
-    for (unsigned i = 0; i < nsent; i++) if (!strcmp(sentences[i], key)) { sentence_n[i]++; return; }
+    for (unsigned i = 0; i < nsent; i++)
+        if (!strcmp(sentences[i], key)) {
+            sentence_n[i]++;
+            return;
+        }
     if (nsent < 32) {
         snprintf(sentences[nsent], sizeof sentences[0], "%s", key);
         sentence_n[nsent++] = 1;
@@ -297,7 +388,8 @@ static void note(const char *label, const char *why) {
 }
 
 /* ---- texture swizzle baked into the texels (the library has none) --------------------------------------------------- */
-static unsigned char *bake_swizzle(const unsigned char *src, unsigned fmt, unsigned w, unsigned h, unsigned pitch, unsigned sw) {
+static unsigned char *bake_swizzle(const unsigned char *src, unsigned fmt, unsigned w, unsigned h,
+                                   unsigned pitch, unsigned sw) {
     unsigned bpp = fmt == 1 || fmt == 10 ? 1 : fmt == 30 ? 2 : (fmt == 70 || fmt == 80) ? 4 : 0;
     if (!bpp) return NULL;
     unsigned char *out = malloc((size_t)w * h * 4);
@@ -306,13 +398,29 @@ static unsigned char *bake_swizzle(const unsigned char *src, unsigned fmt, unsig
         for (unsigned x = 0; x < w; x++) {
             const unsigned char *p = src + (size_t)y * pitch + (size_t)x * bpp;
             unsigned char c[6] = {0, 255, 0, 0, 0, 255};
-            if (fmt == 1) c[5] = p[0];
-            else if (fmt == 10) c[2] = p[0];
-            else if (fmt == 30) { c[2] = p[0]; c[3] = p[1]; }
-            else if (fmt == 70) { c[2] = p[0]; c[3] = p[1]; c[4] = p[2]; c[5] = p[3]; }
-            else { c[2] = p[2]; c[3] = p[1]; c[4] = p[0]; c[5] = p[3]; }
+            if (fmt == 1)
+                c[5] = p[0];
+            else if (fmt == 10)
+                c[2] = p[0];
+            else if (fmt == 30) {
+                c[2] = p[0];
+                c[3] = p[1];
+            } else if (fmt == 70) {
+                c[2] = p[0];
+                c[3] = p[1];
+                c[4] = p[2];
+                c[5] = p[3];
+            } else {
+                c[2] = p[2];
+                c[3] = p[1];
+                c[4] = p[0];
+                c[5] = p[3];
+            }
             unsigned char *o = out + ((size_t)y * w + x) * 4;
-            for (int k = 0; k < 4; k++) { unsigned code = (sw >> (8 * k)) & 0xff; o[k] = c[code > 5 ? 2 + k : code]; }
+            for (int k = 0; k < 4; k++) {
+                unsigned code = (sw >> (8 * k)) & 0xff;
+                o[k] = c[code > 5 ? 2 + k : code];
+            }
         }
     return out;
 }
@@ -322,11 +430,17 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     int fresh = 0;
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt)) { tex_drop(e); e = NULL; }
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt)) {
+        tex_drop(e);
+        e = NULL;
+    }
     if (!e) {
         e = tex_make(m->id, m->w, m->h, m->fmt, 1, why, sizeof why);
         fresh = 1;
-        if (!e) { printf("pass target %ux%u fmt %u: %s\n", m->w, m->h, m->fmt, why); return; }
+        if (!e) {
+            printf("pass target %ux%u fmt %u: %s\n", m->w, m->h, m->fmt, why);
+            return;
+        }
     }
     e->rt = 1;
     e->last_use = frame_no;
@@ -339,7 +453,8 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         dirty_since_finish = 1;
     } else if (init && m->init_len >= (size_t)m->pitch * m->h) {
         unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
-        if (rwa_texture_write(e->t, 0, 0, o3, s3, init, m->pitch, why, sizeof why)) printf("pass init: %s\n", why);
+        if (rwa_texture_write(e->t, 0, 0, o3, s3, init, m->pitch, why, sizeof why))
+            printf("pass init: %s\n", why);
     }
 }
 
@@ -350,13 +465,27 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     const uint8_t *src = bytes;
     if (m->sw && m->sw != 0x05040302u) {
         baked = bake_swizzle(bytes, m->fmt, m->w, m->h, m->pitch, m->sw);
-        if (baked) { src = baked; fmt = 70; pitch = m->w * 4; }
+        if (baked) {
+            src = baked;
+            fmt = 70;
+            pitch = m->w * 4;
+        }
     }
     struct tex *e = tex_find(m->id);
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt)) { tex_drop(e); e = NULL; }
-    if (e) finish();   /* queued draws must not see the new contents */
-    if (!e) { evict(); e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why); }
-    if (!e) { note("texture create", why); free(baked); return; }
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt)) {
+        tex_drop(e);
+        e = NULL;
+    }
+    if (e) finish(); /* queued draws must not see the new contents */
+    if (!e) {
+        evict();
+        e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why);
+    }
+    if (!e) {
+        note("texture create", why);
+        free(baked);
+        return;
+    }
     e->last_use = frame_no;
     unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
     if (rwa_texture_write(e->t, 0, 0, o3, s3, src, pitch, why, sizeof why)) note("texture write", why);
@@ -367,8 +496,15 @@ static struct rwa_sampler *dflt_sampler(void) {
     static struct rwa_sampler *s;
     if (!s) {
         char why[300] = "";
-        struct rwa_sampler_state ss = {.address = {0, 0, 0}, .min_filter = 1, .mag_filter = 1, .mip_filter = 0, .compare_function = 0,
-                                       .max_anisotropy = 1, .normalized_coordinates = 1, .lod_min = 0, .lod_max = 1000};
+        struct rwa_sampler_state ss = {.address = {0, 0, 0},
+                                       .min_filter = 1,
+                                       .mag_filter = 1,
+                                       .mip_filter = 0,
+                                       .compare_function = 0,
+                                       .max_anisotropy = 1,
+                                       .normalized_coordinates = 1,
+                                       .lod_min = 0,
+                                       .lod_max = 1000};
         s = rwa_sampler_create(dev, &ss, why, sizeof why);
     }
     return s;
@@ -422,13 +558,14 @@ static void build_pipeline(struct rcache *rc) {
     struct rwa_render_shape shape = pe->shape;
     shape.color_format[0] = rc->fmt;
     double t0 = now_ms();
-    rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize, pe->fs->base, &shape, &rc->info,
-                              rc->why, sizeof rc->why);
+    rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize,
+                              pe->fs->base, &shape, &rc->info, rc->why, sizeof rc->why);
     double dt = now_ms() - t0;
     if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, rc->fmt, dt);
     if (rc->r) {
         char w2[400] = "";
-        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2, sizeof w2)) {
+        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2,
+                                sizeof w2)) {
             printf("textures of %s: %s\n", label, w2);
             rc->ntd = 0;
         }
@@ -461,13 +598,15 @@ static void *pipeline_worker(void *unused) {
         pthread_mutex_unlock(&pipeline_lock);
         build_pipeline(rc);
         if (rc->warm) {
-            if (rc->r) warmed++;
+            if (rc->r)
+                warmed++;
             else {
                 refused++;
                 printf("warm %s fmt %u: %s\n", rc->pipeline->label, rc->fmt, rc->why);
             }
             if (warmed + refused == nwarm)
-                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused, (now_ms() - start) / 1e3);
+                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused,
+                       (now_ms() - start) / 1e3);
         }
         pthread_mutex_lock(&pipeline_lock);
         rc->state = PIPE_READY;
@@ -479,12 +618,15 @@ static int start_pipeline_worker(void) {
     for (unsigned i = 0; i < npipes; i++) {
         const struct pipe_ent *pe = find_pipeline(pipes[i].label);
         unsigned fmt = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
-        pipeline_slot(pe, fmt)->warm = 1;  /* at most npipes entries, fewer than the cache capacity */
+        pipeline_slot(pe, fmt)->warm = 1; /* at most npipes entries, fewer than the cache capacity */
     }
     nwarm = nrcache;
     pthread_t worker;
     int error = pthread_create(&worker, NULL, pipeline_worker, NULL);
-    if (error) { fprintf(stderr, "pipeline worker: %s\n", strerror(error)); return -1; }
+    if (error) {
+        fprintf(stderr, "pipeline worker: %s\n", strerror(error));
+        return -1;
+    }
     return 0;
 }
 
@@ -493,25 +635,43 @@ static int start_pipeline_worker(void) {
  * their own coordinates -- with linear filtering that is the identity, so a colour LUT the daemon lacks changes nothing. */
 static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
     static struct rwa_texture *cache[2][3];
-    unsigned ti = type == 7 ? 1 : 0, ei = element == RWA_ELEMENT_INT ? 1 : element == RWA_ELEMENT_UINT ? 2 : 0;
+    unsigned ti = type == 7 ? 1 : 0, ei = element == RWA_ELEMENT_INT    ? 1
+                                          : element == RWA_ELEMENT_UINT ? 2
+                                                                        : 0;
     if (type != 2 && type != 7) return NULL;
     if (cache[ti][ei]) return cache[ti][ei];
     char why[400] = "";
-    unsigned fmt = ei == 1 ? 74 : ei == 2 ? 73 : 70;   /* RGBA8Sint, RGBA8Uint, RGBA8Unorm */
+    unsigned fmt = ei == 1 ? 74 : ei == 2 ? 73 : 70; /* RGBA8Sint, RGBA8Uint, RGBA8Unorm */
     unsigned n = ti ? 2 : 1;
-    struct rwa_texture_shape sh = {.pixel_format = fmt, .type = type, .width = n, .height = n, .depth = ti ? 2 : 1, .array_length = 1,
-                                   .mip_levels = 1, .sample_count = 1, .usage = 1};
+    struct rwa_texture_shape sh = {.pixel_format = fmt,
+                                   .type = type,
+                                   .width = n,
+                                   .height = n,
+                                   .depth = ti ? 2 : 1,
+                                   .array_length = 1,
+                                   .mip_levels = 1,
+                                   .sample_count = 1,
+                                   .usage = 1};
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, sizeof why);
-    if (!t) { printf("dummy texture type %u: %s\n", type, why); return NULL; }
+    if (!t) {
+        printf("dummy texture type %u: %s\n", type, why);
+        return NULL;
+    }
     uint8_t px[2 * 2 * 2 * 4];
     memset(px, 0, sizeof px);
     if (ti)
-        for (unsigned z = 0; z < 2; z++) for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 2; x++) {
-            uint8_t *q = px + ((z * 2 + y) * 2 + x) * 4;
-            q[0] = x ? 255 : 0; q[1] = y ? 255 : 0; q[2] = z ? 255 : 0; q[3] = 255;
-        }
+        for (unsigned z = 0; z < 2; z++)
+            for (unsigned y = 0; y < 2; y++)
+                for (unsigned x = 0; x < 2; x++) {
+                    uint8_t *q = px + ((z * 2 + y) * 2 + x) * 4;
+                    q[0] = x ? 255 : 0;
+                    q[1] = y ? 255 : 0;
+                    q[2] = z ? 255 : 0;
+                    q[3] = 255;
+                }
     unsigned o3[3] = {0, 0, 0}, s3[3] = {n, n, ti ? 2 : 1};
-    if (rwa_texture_write(t, 0, 0, o3, s3, px, n * 4, why, sizeof why)) printf("dummy texture write: %s\n", why);
+    if (rwa_texture_write(t, 0, 0, o3, s3, px, n * 4, why, sizeof why))
+        printf("dummy texture write: %s\n", why);
     return cache[ti][ei] = t;
 }
 
@@ -530,29 +690,56 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     struct rwa_buffer *vbufs[16] = {0}, *fbufs[16] = {0};
     struct rwa_buffer_bind vtab[16], ftab[16];
     struct rwa_vertex_stream streams[16];
-    memset(vtab, 0, sizeof vtab); memset(ftab, 0, sizeof ftab); memset(streams, 0, sizeof streams);
+    memset(vtab, 0, sizeof vtab);
+    memset(ftab, 0, sizeof ftab);
+    memset(streams, 0, sizeof streams);
     unsigned nvb = 0, nfb = 0;
     const uint8_t *p = data;
     for (unsigned i = 0; i < 16; i++) {
         if (m->vb_len[i]) {
-            struct rwa_buffer *b; size_t off;
-            if (pool_alloc(p, m->vb_len[i], &b, &off)) { n_refused++; note(m->label, "upload pool exhausted"); return; }
-            if (is_stream[i]) { streams[i].buffer = b; streams[i].offset = off; }
-            else { vbufs[i] = b; vtab[i].buffer = b; vtab[i].offset = off; nvb = i + 1; }
+            struct rwa_buffer *b;
+            size_t off;
+            if (pool_alloc(p, m->vb_len[i], &b, &off)) {
+                n_refused++;
+                note(m->label, "upload pool exhausted");
+                return;
+            }
+            if (is_stream[i]) {
+                streams[i].buffer = b;
+                streams[i].offset = off;
+            } else {
+                vbufs[i] = b;
+                vtab[i].buffer = b;
+                vtab[i].offset = off;
+                nvb = i + 1;
+            }
             p += m->vb_len[i];
         }
     }
     for (unsigned i = 0; i < 16; i++) {
         if (m->fb_len[i]) {
-            struct rwa_buffer *b; size_t off;
-            if (pool_alloc(p, m->fb_len[i], &b, &off)) { n_refused++; note(m->label, "upload pool exhausted"); return; }
-            fbufs[i] = b; ftab[i].buffer = b; ftab[i].offset = off; nfb = i + 1;
+            struct rwa_buffer *b;
+            size_t off;
+            if (pool_alloc(p, m->fb_len[i], &b, &off)) {
+                n_refused++;
+                note(m->label, "upload pool exhausted");
+                return;
+            }
+            fbufs[i] = b;
+            ftab[i].buffer = b;
+            ftab[i].offset = off;
+            nfb = i + 1;
             p += m->fb_len[i];
         }
     }
-    struct rwa_buffer *ib = NULL; size_t ibo = 0;
+    struct rwa_buffer *ib = NULL;
+    size_t ibo = 0;
     if (m->indexed) {
-        if (!m->ib_len || pool_alloc(p, m->ib_len, &ib, &ibo)) { n_refused++; note(m->label, "index data missing"); return; }
+        if (!m->ib_len || pool_alloc(p, m->ib_len, &ib, &ibo)) {
+            n_refused++;
+            note(m->label, "index data missing");
+            return;
+        }
         p += m->ib_len;
     }
     struct rwa_texture *ftex[32] = {0};
@@ -560,7 +747,11 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     for (unsigned i = 0; i < 32; i++) {
         if (!m->ft_kind[i]) continue;
         struct tex *t = tex_find(m->ft_id[i]);
-        if (t) { ftex[i] = t->t; nft = i + 1; t->last_use = frame_no; }
+        if (t) {
+            ftex[i] = t->t;
+            nft = i + 1;
+            t->last_use = frame_no;
+        }
     }
     for (unsigned k = 0; k < rc->ntd; k++) {
         unsigned ix = rc->td[k].index;
@@ -568,13 +759,18 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
         unsigned ty = rc->td[k].type_known ? rc->td[k].type : 2;
         if (ftex[ix] && ty == 2) continue;
         struct rwa_texture *dt = dummy_tex(ty, rc->td[k].element);
-        if (!dt) { n_refused++; note(m->label, "a texture slot of a kind the daemon cannot stand in for"); return; }
+        if (!dt) {
+            n_refused++;
+            note(m->label, "a texture slot of a kind the daemon cannot stand in for");
+            return;
+        }
         ftex[ix] = dt;
         if (ix + 1 > nft) nft = ix + 1;
     }
     struct rwa_sampler *fsmp[16] = {0};
     unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
-    for (unsigned i = 0; i < ns; i++) fsmp[i] = dflt_sampler();
+    for (unsigned i = 0; i < ns; i++)
+        fsmp[i] = dflt_sampler();
 
     struct rwa_texture *const col[1] = {rt->t};
     struct rwa_draw d;
@@ -585,38 +781,67 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     d.vertex_start = m->indexed ? 0 : m->start;
     d.vertex_count = m->count;
     d.instance_count = m->inst ? m->inst : 1;
-    d.vertex.buffers = vbufs; d.vertex.buffer_count = nvb;
-    d.fragment.buffers = fbufs; d.fragment.buffer_count = nfb;
-    d.fragment.textures = ftex; d.fragment.texture_count = nft;
-    d.fragment.samplers = fsmp; d.fragment.sampler_count = ns;
-    d.vertex_streams = streams; d.vertex_stream_count = nstreams;
-    d.vertex_buffer_table = vtab; d.vertex_buffer_table_count = nvb;
-    d.fragment_buffer_table = ftab; d.fragment_buffer_table_count = nfb;
+    d.vertex.buffers = vbufs;
+    d.vertex.buffer_count = nvb;
+    d.fragment.buffers = fbufs;
+    d.fragment.buffer_count = nfb;
+    d.fragment.textures = ftex;
+    d.fragment.texture_count = nft;
+    d.fragment.samplers = fsmp;
+    d.fragment.sampler_count = ns;
+    d.vertex_streams = streams;
+    d.vertex_stream_count = nstreams;
+    d.vertex_buffer_table = vtab;
+    d.vertex_buffer_table_count = nvb;
+    d.fragment_buffer_table = ftab;
+    d.fragment_buffer_table_count = nfb;
     if (m->indexed) {
-        d.index_buffer = ib; d.index_type = m->itype; d.index_buffer_offset = ibo; d.base_vertex = m->base_vertex;
+        d.index_buffer = ib;
+        d.index_type = m->itype;
+        d.index_buffer_offset = ibo;
+        d.base_vertex = m->base_vertex;
     }
     if (m->has_vp) d.viewport = m->vp;
     if (m->has_sc) d.scissor = m->sc;
     double td = now_ms();
-    if (rwa_render_draw(rc->r, &d, why, sizeof why)) { n_refused++; note(m->label, why); return; }
+    if (rwa_render_draw(rc->r, &d, why, sizeof why)) {
+        n_refused++;
+        note(m->label, why);
+        return;
+    }
     td = now_ms() - td;
     if (td > 200) printf("slow draw %s fmt %u: %.0f ms\n", m->label, rt->fmt, td);
     dirty_since_finish = 1;
     n_ok++;
-    if (m->has_sc) dirty_add(rt, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
-    else if (m->has_vp) dirty_add(rt, (long)m->vp[0], (long)m->vp[1], (long)m->vp[2], (long)m->vp[3]);
-    else dirty_full(rt);
+    if (m->has_sc)
+        dirty_add(rt, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
+    else if (m->has_vp)
+        dirty_add(rt, (long)m->vp[0], (long)m->vp[1], (long)m->vp[2], (long)m->vp[3]);
+    else
+        dirty_full(rt);
 }
 
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     n_draws++;
     struct tex *rt = tex_find(m->rt_id);
-    if (!rt) { n_refused++; note(m->label, "no render target"); return; }
+    if (!rt) {
+        n_refused++;
+        note(m->label, "no render target");
+        return;
+    }
     const struct pipe_ent *pe = find_pipeline(m->label);
-    if (!pe) { n_refused++; note(m->label, "no pipeline in the manifest"); return; }
+    if (!pe) {
+        n_refused++;
+        note(m->label, "no pipeline in the manifest");
+        return;
+    }
     const char *why;
     struct rcache *rc = render_for(pe, rt->fmt, &why);
-    if (!rc) { n_refused++; note(m->label, why); return; }
+    if (!rc) {
+        n_refused++;
+        note(m->label, why);
+        return;
+    }
     pipe_enter();
     draw_ready(m, data, rt, rc);
     pipe_leave();
@@ -631,7 +856,10 @@ static float half_to_f(uint16_t h) {
     if (h & 0x8000) return 0.0f;
     if (e == 0) return mnt * (1.0f / 16777216.0f);
     if (e == 31) return 1.0f;
-    union { uint32_t u; float f; } u = {.u = ((e + 112u) << 23) | (mnt << 13)};
+    union {
+        uint32_t u;
+        float f;
+    } u = {.u = ((e + 112u) << 23) | (mnt << 13)};
     return u.f;
 }
 
@@ -639,37 +867,70 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);
     finish();
-    rep->draws = n_draws; rep->drawn = n_ok; rep->refused = n_refused;
+    rep->draws = n_draws;
+    rep->drawn = n_ok;
+    rep->refused = n_refused;
     n_draws = n_ok = n_refused = 0;
     struct tex *e = tex_find(m->id);
     frame_no++;
-    if (!e) { rep->status = 1; return; }
+    if (!e) {
+        rep->status = 1;
+        return;
+    }
     e->last_use = frame_no;
     unsigned x = m->x, y = m->y, w = m->dw, h = m->dh;
     if (!w || !h) {
-        if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) { pool_reset(); evict(); return; }   /* nothing changed: status 0, no pixels */
-        x = e->dx0; y = e->dy0; w = e->dx1 - e->dx0; h = e->dy1 - e->dy0;
+        if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) {
+            pool_reset();
+            evict();
+            return;
+        } /* nothing changed: status 0, no pixels */
+        x = e->dx0;
+        y = e->dy0;
+        w = e->dx1 - e->dx0;
+        h = e->dy1 - e->dy0;
     }
     e->dx0 = e->dy0 = e->dx1 = e->dy1 = 0;
-    if (x >= e->w || y >= e->h) { rep->status = 3; return; }
+    if (x >= e->w || y >= e->h) {
+        rep->status = 3;
+        return;
+    }
     if (x + w > e->w) w = e->w - x;
     if (y + h > e->h) h = e->h - y;
-    if ((size_t)(x + w) * e->bpp > MG_FB_STRIDE || y + h > MG_FB_ROWS) { rep->status = 4; return; }
+    if ((size_t)(x + w) * e->bpp > MG_FB_STRIDE || y + h > MG_FB_ROWS) {
+        rep->status = 4;
+        return;
+    }
     size_t need = (size_t)w * h * e->bpp;
-    if (need > rb_cap) { free(rb_buf); rb_buf = malloc(need); rb_cap = rb_buf ? need : 0; }
-    if (!rb_buf) { rep->status = 5; return; }
+    if (need > rb_cap) {
+        free(rb_buf);
+        rb_buf = malloc(need);
+        rb_cap = rb_buf ? need : 0;
+    }
+    if (!rb_buf) {
+        rep->status = 5;
+        return;
+    }
     unsigned o3[3] = {x, y, 0}, s3[3] = {w, h, 1};
-    if (rwa_texture_read(e->t, 0, 0, o3, s3, rb_buf, w * e->bpp, why, sizeof why)) { printf("present read: %s\n", why); rep->status = 6; return; }
+    if (rwa_texture_read(e->t, 0, 0, o3, s3, rb_buf, w * e->bpp, why, sizeof why)) {
+        printf("present read: %s\n", why);
+        rep->status = 6;
+        return;
+    }
     /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
      * which the display (IOMFB) composes from */
     for (unsigned r = 0; r < h; r++)
-        memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp, (size_t)w * e->bpp);
-    rep->x = x; rep->y = y; rep->w = w; rep->h = h;
+        memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp,
+               (size_t)w * e->bpp);
+    rep->x = x;
+    rep->y = y;
+    rep->w = w;
+    rep->h = h;
     if ((rep->drawn && !logged_drawn) || (frame_no % 30) == 1)
-        printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB, %llu released\n",
-               (unsigned long long)frame_no, e->w, e->h, x, y, w, h,
-               rep->draws, rep->drawn, rep->refused, ntex,
-               (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
+        printf("present #%llu: %ux%u rect %u,%u %ux%u; draws %u ok %u refused %u; %u textures %lluMB, %llu "
+               "released\n",
+               (unsigned long long)frame_no, e->w, e->h, x, y, w, h, rep->draws, rep->drawn, rep->refused,
+               ntex, (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
     if (rep->drawn) logged_drawn = 1;
     pool_reset();
     evict();
@@ -677,7 +938,9 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
 
 static void reset_state(void) {
     finish();
-    while (ntex) { rwa_texture_destroy(texs[--ntex].t); }
+    while (ntex) {
+        rwa_texture_destroy(texs[--ntex].t);
+    }
     pool_reset();
     textures_released = 0;
     n_draws = n_ok = n_refused = 0;
@@ -692,7 +955,8 @@ static int read_full(int fd, void *buf, size_t n) {
         ssize_t r = read(fd, p, n);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return -1;
-        p += r; n -= (size_t)r;
+        p += r;
+        n -= (size_t)r;
     }
     return 0;
 }
@@ -703,7 +967,8 @@ static int write_full(int fd, const void *buf, size_t n) {
         ssize_t r = write(fd, p, n);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return -1;
-        p += r; n -= (size_t)r;
+        p += r;
+        n -= (size_t)r;
     }
     return 0;
 }
@@ -746,15 +1011,20 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len >= sizeof(struct mg_draw)) {
             const struct mg_draw *draw = (const struct mg_draw *)buf;
             size_t need = (size_t)draw->ib_len + sizeof *draw;
-            for (unsigned i = 0; i < 16; i++) need += (size_t)draw->vb_len[i] + draw->fb_len[i];
+            for (unsigned i = 0; i < 16; i++)
+                need += (size_t)draw->vb_len[i] + draw->fb_len[i];
             if (need > h->len || !memchr(draw->label, 0, sizeof draw->label)) return -1;
             on_draw(draw, buf + sizeof *draw);
         }
         break;
     case MG_PRESENT:
-        if (h->len >= sizeof(struct mg_present)) { on_present((struct mg_present *)buf, rep); reply = 1; }
+        if (h->len >= sizeof(struct mg_present)) {
+            on_present((struct mg_present *)buf, rep);
+            reply = 1;
+        }
         break;
-    default: break;
+    default:
+        break;
     }
     return reply;
 }
@@ -766,14 +1036,19 @@ static int serve(int rfd, int fd, int keeper) {
     static size_t cap;
     struct pollfd request = {.fd = rfd, .events = POLLIN};
     int ready;
-    do { ready = poll(&request, 1, -1); } while (ready < 0 && errno == EINTR);
+    do {
+        ready = poll(&request, 1, -1);
+    } while (ready < 0 && errno == EINTR);
     close(keeper);
     if (ready < 0 || !(request.revents & POLLIN)) return 0;
     int reset_pending = 0;
     for (;;) {
         struct mg_hdr h;
         if (read_full(rfd, &h, sizeof h)) return 0;
-        if (h.magic != MG_MAGIC || h.len > (96u << 20)) { printf("bad request header (magic %08x len %u)\n", h.magic, h.len); return 1; }
+        if (h.magic != MG_MAGIC || h.len > (96u << 20)) {
+            printf("bad request header (magic %08x len %u)\n", h.magic, h.len);
+            return 1;
+        }
         if (h.len > cap) {
             free(buf);
             buf = malloc(h.len);
@@ -822,7 +1097,10 @@ static void crash(int sig, siginfo_t *si, void *uc) {
 static int open_listener(void) {
     unlink(MG_REQ);
     unlink(MG_REP);
-    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) { perror("mkfifo"); return -1; }
+    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) {
+        perror("mkfifo");
+        return -1;
+    }
     chmod(MG_REQ, 0666);
     chmod(MG_REP, 0666);
     int keeper = open(MG_REQ, O_RDWR);
@@ -832,7 +1110,10 @@ static int open_listener(void) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc < 3) { fprintf(stderr, "usage: malum_gpud LIB.metallib MANIFEST\n"); return 2; }
+    if (argc < 3) {
+        fprintf(stderr, "usage: malum_gpud LIB.metallib MANIFEST\n");
+        return 2;
+    }
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = crash;
@@ -848,15 +1129,24 @@ int main(int argc, char **argv) {
 
     char why[512] = "";
     dev = rwa_device_open(why, sizeof why);
-    if (!dev) { printf("device_open: %s\n", why); return 1; }
+    if (!dev) {
+        printf("device_open: %s\n", why);
+        return 1;
+    }
     printf("device: %s\n", rwa_device_name(dev));
     if (load_manifest(argv[1], argv[2])) return 1;
 
     int ffd = open(MG_FB, O_RDWR | O_CREAT, 0666);
-    if (ffd < 0 || ftruncate(ffd, MG_FB_SIZE)) { perror(MG_FB); return 1; }
+    if (ffd < 0 || ftruncate(ffd, MG_FB_SIZE)) {
+        perror(MG_FB);
+        return 1;
+    }
     fchmod(ffd, 0666);
     fb_map = mmap(NULL, MG_FB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ffd, 0);
-    if (fb_map == MAP_FAILED) { perror("mmap fb"); return 1; }
+    if (fb_map == MAP_FAILED) {
+        perror("mmap fb");
+        return 1;
+    }
 
     close(ffd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
@@ -864,10 +1154,18 @@ int main(int argc, char **argv) {
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
         int rq = open(MG_REQ, O_RDONLY);
-        if (rq < 0) { perror(MG_REQ); return 1; }
+        if (rq < 0) {
+            perror(MG_REQ);
+            return 1;
+        }
         int rp;
-        do { rp = open(MG_REP, O_WRONLY); } while (rp < 0 && errno == EINTR);
-        if (rp < 0) { perror(MG_REP); return 1; }
+        do {
+            rp = open(MG_REP, O_WRONLY);
+        } while (rp < 0 && errno == EINTR);
+        if (rp < 0) {
+            perror(MG_REP);
+            return 1;
+        }
         printf("client connected\n");
         int broken = serve(rq, rp, keeper);
         close(rp);

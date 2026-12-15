@@ -202,8 +202,8 @@ bool register_rtc() noexcept {
     // immediately sync from the physical DA9091 PMIC RTC before launchd starts.
     kpi_clock_initialize_calendar();
     klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u%s bbat=%u.%03uV chg=%u.%03uV alarm=%u\n", epoch,
-         epoch >= kRtcFloorEpoch ? "" : " (implausible: no RTC battery?)", bbat_uv / 1000000u, (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u,
-         alarm_en & 1u);
+         epoch >= kRtcFloorEpoch ? "" : " (implausible: no RTC battery?)", bbat_uv / 1000000u,
+         (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u, alarm_en & 1u);
     return true;
 }
 

@@ -12,10 +12,10 @@ namespace ravyn::display::iomfb {
 
 namespace {
 
-inline constexpr uint32_t kInstanceSize = 0x2000u;  // IOMobileFramebufferLegacy itself is 0x1de0 bytes
+inline constexpr uint32_t kInstanceSize = 0x2000u; // IOMobileFramebufferLegacy itself is 0x1de0 bytes
 inline constexpr uint32_t kFourccBGRA = 0x42475241u;
 inline constexpr uint32_t kFourccRGhA = 0x52476841u;  // 'RGhA': 64-bit RGBA, IEEE half float per channel
-inline constexpr uint32_t kSwapStateProgramming = 2u;  // IOMFBSwapCompletionState while the swap is on screen
+inline constexpr uint32_t kSwapStateProgramming = 2u; // IOMFBSwapCompletionState while the swap is on screen
 
 namespace off {
 /* IOMobileFramebufferLegacy */
@@ -31,24 +31,23 @@ inline constexpr uint32_t kNotifyDeferred = 7642;  // u16, nonzero: hold swap-do
 inline constexpr uint32_t kHardwareUp = 140;       // u8, set once start_hardware has the display
 inline constexpr uint32_t kPowerFields = 7180;     // 4 x u32 that start_hardware sets to 1 (7180..7192)
 /* IOMFBSwapIORequest */
-inline constexpr uint32_t kCursorX = 97;           // s32 (unaligned): cursor surface top-left on screen
-inline constexpr uint32_t kCursorY = 101;          // s32 (unaligned)
-inline constexpr uint32_t kSwapId = 912;           // u64
-inline constexpr uint32_t kSwapInfo = 976;         // u32
-inline constexpr uint32_t kLayerUpdates = 984;     // u8: bit0 layer 0 updated, bit1 cursor updated
-inline constexpr uint32_t kSwapStatus = 1004;      // u32: 0 (or 8) = programmable, else drop
-inline constexpr uint32_t kLayer0Surface = 2944;   // IOSurface*
-inline constexpr uint32_t kCursorSurface = 2952;   // IOSurface*
-inline constexpr uint32_t kLinkNext = 3384;        // TAILQ_ENTRY: next
-inline constexpr uint32_t kLinkPrev = 3392;        //   and address of the previous element's next pointer
+inline constexpr uint32_t kCursorX = 97;         // s32 (unaligned): cursor surface top-left on screen
+inline constexpr uint32_t kCursorY = 101;        // s32 (unaligned)
+inline constexpr uint32_t kSwapId = 912;         // u64
+inline constexpr uint32_t kSwapInfo = 976;       // u32
+inline constexpr uint32_t kLayerUpdates = 984;   // u8: bit0 layer 0 updated, bit1 cursor updated
+inline constexpr uint32_t kSwapStatus = 1004;    // u32: 0 (or 8) = programmable, else drop
+inline constexpr uint32_t kLayer0Surface = 2944; // IOSurface*
+inline constexpr uint32_t kCursorSurface = 2952; // IOSurface*
+inline constexpr uint32_t kLinkNext = 3384;      // TAILQ_ENTRY: next
+inline constexpr uint32_t kLinkPrev = 3392;      //   and address of the previous element's next pointer
 /* IOMFBNotifyRequest */
-inline constexpr uint32_t kNotifyAsyncRef = 24;    // OSAsyncReference64
-inline constexpr uint32_t kNotifyMask = 120;       // u32 tag mask (bit31: split 64-bit values)
-inline constexpr uint32_t kNotifyLastVbl = 128;    // u64
-}  // namespace off
+inline constexpr uint32_t kNotifyAsyncRef = 24; // OSAsyncReference64
+inline constexpr uint32_t kNotifyMask = 120;    // u32 tag mask (bit31: split 64-bit values)
+inline constexpr uint32_t kNotifyLastVbl = 128; // u64
+} // namespace off
 
-template <typename T>
-inline T &at(void *base, uint32_t offset) noexcept {
+template <typename T> inline T &at(void *base, uint32_t offset) noexcept {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(base) + offset);
 }
 
@@ -58,15 +57,18 @@ inline int32_t read_s32(const void *base, uint32_t offset) noexcept {
                                 (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24));
 }
 
-template <typename Ret, typename... Args>
-inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
+template <typename Ret, typename... Args> inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
     auto *vt = *reinterpret_cast<uint64_t **>(obj);
     using Fn = Ret (*)(void *, Args...);
     return reinterpret_cast<Fn>(vt[slot])(obj, args...);
 }
 
-inline uint32_t umin(uint32_t a, uint32_t b) noexcept { return a < b ? a : b; }
-inline uint32_t umax(uint32_t a, uint32_t b) noexcept { return a > b ? a : b; }
+inline uint32_t umin(uint32_t a, uint32_t b) noexcept {
+    return a < b ? a : b;
+}
+inline uint32_t umax(uint32_t a, uint32_t b) noexcept {
+    return a > b ? a : b;
+}
 
 inline void release(const void *obj) noexcept {
     if (obj) kpi_OSObject_release(static_cast<const OSObject *>(obj));
@@ -86,11 +88,11 @@ uint8_t g_edid[128]{};
 bool g_has_edid = false;
 using StartFn = bool (*)(void *, IOService *);
 StartFn g_legacy_start = nullptr;
-bool g_powered = false;  // AppleParavirtDisplay starts off too: the first power evaluation turns it on
-uint32_t g_back = 0u;    // double buffering: frame index to draw next
-bool g_blank_on_power_off = false;  // boot-arg malum_iomfb_blank=1
-inline constexpr uint32_t kTimingId = 1000u;  // the one timing element (AppleParavirtDisplay: 1000 + index)
-inline constexpr uint32_t kColorId = 100u;    // the one colour element (id | 100)
+bool g_powered = false; // AppleParavirtDisplay starts off too: the first power evaluation turns it on
+uint32_t g_back = 0u;   // double buffering: frame index to draw next
+bool g_blank_on_power_off = false;           // boot-arg malum_iomfb_blank=1
+inline constexpr uint32_t kTimingId = 1000u; // the one timing element (AppleParavirtDisplay: 1000 + index)
+inline constexpr uint32_t kColorId = 100u;   // the one colour element (id | 100)
 
 struct SwapInfoBlob {
     uint32_t tag;
@@ -107,7 +109,8 @@ SwapInfoBlob g_blobs[kBlobRing]{};
 uint32_t g_blob_head = 0u;
 uint32_t g_blob_tail = 0u;
 
-uint8_t *g_half_lut = nullptr;  // half float -> 8-bit table, 64 KiB from IOMallocData (too big for the kext RW segment)
+uint8_t *g_half_lut =
+    nullptr; // half float -> 8-bit table, 64 KiB from IOMallocData (too big for the kext RW segment)
 
 /* A surface's pixels mapped into the kernel. Entries hold a retain on the surface and the mapping. */
 struct Mapped {
@@ -118,8 +121,7 @@ struct Mapped {
     uint64_t last_use;
 };
 
-template <uint32_t N>
-struct SurfaceCache {
+template <uint32_t N> struct SurfaceCache {
     Mapped e[N];
     uint64_t tick;
     uint32_t rejects;
@@ -151,8 +153,8 @@ struct SurfaceCache {
         if (!md || (bpe != 4u && !half) || w == 0u || h == 0u || stride < w * bpe ||
             static_cast<uint64_t>(stride) * h > len) {
             if (rejects++ < 8u) {
-                klog("[MALUM-IOMFB] surface %p rejected: %ux%u stride=%u bpe=%u fmt=0x%08x len=%llu\n", s, w, h, stride,
-                     bpe, fourcc, static_cast<unsigned long long>(len));
+                klog("[MALUM-IOMFB] surface %p rejected: %ux%u stride=%u bpe=%u fmt=0x%08x len=%llu\n", s, w,
+                     h, stride, bpe, fourcc, static_cast<unsigned long long>(len));
             }
             return nullptr;
         }
@@ -179,11 +181,12 @@ struct SurfaceCache {
     }
 
     void flush() noexcept {
-        for (auto &m : e) drop(m);
+        for (auto &m : e)
+            drop(m);
     }
 };
 
-SurfaceCache<4> g_frames{};   // WindowServer rotates a few full-screen surfaces through layer 0
+SurfaceCache<4> g_frames{}; // WindowServer rotates a few full-screen surfaces through layer 0
 SurfaceCache<2> g_cursors{};
 
 /* Layer 0: the surface on screen (retained) and its mapping. */
@@ -191,7 +194,7 @@ IOSurface *g_l0_surf = nullptr;
 const Mapped *g_l0 = nullptr;
 
 struct Rect {
-    uint32_t x0, y0, x1, y1;  // half-open, screen pixels; empty when x0 >= x1 || y0 >= y1
+    uint32_t x0, y0, x1, y1; // half-open, screen pixels; empty when x0 >= x1 || y0 >= y1
     bool empty() const noexcept { return x0 >= x1 || y0 >= y1; }
 };
 
@@ -201,11 +204,11 @@ struct Cursor {
     const Mapped *m;
     int32_t x, y;
     bool visible;
-    Rect screen;          // on-screen pixels it covers (clipped)
+    Rect screen;           // on-screen pixels it covers (clipped)
     uint32_t src_x, src_y; // surface pixel drawn at screen.x0/y0
 };
 Cursor g_cur{};
-Rect g_cursor_drawn{};    // single buffer: where the cursor was last blended
+Rect g_cursor_drawn{}; // single buffer: where the cursor was last blended
 
 /* Frame pacing */
 uint64_t g_period_us = 16667u;
@@ -225,12 +228,15 @@ bool g_logged_fourcc = false;
 
 /* ------------------------------------------------------------ drawing */
 
-inline void dsb() noexcept { __asm__ volatile("dsb sy" ::: "memory"); }
+inline void dsb() noexcept {
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 
 inline void clean_nodsb(const void *p, size_t len) noexcept {
     uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~63ULL;
     const uintptr_t end = reinterpret_cast<uintptr_t>(p) + len;
-    for (; a < end; a += 64u) __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+    for (; a < end; a += 64u)
+        __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
 }
 
 /* Copy pixels forcing alpha opaque. General registers only (the kernel is built -mgeneral-regs-only); 32 bytes
@@ -251,19 +257,21 @@ inline void copy_opaque(uint32_t *out, const uint32_t *in, uint32_t n) noexcept 
             o[q + 3u] = d | kAlpha2;
         }
     }
-    for (; x < n; ++x) out[x] = in[x] | 0xff000000u;
+    for (; x < n; ++x)
+        out[x] = in[x] | 0xff000000u;
 }
 
 /* Volatile so the compiler cannot merge neighbouring pixels into 8-byte stores at 4-byte-aligned addresses. */
 inline void fill_black(uint32_t *out, uint32_t n) noexcept {
     volatile uint32_t *o = out;
-    for (uint32_t x = 0u; x < n; ++x) o[x] = 0xff000000u;
+    for (uint32_t x = 0u; x < n; ++x)
+        o[x] = 0xff000000u;
 }
 
 /* Half float (one channel of 'RGhA') to an 8-bit channel value, through a 64K-entry table indexed by the raw bits.
  * Built with integer math (no FP in the kernel): clamp to [0, 1], scale to 255, and when WindowServer's values are
  * linear, apply the sRGB transfer function using the 4096-entry encode table below. */
-bool g_half_linear = false;  // boot-arg malum_iomfb_linear=1
+bool g_half_linear = false; // boot-arg malum_iomfb_linear=1
 
 /* sRGB OETF for linear values i/4095, scaled to 0..255 (integer, generated offline). */
 #include "iomfb_srgb_lut.inc"
@@ -272,8 +280,8 @@ bool g_half_linear = false;  // boot-arg malum_iomfb_linear=1
 inline uint64_t half_to_fixed24(uint32_t h) noexcept {
     const uint32_t e = (h >> 10) & 0x1fu;
     const uint32_t m = h & 0x3ffu;
-    if (e == 0u) return m;                                   // subnormal: m * 2^-24
-    return static_cast<uint64_t>(1024u + m) << (e - 1u);    // (1024+m) * 2^(e-25) * 2^24
+    if (e == 0u) return m;                               // subnormal: m * 2^-24
+    return static_cast<uint64_t>(1024u + m) << (e - 1u); // (1024+m) * 2^(e-25) * 2^24
 }
 
 void build_half_lut() noexcept {
@@ -282,11 +290,11 @@ void build_half_lut() noexcept {
     for (uint32_t h = 0u; h < 65536u; ++h) {
         uint32_t v;
         if (h & 0x8000u) {
-            v = 0u;  // negative (and -0): clamp to black
+            v = 0u; // negative (and -0): clamp to black
         } else if (((h >> 10) & 0x1fu) == 0x1fu) {
-            v = (h & 0x3ffu) ? 0u : 255u;  // NaN -> 0, +inf -> 255
+            v = (h & 0x3ffu) ? 0u : 255u; // NaN -> 0, +inf -> 255
         } else {
-            const uint64_t f = half_to_fixed24(h);  // value * 2^24
+            const uint64_t f = half_to_fixed24(h); // value * 2^24
             if (f >= (1ULL << 24)) {
                 v = 255u;
             } else if (g_half_linear) {
@@ -310,7 +318,9 @@ inline void convert_half_row(uint32_t *out, const uint64_t *in, uint32_t n) noex
 }
 
 /* t / 255 for t in [0, 255*255], exact. */
-inline uint32_t div255(uint32_t t) noexcept { return (t + 128u + ((t + 128u) >> 8)) >> 8; }
+inline uint32_t div255(uint32_t t) noexcept {
+    return (t + 128u + ((t + 128u) >> 8)) >> 8;
+}
 
 /* Source-over with a premultiplied source (how WindowServer renders cursor glyphs). */
 inline uint32_t blend_premul(uint32_t src, uint32_t dst) noexcept {
@@ -342,7 +352,8 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
          * mappings: drop any stale lines of this band before reading it. */
         if (l0 && y0 < l0->height) {
             const uint32_t ly1 = umin(y1, l0->height);
-            clean_nodsb(l0->va + static_cast<size_t>(y0) * l0->stride, static_cast<size_t>(ly1 - y0) * l0->stride);
+            clean_nodsb(l0->va + static_cast<size_t>(y0) * l0->stride,
+                        static_cast<size_t>(ly1 - y0) * l0->stride);
             dsb();
         }
         for (uint32_t y = y0; y < y1; ++y) {
@@ -364,31 +375,36 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
                 const uint32_t a = umax(r.x0, c.screen.x0);
                 const uint32_t b = umin(r.x1, c.screen.x1);
                 if (a < b) {
-                    const auto *src = reinterpret_cast<const uint32_t *>(
-                                          c.m->va + static_cast<size_t>(c.src_y + (y - c.screen.y0)) * c.m->stride) +
-                                      c.src_x + (a - c.screen.x0);
-                    for (uint32_t x = a; x < b; ++x) row[x] = blend_premul(src[x - a], row[x]);
+                    const auto *src =
+                        reinterpret_cast<const uint32_t *>(
+                            c.m->va + static_cast<size_t>(c.src_y + (y - c.screen.y0)) * c.m->stride) +
+                        c.src_x + (a - c.screen.x0);
+                    for (uint32_t x = a; x < b; ++x)
+                        row[x] = blend_premul(src[x - a], row[x]);
                 }
             }
         }
-        dsb();  // the scanout buffer is write-combined: drain the band's stores ahead of the beam
+        dsb(); // the scanout buffer is write-combined: drain the band's stores ahead of the beam
     }
 }
 
 /* Log how WindowServer tagged a surface's colour: its IOSurfaceColorSpace value (name or ICC profile) and the
  * raw bulk colour attachments (transfer function / primaries enums, private layout). */
 void log_surface_color(const IOSurface *s) noexcept {
-    static const char *const keys[] = {"IOSurfaceColorSpace", "IOSurfaceICCProfile", "IOSurfaceTransferFunction",
-                                       "IOSurfaceColorPrimaries", "IOSurfaceContentHeadroom"};
+    static const char *const keys[] = {"IOSurfaceColorSpace", "IOSurfaceICCProfile",
+                                       "IOSurfaceTransferFunction", "IOSurfaceColorPrimaries",
+                                       "IOSurfaceContentHeadroom"};
     for (const char *key : keys) {
         uint32_t err = 0u;
         OSObject *v = kpi_IOSurface_copyValue(s, key, &err);
         if (!v) continue;
-        const OSMetaClass *meta = vcall<const OSMetaClass *>(const_cast<OSObject *>(v), kpi::kSlotGetMetaClass);
+        const OSMetaClass *meta =
+            vcall<const OSMetaClass *>(const_cast<OSObject *>(v), kpi::kSlotGetMetaClass);
         const char *cls = meta ? kpi_OSMetaClass_getClassName(meta) : "?";
-        if (cls && cls[0] == 'O' && cls[1] == 'S' && cls[2] == 'S' && (cls[3] == 't' || cls[3] == 'y')) {  // OSString / OSSymbol
+        if (cls && cls[0] == 'O' && cls[1] == 'S' && cls[2] == 'S' &&
+            (cls[3] == 't' || cls[3] == 'y')) { // OSString / OSSymbol
             klog("[MALUM-IOMFB] layer 0 %s = \"%s\"\n", key, kpi_OSString_getCStringNoCopy(v));
-        } else if (cls && cls[0] == 'O' && cls[1] == 'S' && cls[2] == 'D' && cls[3] == 'a') {  // OSData
+        } else if (cls && cls[0] == 'O' && cls[1] == 'S' && cls[2] == 'D' && cls[3] == 'a') { // OSData
             const auto *b = static_cast<const uint8_t *>(kpi_OSData_getBytesNoCopy(v));
             const uint32_t n = kpi_OSData_getLength(v);
             /* ICC profiles carry their description as text: show any printable run that names the space. */
@@ -399,7 +415,7 @@ void log_surface_color(const IOSurface *s) noexcept {
                 if (ch >= 0x20u && ch < 0x7fu) {
                     desc[dn++] = static_cast<char>(ch);
                 } else if (dn < 6u) {
-                    dn = 0u;  // too short to be a name: keep looking
+                    dn = 0u; // too short to be a name: keep looking
                 } else if (i > 128u) {
                     break;
                 }
@@ -415,7 +431,8 @@ void log_surface_color(const IOSurface *s) noexcept {
     unsigned long size = sizeof(bulk);
     const int32_t rc = kpi_IOSurface_getBulkAttachments(s, bulk, &size);
     klog("[MALUM-IOMFB] layer 0 bulk attachments rc=0x%x size=%lu:", static_cast<uint32_t>(rc), size);
-    for (unsigned long i = 0u; i < size && i < 64u; ++i) klog(" %02x", bulk[i]);
+    for (unsigned long i = 0u; i < size && i < 64u; ++i)
+        klog(" %02x", bulk[i]);
     klog("\n");
 }
 
@@ -431,8 +448,10 @@ void set_layer0(IOSurface *s) noexcept {
         const uint32_t f = g_l0->fourcc;
         klog("[MALUM-IOMFB] layer 0: %ux%u stride=%u format '%c%c%c%c'%s\n", g_l0->width, g_l0->height,
              g_l0->stride, static_cast<char>(f >> 24), static_cast<char>(f >> 16), static_cast<char>(f >> 8),
-             static_cast<char>(f), f == kFourccRGhA ? (g_half_linear ? " (half float, linear -> sRGB)" : " (half float)")
-                                   : f == kFourccBGRA ? "" : " (not BGRA: copied as 32-bit BGRA anyway)");
+             static_cast<char>(f),
+             f == kFourccRGhA   ? (g_half_linear ? " (half float, linear -> sRGB)" : " (half float)")
+             : f == kFourccBGRA ? ""
+                                : " (not BGRA: copied as 32-bit BGRA anyway)");
         log_surface_color(s);
     }
     /* A few raw pixels every 1200 swaps (about 20 s at 60 Hz), 24 times: lets the transfer function be checked
@@ -440,12 +459,15 @@ void set_layer0(IOSurface *s) noexcept {
     static uint32_t sampled = 0u, next_sample = 600u;
     if (g_l0 && g_half_lut && g_l0->fourcc == kFourccRGhA && sampled < 24u && g_swaps >= next_sample) {
         ++sampled;
-        if (sampled == 2u) log_surface_color(g_l0_surf);  // the desktop surface, not the boot screen
+        if (sampled == 2u) log_surface_color(g_l0_surf); // the desktop surface, not the boot screen
         next_sample = g_swaps + 1200u;
-        static const uint32_t pts[][2] = {{10u, 5u}, {960u, 540u}, {300u, 700u}, {1600u, 300u}, {100u, 1000u}};
+        static const uint32_t pts[][2] = {
+            {10u, 5u}, {960u, 540u}, {300u, 700u}, {1600u, 300u}, {100u, 1000u}};
         for (const auto &pt : pts) {
             if (pt[0] >= g_l0->width || pt[1] >= g_l0->height) continue;
-            const uint64_t *px = reinterpret_cast<const uint64_t *>(g_l0->va + static_cast<size_t>(pt[1]) * g_l0->stride) + pt[0];
+            const uint64_t *px =
+                reinterpret_cast<const uint64_t *>(g_l0->va + static_cast<size_t>(pt[1]) * g_l0->stride) +
+                pt[0];
             clean_nodsb(px, 8u);
             dsb();
             const uint64_t p = *px;
@@ -466,10 +488,10 @@ void set_cursor(IOSurface *s, int32_t x, int32_t y) noexcept {
     g_cur.y = y;
     g_cur.visible = (s != nullptr);
     g_cur.m = s ? g_cursors.get(s) : nullptr;
-    if (g_cur.m && g_cur.m->fourcc == kFourccRGhA) g_cur.m = nullptr;  // the cursor blend handles BGRA only
+    if (g_cur.m && g_cur.m->fourcc == kFourccRGhA) g_cur.m = nullptr; // the cursor blend handles BGRA only
     g_cur.screen = Rect{};
     if (!g_cur.m) return;
-    clean_nodsb(g_cur.m->va, static_cast<size_t>(g_cur.m->stride) * g_cur.m->height);  // fresh glyph pixels
+    clean_nodsb(g_cur.m->va, static_cast<size_t>(g_cur.m->stride) * g_cur.m->height); // fresh glyph pixels
     dsb();
 
     /* The glyph's area and hotspot within the surface; the rest of the surface is not part of the image. */
@@ -495,9 +517,9 @@ void set_cursor(IOSurface *s, int32_t x, int32_t y) noexcept {
     g_cur.src_y = oy + static_cast<uint32_t>(cy0 - sy0);
     if (g_cursor_logs < 6u) {
         ++g_cursor_logs;
-        klog("[MALUM-IOMFB] cursor %ux%u fmt=0x%08x area=%u,%u %ux%u hotspot=%u,%u at %d,%d\n", g_cur.m->width,
-             g_cur.m->height, g_cur.m->fourcc, ext.origin_x, ext.origin_y, ext.width, ext.height, ext.hotspot_x,
-             ext.hotspot_y, x, y);
+        klog("[MALUM-IOMFB] cursor %ux%u fmt=0x%08x area=%u,%u %ux%u hotspot=%u,%u at %d,%d\n",
+             g_cur.m->width, g_cur.m->height, g_cur.m->fourcc, ext.origin_x, ext.origin_y, ext.width,
+             ext.height, ext.hotspot_x, ext.hotspot_y, x, y);
     }
 }
 
@@ -576,9 +598,10 @@ void program_swap(void *self, void *req) noexcept {
             /* Cursor only: repaint where it was and where it is now. */
             const Rect &a = g_cursor_drawn;
             const Rect &b = g_cur.screen;
-            Rect u = a.empty() ? b : b.empty() ? a
-                                               : Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1),
-                                                      umax(a.y1, b.y1)};
+            Rect u = a.empty() ? b
+                     : b.empty()
+                         ? a
+                         : Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
             compose(g_out.pixels, u);
         }
         g_cursor_drawn = g_cur.visible ? g_cur.screen : Rect{};
@@ -593,8 +616,8 @@ void program_swap(void *self, void *req) noexcept {
     if (g_window_start_us == 0u) g_window_start_us = t0;
     if (t2 - g_window_start_us >= 10000000u) {
         const uint64_t span = t2 - g_window_start_us;
-        klog("[MALUM-IOMFB] %u swaps in %llu ms (%u full frames), compose avg %llu us, vsync=%s\n", g_window_swaps,
-             static_cast<unsigned long long>(span / 1000u), g_window_full,
+        klog("[MALUM-IOMFB] %u swaps in %llu ms (%u full frames), compose avg %llu us, vsync=%s\n",
+             g_window_swaps, static_cast<unsigned long long>(span / 1000u), g_window_full,
              static_cast<unsigned long long>(g_compose_us / (g_window_swaps ? g_window_swaps : 1u)),
              g_vsync_hw ? "firmware" : "clock");
         g_window_start_us = t2;
@@ -606,10 +629,16 @@ void program_swap(void *self, void *req) noexcept {
 
 /* -------------------------------------------- IOMobileFramebufferLegacy hooks */
 
-const OSMetaClass *mfb_getMetaClass(const void *) noexcept { return g_meta.as_meta(); }
+const OSMetaClass *mfb_getMetaClass(const void *) noexcept {
+    return g_meta.as_meta();
+}
 void dtor_noop(void *) noexcept {}
-uint32_t mfb_display_width(const void *) noexcept { return g_out.width; }
-uint32_t mfb_display_height(const void *) noexcept { return g_out.height; }
+uint32_t mfb_display_width(const void *) noexcept {
+    return g_out.width;
+}
+uint32_t mfb_display_height(const void *) noexcept {
+    return g_out.height;
+}
 void mfb_get_display_size(const void *, uint32_t *w, uint32_t *h) noexcept {
     if (w) *w = g_out.width;
     if (h) *h = g_out.height;
@@ -618,7 +647,8 @@ void mfb_get_display_size(const void *, uint32_t *w, uint32_t *h) noexcept {
 /* AppleParavirtDisplay::start_hardware, once its host link is up: the base class's power/online words and its
  * hardware-ready flag. */
 bool mfb_start_hardware(void *self) noexcept {
-    for (uint32_t i = 0u; i < 4u; ++i) at<uint32_t>(self, off::kPowerFields + 4u * i) = 1u;
+    for (uint32_t i = 0u; i < 4u; ++i)
+        at<uint32_t>(self, off::kPowerFields + 4u * i) = 1u;
     at<uint8_t>(self, off::kHardwareUp) = 1u;
     return true;
 }
@@ -634,13 +664,23 @@ IOReturn mfb_set_digital_out_mode(void *self, uint32_t color_id, uint32_t timing
     kpi_IORegistryEntry_setPropU64(self, "DisplayWidth", g_out.width, 32u);
     kpi_IORegistryEntry_setPropU64(self, "DisplayHeight", g_out.height, 32u);
     kpi_IORegistryEntry_setPropU64(self, "DPTimingModeId", timing_id, 64u);
-    return kIOReturnSuccess;  // the base class's version is a stub that returns kIOReturnUnsupported
+    return kIOReturnSuccess; // the base class's version is a stub that returns kIOReturnUnsupported
 }
-IOReturn mfb_stop_hardware_gated(void *) noexcept { return kIOReturnSuccess; }
-bool mfb_verify_swap(void *, void *) noexcept { return true; }
-bool mfb_are_timings_enabled(const void *) noexcept { return false; }
-IOReturn mfb_unsupported(void *) noexcept { return kIOReturnUnsupported; }
-IOReturn mfb_success(void *) noexcept { return kIOReturnSuccess; }
+IOReturn mfb_stop_hardware_gated(void *) noexcept {
+    return kIOReturnSuccess;
+}
+bool mfb_verify_swap(void *, void *) noexcept {
+    return true;
+}
+bool mfb_are_timings_enabled(const void *) noexcept {
+    return false;
+}
+IOReturn mfb_unsupported(void *) noexcept {
+    return kIOReturnUnsupported;
+}
+IOReturn mfb_success(void *) noexcept {
+    return kIOReturnSuccess;
+}
 void mfb_nothing(void *) noexcept {}
 IOReturn mfb_get_protection_options(void *, uint64_t *opts) noexcept {
     if (opts) *opts = 0u;
@@ -679,16 +719,21 @@ IOReturn mfb_do_swap_info_notify_gated(void *, void *notify_req, const SwapInfoB
     }
     at<uint64_t>(notify_req, off::kNotifyLastVbl) = vals[0];
     return kpi_IOUserClient_sendAsyncResult64WithOptions(
-        reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(notify_req) + off::kNotifyAsyncRef), kIOReturnSuccess, args,
-        n, 1u);
+        reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(notify_req) + off::kNotifyAsyncRef),
+        kIOReturnSuccess, args, n, 1u);
 }
 
 IOReturn mfb_notify_swap_done_gated(void *self, uint32_t tag, void *, uint32_t *, uint32_t) noexcept {
     void *req = at<void *>(self, off::kCurrentSwap);
     if (!req || at<uint32_t>(req, off::kSwapStatus) != 0u) return kIOReturnUnsupported;
     SwapInfoBlob &b = g_blobs[g_blob_tail];
-    b = SwapInfoBlob{tag, 0u, at<uint64_t>(self, off::kVblTime), 0u, at<uint64_t>(req, off::kSwapId),
-                     at<uint32_t>(req, off::kSwapInfo), 0u};
+    b = SwapInfoBlob{tag,
+                     0u,
+                     at<uint64_t>(self, off::kVblTime),
+                     0u,
+                     at<uint64_t>(req, off::kSwapId),
+                     at<uint32_t>(req, off::kSwapInfo),
+                     0u};
     if (at<uint16_t>(self, off::kNotifyDeferred) != 0u) {
         g_blob_tail = (g_blob_tail + 1u) % kBlobRing;
         return kIOReturnSuccess;
@@ -738,8 +783,8 @@ void mfb_swap_begin_gated(void *self) noexcept {
 }
 
 IOReturn mfb_do_power_state_change_gated(void *self) noexcept {
-    const bool desired = at<uint32_t>(self, off::kPowerRequested) == 0u ? true
-                                                                       : at<uint32_t>(self, off::kPowerOff) == 0u;
+    const bool desired =
+        at<uint32_t>(self, off::kPowerRequested) == 0u ? true : at<uint32_t>(self, off::kPowerOff) == 0u;
     if (desired == g_powered) return kIOReturnSuccess;
     g_powered = desired;
     klog("[MALUM-IOMFB] display power %s\n", desired ? "on" : "off");
@@ -748,7 +793,8 @@ IOReturn mfb_do_power_state_change_gated(void *self) noexcept {
     if (desired && g_out.pixels) {
         /* Repaint whatever was last on screen. */
         if (g_out.lock) kpi_IOLockLock(g_out.lock);
-        compose(g_out.pixels + static_cast<size_t>(g_out.double_buffered ? (g_back ^ 1u) : 0u) * g_out.frame_bytes,
+        compose(g_out.pixels +
+                    static_cast<size_t>(g_out.double_buffered ? (g_back ^ 1u) : 0u) * g_out.frame_bytes,
                 Rect{0u, 0u, g_out.width, g_out.height});
         if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
     }
@@ -831,13 +877,12 @@ struct AvTiming {
 static_assert(sizeof(AvTiming) == 80, "IOAVVideoTimingData layout");
 
 OSObject *make_color_element(uint32_t id, uint32_t depth) noexcept {
-    OSObject *c = kpi_IOAVVideoColorElement_withCapabilities(2u /* HDMI-class standard */, depth, 0u /* RGB */,
-                                                             0u /* full range */, 0u /* SDR */,
-                                                             16u /* colorimetry, as AppleParavirtDisplay */, false,
-                                                             nullptr, nullptr, nullptr, nullptr);
+    OSObject *c = kpi_IOAVVideoColorElement_withCapabilities(
+        2u /* HDMI-class standard */, depth, 0u /* RGB */, 0u /* full range */, 0u /* SDR */,
+        16u /* colorimetry, as AppleParavirtDisplay */, false, nullptr, nullptr, nullptr, nullptr);
     if (c) {
-        at<uint64_t>(c, 16) = id | kColorId;  // element ID
-        at<uint32_t>(c, 24) = id | kColorId;  // score
+        at<uint64_t>(c, 16) = id | kColorId; // element ID
+        at<uint32_t>(c, 24) = id | kColorId; // score
     }
     return c;
 }
@@ -848,7 +893,8 @@ void publish_attributes(void *self) noexcept {
     /* Stable identity across boots: derived from the monitor's EDID vendor/product/serial block. */
     uint8_t id[16] = {'M', 'A', 'L', 'U', 'M', 'H', 'D', 'M', 'I', 0, 0, 0, 0, 0, 0, 0};
     if (g_has_edid) {
-        for (uint32_t i = 0u; i < 7u; ++i) id[9u + i] = g_edid[8u + i];
+        for (uint32_t i = 0u; i < 7u; ++i)
+            id[9u + i] = g_edid[8u + i];
     }
     char uuid[37];
     static constexpr char kHex[] = "0123456789ABCDEF";
@@ -870,12 +916,15 @@ void publish_attributes(void *self) noexcept {
 
     OSObject *attrs = kpi_OSDictionary_withCapacity(16u);
     OSObject *product = kpi_OSDictionary_withCapacity(6u);
-    dstr(product, "ManufacturerID", (g_out.manufacturer && g_out.manufacturer[0]) ? g_out.manufacturer : "MLM");
+    dstr(product, "ManufacturerID",
+         (g_out.manufacturer && g_out.manufacturer[0]) ? g_out.manufacturer : "MLM");
     dnum(product, "ProductID", g_has_edid ? (g_edid[10] | (g_edid[11] << 8)) : 0u);
     dnum(product, "SerialNumber",
-         g_has_edid ? (g_edid[12] | (g_edid[13] << 8) | (g_edid[14] << 16) | (static_cast<uint32_t>(g_edid[15]) << 24))
+         g_has_edid ? (g_edid[12] | (g_edid[13] << 8) | (g_edid[14] << 16) |
+                       (static_cast<uint32_t>(g_edid[15]) << 24))
                     : 0u);
-    dstr(product, "ProductName", (g_out.product_name && g_out.product_name[0]) ? g_out.product_name : "HDMI Display");
+    dstr(product, "ProductName",
+         (g_out.product_name && g_out.product_name[0]) ? g_out.product_name : "HDMI Display");
     dnum(product, "WeekOfManufacture", g_has_edid ? g_edid[16] : 0u);
     dnum(product, "YearOfManufacture", g_has_edid ? g_edid[17] + 1990u : 2024u);
     dset(attrs, "ProductAttributes", product);
@@ -907,7 +956,8 @@ void publish_attributes(void *self) noexcept {
     dnum(attrs, "MaxVerticalImageSize", v_mm);
     dnum(attrs, "NativeFormatHorizontalPixels", g_out.width);
     dnum(attrs, "NativeFormatVerticalPixels", g_out.height);
-    dnum(attrs, "PreciseAspectRatio", (static_cast<uint64_t>(g_out.width) << 16) / (g_out.height ? g_out.height : 1u));
+    dnum(attrs, "PreciseAspectRatio",
+         (static_cast<uint64_t>(g_out.width) << 16) / (g_out.height ? g_out.height : 1u));
     prop(self, "DisplayAttributes", attrs);
 
     OSObject *transport = kpi_OSDictionary_withCapacity(2u);
@@ -928,13 +978,23 @@ void publish_attributes(void *self) noexcept {
         if (have_timing) {
             const uint32_t h_total = t.h_active + t.h_front + t.h_sync + t.h_back;
             const uint32_t v_total = t.v_active + t.v_front + t.v_sync + t.v_back;
-            td.h = AvAxis{h_total, t.h_active, t.h_sync, t.h_back, t.h_front,
+            td.h = AvAxis{h_total,
+                          t.h_active,
+                          t.h_sync,
+                          t.h_back,
+                          t.h_front,
                           static_cast<int32_t>((static_cast<uint64_t>(t.pixel_khz) << 16) / h_total),
-                          t.h_positive ? 1u : 0u, 0u};
-            td.v = AvAxis{v_total, t.v_active, t.v_sync, t.v_back, t.v_front,
+                          t.h_positive ? 1u : 0u,
+                          0u};
+            td.v = AvAxis{v_total,
+                          t.v_active,
+                          t.v_sync,
+                          t.v_back,
+                          t.v_front,
                           static_cast<int32_t>((static_cast<uint64_t>(t.pixel_khz) * 1000u << 16) /
                                                (static_cast<uint64_t>(h_total) * v_total)),
-                          t.v_positive ? 1u : 0u, 0u};
+                          t.v_positive ? 1u : 0u,
+                          0u};
         } else {
             td.v.sync_rate = static_cast<int32_t>((refresh_mhz << 16) / 1000u);
             td.h.sync_rate = static_cast<int32_t>((refresh_mhz * g_out.height << 16) / 1000000u);
@@ -942,19 +1002,20 @@ void publish_attributes(void *self) noexcept {
         OSObject *timing = kpi_IOAVVideoTimingElement_withData(&td, 2u, 4u);
         OSObject *timings = kpi_OSArray_withCapacity(1u);
         if (timing) {
-            at<uint64_t>(timing, 16) = kTimingId;  // element ID
-            at<uint32_t>(timing, 24) = kTimingId;  // score (1000 - index)
+            at<uint64_t>(timing, 16) = kTimingId; // element ID
+            at<uint32_t>(timing, 24) = kTimingId; // score (1000 - index)
             if (colors) vcall<bool>(timing, kpi::kSlotAvTimingSetColorElements, colors);
             if (timings) kpi_OSArray_setObject(timings, timing);
         }
         release(timing);
         prop(self, "ColorElements", colors);
         prop(self, "TimingElements", timings);
-        klog("[MALUM-IOMFB] timing %ux%u h(total %u sync %u bp %u fp %u rate 0x%x) v(total %u sync %u bp %u fp %u "
+        klog("[MALUM-IOMFB] timing %ux%u h(total %u sync %u bp %u fp %u rate 0x%x) v(total %u sync %u bp %u "
+             "fp %u "
              "rate 0x%x) from %s\n",
              td.h.active, td.v.active, td.h.total, td.h.sync_width, td.h.back_porch, td.h.front_porch,
-             static_cast<uint32_t>(td.h.sync_rate), td.v.total, td.v.sync_width, td.v.back_porch, td.v.front_porch,
-             static_cast<uint32_t>(td.v.sync_rate), have_timing ? "EDID" : "scanout mode");
+             static_cast<uint32_t>(td.h.sync_rate), td.v.total, td.v.sync_width, td.v.back_porch,
+             td.v.front_porch, static_cast<uint32_t>(td.v.sync_rate), have_timing ? "EDID" : "scanout mode");
     } else {
         klog("[MALUM-IOMFB] IOAVFamily not loadable: no TimingElements/ColorElements\n");
     }
@@ -973,7 +1034,8 @@ void publish_attributes(void *self) noexcept {
     prop(self, "IOMFBScalingLimits", scaling);
 
     kpi_IORegistryEntry_setPropU64(self, "CursorPlane", 1u, 32u);
-    if (g_has_edid) prop(self, "IODisplayEDID", reinterpret_cast<OSObject *>(kpi_OSData_withBytes(g_edid, 128u)));
+    if (g_has_edid)
+        prop(self, "IODisplayEDID", reinterpret_cast<OSObject *>(kpi_OSData_withBytes(g_edid, 128u)));
 }
 
 bool mfb_start(void *self, IOService *provider) noexcept {
@@ -989,8 +1051,8 @@ bool mfb_start(void *self, IOService *provider) noexcept {
         klog("[MALUM-IOMFB] digital out mode -> 0x%x, hotplug %s\n", static_cast<uint32_t>(mode),
              mode == kIOReturnSuccess ? "connected" : "NOT signalled");
     }
-    klog("[MALUM-IOMFB] IOMobileFramebufferLegacy::start -> %u (%ux%u @ %u.%03u Hz, %s buffered)\n", ok ? 1u : 0u,
-         g_out.width, g_out.height, g_out.refresh_mhz / 1000u, g_out.refresh_mhz % 1000u,
+    klog("[MALUM-IOMFB] IOMobileFramebufferLegacy::start -> %u (%ux%u @ %u.%03u Hz, %s buffered)\n",
+         ok ? 1u : 0u, g_out.width, g_out.height, g_out.refresh_mhz / 1000u, g_out.refresh_mhz % 1000u,
          g_out.double_buffered ? "double" : "single");
     return ok;
 }
@@ -1000,7 +1062,7 @@ void start_thread(void *) noexcept {
     (void)vcall<bool>(g_self, kpi::kSlotStart, g_provider);
 }
 
-}  // namespace
+} // namespace
 
 IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     if (g_self || !provider || !scanout.pixels || !scanout.width || !scanout.height) return nullptr;
@@ -1008,7 +1070,8 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     g_provider = provider;
     g_has_edid = scanout.edid != nullptr;
     if (g_has_edid) {
-        for (uint32_t i = 0u; i < 128u; ++i) g_edid[i] = scanout.edid[i];
+        for (uint32_t i = 0u; i < 128u; ++i)
+            g_edid[i] = scanout.edid[i];
     }
     if (g_out.refresh_mhz >= 23000u && g_out.refresh_mhz <= 240000u) {
         g_period_ns = static_cast<uint32_t>(1000000000000ULL / g_out.refresh_mhz);
@@ -1016,8 +1079,9 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool meta_ok = g_meta.init("MalumHDMIFramebuffer", &kpi_gMetaClass_IOMobileFramebufferLegacy, kInstanceSize,
-                                     [](const OSMetaClass *) noexcept -> OSObject * { return nullptr; });
+    const bool meta_ok =
+        g_meta.init("MalumHDMIFramebuffer", &kpi_gMetaClass_IOMobileFramebufferLegacy, kInstanceSize,
+                    [](const OSMetaClass *) noexcept -> OSObject * { return nullptr; });
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok) return nullptr;
 
@@ -1085,9 +1149,9 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
         return nullptr;
     }
     (void)kpi_IOCreateThread(start_thread, nullptr);
-    klog("[MALUM-IOMFB] MalumHDMIFramebuffer created (%ux%u stride %u), starting\n", g_out.width, g_out.height,
-         g_out.stride);
+    klog("[MALUM-IOMFB] MalumHDMIFramebuffer created (%ux%u stride %u), starting\n", g_out.width,
+         g_out.height, g_out.stride);
     return svc;
 }
 
-}  // namespace ravyn::display::iomfb
+} // namespace ravyn::display::iomfb
