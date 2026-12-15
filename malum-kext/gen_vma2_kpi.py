@@ -148,6 +148,17 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOHIDDevice_init", "__ZN11IOHIDDevice4initEP12OSDictionary"),
     ("kpi_IOHIDDevice_start", "__ZN11IOHIDDevice5startEP9IOService"),
     ("kpi_IOHIDDevice_handleReport", "__ZN11IOHIDDevice12handleReportEP18IOMemoryDescriptor15IOHIDReportTypej"),
+    # Apple USB stack on RP1 (apple_usb.cpp): wrapped imports, hook return targets, cache control
+    ("kpi_IODMACommand_OutputHost64", "__ZN12IODMACommand12OutputHost64EPS_NS_9Segment64EPvj"),
+    ("kpi_IODMACommand_prepare", "__ZN12IODMACommand7prepareEyybb"),
+    ("kpi_IODMACommand_complete", "__ZN12IODMACommand8completeEbb"),
+    ("kpi_IOMemoryDescriptor_getPhysicalAddress", "__ZN18IOMemoryDescriptor18getPhysicalAddressEv"),
+    ("kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions",
+     "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper"),
+    ("kpi_AppleUSBXHCIPCI_start", "__ZN15AppleUSBXHCIPCI5startEP9IOService"),
+    ("kpi_IOSetProcessorCacheMode", "_IOSetProcessorCacheMode"),
+    ("kpi_IOFlushProcessorCache", "_IOFlushProcessorCache"),
+    ("kpi_kernel_task", "_kernel_task"),
     # Kernel base vtables & gMetaClass singletons
     ("kpi_vtable_OSMetaClass", "__ZTV11OSMetaClass"),
     ("kpi_vtable_IOService", "__ZTV9IOService"),
@@ -273,6 +284,32 @@ def find_clock_initialize_calendar(raw: bytes) -> int:
     return matches[0]
 
 
+SET_SPEC_CALLERS = (
+    "__ZN12IODMACommand21initWithSpecificationEPFbPS_NS_9Segment64EPvjEPKNS_14SegmentOptionsEjP8IOMapperS2_",
+    "__ZN12IODMACommand24prepareWithSpecificationEPFbPS_NS_9Segment64EPvjEPKNS_14SegmentOptionsEjP8IOMapperyybb",
+)
+
+
+def first_bl_target(raw: bytes, func_va: int, max_bytes: int = 0x100) -> int | None:
+    for off in range(0, max_bytes, 4):
+        w = struct.unpack_from("<I", raw, func_va - VIRT_BASE + off)[0]
+        if (w & 0xFC000000) == 0x94000000:
+            imm = w & 0x3FFFFFF
+            if imm & (1 << 25):
+                imm -= 1 << 26
+            return func_va + off + (imm << 2)
+    return None
+
+
+def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int:
+    """IODMACommand::setSpecification has no symbol. Both exported SegmentOptions entry points call it
+    first; require that they agree."""
+    targets = {first_bl_target(raw, syms[name]) for name in SET_SPEC_CALLERS}
+    if len(targets) != 1 or None in targets:
+        raise RuntimeError(f"IODMACommand::setSpecification not resolved: {targets}")
+    return targets.pop()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc", type=Path, default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))
@@ -290,6 +327,7 @@ def main() -> None:
         for idx, (ld_name, _macho_name) in enumerate(REQUIRED_KPIS):
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
+        ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -357,6 +395,8 @@ def main() -> None:
         ld_lines.append(f"PROVIDE({ld_name} = {syms[macho_name]:#018x});")
     clk_init_cal = find_clock_initialize_calendar(raw)
     ld_lines.append(f"PROVIDE(kpi_clock_initialize_calendar = {clk_init_cal:#018x});")
+    set_spec = find_iodmacommand_set_specification(raw, syms)
+    ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

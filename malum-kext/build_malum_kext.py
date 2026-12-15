@@ -13,6 +13,7 @@ Single-instruction hook in bsd_init:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import struct
@@ -38,6 +39,7 @@ SOURCES = [
     "eth_rp1_macb.cpp",
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
+    "apple_usb.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -64,6 +66,9 @@ def main() -> None:
                     help="Compile and link ELF without modifying kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true",
                     help="Use synthetic KPI stubs for CI/host -Werror compile checks without Apple kernelcache")
+    ap.add_argument("--apple-usb", action="store_true",
+                    help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
+                         "the boot image also needs apple_usb_dt.py")
     args = ap.parse_args()
 
     if args.synthetic_kpi and not args.compile_only:
@@ -125,9 +130,11 @@ SECTIONS {{
   . = {KEXT_RX_VA:#x};
   .text : ALIGN(16) {{
     *(.text.startup*)
+    KEEP(*(.text.malum_hooks))
     *(.text*)
   }}
   .rodata : ALIGN(16) {{
+    KEEP(*(.rodata.malum_msi_frame))
     *(.rodata*)
   }}
   _rx_end = .;
@@ -222,6 +229,20 @@ SECTIONS {{
     if cur_insn not in (HOOK_EXPECTED_INSN, new_insn) and not cur_is_kext_bl:
         raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
     struct.pack_into("<I", kc, hook_off, new_insn)
+
+    if args.apple_usb:
+        import apple_usb_patches
+        import gen_vma2_kpi
+
+        ref = args.kc_ref.read_bytes()
+        kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
+        set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
+        for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
+                                            KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
+            print(f"[PI5-KEXT] apple-usb {line}")
+        layout = {"msi_frame_va": hex(syms["ravyn_apple_usb_msi_frame"])}
+        (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")
+        print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
 
     args.kc_out.write_bytes(kc)
     print(f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x}")
