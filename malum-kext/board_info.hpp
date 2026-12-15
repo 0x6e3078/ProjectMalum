@@ -10,6 +10,12 @@ constexpr bool has_reply(uint32_t code, uint32_t bytes) noexcept {
     return (code & 0x80000000u) && (code & 0x7fffffffu) >= bytes;
 }
 
+/* Pi 5 firmware 1793277666 returns zero in the first word of measured
+ * ARM/V3D replies. Other id/value tags still have to echo their id. */
+constexpr bool id_reply(uint32_t code, uint32_t id, uint32_t echo, bool measured) noexcept {
+    return has_reply(code, 8u) && (echo == id || (measured && echo == 0));
+}
+
 /* GET_BOARD_SERIAL returns a little-endian u64. Preserve all 16 hex digits. */
 inline bool format_serial(uint32_t lo, uint32_t hi, char (&out)[17]) noexcept {
     if (!(lo | hi)) return false;
@@ -36,6 +42,12 @@ struct Throttle {
         raw = sample;
         return changed;
     }
+};
+
+struct Reading {
+    uint32_t value;
+    bool published;
+    constexpr bool changed(uint32_t next) const noexcept { return !published || value != next; }
 };
 
 } // namespace ravyn::board

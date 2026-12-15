@@ -7,8 +7,13 @@ namespace ravyn::fan {
 /* Pi 5 fan header: RP1 PWM1 channel 3 on GPIO45 (needs RP1 BAR1, i.e. after Ethernet). Picks the
  * mode from the malum_fan= boot-arg (frosty|quiet|pios|max), else frosty when overclocked, else pios. */
 bool init() noexcept;
+struct Sample {
+    bool ready;
+    uint32_t duty, rpm;
+    bool stalled;
+};
 /* Called by the thermal watchdog every fanctl::kPollMs; temp_ok is false when the read failed. */
-void update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept;
+Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept;
 } // namespace ravyn::fan
 
 namespace ravyn::mbox {
@@ -65,6 +70,8 @@ struct EdidMode {
 
 bool init() noexcept;
 bool is_ready() noexcept;
+uint32_t board_revision() noexcept;
+bool firmware_revision(uint32_t &out) noexcept;
 bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth, FramebufferInfo &out,
                        bool double_buffer = true) noexcept;
 bool set_virtual_offset(uint32_t x, uint32_t y) noexcept;

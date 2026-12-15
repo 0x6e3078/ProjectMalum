@@ -35,8 +35,20 @@ class TestPi5Board(unittest.TestCase):
     def test_tag_reply(self):
         self.run_case("tag_reply")
 
+    def test_measured_reply(self):
+        self.run_case("measured_reply")
+
     def test_throttle_transitions(self):
         self.run_case("throttle_transitions")
 
     def test_throttle_history(self):
         self.run_case("throttle_history")
+
+    def test_fan_rpm(self):
+        self.run_case("fan_rpm")
+
+    def test_fan_stall_status(self):
+        self.run_case("fan_stall_status")
+
+    def test_status_cache(self):
+        self.run_case("status_cache")

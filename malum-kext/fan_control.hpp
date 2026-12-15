@@ -28,6 +28,15 @@ inline constexpr uint32_t kFlagSafeguard = 2u;
 inline constexpr uint32_t kFlagStalled = 4u;
 inline constexpr uint32_t kFlagTempFail = 8u;
 
+/* bcm2712-rpi-5-b.dts rpm-regmap points at PWM1 + 0x3c. With that
+ * binding Linux drivers/hwmon/pwm-fan.c reports the word directly as RPM. */
+constexpr uint32_t tach_rpm(uint32_t tach) noexcept {
+    return tach;
+}
+constexpr bool stalled(uint32_t flags) noexcept {
+    return (flags & kFlagStalled) != 0;
+}
+
 struct Outputs {
     uint32_t duty;  /* 0..255 */
     uint32_t flags; /* kFlag* */

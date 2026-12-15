@@ -20,6 +20,7 @@
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
+#include "status_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
@@ -95,37 +96,40 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
-            if (ravyn::mbox::init()) publish_board_serial();
+            ravyn::status::Stages stages{};
+            stages.mailbox = ravyn::mbox::init();
+            if (stages.mailbox) publish_board_serial();
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
-            ravyn::rtc::register_rtc();
+            stages.rtc = ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
-            const bool sd_ok = ravyn::sdhci::register_service();
+            stages.sd = ravyn::sdhci::register_service();
             ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
-            const bool nvme_ok = ravyn::nvme::register_nvme();
+            stages.nvme = ravyn::nvme::register_nvme();
             ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
-            if (ravyn::v3d::init()) {
-                ravyn::v3d_svc::register_service();
-            }
+            stages.v3d = ravyn::v3d::init();
+            if (stages.v3d) stages.accelerator = ravyn::v3d_svc::register_service();
             ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
-            ravyn::display::register_display();
+            stages.display = ravyn::display::register_display();
 
             ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
-            ravyn::eth::register_ethernet();
+            stages.ethernet = ravyn::eth::register_ethernet();
             ravyn::klog("[RAVYN-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
-            ravyn::fan::init();
+            stages.fan = ravyn::fan::init();
 
-            if (ravyn::apple_usb::selected()) {
+            stages.apple_usb = ravyn::apple_usb::selected();
+            if (stages.apple_usb) {
                 ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple)\n");
             } else {
                 ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
-                ravyn::xhci::register_usb();
+                stages.usb = ravyn::xhci::register_usb();
             }
 
             ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
-            ravyn::wifi::register_wifi();
+            stages.wifi = ravyn::wifi::register_wifi();
             ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
-            ravyn::pwrbtn::register_power_button();
-            if (sd_ok || nvme_ok) {
+            stages.power_button = ravyn::pwrbtn::register_power_button();
+            if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
+            if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);
             }
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");

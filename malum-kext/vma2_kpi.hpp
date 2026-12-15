@@ -220,6 +220,7 @@ ravyn::IOReturn kpi_IOPlatformExpert_setConsoleInfo(ravyn::IOService *platform, 
                                                     unsigned int op);
 ravyn::IOService *kpi_IOBootFramebuffer_alloc(const ravyn::OSMetaClass *mc);
 ravyn::IOService *kpi_IOBootFramebuffer_probe(ravyn::IOService *self, ravyn::IOService *provider, int32_t *score);
+ravyn::IOService *kpi_IOService_alloc(const ravyn::OSMetaClass *mc);
 void kpi_IOService_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOService_init(ravyn::IOService *self, ravyn::OSDictionary *props);
 bool kpi_IOService_attach(ravyn::IOService *self, ravyn::IOService *provider);
