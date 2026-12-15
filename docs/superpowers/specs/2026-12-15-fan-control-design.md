@@ -1,6 +1,6 @@
 # Fan control: target-temperature controller with an overclock safeguard
 
-Date: 2026-12-15. Status: design, awaiting approval.
+Date: 2026-12-15. Status: approved 2026-12-15 (clock-drop change declined).
 
 ## Why
 
@@ -69,15 +69,15 @@ model, then checked once on our bench.
 
 - At or above **68 °C** the fan is locked at 100%, latched until the die is back at or below **60 °C**.
   It engages 2 °C before the reported ~70 °C onset.
-- *My call, for you to accept or refuse:* the existing clock drop to 2.4 GHz moves from 82 °C to
-  **75 °C** for overclocked boots (restore at 65 °C). If the fan at 100% cannot hold the die below 70 °C,
-  corruption is likely, so the clock has to come down before 82. Stock-clock boots keep 82 / 72.
+- The existing clock drop (2.4 GHz at 82 °C, restored at 72 °C) is unchanged in every mode. Lowering it
+  to 75 °C for overclocked boots was considered and declined: most of the bit flips seen above 70 °C
+  correct themselves, and the fan lock comes first.
 
 **Failure handling.**
 
-- *Stalled or missing fan:* duty at or above 30% for 6 s with the tach reading 0 → force 100%, log
-  `[RAVYN-FAN] stalled`, and on overclocked boots apply the clock drop at 70 °C instead of 75 °C until
-  the tach recovers.
+- *Stalled or missing fan:* duty at or above 30% for 6 s with the tach reading 0 → force 100% and log
+  `[RAVYN-FAN] stalled` (once per stall, and again when the tach recovers). The 82 °C clock drop remains
+  the backstop.
 - *Temperature read failure:* 3 consecutive failures → 100% until reads succeed again.
 - *Boot:* the existing 4 s spin-up kick at 100% stays.
 
@@ -97,8 +97,7 @@ temperature and clock calls. The stale comment claiming the curve comes from con
   - the PI controller settling on a thermal model, and anti-windup;
   - the safeguard latching at 68 °C and releasing at 60 °C;
   - stall detection;
-  - temperature-read failure;
-  - the overclock clock-drop thresholds.
+  - temperature-read failure.
 - One bench boot on our Pi (Argon THRML 60 mm, 3.1 GHz), checking:
   - the mode line;
   - the fan responding to a CPU load;
