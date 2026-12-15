@@ -39,7 +39,7 @@ enum {
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
-#define MG_CAP_TEX_VIEW    (1u << 1)
+#define MG_CAP_TEX_VIEW (1u << 1)
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;
@@ -64,10 +64,10 @@ struct mg_tex {
 };
 
 struct mg_tex_view {
-    uint64_t id;              /* view texture ID */
-    uint64_t parent_id;       /* backing texture or render target ID already on the daemon */
-    uint32_t fmt;             /* MTLPixelFormat (0 = keep parent's format) */
-    uint32_t sw;              /* MTLTextureSwizzleChannels (0 or 0x05040302 = identity) */
+    uint64_t id;        /* view texture ID */
+    uint64_t parent_id; /* backing texture or render target ID already on the daemon */
+    uint32_t fmt;       /* MTLPixelFormat (0 = keep parent's format) */
+    uint32_t sw;        /* MTLTextureSwizzleChannels (0 or 0x05040302 = identity) */
 };
 
 struct mg_draw {

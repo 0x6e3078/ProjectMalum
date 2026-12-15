@@ -250,18 +250,29 @@ static const uint64_t kQpu_p2d_tex_rgba16f_fs[67] = {
     0x380021994503f48fULL, 0x5400075645559288ULL, 0x540006d845556349ULL, 0x5400071a455584d0ULL,
     0x540007820555a3ddULL, 0x3800029f0509021bULL, 0x38000201057d025cULL, 0x540003830528541eULL,
     0x54000309f9206050ULL, 0x5400034bf92440d0ULL, 0x540013c7352c730eULL, 0x382031873503f34fULL,
-    0x38003186bb03f000ULL, 0x38003186bb03f000ULL, 0x0000000000000000ULL
-};
-static const uint32_t kUCont_p2d_tex_rgba16f_fs[11] = {37,37,37,0,19,0,0,0,19,0,0};
-static const uint32_t kUData_p2d_tex_rgba16f_fs[11] = {0x0u,0x1u,0x2u,0xbf000000u,0x0u,0xfffffffau,0xfffffffau,0xfffffffau,0x0u,0xfffffffau,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_tex_rgba16f_fs = {
-    kQpu_p2d_tex_rgba16f_fs, 67u,
-    kUCont_p2d_tex_rgba16f_fs, kUData_p2d_tex_rgba16f_fs, 11u,
-    4u, 0u,
-    0u, 0u, 1u, 1u,
-    8u, 1u, 1u, 1u, 0u, 0u,
-    {0,0,0,0}
-};
+    0x38003186bb03f000ULL, 0x38003186bb03f000ULL, 0x0000000000000000ULL};
+static const uint32_t kUCont_p2d_tex_rgba16f_fs[11] = {37, 37, 37, 0, 19, 0, 0, 0, 19, 0, 0};
+static const uint32_t kUData_p2d_tex_rgba16f_fs[11] = {0x0u, 0x1u,        0x2u,        0xbf000000u,
+                                                       0x0u, 0xfffffffau, 0xfffffffau, 0xfffffffau,
+                                                       0x0u, 0xfffffffau, 0xffffff84u};
+static const RavynV3dShaderBlob kSh_p2d_tex_rgba16f_fs = {kQpu_p2d_tex_rgba16f_fs,
+                                                          67u,
+                                                          kUCont_p2d_tex_rgba16f_fs,
+                                                          kUData_p2d_tex_rgba16f_fs,
+                                                          11u,
+                                                          4u,
+                                                          0u,
+                                                          0u,
+                                                          0u,
+                                                          1u,
+                                                          1u,
+                                                          8u,
+                                                          1u,
+                                                          1u,
+                                                          1u,
+                                                          0u,
+                                                          0u,
+                                                          {0, 0, 0, 0}};
 
 static const uint64_t kQpu_p2d_r16f_cs[13] = {
     0x39813186bb03f000ULL, 0x39817186bb03f000ULL, 0x3981e186bc03f140ULL, 0x38402188bc03f1c0ULL,

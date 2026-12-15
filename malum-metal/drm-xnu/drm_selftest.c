@@ -147,7 +147,8 @@ int main(void) {
         check(fd2 == fd, "second open shares the connection");
         malum_drm_close(fd2);
         struct drm_v3d_mmap_bo m = {.handle = c.handle};
-        check(bo_ok && drmIoctl(fd, DRM_IOCTL_V3D_MMAP_BO, &m) == 0, "first user's BO survives the second close");
+        check(bo_ok && drmIoctl(fd, DRM_IOCTL_V3D_MMAP_BO, &m) == 0,
+              "first user's BO survives the second close");
         struct drm_gem_close gc = {.handle = c.handle};
         if (bo_ok) (void)drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &gc);
     }
