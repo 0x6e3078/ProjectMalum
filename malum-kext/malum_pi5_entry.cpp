@@ -10,6 +10,7 @@
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
+#include "apple_usb.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "wifi_bcm43455.hpp"
@@ -79,8 +80,12 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
             ravyn::fan::init();
 
-            ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
-            ravyn::xhci::register_usb();
+            if (ravyn::apple_usb::selected()) {
+                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple)\n");
+            } else {
+                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
+                ravyn::xhci::register_usb();
+            }
 
             ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
             ravyn::wifi::register_wifi();
