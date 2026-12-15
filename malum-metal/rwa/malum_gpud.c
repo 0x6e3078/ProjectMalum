@@ -147,6 +147,63 @@ static int load_manifest(const char *libpath, const char *manifest) {
         }
     }
     fclose(f);
+    /* Also load SkyLight's unlabeled compositor shaders (SimpleTextureFragment / SimpleColorFragment)
+     * so WindowServer's final offscreen->display IOSurface blit stays on the V3D GPU. */
+    const char *sl_path = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/SkyLightShaders.air64.metallib";
+    int sfd = open(sl_path, O_RDONLY);
+    struct stat sst;
+    if (sfd >= 0 && fstat(sfd, &sst) == 0 && sst.st_size > 0) {
+        void *sdata = mmap(NULL, (size_t)sst.st_size, PROT_READ, MAP_PRIVATE, sfd, 0);
+        if (sdata != MAP_FAILED) {
+            struct air_metallib slib;
+            const char *serr = NULL;
+            if (air_metallib_parse(ctx, sdata, (size_t)sst.st_size, &slib, &serr)) {
+                const char *sl_fns[] = {"SimpleVertex", "SimpleTextureFragment", "SimpleColorVertex", "SimpleColorFragment"};
+                for (unsigned k = 0; k < 4 && nspecs < 512; k++) {
+                    if (find_spec(sl_fns[k])) continue;
+                    const struct air_metallib_function *fn = NULL;
+                    for (unsigned i = 0; i < slib.num_functions; i++)
+                        if (slib.functions[i].name && !strcmp(slib.functions[i].name, sl_fns[k])) fn = &slib.functions[i];
+                    if (fn) {
+                        struct spec *sp = &specs[nspecs++];
+                        snprintf(sp->name, sizeof sp->name, "%s", sl_fns[k]);
+                        snprintf(sp->base, sizeof sp->base, "%s", sl_fns[k]);
+                        sp->bcsize = fn->bitcode_size;
+                        sp->bc = malloc(sp->bcsize);
+                        memcpy(sp->bc, fn->bitcode, sp->bcsize);
+                    }
+                }
+                const struct { const char *lbl, *vn, *fn; int blend; } sl_pipes[] = {
+                    {"@skylight.SimpleTextureFragment",       "SimpleVertex",      "SimpleTextureFragment", 0},
+                    {"@skylight.SimpleTextureFragment.blend", "SimpleVertex",      "SimpleTextureFragment", 1},
+                    {"@skylight.SimpleColorFragment",         "SimpleColorVertex", "SimpleColorFragment",   0},
+                    {"@skylight.SimpleColorFragment.blend",   "SimpleColorVertex", "SimpleColorFragment",   1},
+                };
+                for (unsigned k = 0; k < 4 && npipes < 512; k++) {
+                    struct spec *sv = find_spec(sl_pipes[k].vn), *sf = find_spec(sl_pipes[k].fn);
+                    if (!sv || !sf || !sv->bc || !sf->bc) continue;
+                    struct pipe_ent *pe = &pipes[npipes++];
+                    memset(pe, 0, sizeof *pe);
+                    snprintf(pe->label, sizeof pe->label, "%s", sl_pipes[k].lbl);
+                    pe->v = sv; pe->fs = sf;
+                    pe->shape.color_count = 1;
+                    pe->shape.color_format[0] = 115;
+                    pe->shape.sample_count = 1;
+                    if (sl_pipes[k].blend) {
+                        pe->shape.color_blend_count = 1;
+                        pe->shape.color_blend[0] = (struct rwa_color_blend){
+                            .blending_enabled = 1, .rgb_blend_operation = 0, .alpha_blend_operation = 0,
+                            .source_rgb_blend_factor = 1, .destination_rgb_blend_factor = 5,
+                            .source_alpha_blend_factor = 1, .destination_alpha_blend_factor = 5, .write_mask = 15};
+                    }
+                    pe->shape.vertex_attribute[0] = (struct rwa_vertex_attribute){.format = 29, .offset = 0, .buffer_index = 0};
+                    pe->shape.vertex_attribute[1] = (struct rwa_vertex_attribute){.format = 29, .offset = 8, .buffer_index = 0};
+                    pe->shape.vertex_layout[0] = (struct rwa_vertex_layout){.stride = 16, .step_function = 1, .step_rate = 1};
+                }
+            }
+        }
+    }
+    if (sfd >= 0) close(sfd);
     printf("manifest: %u specs, %u pipelines\n", nspecs, npipes);
     return 0;
 }
@@ -154,7 +211,7 @@ static int load_manifest(const char *libpath, const char *manifest) {
 /* ---- device state ----------------------------------------------------------------------------------------------- */
 static struct rwa_device *dev;
 
-struct tex { uint64_t id, parent_id; struct rwa_texture *t; unsigned w, h, fmt, bpp, sw; int rt, is_view; uint64_t last_use; unsigned dx0, dy0, dx1, dy1; };
+struct tex { uint64_t id, parent_id; struct rwa_texture *t; unsigned w, h, fmt, bpp, sw; int rt, is_view, no_rt; uint64_t last_use; unsigned dx0, dy0, dx1, dy1; };
 static void dirty_full(struct tex *t) { t->dx0 = 0; t->dy0 = 0; t->dx1 = t->w; t->dy1 = t->h; }
 static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     long x1 = x + w, y1 = y + h;
@@ -217,13 +274,19 @@ static void tex_drop(struct tex *e) {
 
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
     if (ntex >= 2048) { snprintf(why, ws, "texture table full"); return NULL; }
+    int no_rt = (!rt && fmt == 1u) ? 1 : 0;
     struct rwa_texture_shape sh = {.pixel_format = fmt, .type = 2, .width = w, .height = h, .depth = 1, .array_length = 1,
-                                   .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};   /* read + render target: a texture CoreAnimation sent may be drawn into later */
+                                   .mip_levels = 1, .sample_count = 1, .usage = no_rt ? 1u : (1u | 4u)};
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
+    if (!t && !rt && !no_rt) {
+        sh.usage = 1u;
+        no_rt = 1;
+        t = rwa_texture_create(dev, &sh, why, ws);
+    }
     if (!t) return NULL;
     struct tex *e = &texs[ntex++];
     memset(e, 0, sizeof *e);
-    e->id = id; e->t = t; e->w = w; e->h = h; e->fmt = fmt; e->bpp = fmt_bpp(fmt); e->rt = rt; e->last_use = frame_no;
+    e->id = id; e->t = t; e->w = w; e->h = h; e->fmt = fmt; e->bpp = fmt_bpp(fmt); e->rt = rt; e->no_rt = no_rt; e->last_use = frame_no;
     return e;
 }
 
@@ -316,7 +379,7 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     int fresh = 0;
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt)) { tex_drop(e); e = NULL; }
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->no_rt)) { tex_drop(e); e = NULL; }
     if (!e) {
         e = tex_make(m->id, m->w, m->h, m->fmt, 1, why, sizeof why);
         fresh = 1;
@@ -472,6 +535,7 @@ static struct rcache *queued_pipeline(void) {
     return warm;
 }
 
+static void prewarm_xghfc_qpu(void);
 static void *pipeline_worker(void *unused) {
     (void)unused;
     unsigned warmed = 0, refused = 0;
@@ -492,8 +556,15 @@ static void *pipeline_worker(void *unused) {
                 refused++;
                 printf("warm %s fmt %u: %s\n", rc->pipeline->label, rc->fmt, rc->why);
             }
-            if (warmed + refused == nwarm)
+            if (warmed + refused == nwarm) {
                 printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused, (now_ms() - start) / 1e3);
+                pthread_mutex_lock(&pipeline_lock);
+                rc->state = PIPE_READY;
+                pthread_mutex_unlock(&pipeline_lock);
+                prewarm_xghfc_qpu();
+                pthread_mutex_lock(&pipeline_lock);
+                continue;
+            }
         }
         pthread_mutex_lock(&pipeline_lock);
         rc->state = PIPE_READY;
@@ -517,6 +588,87 @@ static int start_pipeline_worker(void) {
 /* What a declared slot gets when CoreAnimation bound nothing the daemon has, or bound a 2D texture where the shader wants
  * another kind (the plug-in only sends 2D ones): a transparent 1x1 for 2D, and for 3D a 2x2x2 cube whose corners are
  * their own coordinates -- with linear filtering that is the identity, so a colour LUT the daemon lacks changes nothing. */
+static struct rwa_buffer *dummy_buf(void) {
+    static struct rwa_buffer *b;
+    if (b) return b;
+    char why[300] = "";
+    b = rwa_buffer_create(dev, 131072, why, sizeof why);
+    if (b) memset(rwa_buffer_map(b), 0, 131072);
+    else printf("dummy buffer: %s\n", why);
+    return b;
+}
+
+static struct rwa_texture *dummy_tex(unsigned type, unsigned element);
+static struct rwa_sampler *dflt_sampler(void);
+
+/* Pre-compile V3D QPU machine code for the huge Xghfc uber-shaders into the on-disk cache during
+ * warmup via a 0-pixel clipped draw (vb[0][0] = 0x3f800000 sends VfxXgh to its NaN-clip path so
+ * zero fragment pixels execute while V3D compiles and caches the QPU binary). */
+static void prewarm_xghfc_qpu(void) {
+    static const struct { const char *label; unsigned fmt; } targets[] = {
+        {"com.apple.coreanimation.PBGRA_Xghfc", 80},
+        {"com.apple.coreanimation.PRGhA_Xghfc", 115},
+    };
+    char why[512] = "";
+    for (unsigned k = 0; k < 2; k++) {
+        const struct pipe_ent *pe = find_pipeline(targets[k].label);
+        if (!pe) continue;
+        const char *rwhy = NULL;
+        struct rcache *rc = render_for(pe, targets[k].fmt, &rwhy);
+        if (!rc || !rc->r) continue;
+        double t0 = now_ms();
+        pipe_enter();
+        struct rwa_texture_shape sh = {.pixel_format = targets[k].fmt, .type = 2, .width = 4, .height = 4, .depth = 1,
+                                       .array_length = 1, .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};
+        struct rwa_texture *rt = rwa_texture_create(dev, &sh, why, sizeof why);
+        struct rwa_buffer *vb0 = rwa_buffer_create(dev, 4096, why, sizeof why);
+        struct rwa_buffer *db = dummy_buf();
+        if (rt && vb0 && db) {
+            uint32_t *w = (uint32_t *)rwa_buffer_map(vb0);
+            memset(w, 0, 4096);
+            w[0] = 0x3f800000u;
+            struct rwa_buffer *vbufs[16] = {0}, *fbufs[16] = {0};
+            struct rwa_buffer_bind vtab[16], ftab[16];
+            memset(vtab, 0, sizeof vtab); memset(ftab, 0, sizeof ftab);
+            unsigned nvb = rc->info.vertex_buffers > 16 ? 16 : rc->info.vertex_buffers;
+            unsigned nfb = rc->info.fragment_buffers > 16 ? 16 : rc->info.fragment_buffers;
+            for (unsigned i = 0; i < nvb; i++) { vbufs[i] = i == 0 ? vb0 : db; vtab[i].buffer = vbufs[i]; }
+            for (unsigned i = 0; i < nfb; i++) { fbufs[i] = db; ftab[i].buffer = db; }
+            struct rwa_texture *ftex[32] = {0};
+            unsigned nft = 0;
+            for (unsigned j = 0; j < rc->ntd; j++) {
+                unsigned ix = rc->td[j].index;
+                if (ix >= 32) continue;
+                ftex[ix] = dummy_tex(rc->td[j].type_known ? rc->td[j].type : 2, rc->td[j].element);
+                if (ix + 1 > nft) nft = ix + 1;
+            }
+            struct rwa_sampler *fsmp[16] = {0};
+            unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
+            for (unsigned i = 0; i < ns; i++) fsmp[i] = dflt_sampler();
+            struct rwa_texture *const col[1] = {rt};
+            struct rwa_draw d;
+            memset(&d, 0, sizeof d);
+            d.color = col; d.color_count = 1; d.primitive = 3; d.vertex_count = 3; d.instance_count = 1;
+            d.vertex.buffers = vbufs; d.vertex.buffer_count = nvb;
+            d.fragment.buffers = fbufs; d.fragment.buffer_count = nfb;
+            d.fragment.textures = ftex; d.fragment.texture_count = nft;
+            d.fragment.samplers = fsmp; d.fragment.sampler_count = ns;
+            d.vertex_buffer_table = vtab; d.vertex_buffer_table_count = nvb;
+            d.fragment_buffer_table = ftab; d.fragment_buffer_table_count = nfb;
+            if (rwa_render_draw(rc->r, &d, why, sizeof why))
+                printf("prewarm %s fmt %u: %s\n", targets[k].label, targets[k].fmt, why);
+            else {
+                rwa_finish(dev, why, sizeof why);
+                dirty_since_finish = 0;
+                printf("prewarmed QPU %s fmt %u in %.0f ms\n", targets[k].label, targets[k].fmt, now_ms() - t0);
+            }
+        }
+        if (vb0) rwa_buffer_destroy(vb0);
+        if (rt) rwa_texture_destroy(rt);
+        pipe_leave();
+    }
+}
+
 static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
     static struct rwa_texture *cache[2][3];
     unsigned ti = type == 7 ? 1 : 0, ei = element == RWA_ELEMENT_INT ? 1 : element == RWA_ELEMENT_UINT ? 2 : 0;
@@ -574,6 +726,20 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
             if (pool_alloc(p, m->fb_len[i], &b, &off)) { n_refused++; note(m->label, "upload pool exhausted"); return; }
             fbufs[i] = b; ftab[i].buffer = b; ftab[i].offset = off; nfb = i + 1;
             p += m->fb_len[i];
+        }
+    }
+    unsigned need_vb = rc->info.vertex_buffers > 16 ? 16 : rc->info.vertex_buffers;
+    unsigned need_fb = rc->info.fragment_buffers > 16 ? 16 : rc->info.fragment_buffers;
+    for (unsigned i = 0; i < need_vb; i++) {
+        if (!is_stream[i] && !vbufs[i]) {
+            struct rwa_buffer *db = dummy_buf();
+            if (db) { vbufs[i] = db; vtab[i].buffer = db; vtab[i].offset = 0; if (i + 1 > nvb) nvb = i + 1; }
+        }
+    }
+    for (unsigned i = 0; i < need_fb; i++) {
+        if (!fbufs[i]) {
+            struct rwa_buffer *db = dummy_buf();
+            if (db) { fbufs[i] = db; ftab[i].buffer = db; ftab[i].offset = 0; if (i + 1 > nfb) nfb = i + 1; }
         }
     }
     struct rwa_buffer *ib = NULL; size_t ibo = 0;
@@ -684,7 +850,13 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     e->last_use = frame_no;
     unsigned x = m->x, y = m->y, w = m->dw, h = m->dh;
     if (!w || !h) {
-        if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) { pool_reset(); evict(); return; }   /* nothing changed: status 0, no pixels */
+        if (e->dx1 <= e->dx0 || e->dy1 <= e->dy0) {
+            if (frame_no == 1 || rep->draws)
+                printf("present #%llu: %ux%u unchanged; draws %u ok %u refused %u; %u textures %lluMB, %llu released\n",
+                       (unsigned long long)frame_no, e->w, e->h, rep->draws, rep->drawn, rep->refused, ntex,
+                       (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
+            pool_reset(); evict(); return;
+        }   /* nothing changed: status 0, no pixels */
         x = e->dx0; y = e->dy0; w = e->dx1 - e->dx0; h = e->dy1 - e->dy0;
     }
     e->dx0 = e->dy0 = e->dx1 = e->dy1 = 0;
@@ -892,6 +1064,11 @@ int main(int argc, char **argv) {
     int keeper = open_listener();
     if (keeper < 0) return 1;
 
+    if (!getenv("MESA_SHADER_CACHE_DIR")) {
+        mkdir("/private/var/malum", 0777);
+        mkdir("/private/var/malum/shader_cache", 0777);
+        setenv("MESA_SHADER_CACHE_DIR", "/private/var/malum/shader_cache", 0);
+    }
     char why[512] = "";
     dev = rwa_device_open(why, sizeof why);
     if (!dev) { printf("device_open: %s\n", why); return 1; }
