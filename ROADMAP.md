@@ -24,8 +24,9 @@
 ### 2. Zero-Copy Hardware HDMI Double-Buffered VSync Scanout
 - Wire `malum-metal` `presentDrawable:` directly to double-buffered `1920×1080×32` HDMI scanout via VideoCore VII hardware **TFU** (`3.17–3.43 GB/s`) + mailbox virtual-offset page flip with smooth 60 Hz VSync pacing.
 
-### 3. Real Wall-Clock Time (`PCF85063` RTC + NTP)
-- Replace the read-only 1 MHz `SYS_TIMER` RTC shim with a native `PCF85063` RTC driver + automatic `timed` NTP sync once Ethernet is online.
+### 3. Real Wall-Clock Time (RTC + NTP)
+- [x] Native `IORTC` driver for the Pi 5's DA9091 PMIC RTC via VideoCore mailbox (`malum-kext/rtc_bcm2712.cpp`), replacing the read-only `SYS_TIMER` shim.
+- [ ] Automatic `timed` NTP sync once Ethernet is online (needed on boards without the optional RTC battery).
 
 ---
 
