@@ -5,6 +5,7 @@
  *   - ...InterruptResolver::resolvePCIInterrupt     -> ravyn_apple_usb_resolve_irq
  *   - AppleUSBXHCIPCI::start                        -> ravyn_apple_usb_xhcipci_start_hook
  *   - IODMACommand setSpecification/prepare/complete -> ravyn_apple_usb_{setspec,prepare,complete}_hook
+ *   - IOMemoryDescriptor::performOperation          -> ravyn_apple_usb_perfop_hook (real incoherent-IO ops)
  *   - USB kexts' GOT imports of OutputHost64, getPhysicalAddress and the DMA buffer allocator
  * apple_usb_dt.py adds the /arm-io/pcie node that makes AppleVirtualPlatformPCIE match at all; without
  * it none of this code runs. */
@@ -23,8 +24,13 @@ void *kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions(void *task, ui
                                                                   uint32_t address_bits, void *mapper);
 ravyn::IOReturn kpi_IOSetProcessorCacheMode(ravyn::task_t task, uintptr_t address, uint64_t length,
                                             uint32_t cache_mode);
-ravyn::IOReturn kpi_IOFlushProcessorCache(ravyn::task_t task, uintptr_t address, uint64_t length);
 extern ravyn::task_t kpi_kernel_task;
+uintptr_t kpi_ml_static_ptovirt(uint64_t paddr);
+uint64_t kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment(void *md, uint64_t offset,
+                                                                      uint64_t *length, uint32_t options);
+ravyn::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(void *resolver, void *nub,
+                                                                                  uint32_t *vectors,
+                                                                                  uint32_t count);
 }
 
 namespace ravyn::apple_usb {
@@ -55,9 +61,12 @@ constexpr uint32_t kDwc3Gsbuscfg1 = 0xC104u;
 constexpr uint32_t kDwc3Gctl = 0xC110u;
 constexpr uint32_t kDwc3Gsnpsid = 0xC120u;
 constexpr uint32_t kUsbCmdInte = 1u << 2;
-constexpr uint32_t kUsbStsEint = 1u << 3;
 
 constexpr uint32_t kIOWriteCombineCache = 4u;
+constexpr uint64_t kMaxDramPhys = 0x400000000ULL; /* 16 GiB: above every Pi 5's RAM */
+constexpr uint64_t kPhysChunk = 0x4000u;          /* never hand ml_static_ptovirt a range past a 16K page */
+constexpr uint32_t kIOMemoryIncoherentIOFlush = 1u;
+constexpr uint32_t kIOMemoryMapperNone = 0x800u;
 
 /* MSI_TYPER: bit 31 is required by AppleVirtualPlatformPCIEMSIController::init. The vectors are never
  * allocated because the functions have no MSI capability. */
@@ -106,12 +115,13 @@ constinit ConfigSpace g_cfg[kFunctions] = {make_config(), make_config()};
 struct Controller {
     MmioRegion mmio;
     uint32_t op_off;
+    uint32_t rt_off;
+    uint32_t pends;
     bool online;
 };
 Controller g_hc[kFunctions];
 MmioRegion g_gicd;
 uint32_t g_init_state; /* 0 idle, 1 running, 2 done */
-uint32_t g_ring_logs;
 
 struct Address {
     uint32_t bus, dev, fn, reg;
@@ -170,21 +180,49 @@ int controller_of(uint32_t dev) {
     return static_cast<int>(dev);
 }
 
+uint64_t rd64(const MmioRegion &m, uint32_t off) {
+    return static_cast<uint64_t>(m.rd32(off)) | (static_cast<uint64_t>(m.rd32(off + 4u)) << 32);
+}
+
+/* Apple's driver does not log xHCI completion codes or controller state, so log the state once a device
+ * has had time to enumerate. */
+void dump_state(uint32_t c, uint32_t ms) {
+    const Controller &hc = g_hc[c];
+    const MmioRegion &m = hc.mmio;
+    const uint32_t ir0 = hc.rt_off + 0x20u;
+    klog("[RAVYN-AUSB] t=%ums xHCI%u cmd %#x sts %#x dcbaap %#llx iman %#x erdp %#llx portsc %#x %#x %#x "
+         "pends %u\n",
+         ms, c, m.rd32(hc.op_off), m.rd32(hc.op_off + 4u),
+         static_cast<unsigned long long>(rd64(m, hc.op_off + 0x30u)), m.rd32(ir0),
+         static_cast<unsigned long long>(rd64(m, ir0 + 0x18u)), m.rd32(hc.op_off + 0x400u),
+         m.rd32(hc.op_off + 0x410u), m.rd32(hc.op_off + 0x420u), hc.pends);
+}
+
 void poll_irqs(void *) {
     /* Phase 1 of the design: the RP1 MSI-X -> MIP0 path is not set up yet, so turn the controller's
      * pending-event state into a GIC SPI by hand. Apple's handler runs in normal interrupt context. */
+    static constexpr uint32_t kDumpAt[] = {3000u, 20000u};
+    uint32_t ms = 0, next = 0;
     for (;;) {
         for (uint32_t c = 0; c < kFunctions; ++c) {
-            const Controller &hc = g_hc[c];
+            Controller &hc = g_hc[c];
             if (!hc.online) continue;
+            /* AppleUSBXHCI acknowledges IMAN.IP and leaves USBSTS.EINT set, so key on the interrupter. */
             const uint32_t cmd = hc.mmio.rd32(hc.op_off);
-            const uint32_t sts = hc.mmio.rd32(hc.op_off + 4u);
-            if ((cmd & kUsbCmdInte) != 0u && (sts & kUsbStsEint) != 0u && sts != 0xFFFFFFFFu) {
+            const uint32_t iman = hc.mmio.rd32(hc.rt_off + 0x20u);
+            if ((cmd & kUsbCmdInte) != 0u && (iman & 3u) == 3u && iman != 0xFFFFFFFFu) {
                 const uint32_t id = kControllers[c].intid;
                 g_gicd.wr32(kGicdIspendr + (id / 32u) * 4u, 1u << (id % 32u));
+                ++hc.pends;
             }
         }
+        if (next < sizeof(kDumpAt) / sizeof(kDumpAt[0]) && ms >= kDumpAt[next]) {
+            for (uint32_t c = 0; c < kFunctions; ++c)
+                if (g_hc[c].online) dump_state(c, ms);
+            ++next;
+        }
         kpi_IOSleep(1u);
+        ++ms;
     }
 }
 
@@ -216,10 +254,25 @@ void bring_up() {
             hc.mmio.wr32(kDwc3Gsbuscfg1, (hc.mmio.rd32(kDwc3Gsbuscfg1) & ~0xF00u) | (8u << 8));
         }
         hc.op_off = caplen;
+        hc.rt_off = hc.mmio.rd32(0x18u) & ~0x1Fu;
+        /* Firmware can leave the controller running (seen: USBSTS 0x18, HCH clear, HSE set), and
+         * AppleUSBXHCI then fails to halt it. Halt and reset it here, as xhci_rp1 does. */
+        const uint32_t sts0 = hc.mmio.rd32(caplen + 0x04u);
+        hc.mmio.wr32(caplen, hc.mmio.rd32(caplen) & ~1u);
+        for (uint32_t i = 0; i < 20u && (hc.mmio.rd32(caplen + 0x04u) & 1u) == 0u; ++i)
+            kpi_IOSleep(1u);
+        hc.mmio.wr32(caplen, 1u << 1 /* HCRST */);
+        uint32_t ms = 0;
+        for (; ms < 500u; ++ms) {
+            if ((hc.mmio.rd32(caplen) & (1u << 1)) == 0u && (hc.mmio.rd32(caplen + 0x04u) & (1u << 11)) == 0u)
+                break;
+            kpi_IOSleep(1u);
+        }
         hc.online = true;
-        klog("[RAVYN-AUSB] xHCI%u @ %#llx DWC3 %#010x xHCI %#06x -> INTID %u (polled)\n", c,
-             static_cast<unsigned long long>(kControllers[c].phys), snpsid, cap0 >> 16,
-             kControllers[c].intid);
+        klog("[RAVYN-AUSB] xHCI%u @ %#llx DWC3 %#010x xHCI %#06x -> INTID %u (polled); USBSTS %#x -> "
+             "%#x after reset (%u ms)\n",
+             c, static_cast<unsigned long long>(kControllers[c].phys), snpsid, cap0 >> 16,
+             kControllers[c].intid, sts0, hc.mmio.rd32(caplen + 0x04u), ms);
     }
 
     if (!g_gicd.map(kGicdPhys, 0x1000u)) {
@@ -227,6 +280,39 @@ void bring_up() {
         return;
     }
     kpi_IOCreateThread(poll_irqs, nullptr);
+}
+
+/* Cache maintenance to the point of coherency over [va, va + len): DC CIVAC (clean+invalidate) or DC CVAC
+ * (clean). The kernel's own routines are no-ops on this coherent-platform kernel. */
+void dcache_maintain(uintptr_t va, uint64_t len, bool invalidate) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const uint64_t line = 4ULL << ((ctr >> 16) & 0xFu);
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uintptr_t p = va & ~(line - 1u); p < va + len; p += line) {
+        if (invalidate)
+            __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
+        else
+            __asm__ volatile("dc cvac, %0" ::"r"(p) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void dcache_clean_invalidate(uintptr_t va, uint64_t len) {
+    dcache_maintain(va, len, true);
+}
+
+/* The same for a physical range, through the physical aperture. The aperture is only guaranteed
+ * contiguous within a page, so translate one 16K chunk at a time. Anything outside DRAM is skipped. */
+void dcache_maintain_phys(uint64_t pa, uint64_t len, bool invalidate) {
+    if (pa >= kMaxDramPhys || len > kMaxDramPhys - pa) return;
+    while (len != 0u) {
+        uint64_t n = kPhysChunk - (pa & (kPhysChunk - 1u));
+        if (n > len) n = len;
+        dcache_maintain(kpi_ml_static_ptovirt(pa), n, invalidate);
+        pa += n;
+        len -= n;
+    }
 }
 
 /* Rings, contexts, DCBAA and scratchpads come from this allocator and are touched by the CPU and the
@@ -243,12 +329,18 @@ void make_uncached(void *md, size_t capacity) {
              static_cast<unsigned long long>(capacity));
         return;
     }
-    kpi_IOFlushProcessorCache(kpi_kernel_task, addr, len);
+    /* The allocator zero-filled this buffer through a cacheable mapping. Those dirty lines must reach RAM
+     * now: left in L2/L3 they are evicted later, on top of whatever the driver and the controller wrote
+     * since through the write-combine mapping (seen: DCBAA, contexts, scratchpad and TD pool turning to
+     * zeros under a running controller). IOFlushProcessorCache and flush_dcache are no-ops on this
+     * coherent-platform kernel, so clean+invalidate by VA here; the caches are physically tagged, so
+     * that covers the physical-aperture alias too. Again after the remap, for lines fetched meanwhile. */
+    dcache_clean_invalidate(addr, len);
     const IOReturn ret = kpi_IOSetProcessorCacheMode(kpi_kernel_task, addr, len, kIOWriteCombineCache);
-    kpi_IOFlushProcessorCache(kpi_kernel_task, addr, len);
-    if (ret != kIOReturnSuccess || g_ring_logs < 8u) {
-        ++g_ring_logs;
-        klog("[RAVYN-AUSB] DMA buffer %p +%#llx -> write-combine: %#x\n", va,
+    dcache_clean_invalidate(addr, len);
+    if (ret != kIOReturnSuccess) {
+        klog("[RAVYN-AUSB] DMA buffer %p pa %#llx +%#llx -> write-combine: %#x\n", va,
+             static_cast<unsigned long long>(kpi_IOMemoryDescriptor_getPhysicalAddress(md)),
              static_cast<unsigned long long>(len), static_cast<uint32_t>(ret));
     }
 }
@@ -309,25 +401,79 @@ extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_resolve_irq(void *, void *, uint3
 }
 
 /* Runs at the top of every AppleUSBXHCIPCI::start, before Apple resets the controller. */
-extern "C" MALUM_HOOK void ravyn_apple_usb_prestart(void *) {
-    if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) == 2u) return;
-    uint32_t idle = 0u;
-    if (__atomic_compare_exchange_n(&g_init_state, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        klog("[RAVYN-AUSB] Apple USB stack on RP1 (msi frame %p)\n",
-             static_cast<const void *>(ravyn_apple_usb_msi_frame));
-        bring_up();
-        __atomic_store_n(&g_init_state, 2u, __ATOMIC_RELEASE);
+/* AppleUSBXHCIPCI::start only walks the nub's existing IOInterruptSpecifiers; nothing on this platform
+ * fills them for a legacy INTx device (IOPCIBridge's ResolvePCIInterrupt platform call never reaches the
+ * vma2 resolver here). Publish them the way the resolver would. setDeviceInterrupts ignores `this`
+ * (apple_usb_patches.check_pcidevice_layout pins that, and IOPCIDevice::space at +168). */
+static void publish_legacy_interrupt(void *nub) {
+    if (!nub) return;
+    const uint32_t space =
+        *reinterpret_cast<const volatile uint32_t *>(static_cast<const uint8_t *>(nub) + 168);
+    const uint32_t device = (space >> 11) & 0x1fu;
+    const int c = controller_of(device);
+    if (c < 0) {
+        klog("[RAVYN-AUSB] 00:%02x.0 has no controller behind its BAR\n", device);
         return;
     }
-    while (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != 2u)
-        kpi_IOSleep(1u);
+    uint32_t vector = kControllers[c].intid;
+    const IOReturn r =
+        kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(nullptr, nub, &vector, 1u);
+    klog("[RAVYN-AUSB] 00:%02x.0 INTA -> xHCI%d INTID %u: %#x\n", device, c, vector, r);
 }
 
-/* RP1 masters reach host RAM only through the RC_BAR4 window at bus 0x10_0000_0000. */
+extern "C" MALUM_HOOK void ravyn_apple_usb_prestart(void *, void *provider) {
+    if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != 2u) {
+        uint32_t idle = 0u;
+        if (__atomic_compare_exchange_n(&g_init_state, &idle, 1u, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            klog("[RAVYN-AUSB] Apple USB stack on RP1 (msi frame %p)\n",
+                 static_cast<const void *>(ravyn_apple_usb_msi_frame));
+            bring_up();
+            __atomic_store_n(&g_init_state, 2u, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != 2u)
+                kpi_IOSleep(1u);
+        }
+    }
+    publish_legacy_interrupt(provider);
+}
+
+/* RP1 masters reach host RAM only through the RC_BAR4 window at bus 0x10_0000_0000.
+ * This runs for every segment prepare() generates. IODMACommand's own synchronize goes through cache
+ * routines that are no-ops on this coherent-platform kernel, so clean+invalidate the segment here, through
+ * the physical aperture, before the controller sees it. */
 extern "C" MALUM_HOOK bool ravyn_apple_usb_output_host64(void *target, uint64_t address, uint64_t length,
                                                          void *segments, uint32_t index) {
+    dcache_maintain_phys(address & ~platform::kRp1DmaWindowBase, length, true);
     return kpi_IODMACommand_OutputHost64(target, address | platform::kRp1DmaWindowBase, length, segments,
                                          index);
+}
+
+/* IOMemoryDescriptor::performOperation for kIOMemoryIncoherentIOFlush (1) and kIOMemoryIncoherentIOStore
+ * (2), reached from ravyn_apple_usb_perfop_hook. This kernel implements both as a bare `dsb sy`, so
+ * IODMACommand's kNonCoherent prepare (store) and complete (flush) never touched the caches, and nothing
+ * invalidated an IN buffer after the device wrote it. Do what xnu does on a non-coherent platform: walk the
+ * CPU-physical segments and clean (store) or clean+invalidate (flush) each one. */
+extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_incoherent_io(void *md, uint32_t op, uint64_t offset,
+                                                             uint64_t length) {
+    using GetLength = uint64_t (*)(void *);
+    using GetSegment = uint64_t (*)(void *, uint64_t, uint64_t *, uint32_t);
+    void *const *vt = *static_cast<void *const *const *>(md);
+    const uint64_t total = reinterpret_cast<GetLength>(vt[kpi::kSlotMdGetLength])(md);
+    const auto get_segment = reinterpret_cast<GetSegment>(vt[kpi::kSlotMdGetPhysicalSegment]);
+    if (offset >= total) return kIOReturnSuccess;
+    if (length > total - offset) length = total - offset;
+    const bool invalidate = op == kIOMemoryIncoherentIOFlush;
+    while (length != 0u) {
+        uint64_t seg = 0u;
+        const uint64_t pa = get_segment(md, offset, &seg, kIOMemoryMapperNone);
+        if (pa == 0u || seg == 0u) break;
+        if (seg > length) seg = length;
+        dcache_maintain_phys(pa, seg, invalidate);
+        offset += seg;
+        length -= seg;
+    }
+    return kIOReturnSuccess;
 }
 
 extern "C" MALUM_HOOK uint64_t ravyn_apple_usb_get_physical_address(void *md) {
@@ -352,49 +498,80 @@ extern "C" MALUM_HOOK void *ravyn_apple_usb_dma_buffer(void *task, uint32_t opti
  * segment function is our OutputHost64 wrapper is a USB DMA command: force kNonCoherent (2) so prepare()
  * cleans and complete() cleans+invalidates the buffer, and force those flags on in case the caller
  * passed false. */
-__asm__(".pushsection .text.malum_hooks,\"ax\"\n"
-        ".p2align 2\n"
-        ".globl ravyn_apple_usb_setspec_hook\n"
-        "ravyn_apple_usb_setspec_hook:\n"
-        "  adrp x16, ravyn_apple_usb_output_host64\n"
-        "  add  x16, x16, :lo12:ravyn_apple_usb_output_host64\n"
-        "  cmp  x1, x16\n"
-        "  b.ne 1f\n"
-        "  and  w3, w3, #0xfffffff0\n"
-        "  orr  w3, w3, #2\n"
-        "1:\n"
-        "  b    kpi_IODMACommand_setSpecification + 4\n"
-        "\n"
-        ".globl ravyn_apple_usb_prepare_hook\n"
-        "ravyn_apple_usb_prepare_hook:\n"
-        "  ldr  x16, [x0, #80]\n"
-        "  adrp x17, ravyn_apple_usb_output_host64\n"
-        "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
-        "  cmp  x16, x17\n"
-        "  b.ne 1f\n"
-        "  mov  w3, #1\n"
-        "1:\n"
-        "  b    kpi_IODMACommand_prepare + 4\n"
-        "\n"
-        ".globl ravyn_apple_usb_complete_hook\n"
-        "ravyn_apple_usb_complete_hook:\n"
-        "  ldr  x16, [x0, #80]\n"
-        "  adrp x17, ravyn_apple_usb_output_host64\n"
-        "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
-        "  cmp  x16, x17\n"
-        "  b.ne 1f\n"
-        "  mov  w1, #1\n"
-        "1:\n"
-        "  ldr  w8, [x0, #104]\n"
-        "  b    kpi_IODMACommand_complete + 4\n"
-        "\n"
-        ".globl ravyn_apple_usb_xhcipci_start_hook\n"
-        "ravyn_apple_usb_xhcipci_start_hook:\n"
-        "  stp  x29, x30, [sp, #-32]!\n"
-        "  mov  x29, sp\n"
-        "  stp  x0, x1, [sp, #16]\n"
-        "  bl   ravyn_apple_usb_prestart\n"
-        "  ldp  x0, x1, [sp, #16]\n"
-        "  ldp  x29, x30, [sp], #32\n"
-        "  b    kpi_AppleUSBXHCIPCI_start + 4\n"
-        ".popsection\n");
+__asm__(
+    ".pushsection .text.malum_hooks,\"ax\"\n"
+    ".p2align 2\n"
+    ".globl ravyn_apple_usb_setspec_hook\n"
+    "ravyn_apple_usb_setspec_hook:\n"
+    "  adrp x16, ravyn_apple_usb_output_host64\n"
+    "  add  x16, x16, :lo12:ravyn_apple_usb_output_host64\n"
+    "  cmp  x1, x16\n"
+    "  b.ne 1f\n"
+    "  and  w3, w3, #0xfffffff0\n"
+    "  orr  w3, w3, #2\n"
+    "1:\n"
+    "  b    kpi_IODMACommand_setSpecification + 4\n"
+    "\n"
+    ".globl ravyn_apple_usb_prepare_hook\n"
+    "ravyn_apple_usb_prepare_hook:\n"
+    "  ldr  x16, [x0, #80]\n"
+    "  adrp x17, ravyn_apple_usb_output_host64\n"
+    "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
+    "  cmp  x16, x17\n"
+    "  b.ne 1f\n"
+    "  mov  w3, #1\n"
+    "1:\n"
+    "  b    kpi_IODMACommand_prepare + 4\n"
+    "\n"
+    ".globl ravyn_apple_usb_complete_hook\n"
+    "ravyn_apple_usb_complete_hook:\n"
+    "  ldr  x16, [x0, #80]\n"
+    "  adrp x17, ravyn_apple_usb_output_host64\n"
+    "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
+    "  cmp  x16, x17\n"
+    "  b.ne 1f\n"
+    "  mov  w1, #1\n"
+    "1:\n"
+    "  ldr  w8, [x0, #104]\n"
+    "  b    kpi_IODMACommand_complete + 4\n"
+    "\n"
+    /* IOMemoryDescriptor::performOperation(options, offset, length): ops 1 and 2 go to the C routine above,
+     * everything else to the original past its pacibsp. */
+    ".globl ravyn_apple_usb_perfop_hook\n"
+    "ravyn_apple_usb_perfop_hook:\n"
+    "  sub  w16, w1, #1\n"
+    "  cmp  w16, #1\n"
+    "  b.ls ravyn_apple_usb_incoherent_io\n"
+    "  b    kpi_IOMemoryDescriptor_performOperation + 4\n"
+    "\n"
+    ".globl ravyn_apple_usb_xhcipci_start_hook\n"
+    "ravyn_apple_usb_xhcipci_start_hook:\n"
+    "  stp  x29, x30, [sp, #-32]!\n"
+    "  mov  x29, sp\n"
+    "  stp  x0, x1, [sp, #16]\n"
+    "  bl   ravyn_apple_usb_prestart\n"
+    "  ldp  x0, x1, [sp, #16]\n"
+    "  ldp  x29, x30, [sp], #32\n"
+    "  b    kpi_AppleUSBXHCIPCI_start + 4\n"
+    "\n"
+    /* AppleUSBHostDMABufferMemoryDescriptor::getPhysicalSegment(offset, *len, options). Without a mapper it
+         * returns the CPU physical address; plain lookups (options without kIOMemoryMapperNone 0x800 or
+         * _kIOMemorySourceSegment 0x2000) feed TRB pointers, so move RAM addresses into the RP1 DMA window.
+         * performOperation's cache maintenance passes those bits and must keep the real address. */
+    ".globl ravyn_apple_usb_dmabuf_segment_hook\n"
+    "ravyn_apple_usb_dmabuf_segment_hook:\n"
+    "  stp  x29, x30, [sp, #-32]!\n"
+    "  mov  x29, sp\n"
+    "  str  w3, [sp, #16]\n"
+    "  bl   kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment + 4\n"
+    "  ldr  w3, [sp, #16]\n"
+    "  tbnz w3, #11, 1f\n"
+    "  tbnz w3, #13, 1f\n"
+    "  cbz  x0, 1f\n"
+    "  lsr  x9, x0, #36\n"
+    "  cbnz x9, 1f\n"
+    "  orr  x0, x0, #0x1000000000\n"
+    "1:\n"
+    "  ldp  x29, x30, [sp], #32\n"
+    "  ret\n"
+    ".popsection\n");

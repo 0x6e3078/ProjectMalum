@@ -156,8 +156,13 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions",
      "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper"),
     ("kpi_AppleUSBXHCIPCI_start", "__ZN15AppleUSBXHCIPCI5startEP9IOService"),
+    ("kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment",
+     "__ZN37AppleUSBHostDMABufferMemoryDescriptor18getPhysicalSegmentEyPyj"),
+    ("kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts",
+     "__ZN41AppleVirtualPlatformPCIEInterruptResolver19setDeviceInterruptsEP9IOServicePjj"),
     ("kpi_IOSetProcessorCacheMode", "_IOSetProcessorCacheMode"),
-    ("kpi_IOFlushProcessorCache", "_IOFlushProcessorCache"),
+    ("kpi_ml_static_ptovirt", "_ml_static_ptovirt"),
+    ("kpi_IOMemoryDescriptor_performOperation", "__ZN18IOMemoryDescriptor16performOperationEjyy"),
     ("kpi_kernel_task", "_kernel_task"),
     # Kernel base vtables & gMetaClass singletons
     ("kpi_vtable_OSMetaClass", "__ZTV11OSMetaClass"),
@@ -307,7 +312,9 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     targets = {first_bl_target(raw, syms[name]) for name in SET_SPEC_CALLERS}
     if len(targets) != 1 or None in targets:
         raise RuntimeError(f"IODMACommand::setSpecification not resolved: {targets}")
-    return targets.pop()
+    target = targets.pop()
+    assert target is not None
+    return target
 
 
 def main() -> None:
@@ -366,6 +373,7 @@ def main() -> None:
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
             ("kSlotRtcSetAlarmEnable", 276),
+            ("kSlotMdGetPhysicalSegment", 43), ("kSlotMdGetLength", 62),
         ]
         hpp_lines = [
             "#pragma once",
@@ -413,6 +421,7 @@ def main() -> None:
     vt_hid = vtable_slots(raw, syms["__ZTV11IOHIDDevice"])
     vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
     vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
+    vt_gmd = vtable_slots(raw, syms["__ZTV25IOGeneralMemoryDescriptor"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -492,6 +501,9 @@ def main() -> None:
         ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),
         ("kSlotRtcSetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15setUTCTimeOfDayEmj")),
         ("kSlotRtcSetAlarmEnable", find_slot(vt_vrtc, addr2sym, "14setAlarmEnableEj")),
+        # IOMemoryDescriptor (apple_usb.cpp incoherent-IO walk)
+        ("kSlotMdGetPhysicalSegment", find_slot(vt_gmd, addr2sym, "18getPhysicalSegmentEyPyj")),
+        ("kSlotMdGetLength", find_slot(vt_gmd, addr2sym, "18IOMemoryDescriptor9getLengthEv")),
     ]
 
     hpp_lines = [

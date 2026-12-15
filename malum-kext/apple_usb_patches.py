@@ -18,6 +18,19 @@ PACIBSP = 0xD503237F
 LDR_W8_X0_104 = 0xB9406808  # first instruction of IODMACommand::complete (fActive)
 STR_X1_X19_80 = 0xF9002A61  # setSpecification: fOutSeg = outSegFunc
 LDR_X9_X0_80 = 0xF9402809  # prepare: reads fOutSeg
+LDR_W8_X19_168 = 0xB940AA68  # resolveLegacyInterrupts: reads IOPCIDevice::space
+PERFORM_OPERATION = "__ZN18IOMemoryDescriptor16performOperationEjyy"
+# performOperation's kIOMemoryIncoherentIOFlush/Store path: `cmp w1, #2; b.ne; dsb sy; mov w0, #0`.
+PERFOP_NOOP = [0x7100083F, 0x540000A1, 0xD5033F9F, 0x52800000]
+RESOLVE_LEGACY = "__ZN11IOPCIBridge23resolveLegacyInterruptsEP9IOServiceP11IOPCIDevice"
+SET_DEVICE_INTERRUPTS = "__ZN41AppleVirtualPlatformPCIEInterruptResolver19setDeviceInterruptsEP9IOServicePjj"
+# Up to its first write of x0 (mov w0, #8 for OSData::withCapacity) the function only uses x1..x3, so the
+# start hook may call it with this == NULL. Any change here needs that re-checked by hand.
+SET_DEVICE_INTERRUPTS_PROLOGUE = [
+    0xD503245F, 0xD503237F, 0xD10243FF, 0xA9036FFC, 0xA90467FA, 0xA9055FF8, 0xA90657F6, 0xA9074FF4,
+    0xA9087BFD, 0x910203FD, 0x528057BB, 0x72BC001B, 0x11001760, 0xB40029A1, 0xAA0203F5, 0xB4002962,
+    0x7100047F, 0x54002921, 0xAA0103F4, 0x52800100,
+]
 
 SET_SPECIFICATION = "IODMACommand::setSpecification"  # unnamed; resolved by gen_vma2_kpi
 
@@ -63,6 +76,11 @@ BRANCH_PATCHES = (
     BranchPatch("__ZN12IODMACommand7prepareEyybb", (PACIBSP,), "ravyn_apple_usb_prepare_hook"),
     BranchPatch("__ZN12IODMACommand8completeEbb", (LDR_W8_X0_104,), "ravyn_apple_usb_complete_hook"),
     BranchPatch("__ZN15AppleUSBXHCIPCI5startEP9IOService", (BTI_C, PACIBSP), "ravyn_apple_usb_xhcipci_start_hook"),
+    # Ops 1/2 (incoherent IO flush/store) are a bare dsb on this kernel; the hook does real maintenance.
+    BranchPatch(PERFORM_OPERATION, (PACIBSP,), "ravyn_apple_usb_perfop_hook"),
+    # Virtual, so no GOT slot: AppleUSBXHCITDPool::getTD takes TRB addresses from it.
+    BranchPatch("__ZN37AppleUSBHostDMABufferMemoryDescriptor18getPhysicalSegmentEyPyj", (BTI_C,),
+                "ravyn_apple_usb_dmabuf_segment_hook"),
 )
 
 GOT_PATCHES = (
@@ -73,6 +91,40 @@ GOT_PATCHES = (
     GotPatch(XHCI_PCI, DMA_BUFFER_IN_TASK, "ravyn_apple_usb_dma_buffer"),
     GotPatch(HOST_FAMILY, OUTPUT_HOST64, "ravyn_apple_usb_output_host64"),
 )
+
+
+DMB_ISH = 0xD5033BBF
+DMB_SY = 0xD5033FBF
+
+# AppleUSBXHCI orders its ring writes against the doorbell and event reads with `dmb ish`, which is
+# enough on coherent Apple silicon. Here the rings are write-combine and the controller sits behind
+# PCIe, outside the inner-shareable domain, so a TRB can still be in the write buffer when the
+# doorbell lands (Linux uses dmb oshst for the same reason). Widen each barrier to the full system.
+# (function, number of `dmb ish` in it)
+BARRIER_PATCHES = (
+    ("__ZN12AppleUSBXHCI12ringDoorbellEjj", 1),
+    ("__ZN12AppleUSBXHCI16primaryInterruptEP22IOInterruptEventSourcei", 1),
+    ("__ZN19AppleUSBXHCIRequest4linkEP14AppleUSBXHCITD", 1),
+    ("__ZN19AppleUSBXHCIRequest6unlinkEv", 1),
+    ("__ZN23AppleUSBXHCIInterrupter6enableEv", 1),
+    ("__ZN23AppleUSBXHCICommandRing14executeCommandERKN15StandardUSBXHCI18StandardUSBXHCITRBEjj", 2),
+)
+
+
+def widen_barriers(kc: bytearray, syms: dict[str, int]) -> list[str]:
+    starts = sorted(set(syms.values()))
+    log: list[str] = []
+    for name, count in BARRIER_PATCHES:
+        start = syms[name]
+        nxt = next((a for a in starts if a > start), start + 0x1000)
+        end = min(nxt, start + 0x4000)
+        sites = [va for va in range(start, end, 4) if u32(kc, va) in (DMB_ISH, DMB_SY)]
+        if len(sites) != count:
+            raise RuntimeError(f"{name}: expected {count} dmb ish, found {len(sites)}")
+        for va in sites:
+            struct.pack_into("<I", kc, va - VIRT_BASE, DMB_SY)
+            log.append(f"dmb sy {va:#x}")
+    return log
 
 
 def enc_b(pc: int, target: int) -> int:
@@ -136,10 +188,32 @@ def check_iodmacommand_layout(kc: bytes, set_spec: int, prepare: int) -> None:
         raise RuntimeError("IODMACommand::fOutSeg is not at +80 in this kernelcache")
 
 
+def check_pcidevice_layout(kc: bytes, resolve_legacy: int, set_device_interrupts: int) -> None:
+    """The start hook reads IOPCIDevice::space at +168 and calls setDeviceInterrupts with this == NULL.
+
+    Prove the offset from IOPCIBridge::resolveLegacyInterrupts, and that the resolver's setDeviceInterrupts
+    neither saves nor reads x0 before overwriting it (it only uses the nub, vectors and count)."""
+    if LDR_W8_X19_168 not in {u32(kc, resolve_legacy + i) for i in range(0, 0x80, 4)}:
+        raise RuntimeError("IOPCIDevice::space is not at +168 in this kernelcache")
+    words = [u32(kc, set_device_interrupts + 4 * i) for i in range(len(SET_DEVICE_INTERRUPTS_PROLOGUE))]
+    if words != SET_DEVICE_INTERRUPTS_PROLOGUE:
+        raise RuntimeError("setDeviceInterrupts prologue changed; re-check that it ignores this")
+
+
+def check_perfop_noop(kc: bytes, perform_operation: int) -> None:
+    """The performOperation hook replaces the incoherent-IO ops. Only do that while the kernel's own version
+    of them is the coherent-platform no-op; a kernel that really maintains caches there needs a fresh look."""
+    words = [u32(kc, perform_operation + i) for i in range(0, 0x100, 4)]
+    if not any(words[i:i + len(PERFOP_NOOP)] == PERFOP_NOOP for i in range(len(words))):
+        raise RuntimeError("IOMemoryDescriptor::performOperation incoherent-IO ops are no longer a bare dsb")
+
+
 def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_syms: dict[str, int],
           rx_lo: int, rx_hi: int) -> list[str]:
     """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check."""
     check_iodmacommand_layout(ref, set_spec, syms["__ZN12IODMACommand7prepareEyybb"])
+    check_pcidevice_layout(ref, syms[RESOLVE_LEGACY], syms[SET_DEVICE_INTERRUPTS])
+    check_perfop_noop(ref, syms[PERFORM_OPERATION])
     log: list[str] = []
 
     for p in BRANCH_PATCHES:
@@ -160,4 +234,5 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
             raise RuntimeError(f"{p.bundle}: expected one GOT slot for {p.imported}, found {len(hits)}")
         struct.pack_into("<Q", kc, hits[0] - VIRT_BASE, wrapper)
         log.append(f"got {hits[0]:#x} {p.bundle} -> {p.wrapper}")
+    log.extend(widen_barriers(kc, syms))
     return log
