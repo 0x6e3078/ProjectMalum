@@ -17,6 +17,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
+#include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "v3d71_hw.hpp"
@@ -106,6 +107,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
             ravyn::wifi::register_wifi();
+            ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
+            ravyn::pwrbtn::register_power_button();
             if (sd_ok || nvme_ok) {
                 ravyn::udelay(300000u);
             }

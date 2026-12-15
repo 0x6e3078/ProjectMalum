@@ -43,6 +43,7 @@ SOURCES = [
     "xhci_rp1.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
+    "pwrbtn_bcm2712.cpp",
     "apple_usb.cpp",
     "malum_pi5_entry.cpp",
 ]
