@@ -76,7 +76,7 @@ inline constexpr uint32_t kNcfgrGbe      = (1u << 10);
 inline constexpr uint32_t kNcfgrPae      = (1u << 13);
 inline constexpr uint32_t kNcfgrRbof2    = (2u << 14);
 inline constexpr uint32_t kNcfgrDrfcs    = (1u << 17);
-inline constexpr uint32_t kNcfgrClkDiv96 = (5u << 18); /* 200MHz / 96 = 2.08MHz MDC */
+inline constexpr uint32_t kNcfgrClkDiv128 = (6u << 18); /* 200MHz / 128 = 1.56MHz MDC */
 inline constexpr uint32_t kNcfgrDbw128   = (2u << 21); /* 128-bit RP1 AXI bus width (DCFG1.DBWDEF=4) */
 inline constexpr uint32_t kNcfgrDcpf     = (1u << 23); /* Disable copy of pause frames */
 inline constexpr uint32_t kNcfgrRxcoen   = (1u << 24);
@@ -97,6 +97,14 @@ inline constexpr uint32_t kRxCtrlEof     = (1u << 15);
 inline constexpr uint32_t kTxCtrlLast    = (1u << 15);
 inline constexpr uint32_t kTxCtrlWrap    = (1u << 30);
 inline constexpr uint32_t kTxCtrlUsed    = (1u << 31);
+
+/* RP1 GPIO/RIO/PAD bank offsets relative to RP1 BAR1. */
+inline constexpr uint32_t kRp1IoBank0 = 0x000D0000u;
+inline constexpr uint32_t kRp1RioBank0 = 0x000E0000u;
+inline constexpr uint32_t kRp1PadBank0 = 0x000F0000u;
+inline constexpr uint32_t kRp1BankStride = 0x4000u;
+inline constexpr uint32_t kPhyResetBank = 1u; /* GPIO 28..33 live in bank 1 */
+inline constexpr uint32_t kPhyResetIdx = 4u;  /* GPIO 32 - 28 */
 
 /* Darwin BSD networking constants (verified against xnu-11215.1.10) */
 inline constexpr uint32_t kIftEther          = 6u;
@@ -281,6 +289,34 @@ bool mdio_write(uint32_t phy, uint32_t reg, uint16_t val) noexcept {
     return ok;
 }
 
+bool reset_phy_via_rp1_gpio() noexcept {
+    MmioRegion gpio{};
+    const uint64_t base = g_drv->rp1_bar1_pa + kRp1IoBank0;
+    if (!gpio.map(base, 0x30000u)) {
+        klog("[RAVYN-ETH] failed to map RP1 GPIO banks @ 0x%llx\n", static_cast<unsigned long long>(base));
+        return false;
+    }
+
+    const uint32_t bank_off = kPhyResetBank * kRp1BankStride;
+    const uint32_t io_ctrl = bank_off + kPhyResetIdx * 8u + 0x04u; /* GPIO<x>_CTRL */
+    const uint32_t pad_off =
+        (kRp1PadBank0 - kRp1IoBank0) + bank_off + kPhyResetIdx * 4u + 0x04u; /* PADS_GPIO<x> */
+    const uint32_t rio_off = (kRp1RioBank0 - kRp1IoBank0) + bank_off;
+    const uint32_t mask = 1u << kPhyResetIdx;
+
+    /* Mux pin 32 to GPIO function 5 (bank 1), input enabled (PAD.IE = bit 6). */
+    gpio.wr32(io_ctrl, 5u);
+    gpio.wr32(pad_off, 1u << 6u);
+    gpio.wr32(rio_off + 0x2004u, mask); /* RIO_OE_SET */
+
+    /* BCM54213PE PHY reset is active-low on GPIO 32: assert 5 ms, then deassert. */
+    gpio.wr32(rio_off + 0x3000u, mask); /* RIO_OUT_CLR */
+    udelay(5000u);
+    gpio.wr32(rio_off + 0x2000u, mask); /* RIO_OUT_SET */
+    udelay(150000u);
+    return true;
+}
+
 void write_mac_hw(const uint8_t mac[6]) noexcept {
     const uint32_t bot = static_cast<uint32_t>(mac[0]) |
                          (static_cast<uint32_t>(mac[1]) << 8) |
@@ -293,8 +329,8 @@ void write_mac_hw(const uint8_t mac[6]) noexcept {
 }
 
 void apply_mac_link_config(uint32_t speed_mbps, bool fdx, bool promisc) noexcept {
-    uint32_t ncfgr = kNcfgrPae | kNcfgrDrfcs | kNcfgrClkDiv96 | kNcfgrDbw128 |
-                     kNcfgrDcpf | kNcfgrRxcoen | kNcfgrRbof2 | kNcfgrMti | kNcfgrBig;
+    uint32_t ncfgr = kNcfgrPae | kNcfgrDrfcs | kNcfgrClkDiv128 | kNcfgrDbw128 | kNcfgrDcpf | kNcfgrRxcoen |
+                     kNcfgrRbof2 | kNcfgrMti | kNcfgrBig;
     if (speed_mbps == 1000u) {
         ncfgr |= kNcfgrGbe;
     } else if (speed_mbps == 100u) {
@@ -309,7 +345,10 @@ bool poll_phy_link(bool log_changes) noexcept {
     /* Read BMSR twice (link-down bit is latch-low per IEEE 802.3) */
     (void)mdio_read(kPhyAddr, 1u);
     const int bmsr = mdio_read(kPhyAddr, 1u);
-    if (bmsr < 0) return false;
+    if (bmsr < 0 || (bmsr & 0xFFFF) == 0xFFFF) {
+        g_drv->link_up = false;
+        return false;
+    }
     const bool up = ((bmsr & 0x0004) != 0);
 
     uint32_t spd = g_drv->speed_mbps ? g_drv->speed_mbps : 1000u;
@@ -968,6 +1007,10 @@ bool register_ethernet() noexcept {
      * -> RC_BAR4 64 GiB @ 0x10_0000_0000 -> Host 0x0), eliminating the 0x80000000..0xBFFFFFFF hole! */
     g_drv->dma_hi_mask = 0x1000000000ULL;
 
+    if (!reset_phy_via_rp1_gpio()) {
+        return false;
+    }
+
     /* Extract real Pi 5 factory MAC address programmed by EEPROM in SA1B/SA1T */
     if ((prev_sa1b != 0u || (prev_sa1t & 0xFFFFu) != 0u) && prev_sa1b != 0xFFFFFFFFu) {
         g_drv->mac[0] = static_cast<uint8_t>(prev_sa1b & 0xFFu);
@@ -988,7 +1031,7 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegTsr, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegRsr, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegUsrio, 1u); /* RGMII */
-    g_drv->mmio.wr32(kRegNcfgr, kNcfgrClkDiv96);
+    g_drv->mmio.wr32(kRegNcfgr, kNcfgrClkDiv128);
 
     const int phy_id1 = mdio_read(kPhyAddr, 2u);
     const int phy_id2 = mdio_read(kPhyAddr, 3u);
@@ -997,6 +1040,23 @@ bool register_ethernet() noexcept {
          g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
          g_drv->mac[3], g_drv->mac[4], g_drv->mac[5],
          static_cast<unsigned long long>(g_drv->dma_hi_mask));
+    if (phy_id1 < 0 || phy_id2 < 0 || ((phy_id1 & 0xFFFF) == 0xFFFF && (phy_id2 & 0xFFFF) == 0xFFFF)) {
+        klog("[RAVYN-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
+             phy_id2 & 0xFFFF);
+        return false;
+    }
+
+    /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation. */
+    (void)mdio_write(kPhyAddr, 4u, 0x01E1u);
+    (void)mdio_write(kPhyAddr, 9u, 0x0300u);
+    (void)mdio_write(kPhyAddr, 0u, 0x1200u);
+    const bool phy_linked = platform::wait_us_until(1000000u, 10000u, []() noexcept {
+        const int bmsr = mdio_read(kPhyAddr, 1u);
+        return bmsr >= 0 && (bmsr & 0xFFFF) != 0xFFFF && (bmsr & 0x0024u) == 0x0024u;
+    });
+    if (!phy_linked) {
+        klog("[RAVYN-ETH] PHY no link after auto-negotiation wait; continuing\n");
+    }
 
     /* Allocate 64-bit DMA rings & pre-arm 256 zero-copy RX mbufs */
     if (!init_rings()) {
@@ -1037,15 +1097,13 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
 
-    /* Query live PHY link speed/duplex & configure GEM_NCFGR (kick autoneg only if link is down) */
+    /* Query negotiated PHY link speed/duplex & configure GEM_NCFGR. */
     g_drv->mtu = 1500u;
     g_drv->speed_mbps = 1000u;
     g_drv->full_duplex = true;
-    if (!poll_phy_link(false)) {
-        const int bmcr = mdio_read(kPhyAddr, 0u);
-        if (bmcr >= 0) {
-            mdio_write(kPhyAddr, 0u, static_cast<uint16_t>((bmcr & ~0x0800) | 0x1200));
-        }
+    if (phy_linked) {
+        (void)poll_phy_link(true);
+    } else {
         apply_mac_link_config(1000u, true, false);
     }
 
