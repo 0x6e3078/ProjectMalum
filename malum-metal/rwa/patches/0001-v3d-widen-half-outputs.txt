@@ -1,0 +1,10 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT), applied to the AIR_SRC copy used by build_rwa_macos.sh.
+In make_stage_cso(), widen half-precision fragment outputs on V3D as on softpipe/llvmpipe:
+
+-   if (device->software)
+-      software_widen_outputs(clone);
++   if (device->software || !strncmp(device->screen->get_name(device->screen), "V3D", 3))
++      software_widen_outputs(clone);
+
+Why: widen_16bit stores a 32-bit value to a f16vec4 output variable, and nir_validate stops
+("src->ssa->bit_size & bit_sizes", QuartzCore fixed_frag_lph_cpf).

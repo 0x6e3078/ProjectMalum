@@ -247,7 +247,10 @@ def main():
     dt.set("/device-tree/arm-io/gic", "compatible", b"ARM,gicv2\x00")
     dt.set("/device-tree/arm-io/gic", "reg", struct.pack("<QQQQ", 0x7fff9000, 0x1000, 0x7fffa000, 0x2000))  # GIC-400!
 
-    drops = ["pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic"]
+    drops = ["pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
+             # Paravirt IOSurface mapper: its reg (0x20210000) lands on real BCM2712 MMIO through the arm-io
+             # ranges, and the APV-IOSFC driver writing there stops every core from seeing GIC-400 nIRQ.
+             "iosurface-mapper"]
     if not args.keep_rtc:
         drops.append("pl031-rtc")
     else:

@@ -72,6 +72,8 @@ bool blank_screen(bool blank) noexcept;
 uint32_t get_num_displays() noexcept;
 bool set_display_num(uint32_t display_id) noexcept;
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept;
+/* Firmware display id the EDID came from via the per-display tag, or 0xffffffff (legacy tag / none). */
+uint32_t edid_display_id() noexcept;
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept;
 
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
@@ -82,6 +84,8 @@ bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_temperature(uint32_t *out_millic) noexcept;
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept;
 bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept;
+/* GET_BOARD_MAC_ADDRESS (0x00010003): the board's base (Ethernet) MAC from OTP. */
+bool get_board_mac(uint8_t out_mac[6]) noexcept;
 
 uint32_t v3d_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;

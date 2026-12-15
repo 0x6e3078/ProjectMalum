@@ -27,6 +27,14 @@ uint32_t g_retired_rtc_count = 0u;
 bool g_ready = false;
 bool g_logged_read = false;
 
+/* Battery-less boards: the DA9091 counts from power-on and holds no date, so RTC_TIME reads 1970
+ * plus uptime (seen on a Pi 5 without the RTC cell by the DarwinTV bench under Linux rpi-rtc).
+ * Publishing that would start macOS in 1970: certificate checks fail until timed fixes the clock.
+ * Below this floor (2026-12-01 00:00 UTC, before any Malum build) we report the floor instead, so
+ * the calendar starts close and timed/NTP corrects it; RTCPlausible=0 in the registry says which. */
+inline constexpr uint32_t kRtcFloorEpoch = 1796083200u;
+bool g_logged_floor = false;
+
 const OSMetaClass *rtc_getMetaClass(const void *) noexcept {
     return g_rtc_meta.as_meta();
 }
@@ -102,9 +110,18 @@ void retire_virtual_rtcs() noexcept {
 } // namespace
 
 bool read_epoch(uint32_t &out_epoch) noexcept {
-    if (!mbox::get_rtc_reg(mbox::kRtcRegTime, &out_epoch)) return false;
+    uint32_t raw = 0u;
+    if (!mbox::get_rtc_reg(mbox::kRtcRegTime, &raw)) return false;
+    const bool plausible = raw >= kRtcFloorEpoch;
+    out_epoch = plausible ? raw : kRtcFloorEpoch;
     if (g_rtc_svc) {
-        kpi_IORegistryEntry_setPropU64(g_rtc_svc, "RTCEpochSeconds", out_epoch, 64u);
+        kpi_IORegistryEntry_setPropU64(g_rtc_svc, "RTCEpochSeconds", raw, 64u);
+        kpi_IORegistryEntry_setPropU64(g_rtc_svc, "RTCPlausible", plausible ? 1u : 0u, 32u);
+    }
+    if (!plausible && !g_logged_floor) {
+        g_logged_floor = true;
+        klog("[PI5-RTC] RTC_TIME=%u is before the build floor (no RTC battery?): reporting %u until set\n",
+             raw, kRtcFloorEpoch);
     }
     return true;
 }
@@ -169,6 +186,7 @@ bool register_rtc() noexcept {
     kpi_IORegistryEntry_setName(svc, "RavynPi5RTC", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5RTC");
     kpi_IORegistryEntry_setPropU64(svc, "RTCEpochSeconds", epoch, 64u);
+    kpi_IORegistryEntry_setPropU64(svc, "RTCPlausible", epoch >= kRtcFloorEpoch ? 1u : 0u, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCBatteryMicrovolts", bbat_uv, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCChargeMicrovolts", chg_uv, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCAlarmEnabled", alarm_en & 1u, 32u);
@@ -183,8 +201,8 @@ bool register_rtc() noexcept {
     // Re-run XNU calendar initialization so wall-clock, boottime, and commpage
     // immediately sync from the physical DA9091 PMIC RTC before launchd starts.
     kpi_clock_initialize_calendar();
-    klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u bbat=%u.%03uV chg=%u.%03uV alarm=%u\n", epoch,
-         bbat_uv / 1000000u, (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u,
+    klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u%s bbat=%u.%03uV chg=%u.%03uV alarm=%u\n", epoch,
+         epoch >= kRtcFloorEpoch ? "" : " (implausible: no RTC battery?)", bbat_uv / 1000000u, (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u,
          alarm_en & 1u);
     return true;
 }

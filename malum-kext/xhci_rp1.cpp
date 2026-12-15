@@ -27,7 +27,7 @@ namespace {
 inline constexpr uint64_t kRp1DmaHiMask   = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
 inline constexpr uint32_t kNumControllers = 2u;
 inline constexpr uint32_t kMaxSlotsPerHc  = 16u;
-inline constexpr uint32_t kMaxHidDevs     = 8u;
+inline constexpr uint32_t kMaxHidDevs     = 16u;
 inline constexpr uint32_t kRingTrbs       = 64u;
 inline constexpr uint32_t kHidInstanceSz  = 0x400u;
 inline constexpr uint32_t kHidStateOff    = 0x380u;
@@ -555,6 +555,8 @@ bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, u
     return cc == 1u; /* Success */
 }
 
+uint32_t g_last_ctrl_cc = 0u;
+
 bool usb_control_xfer(XhciController &hc, uint8_t slot_id,
                       uint8_t bmReq, uint8_t bReq, uint16_t wVal, uint16_t wIdx,
                       uint16_t wLen, uint8_t *out_data, uint32_t *out_got) noexcept {
@@ -587,9 +589,15 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id,
     ring_db(hc, slot_id, 1u); /* EP0 DCI = 1 */
 
     Trb ev{};
-    if (!wait_event_type(hc, kTrbXferEvt, 300u, ev, slot_id, 1u)) return false;
+    if (!wait_event_type(hc, kTrbXferEvt, 300u, ev, slot_id, 1u)) {
+        g_last_ctrl_cc = 0xFFFFu; /* timeout */
+        return false;
+    }
     const uint32_t cc = (ev.status >> 24) & 0xFFu;
-    if (cc != 1u && cc != 13u /* Short Packet */) return false;
+    if (cc != 1u && cc != 13u /* Short Packet */) {
+        g_last_ctrl_cc = cc;
+        return false;
+    }
     if (wLen > 0u && dir_in && out_data) {
         __asm__ volatile("dsb ld" ::: "memory");
         const uint32_t rem = ev.status & 0xFFFFFFu;
@@ -903,7 +911,11 @@ void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
         udelay(15000u);
         psc = op_rd32(hc, p_off);
     }
-    if ((psc & 2u) == 0u) return;
+    if ((psc & 2u) == 0u) {
+        klog("[RAVYN-USB] xHCI%u port %u connected but not enabled after reset (PORTSC=0x%08x)\n", hc.idx,
+             port_idx + 1u, psc);
+        return;
+    }
     const uint32_t speed = (psc >> 10) & 0xFu;
     enumerate_device_locked(hc, port_idx, speed, 0u, 0u, 0u);
 }
@@ -958,14 +970,38 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
                     static_cast<uint32_t>(in_dma >> 32), 0u,
                     (kTrbAddrDev << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
+        klog("[RAVYN-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u, speed,
+             (comp.status >> 24) & 0xFFu);
         return;
     }
 
-    /* 3. GET_DESCRIPTOR (Device) */
+    /* 3. GET_DESCRIPTOR (Device): first 8 bytes for bMaxPacketSize0, fix EP0 if needed, then all 18 */
     uint8_t dev_desc[18];
     mem_zero(dev_desc, sizeof(dev_desc));
     uint32_t got = 0u;
+    if (speed < 3u) {
+        if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) || got < 8u) {
+            klog("[RAVYN-USB] xHCI%u port %u speed=%u: device descriptor (8 B) failed cc=%u\n", hc.idx,
+                 port_idx + 1u, speed, g_last_ctrl_cc);
+            return;
+        }
+        const uint32_t mps0 = dev_desc[7];
+        if ((mps0 == 8u || mps0 == 16u || mps0 == 32u || mps0 == 64u) && mps0 != ep0_mps) {
+            mem_zero(hc.in_ctx.nc_va, 512u);
+            icc[1] = 0x02u; /* evaluate EP0 */
+            ep0[1] = (3u << 1) | (4u << 3) | (mps0 << 16);
+            __asm__ volatile("dsb st" ::: "memory");
+            if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32), 0u,
+                            (usb::kTrbEvaluateCtx << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
+                klog("[RAVYN-USB] xHCI%u port %u: EP0 max packet %u -> %u failed cc=%u\n", hc.idx, port_idx + 1u,
+                     ep0_mps, mps0, (comp.status >> 24) & 0xFFu);
+                return;
+            }
+        }
+    }
     if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 18u, dev_desc, &got) || got < 14u) {
+        klog("[RAVYN-USB] xHCI%u port %u speed=%u: device descriptor failed cc=%u\n", hc.idx, port_idx + 1u,
+             speed, g_last_ctrl_cc);
         return;
     }
     const uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
@@ -974,16 +1010,29 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
          hc.idx, port_idx + 1u, speed, slot_id, vid, pid, dev_desc[4]);
 
     /* 4. GET_DESCRIPTOR (Configuration) */
-    uint8_t cfg[512];
+    uint8_t cfg[1024];
     mem_zero(cfg, sizeof(cfg));
-    if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, 9u, cfg, &got) || got < 9u) return;
+    if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, 9u, cfg, &got) || got < 9u) {
+        klog("[RAVYN-USB] slot=%u: configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        return;
+    }
     uint16_t total_cfg = static_cast<uint16_t>(cfg[2] | (cfg[3] << 8));
-    if (total_cfg > sizeof(cfg)) total_cfg = sizeof(cfg);
-    if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) return;
+    if (total_cfg > sizeof(cfg)) {
+        klog("[RAVYN-USB] slot=%u: configuration is %u B, only the first %u B are parsed\n", slot_id, total_cfg,
+             static_cast<unsigned>(sizeof(cfg)));
+        total_cfg = sizeof(cfg);
+    }
+    if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0200u, 0u, total_cfg, cfg, &got)) {
+        klog("[RAVYN-USB] slot=%u: full configuration descriptor failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        return;
+    }
     const uint8_t cfg_val = cfg[5];
 
     /* 5. SET_CONFIGURATION */
-    if (!usb_control_xfer(hc, slot_id, 0x00u, 9u, cfg_val, 0u, 0u, nullptr, nullptr)) return;
+    if (!usb_control_xfer(hc, slot_id, 0x00u, 9u, cfg_val, 0u, 0u, nullptr, nullptr)) {
+        klog("[RAVYN-USB] slot=%u: SET_CONFIGURATION failed cc=%u\n", slot_id, g_last_ctrl_cc);
+        return;
+    }
 
     if (dev_desc[4] == usb::kClassHub) {
         configure_and_scan_hub_locked(hc, slot_id, port_idx, speed, route_str);
@@ -1063,7 +1112,15 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                             (static_cast<uint32_t>(h->ep_dci) << 27) | (speed << 20) | (route_str & 0xFFFFFu);
                         c_slot[1] = ((port_idx + 1u) << 16);
                         c_slot[2] = tt_word;
-                        const uint32_t xhci_ival = (speed >= 3u) ? (ep_ival ? (ep_ival - 1u) : 6u) : 6u;
+                        uint32_t xhci_ival = 6u;
+                        if (speed >= 3u) {
+                            xhci_ival = ep_ival ? (ep_ival - 1u) : 6u;
+                        } else {
+                            const uint32_t frames = ep_ival ? (static_cast<uint32_t>(ep_ival) * 8u) : 64u;
+                            xhci_ival = 3u;
+                            while (xhci_ival < 10u && (2u << xhci_ival) <= frames)
+                                ++xhci_ival;
+                        }
                         const uint64_t tr_dma = to_rp1_dma(h->ep_ring.pa);
                         c_ep[0] = (xhci_ival << 16);
                         c_ep[1] = (3u << 1) | (7u << 3) /* Interrupt IN */ | (static_cast<uint32_t>(h->ep_mps) << 16);

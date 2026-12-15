@@ -44,10 +44,23 @@ exports:
       - __os_log_default
       - __os_log_impl
       - _snprintf
+      - _vsnprintf
+      - _read
+      - _poll
+      - _fcntl
+      - ___error
+      - _clock_gettime_nsec_np
+      - _os_unfair_lock_lock
+      - _os_unfair_lock_unlock
+      - _mmap
+      - _munmap
       - _open
       - _write
       - _close
       - _getpid
+      - _mkdir
+      - _chmod
+      - _fchmod
       - _sigaction
       - _dladdr
       - ___stack_chk_fail
@@ -67,6 +80,8 @@ exports:
       - _objc_msgSend
       - _objc_msgSendSuper2
       - _objc_getClass
+      - _class_getInstanceMethod
+      - _method_setImplementation
       - _objc_alloc
       - _objc_alloc_init
       - _objc_retain
@@ -77,6 +92,7 @@ exports:
       - _objc_storeStrong
       - _protocol_getName
       - _sel_getName
+      - _sel_registerName
       - _object_getClassName
       - __objc_empty_cache
     objc-classes:
@@ -138,6 +154,7 @@ exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
       - _IOSurfaceGetID
+      - _IOSurfaceGetSeed
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress

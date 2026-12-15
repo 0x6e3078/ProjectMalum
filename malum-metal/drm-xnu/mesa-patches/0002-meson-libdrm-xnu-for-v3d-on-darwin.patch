@@ -1,0 +1,22 @@
+diff --git a/meson.build b/meson.build
+index ef89ec8..e0490fc 100644
+--- a/meson.build
++++ b/meson.build
+@@ -805,7 +805,8 @@ endif
+ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+-if system_has_kms_drm
++# Project Malum: on macOS, gallium v3d talks to the kernel through libdrm-xnu (a libdrm subset over IOKit).
++if system_has_kms_drm or (host_machine.system() == 'darwin' and with_gallium_v3d)
+   dep_libdrm = dependency(
+     'libdrm', version : '>=' + _drm_ver,
+     required : with_dri2 or with_dri or with_gbm,
+@@ -1070,6 +1071,7 @@ with_gfx_compute = [
+   with_clc,
+   with_gallium_va and with_video_encode,
+   with_gallium_mediafoundation and with_video_encode,
++  host_machine.system() == 'darwin' and with_gallium_v3d, # Project Malum Metal front end
+ ].contains(true)
+ if with_gfx_compute
+   pre_args += '-DHAVE_GFX_COMPUTE'
