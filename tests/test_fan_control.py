@@ -27,6 +27,7 @@ CASES = [
     "anti_windup_recovers",
     "safeguard_latch_68_60",
     "safeguard_off_when_not_overclocked",
+    "safeguard_follows_runtime_overclock",
     "stall_detected_after_6s",
     "stall_not_detected_at_low_duty",
     "stall_latch_overrides_curve",

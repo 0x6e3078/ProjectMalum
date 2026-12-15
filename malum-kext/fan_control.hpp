@@ -116,6 +116,12 @@ class Controller {
         last_log_ms_ = now_ms;
     }
 
+    /* The Arm target can change after boot (V3D service clock call): the safeguard follows it. */
+    constexpr void set_overclocked(bool overclocked) noexcept {
+        oc_ = overclocked;
+        if (!oc_) safe_ = false;
+    }
+
     constexpr uint32_t target_millic() const noexcept {
         return mode_ == Mode::Frosty ? kFrostyTarget : mode_ == Mode::Quiet ? kQuietTarget : 0u;
     }

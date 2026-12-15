@@ -214,6 +214,21 @@ void safeguard_off_when_not_overclocked() {
     CHECK(o.duty == 175u && !(o.flags & kFlagSafeguard), "70 C stock: duty %u flags %u", o.duty, o.flags);
 }
 
+void safeguard_follows_runtime_overclock() {
+    Controller c;
+    c.reset(Mode::Pios, false, 0);
+    run_fixed(c, 0, 4000, 40000, kSpinning);
+    Outputs o = c.step({5000, true, 70000, kSpinning});
+    CHECK(!(o.flags & kFlagSafeguard), "stock boot latched at 70 C");
+    c.set_overclocked(true); /* clocks raised at runtime through the V3D service */
+    o = c.step({6000, true, 70000, kSpinning});
+    CHECK((o.flags & kFlagSafeguard) && o.duty == 255u, "runtime OC at 70 C: duty %u flags %u", o.duty,
+          o.flags);
+    c.set_overclocked(false);
+    o = c.step({7000, true, 70000, kSpinning});
+    CHECK(!(o.flags & kFlagSafeguard) && o.duty == 175u, "back to stock: duty %u flags %u", o.duty, o.flags);
+}
+
 void stall_detected_after_6s() {
     Controller c;
     c.reset(Mode::Quiet, false, 0);
@@ -318,6 +333,7 @@ const Case kCases[] = {
     {"anti_windup_recovers", anti_windup_recovers},
     {"safeguard_latch_68_60", safeguard_latch_68_60},
     {"safeguard_off_when_not_overclocked", safeguard_off_when_not_overclocked},
+    {"safeguard_follows_runtime_overclock", safeguard_follows_runtime_overclock},
     {"stall_detected_after_6s", stall_detected_after_6s},
     {"stall_not_detected_at_low_duty", stall_not_detected_at_low_duty},
     {"stall_latch_overrides_curve", stall_latch_overrides_curve},
