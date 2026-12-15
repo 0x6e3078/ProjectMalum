@@ -51,6 +51,7 @@ struct rcache {
     unsigned fmt;
     enum pipeline_state state;
     int requested, warm;
+    int qpu_cold;  /* refused until prewarm_xghfc_qpu has put its QPU code in the disk cache */
     struct rwa_render *r;
     struct rwa_render_info info;
     struct rwa_texture_decl td[16];   /* the fragment stage's textures, as the module declares them */
@@ -64,8 +65,11 @@ static pthread_cond_t pipeline_work = PTHREAD_COND_INITIALIZER;
 
 /* RWA takes this lock during the Gallium phase of creation. AIR translation can run beside drawing. */
 static pthread_mutex_t pipe_lock = PTHREAD_MUTEX_INITIALIZER;
-static void pipe_enter(void) { pthread_mutex_lock(&pipe_lock); }
-static void pipe_leave(void) { pthread_mutex_unlock(&pipe_lock); }
+/* Set on a thread working on a device of its own (prewarm_xghfc_qpu): that device's context is not
+ * the one draws use, so its creations do not take the drawing context's lock. */
+static __thread int pipe_private;
+static void pipe_enter(void) { if (!pipe_private) pthread_mutex_lock(&pipe_lock); }
+static void pipe_leave(void) { if (!pipe_private) pthread_mutex_unlock(&pipe_lock); }
 
 static unsigned hexval(const char *h, uint8_t *out) {
     unsigned n = (unsigned)strlen(h) / 2;
@@ -514,6 +518,9 @@ static struct rcache *render_for(const struct pipe_ent *pipeline, unsigned fmt, 
     } else if (!rc->r) {
         *why = rc->why;
         rc = NULL;
+    } else if (rc->qpu_cold) {
+        *why = "QPU prewarm pending";
+        rc = NULL;
     }
     pthread_mutex_unlock(&pipeline_lock);
     return rc;
@@ -547,6 +554,21 @@ static struct rcache *queued_pipeline(void) {
         if (!warm) warm = rc;
     }
     return warm;
+}
+
+/* The Xghfc uber-shaders, whose V3D QPU compile takes about two minutes on a cold disk cache. */
+static const struct { const char *label; unsigned fmt; } xghfc_targets[] = {
+    {"com.apple.coreanimation.PBGRA_Xghfc", 80},
+    {"com.apple.coreanimation.PRGhA_Xghfc", 115},
+};
+
+static void xghfc_qpu_ready(unsigned k) {
+    const struct pipe_ent *pe = find_pipeline(xghfc_targets[k].label);
+    if (!pe) return;
+    pthread_mutex_lock(&pipeline_lock);
+    struct rcache *rc = pipeline_slot(pe, xghfc_targets[k].fmt);
+    if (rc) rc->qpu_cold = 0;
+    pthread_mutex_unlock(&pipeline_lock);
 }
 
 static void prewarm_xghfc_qpu(void);
@@ -592,6 +614,11 @@ static int start_pipeline_worker(void) {
         unsigned fmt = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
         pipeline_slot(pe, fmt)->warm = 1;  /* at most npipes entries, fewer than the cache capacity */
     }
+    for (unsigned k = 0; k < 2; k++) {
+        const struct pipe_ent *pe = find_pipeline(xghfc_targets[k].label);
+        struct rcache *rc = pe ? pipeline_slot(pe, xghfc_targets[k].fmt) : NULL;
+        if (rc) rc->qpu_cold = 1;
+    }
     nwarm = nrcache;
     pthread_t worker;
     int error = pthread_create(&worker, NULL, pipeline_worker, NULL);
@@ -615,50 +642,77 @@ static struct rwa_buffer *dummy_buf(void) {
 static struct rwa_texture *dummy_tex(unsigned type, unsigned element);
 static struct rwa_sampler *dflt_sampler(void);
 
-/* Pre-compile V3D QPU machine code for the huge Xghfc uber-shaders into the on-disk cache during
- * warmup via a 0-pixel clipped draw (vb[0][0] = 0x3f800000 sends VfxXgh to its NaN-clip path so
- * zero fragment pixels execute while V3D compiles and caches the QPU binary). */
+/* Puts the QPU code of the Xghfc pipelines in Mesa's disk cache before CoreAnimation draws with them:
+ * a 0-pixel draw (vb[0][0] = 1.0f sends VfxXgh down its NaN-clip path) makes v3d compile the variant
+ * and store it. It runs on a device of its own, outside pipe_lock, because the compile happens inside
+ * the draw: on the drawing context it held pipe_lock for ~2 minutes, every client request queued
+ * behind it, and WindowServer dropped the connection at the plug-in's 60 s IPC timeout. The draws of
+ * these pipelines are refused (CPU-composited) until then (qpu_cold); the drawing context's first
+ * draw then loads the variant from the disk cache, which is shared by file across the two screens.
+ * Closing the private device waits for the cache writes. */
 static void prewarm_xghfc_qpu(void) {
-    static const struct { const char *label; unsigned fmt; } targets[] = {
-        {"com.apple.coreanimation.PBGRA_Xghfc", 80},
-        {"com.apple.coreanimation.PRGhA_Xghfc", 115},
-    };
     char why[512] = "";
+    pipe_private = 1;
+    struct rwa_device *pdev = rwa_device_open(why, sizeof why);
+    if (!pdev) {
+        printf("prewarm: no private device, Xghfc compiles at its first draw: %s\n", why);
+        pipe_private = 0;
+        for (unsigned k = 0; k < 2; k++) xghfc_qpu_ready(k);
+        return;
+    }
+    struct rwa_buffer *db = rwa_buffer_create(pdev, 131072, why, sizeof why);
+    if (db) memset(rwa_buffer_map(db), 0, 131072);
+    struct rwa_sampler_state ss = {.address = {0, 0, 0}, .min_filter = 1, .mag_filter = 1, .mip_filter = 0, .compare_function = 0,
+                                   .max_anisotropy = 1, .normalized_coordinates = 1, .lod_min = 0, .lod_max = 1000};
+    struct rwa_sampler *smp = rwa_sampler_create(pdev, &ss, why, sizeof why);
+    struct rwa_texture *dtex[2][3] = {{NULL}};   /* [2D, 3D][float, int, uint], as dummy_tex makes them */
     for (unsigned k = 0; k < 2; k++) {
-        const struct pipe_ent *pe = find_pipeline(targets[k].label);
-        if (!pe) continue;
-        const char *rwhy = NULL;
-        struct rcache *rc = render_for(pe, targets[k].fmt, &rwhy);
-        if (!rc || !rc->r) continue;
+        const struct pipe_ent *pe = find_pipeline(xghfc_targets[k].label);
+        if (!pe || !db || !smp) { xghfc_qpu_ready(k); continue; }
         double t0 = now_ms();
-        pipe_enter();
-        struct rwa_texture_shape sh = {.pixel_format = targets[k].fmt, .type = 2, .width = 4, .height = 4, .depth = 1,
+        struct rwa_render_shape shape = pe->shape;
+        shape.color_format[0] = xghfc_targets[k].fmt;
+        struct rwa_render_info info;
+        memset(&info, 0, sizeof info);
+        struct rwa_render *r = rwa_render_create(pdev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize,
+                                                 pe->fs->base, &shape, &info, why, sizeof why);
+        struct rwa_texture_decl td[16];
+        unsigned ntd = 0;
+        if (r && rwa_module_textures(pdev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, td, 16, &ntd, why, sizeof why)) ntd = 0;
+        struct rwa_texture_shape sh = {.pixel_format = xghfc_targets[k].fmt, .type = 2, .width = 4, .height = 4, .depth = 1,
                                        .array_length = 1, .mip_levels = 1, .sample_count = 1, .usage = 1 | 4};
-        struct rwa_texture *rt = rwa_texture_create(dev, &sh, why, sizeof why);
-        struct rwa_buffer *vb0 = rwa_buffer_create(dev, 4096, why, sizeof why);
-        struct rwa_buffer *db = dummy_buf();
-        if (rt && vb0 && db) {
+        struct rwa_texture *rt = r ? rwa_texture_create(pdev, &sh, why, sizeof why) : NULL;
+        struct rwa_buffer *vb0 = rt ? rwa_buffer_create(pdev, 4096, why, sizeof why) : NULL;
+        if (vb0) {
             uint32_t *w = (uint32_t *)rwa_buffer_map(vb0);
             memset(w, 0, 4096);
             w[0] = 0x3f800000u;
             struct rwa_buffer *vbufs[16] = {0}, *fbufs[16] = {0};
             struct rwa_buffer_bind vtab[16], ftab[16];
             memset(vtab, 0, sizeof vtab); memset(ftab, 0, sizeof ftab);
-            unsigned nvb = rc->info.vertex_buffers > 16 ? 16 : rc->info.vertex_buffers;
-            unsigned nfb = rc->info.fragment_buffers > 16 ? 16 : rc->info.fragment_buffers;
+            unsigned nvb = info.vertex_buffers > 16 ? 16 : info.vertex_buffers;
+            unsigned nfb = info.fragment_buffers > 16 ? 16 : info.fragment_buffers;
             for (unsigned i = 0; i < nvb; i++) { vbufs[i] = i == 0 ? vb0 : db; vtab[i].buffer = vbufs[i]; }
             for (unsigned i = 0; i < nfb; i++) { fbufs[i] = db; ftab[i].buffer = db; }
             struct rwa_texture *ftex[32] = {0};
             unsigned nft = 0;
-            for (unsigned j = 0; j < rc->ntd; j++) {
-                unsigned ix = rc->td[j].index;
-                if (ix >= 32) continue;
-                ftex[ix] = dummy_tex(rc->td[j].type_known ? rc->td[j].type : 2, rc->td[j].element);
+            for (unsigned j = 0; j < ntd; j++) {
+                unsigned ix = td[j].index, type = td[j].type_known ? td[j].type : 2;
+                if (ix >= 32 || (type != 2 && type != 7)) continue;
+                unsigned ti = type == 7, ei = td[j].element == RWA_ELEMENT_INT ? 1 : td[j].element == RWA_ELEMENT_UINT ? 2 : 0;
+                if (!dtex[ti][ei]) {
+                    unsigned n = ti ? 2 : 1;
+                    struct rwa_texture_shape ds = {.pixel_format = ei == 1 ? 74 : ei == 2 ? 73 : 70, .type = type, .width = n,
+                                                   .height = n, .depth = ti ? 2 : 1, .array_length = 1, .mip_levels = 1,
+                                                   .sample_count = 1, .usage = 1};
+                    dtex[ti][ei] = rwa_texture_create(pdev, &ds, why, sizeof why);
+                }
+                ftex[ix] = dtex[ti][ei];
                 if (ix + 1 > nft) nft = ix + 1;
             }
             struct rwa_sampler *fsmp[16] = {0};
-            unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
-            for (unsigned i = 0; i < ns; i++) fsmp[i] = dflt_sampler();
+            unsigned ns = info.fragment_samplers > 16 ? 16 : info.fragment_samplers;
+            for (unsigned i = 0; i < ns; i++) fsmp[i] = smp;
             struct rwa_texture *const col[1] = {rt};
             struct rwa_draw d;
             memset(&d, 0, sizeof d);
@@ -669,18 +723,26 @@ static void prewarm_xghfc_qpu(void) {
             d.fragment.samplers = fsmp; d.fragment.sampler_count = ns;
             d.vertex_buffer_table = vtab; d.vertex_buffer_table_count = nvb;
             d.fragment_buffer_table = ftab; d.fragment_buffer_table_count = nfb;
-            if (rwa_render_draw(rc->r, &d, why, sizeof why))
-                printf("prewarm %s fmt %u: %s\n", targets[k].label, targets[k].fmt, why);
-            else {
-                rwa_finish(dev, why, sizeof why);
-                dirty_since_finish = 0;
-                printf("prewarmed QPU %s fmt %u in %.0f ms\n", targets[k].label, targets[k].fmt, now_ms() - t0);
-            }
+            if (rwa_render_draw(r, &d, why, sizeof why) || rwa_finish(pdev, why, sizeof why))
+                printf("prewarm %s fmt %u: %s\n", xghfc_targets[k].label, xghfc_targets[k].fmt, why);
+            else
+                printf("prewarmed QPU %s fmt %u in %.0f ms\n", xghfc_targets[k].label, xghfc_targets[k].fmt, now_ms() - t0);
+        } else {
+            printf("prewarm %s fmt %u: %s\n", xghfc_targets[k].label, xghfc_targets[k].fmt, why);
         }
         if (vb0) rwa_buffer_destroy(vb0);
         if (rt) rwa_texture_destroy(rt);
-        pipe_leave();
+        if (r) rwa_render_destroy(r);
     }
+    for (unsigned i = 0; i < 2; i++)
+        for (unsigned j = 0; j < 3; j++)
+            if (dtex[i][j]) rwa_texture_destroy(dtex[i][j]);
+    if (smp) rwa_sampler_destroy(smp);
+    if (db) rwa_buffer_destroy(db);
+    rwa_device_close(pdev);
+    pipe_private = 0;
+    /* only now, with the cache writes done, can the drawing context find the variants */
+    for (unsigned k = 0; k < 2; k++) xghfc_qpu_ready(k);
 }
 
 static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
