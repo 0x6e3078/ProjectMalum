@@ -24,6 +24,7 @@ inline constexpr IOReturn kIOReturnSuccess = 0;
 inline constexpr IOReturn kIOReturnError = static_cast<IOReturn>(0xe00002bcU);
 inline constexpr IOReturn kIOReturnNoMemory = static_cast<IOReturn>(0xe00002bdU);
 inline constexpr IOReturn kIOReturnBadArgument = static_cast<IOReturn>(0xe00002c2U);
+inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
 inline constexpr IOReturn kIOReturnUnsupported = static_cast<IOReturn>(0xe00002c7U);
 inline constexpr IOReturn kIOReturnIOError = static_cast<IOReturn>(0xe00002caU);
 inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002d3U);
@@ -34,7 +35,6 @@ inline constexpr IOReturn kIOReturnBusy = static_cast<IOReturn>(0xe00002d5U);
 inline constexpr IOReturn kIOReturnNotFound = static_cast<IOReturn>(0xe00002f0U);
 inline constexpr IOReturn kIOReturnNoDevice = static_cast<IOReturn>(0xe00002c0U);
 inline constexpr IOReturn kIOReturnNotPrivileged = static_cast<IOReturn>(0xe00002c1U);
-inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
 inline constexpr IOReturn kIOReturnAborted = static_cast<IOReturn>(0xe00002ebU);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor flags (Darwin IOMemoryDescriptor.h):

@@ -678,6 +678,72 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     return target
 
 
+def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
+    """Resolve XNU's sysctl_hv_vmm_present handler dynamically from the kernelcache.
+
+    Uses the symbol table if present; otherwise locates the sysctl_oid entry whose
+    oid_name pointer targets "hv_vmm_present\0" and reads its adjacent oid_handler field.
+    """
+    if "_sysctl_hv_vmm_present" in syms:
+        return syms["_sysctl_hv_vmm_present"]
+
+    magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", raw, 0)
+    if magic != 0xFEEDFACF:
+        raise RuntimeError("Invalid Mach-O magic while resolving sysctl_hv_vmm_present")
+    segs = []
+    p = 32
+    for _ in range(ncmds):
+        cmd, csz = struct.unpack_from("<2I", raw, p)
+        if cmd == 0x19:
+            sn, va, vs, fo, fs = struct.unpack_from("<16s4Q", raw, p + 8)
+            segs.append((va, vs, fo, fs, sn.rstrip(b"\0").decode("latin1")))
+        p += csz
+
+    needle = b"hv_vmm_present\x00"
+    str_vas: set[int] = set()
+    search_from = 0
+    while True:
+        str_off = raw.find(needle, search_from)
+        if str_off < 0:
+            break
+        search_from = str_off + 1
+        if str_off > 0 and raw[str_off - 1] != 0:
+            continue
+        for va0, _vs, fo, fs, _sn in segs:
+            if fo <= str_off < fo + fs:
+                str_vas.add(va0 + (str_off - fo))
+                break
+    if not str_vas:
+        raise RuntimeError("String 'hv_vmm_present' not found in kernelcache")
+
+    def va_to_exec_off(va: int) -> int | None:
+        for va0, _vs, fo, fs, sn in segs:
+            if "TEXT_EXEC" in sn and va0 <= va < va0 + fs:
+                return fo + (va - va0)
+        return None
+
+    fmt = chained_pointer_format(raw)
+    candidates: set[int] = set()
+    for _va0, _vs, fo, fs, sn in segs:
+        if "DATA" not in sn:
+            continue
+        for off in range(fo, fo + fs - 16, 8):
+            name_ptr = decode_chained_ptr(struct.unpack_from("<Q", raw, off)[0], fmt)
+            if name_ptr not in str_vas:
+                continue
+            handler_va = decode_chained_ptr(struct.unpack_from("<Q", raw, off + 8)[0], fmt)
+            exec_off = va_to_exec_off(handler_va)
+            if exec_off is None or exec_off + 4 > len(raw):
+                continue
+            insn = struct.unpack_from("<I", raw, exec_off)[0]
+            if insn in (0xD503237F, 0xD503245F):  # PACIBSP or BTI c
+                candidates.add(handler_va)
+
+    if len(candidates) != 1:
+        raise RuntimeError(f"Expected unique sysctl_hv_vmm_present handler, found {sorted(hex(c) for c in candidates)}")
+    return candidates.pop()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc", type=Path, default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))

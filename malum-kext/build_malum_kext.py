@@ -48,6 +48,7 @@ SOURCES = [
     "xhci_rp1.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
+    "bluetooth_cyw43455.cpp",
     "pwrbtn_bcm2712.cpp",
     "smc_pi5.cpp",
     "hdmi_audio_bcm2712.cpp",
@@ -66,6 +67,13 @@ def enc_bl(pc: int, target: int) -> int:
     if not (-(1 << 25) <= delta < (1 << 25)):
         raise ValueError(f"BL target out of range: {pc:#x} -> {target:#x}")
     return 0x94000000 | (delta & 0x3ffffff)
+
+
+def enc_b(pc: int, target: int) -> int:
+    delta = (target - pc) >> 2
+    if not (-(1 << 25) <= delta < (1 << 25)):
+        raise ValueError(f"B target out of range: {pc:#x} -> {target:#x}")
+    return 0x14000000 | (delta & 0x3ffffff)
 
 
 def main() -> None:
@@ -177,6 +185,7 @@ SECTIONS {{
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
+         "-u", "ravyn_hv_vmm_present_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
@@ -211,6 +220,7 @@ SECTIONS {{
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]
+    vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
 
     assert 0 < len(rx_bytes) <= KEXT_RX_MAX and rx_span <= KEXT_RX_MAX, (
         f"RX overflow: {rx_span:#x} > {KEXT_RX_MAX:#x}"
@@ -250,12 +260,29 @@ SECTIONS {{
         raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
     struct.pack_into("<I", kc, hook_off, new_insn)
 
+    import gen_vma2_kpi
+
+    ref = args.kc_ref.read_bytes()
+    kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
+
+    # Patch sysctl_hv_vmm_present -> ravyn_hv_vmm_present_hook (no-op unless malum_bt=1)
+    vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
+    vmm_off = vmm_target_va - VIRT_BASE
+    cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
+    new_vmm = enc_b(vmm_target_va, vmm_hook_va)
+    cur_is_kext_b = False
+    if (cur_vmm & 0xfc000000) == 0x14000000:
+        imm26 = cur_vmm & 0x3ffffff
+        if imm26 & (1 << 25):
+            imm26 -= (1 << 26)
+        cur_target = vmm_target_va + (imm26 << 2)
+        cur_is_kext_b = KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX
+    if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
+        raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
+    struct.pack_into("<I", kc, vmm_off, new_vmm)
+
     if args.apple_usb:
         import apple_usb_patches
-        import gen_vma2_kpi
-
-        ref = args.kc_ref.read_bytes()
-        kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
         set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
                                             KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
@@ -265,7 +292,10 @@ SECTIONS {{
         print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
 
     args.kc_out.write_bytes(kc)
-    print(f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x}")
+    print(
+        f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x} | "
+        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}"
+    )
 
 
 if __name__ == "__main__":

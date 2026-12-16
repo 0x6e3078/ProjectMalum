@@ -7,7 +7,7 @@ namespace ravyn::status {
 
 struct Stages {
     bool mailbox, rtc, sd, led, nvme, v3d, accelerator, display, ethernet, fan, apple_usb, usb, wifi,
-        power_button, smc, header, hdmi_audio;
+        bluetooth, power_button, smc, header, hdmi_audio;
 };
 
 bool publish(const Stages &stages) noexcept;

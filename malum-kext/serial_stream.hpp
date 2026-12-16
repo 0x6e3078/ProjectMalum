@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 namespace ravyn::serial {
+
 /* IOSerialStreamSync / IORS232SerialStreamSync protocol constants */
 inline constexpr uint32_t kPdDataVoid = 0x00u;
 inline constexpr uint32_t kPdDataByte = 0x01u;

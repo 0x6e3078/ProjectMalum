@@ -212,7 +212,7 @@ void kpi_IOExitThread(void) {}
 void kpi_IOSleep(unsigned int) {}
 void ravyn_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 
-ravyn::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(char *path) {
+ravyn::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path) {
     return std::strcmp(path, "/chosen") == 0 ? reinterpret_cast<ravyn::IORegistryEntry *>(&g_chosen)
                                              : nullptr;
 }
