@@ -14,6 +14,7 @@
  */
 
 #include "eth_rp1_macb.hpp"
+#include "display_bcm2712.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
@@ -23,82 +24,82 @@ namespace ravyn::eth {
 
 namespace {
 
-inline constexpr uint64_t kPcie2Phys     = 0x1000120000ULL;
-inline constexpr uint64_t kRp1GemPhys    = 0x1f00100000ULL;
-inline constexpr uint32_t kPhyAddr       = 1u;   /* bcm2712-rpi-5-b.dts: ethernet-phy@1 */
-inline constexpr uint32_t kRxRingSize    = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
-inline constexpr uint32_t kTxRingSize    = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
-inline constexpr uint32_t kRxBufSize     = 2048u;
-inline constexpr uint32_t kRxBufOffset   = 2u;   /* 2-byte RBOF -> 4-byte aligned IP header */
-inline constexpr uint32_t kNapiBatchMax  = 128u;
-inline constexpr uint32_t kTxMaxSegs     = 24u;
+inline constexpr uint64_t kPcie2Phys = 0x1000120000ULL;
+inline constexpr uint64_t kRp1GemPhys = 0x1f00100000ULL;
+inline constexpr uint32_t kPhyAddr = 1u;      /* bcm2712-rpi-5-b.dts: ethernet-phy@1 */
+inline constexpr uint32_t kRxRingSize = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
+inline constexpr uint32_t kTxRingSize = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
+inline constexpr uint32_t kRxBufSize = 2048u;
+inline constexpr uint32_t kRxBufOffset = 2u; /* 2-byte RBOF -> 4-byte aligned IP header */
+inline constexpr uint32_t kNapiBatchMax = 128u;
+inline constexpr uint32_t kTxMaxSegs = 24u;
 
 /* Cadence GEM register offsets */
-inline constexpr uint32_t kRegNcr        = 0x0000u; /* Network Control */
-inline constexpr uint32_t kRegNcfgr      = 0x0004u; /* Network Config */
-inline constexpr uint32_t kRegNsr        = 0x0008u; /* Network Status */
-inline constexpr uint32_t kRegUsrio      = 0x000Cu; /* User IO (RGMII) */
-inline constexpr uint32_t kRegDmacfg     = 0x0010u; /* DMA Config */
-inline constexpr uint32_t kRegTsr        = 0x0014u; /* Transmit Status */
-inline constexpr uint32_t kRegRbqp       = 0x0018u; /* RX Queue Base Lo */
-inline constexpr uint32_t kRegTbqp       = 0x001Cu; /* TX Queue Base Lo */
-inline constexpr uint32_t kRegRsr        = 0x0020u; /* Receive Status */
-inline constexpr uint32_t kRegIsr        = 0x0024u; /* Interrupt Status */
-inline constexpr uint32_t kRegIdr        = 0x002Cu; /* Interrupt Disable */
-inline constexpr uint32_t kRegMan        = 0x0034u; /* PHY Maintenance (MDIO) */
-inline constexpr uint32_t kRegAmp        = 0x0054u; /* AXI Max Pipeline */
-inline constexpr uint32_t kRegHrb        = 0x0080u; /* Multicast Hash Bottom */
-inline constexpr uint32_t kRegHrt        = 0x0084u; /* Multicast Hash Top */
-inline constexpr uint32_t kRegSa1b       = 0x0088u; /* Specific Addr 1 Bottom */
-inline constexpr uint32_t kRegSa1t       = 0x008Cu; /* Specific Addr 1 Top */
-inline constexpr uint32_t kRegMid        = 0x00FCu; /* Module ID */
-inline constexpr uint32_t kRegDcfg1      = 0x0280u; /* Design Config 1 */
-inline constexpr uint32_t kRegDcfg6      = 0x0294u; /* Design Config 6 */
-inline constexpr uint32_t kRegTbqpQ      = 0x0440u; /* Secondary TX Queue Bases */
-inline constexpr uint32_t kRegRbqpQ      = 0x0480u; /* Secondary RX Queue Bases */
-inline constexpr uint32_t kRegTbqph      = 0x04C8u; /* TX Queue Base Hi */
-inline constexpr uint32_t kRegRbqph      = 0x04D4u; /* RX Queue Base Hi */
-inline constexpr uint32_t kRegIdrQ       = 0x0620u; /* Secondary Queue IDR */
+inline constexpr uint32_t kRegNcr = 0x0000u;    /* Network Control */
+inline constexpr uint32_t kRegNcfgr = 0x0004u;  /* Network Config */
+inline constexpr uint32_t kRegNsr = 0x0008u;    /* Network Status */
+inline constexpr uint32_t kRegUsrio = 0x000Cu;  /* User IO (RGMII) */
+inline constexpr uint32_t kRegDmacfg = 0x0010u; /* DMA Config */
+inline constexpr uint32_t kRegTsr = 0x0014u;    /* Transmit Status */
+inline constexpr uint32_t kRegRbqp = 0x0018u;   /* RX Queue Base Lo */
+inline constexpr uint32_t kRegTbqp = 0x001Cu;   /* TX Queue Base Lo */
+inline constexpr uint32_t kRegRsr = 0x0020u;    /* Receive Status */
+inline constexpr uint32_t kRegIsr = 0x0024u;    /* Interrupt Status */
+inline constexpr uint32_t kRegIdr = 0x002Cu;    /* Interrupt Disable */
+inline constexpr uint32_t kRegMan = 0x0034u;    /* PHY Maintenance (MDIO) */
+inline constexpr uint32_t kRegAmp = 0x0054u;    /* AXI Max Pipeline */
+inline constexpr uint32_t kRegHrb = 0x0080u;    /* Multicast Hash Bottom */
+inline constexpr uint32_t kRegHrt = 0x0084u;    /* Multicast Hash Top */
+inline constexpr uint32_t kRegSa1b = 0x0088u;   /* Specific Addr 1 Bottom */
+inline constexpr uint32_t kRegSa1t = 0x008Cu;   /* Specific Addr 1 Top */
+inline constexpr uint32_t kRegMid = 0x00FCu;    /* Module ID */
+inline constexpr uint32_t kRegDcfg1 = 0x0280u;  /* Design Config 1 */
+inline constexpr uint32_t kRegDcfg6 = 0x0294u;  /* Design Config 6 */
+inline constexpr uint32_t kRegTbqpQ = 0x0440u;  /* Secondary TX Queue Bases */
+inline constexpr uint32_t kRegRbqpQ = 0x0480u;  /* Secondary RX Queue Bases */
+inline constexpr uint32_t kRegTbqph = 0x04C8u;  /* TX Queue Base Hi */
+inline constexpr uint32_t kRegRbqph = 0x04D4u;  /* RX Queue Base Hi */
+inline constexpr uint32_t kRegIdrQ = 0x0620u;   /* Secondary Queue IDR */
 
 /* NCR bits */
-inline constexpr uint32_t kNcrRe         = (1u << 2);
-inline constexpr uint32_t kNcrTe         = (1u << 3);
-inline constexpr uint32_t kNcrMpe        = (1u << 4);
-inline constexpr uint32_t kNcrClrstat    = (1u << 5);
-inline constexpr uint32_t kNcrTstart     = (1u << 9);
-inline constexpr uint32_t kNcrThalt      = (1u << 10);
+inline constexpr uint32_t kNcrRe = (1u << 2);
+inline constexpr uint32_t kNcrTe = (1u << 3);
+inline constexpr uint32_t kNcrMpe = (1u << 4);
+inline constexpr uint32_t kNcrClrstat = (1u << 5);
+inline constexpr uint32_t kNcrTstart = (1u << 9);
+inline constexpr uint32_t kNcrThalt = (1u << 10);
 
 /* NCFGR bits */
-inline constexpr uint32_t kNcfgrSpd      = (1u << 0);
-inline constexpr uint32_t kNcfgrFd       = (1u << 1);
-inline constexpr uint32_t kNcfgrCaf      = (1u << 4);
-inline constexpr uint32_t kNcfgrMti      = (1u << 6);
-inline constexpr uint32_t kNcfgrBig      = (1u << 8);
-inline constexpr uint32_t kNcfgrGbe      = (1u << 10);
-inline constexpr uint32_t kNcfgrPae      = (1u << 13);
-inline constexpr uint32_t kNcfgrRbof2    = (2u << 14);
-inline constexpr uint32_t kNcfgrDrfcs    = (1u << 17);
+inline constexpr uint32_t kNcfgrSpd = (1u << 0);
+inline constexpr uint32_t kNcfgrFd = (1u << 1);
+inline constexpr uint32_t kNcfgrCaf = (1u << 4);
+inline constexpr uint32_t kNcfgrMti = (1u << 6);
+inline constexpr uint32_t kNcfgrBig = (1u << 8);
+inline constexpr uint32_t kNcfgrGbe = (1u << 10);
+inline constexpr uint32_t kNcfgrPae = (1u << 13);
+inline constexpr uint32_t kNcfgrRbof2 = (2u << 14);
+inline constexpr uint32_t kNcfgrDrfcs = (1u << 17);
 inline constexpr uint32_t kNcfgrClkDiv128 = (6u << 18); /* 200MHz / 128 = 1.56MHz MDC */
-inline constexpr uint32_t kNcfgrDbw128   = (2u << 21); /* 128-bit RP1 AXI bus width (DCFG1.DBWDEF=4) */
-inline constexpr uint32_t kNcfgrDcpf     = (1u << 23); /* Disable copy of pause frames */
-inline constexpr uint32_t kNcfgrRxcoen   = (1u << 24);
+inline constexpr uint32_t kNcfgrDbw128 = (2u << 21);    /* 128-bit RP1 AXI bus width (DCFG1.DBWDEF=4) */
+inline constexpr uint32_t kNcfgrDcpf = (1u << 23);      /* Disable copy of pause frames */
+inline constexpr uint32_t kNcfgrRxcoen = (1u << 24);
 
 /* DMACFG bits */
 inline constexpr uint32_t kDmacfgFbldo16 = 16u;
-inline constexpr uint32_t kDmacfgRxbms3  = (3u << 8);
-inline constexpr uint32_t kDmacfgTxpbms  = (1u << 10);
-inline constexpr uint32_t kDmacfgTxcoen  = (1u << 11);
-inline constexpr uint32_t kDmacfgRxbs2k  = ((kRxBufSize / 64u) << 16);
-inline constexpr uint32_t kDmacfgAddr64  = (1u << 30);
+inline constexpr uint32_t kDmacfgRxbms3 = (3u << 8);
+inline constexpr uint32_t kDmacfgTxpbms = (1u << 10);
+inline constexpr uint32_t kDmacfgTxcoen = (1u << 11);
+inline constexpr uint32_t kDmacfgRxbs2k = ((kRxBufSize / 64u) << 16);
+inline constexpr uint32_t kDmacfgAddr64 = (1u << 30);
 
 /* RX/TX descriptor bits */
-inline constexpr uint32_t kRxAddrUsed    = (1u << 0);
-inline constexpr uint32_t kRxAddrWrap    = (1u << 1);
-inline constexpr uint32_t kRxCtrlSof     = (1u << 14);
-inline constexpr uint32_t kRxCtrlEof     = (1u << 15);
-inline constexpr uint32_t kTxCtrlLast    = (1u << 15);
-inline constexpr uint32_t kTxCtrlWrap    = (1u << 30);
-inline constexpr uint32_t kTxCtrlUsed    = (1u << 31);
+inline constexpr uint32_t kRxAddrUsed = (1u << 0);
+inline constexpr uint32_t kRxAddrWrap = (1u << 1);
+inline constexpr uint32_t kRxCtrlSof = (1u << 14);
+inline constexpr uint32_t kRxCtrlEof = (1u << 15);
+inline constexpr uint32_t kTxCtrlLast = (1u << 15);
+inline constexpr uint32_t kTxCtrlWrap = (1u << 30);
+inline constexpr uint32_t kTxCtrlUsed = (1u << 31);
 
 /* RP1 GPIO/RIO/PAD bank offsets relative to RP1 BAR1. */
 inline constexpr uint32_t kRp1IoBank0 = 0x000D0000u;
@@ -109,51 +110,51 @@ inline constexpr uint32_t kPhyResetBank = 1u; /* GPIO 28..33 live in bank 1 */
 inline constexpr uint32_t kPhyResetIdx = 4u;  /* GPIO 32 - 28 */
 
 /* Darwin BSD networking constants (verified against xnu-11215.1.10) */
-inline constexpr uint32_t kIftEther          = 6u;
-inline constexpr uint32_t kIfnetFamilyEther  = 2u;
-inline constexpr uint32_t kDltEn10mb         = 1u;
-inline constexpr uint8_t  kAfLink            = 18u;
-inline constexpr uint16_t kIffUp             = 0x0001u;
-inline constexpr uint16_t kIffBroadcast      = 0x0002u;
-inline constexpr uint16_t kIffRunning        = 0x0040u;
-inline constexpr uint16_t kIffPromisc        = 0x0100u;
-inline constexpr uint16_t kIffSimplex        = 0x0800u;
-inline constexpr uint16_t kIffMulticast      = 0x8000u;
-inline constexpr uint32_t kMbufDontWait      = 1u;
-inline constexpr uint32_t kIfnetCsumIp       = 0x00000001u;
-inline constexpr uint32_t kIfnetCsumTcp      = 0x00000002u;
-inline constexpr uint32_t kIfnetCsumUdp      = 0x00000004u;
-inline constexpr uint32_t kIfnetCsumTcp6     = 0x00000020u;
-inline constexpr uint32_t kIfnetCsumUdp6     = 0x00000040u;
-inline constexpr uint32_t kIfnetVlanMtu      = 0x00020000u;
-inline constexpr uint32_t kIfnetRxCsum       = 0x20000000u;
-inline constexpr uint32_t kMbufCsumDidIp     = 0x0100u;
-inline constexpr uint32_t kMbufCsumIpGood    = 0x0200u;
-inline constexpr uint32_t kMbufCsumDidData   = 0x0400u;
+inline constexpr uint32_t kIftEther = 6u;
+inline constexpr uint32_t kIfnetFamilyEther = 2u;
+inline constexpr uint32_t kDltEn10mb = 1u;
+inline constexpr uint8_t kAfLink = 18u;
+inline constexpr uint16_t kIffUp = 0x0001u;
+inline constexpr uint16_t kIffBroadcast = 0x0002u;
+inline constexpr uint16_t kIffRunning = 0x0040u;
+inline constexpr uint16_t kIffPromisc = 0x0100u;
+inline constexpr uint16_t kIffSimplex = 0x0800u;
+inline constexpr uint16_t kIffMulticast = 0x8000u;
+inline constexpr uint32_t kMbufDontWait = 1u;
+inline constexpr uint32_t kIfnetCsumIp = 0x00000001u;
+inline constexpr uint32_t kIfnetCsumTcp = 0x00000002u;
+inline constexpr uint32_t kIfnetCsumUdp = 0x00000004u;
+inline constexpr uint32_t kIfnetCsumTcp6 = 0x00000020u;
+inline constexpr uint32_t kIfnetCsumUdp6 = 0x00000040u;
+inline constexpr uint32_t kIfnetVlanMtu = 0x00020000u;
+inline constexpr uint32_t kIfnetRxCsum = 0x20000000u;
+inline constexpr uint32_t kMbufCsumDidIp = 0x0100u;
+inline constexpr uint32_t kMbufCsumIpGood = 0x0200u;
+inline constexpr uint32_t kMbufCsumDidData = 0x0400u;
 inline constexpr uint32_t kMbufCsumPseudoHdr = 0x0800u;
 
 /* Darwin ARM64 SIOC* ioctl codes */
-inline constexpr unsigned long kSiocSifFlags   = 0x80206910UL; /* _IOW('i', 16, ifreq[32]) */
-inline constexpr unsigned long kSiocAddMulti   = 0x80206931UL; /* _IOW('i', 49, ifreq[32]) */
-inline constexpr unsigned long kSiocDelMulti   = 0x80206932UL; /* _IOW('i', 50, ifreq[32]) */
-inline constexpr unsigned long kSiocSifMtu     = 0x80206934UL; /* _IOW('i', 52, ifreq[32]) */
-inline constexpr unsigned long kSiocSifMedia   = 0xc0206937UL; /* _IOWR('i', 55, ifreq[32]) */
-inline constexpr unsigned long kSiocGifMedia64 = 0xc0306938UL; /* _IOWR('i', 56, ifmediareq[48]) */
-inline constexpr unsigned long kSiocGifMedia32 = 0xc0286938UL; /* _IOWR('i', 56, ifmediareq[40]) */
-inline constexpr unsigned long kSiocGifXMedia64= 0xc0306948UL; /* _IOWR('i', 72, ifmediareq[48]) */
-inline constexpr unsigned long kSiocSifLladdr  = 0x8020693cUL; /* _IOW('i', 60, ifreq[32]) */
+inline constexpr unsigned long kSiocSifFlags = 0x80206910UL;    /* _IOW('i', 16, ifreq[32]) */
+inline constexpr unsigned long kSiocAddMulti = 0x80206931UL;    /* _IOW('i', 49, ifreq[32]) */
+inline constexpr unsigned long kSiocDelMulti = 0x80206932UL;    /* _IOW('i', 50, ifreq[32]) */
+inline constexpr unsigned long kSiocSifMtu = 0x80206934UL;      /* _IOW('i', 52, ifreq[32]) */
+inline constexpr unsigned long kSiocSifMedia = 0xc0206937UL;    /* _IOWR('i', 55, ifreq[32]) */
+inline constexpr unsigned long kSiocGifMedia64 = 0xc0306938UL;  /* _IOWR('i', 56, ifmediareq[48]) */
+inline constexpr unsigned long kSiocGifMedia32 = 0xc0286938UL;  /* _IOWR('i', 56, ifmediareq[40]) */
+inline constexpr unsigned long kSiocGifXMedia64 = 0xc0306948UL; /* _IOWR('i', 72, ifmediareq[48]) */
+inline constexpr unsigned long kSiocSifLladdr = 0x8020693cUL;   /* _IOW('i', 60, ifreq[32]) */
 
 /* IFM media bits */
-inline constexpr int kIfmEther   = 0x00000020;
-inline constexpr int kIfmAuto    = 0;
-inline constexpr int kIfm10T     = 3;
-inline constexpr int kIfm100Tx   = 6;
-inline constexpr int kIfm1000T   = 16;
-inline constexpr int kIfmFdx     = 0x00100000;
-inline constexpr int kIfmHdx     = 0x00200000;
-inline constexpr int kIfmFlow    = 0x00400000;
-inline constexpr int kIfmAvalid  = 0x00000001;
-inline constexpr int kIfmActive  = 0x00000002;
+inline constexpr int kIfmEther = 0x00000020;
+inline constexpr int kIfmAuto = 0;
+inline constexpr int kIfm10T = 3;
+inline constexpr int kIfm100Tx = 6;
+inline constexpr int kIfm1000T = 16;
+inline constexpr int kIfmFdx = 0x00100000;
+inline constexpr int kIfmHdx = 0x00200000;
+inline constexpr int kIfmFlow = 0x00400000;
+inline constexpr int kIfmAvalid = 0x00000001;
+inline constexpr int kIfmActive = 0x00000002;
 
 struct IfMediaReq64 {
     char ifm_name[16];
@@ -216,9 +217,9 @@ struct DriverState {
     uint64_t tx_ring_pa;
     uint64_t dummy_pa;
     uint64_t tx_lin_pa;
-    bool tx_lin_busy;      /* tx_lin holds a frame the GEM has not finished sending */
-    uint64_t dma_hi_mask;  /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
-    uint64_t rp1_bar1_pa;  /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
+    bool tx_lin_busy;     /* tx_lin holds a frame the GEM has not finished sending */
+    uint64_t dma_hi_mask; /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
+    uint64_t rp1_bar1_pa; /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
 
     mbuf_t rx_mbufs[kRxRingSize];
     TxSlotMeta tx_meta[kTxRingSize];
@@ -266,8 +267,7 @@ int mdio_read(uint32_t phy, uint32_t reg) noexcept {
         kpi_IOLockUnlock(g_drv->mdio_lock);
         return -1;
     }
-    const uint32_t cmd = (1u << 30) | (2u << 28) | ((phy & 0x1Fu) << 23) |
-                         ((reg & 0x1Fu) << 18) | (2u << 16);
+    const uint32_t cmd = (1u << 30) | (2u << 28) | ((phy & 0x1Fu) << 23) | ((reg & 0x1Fu) << 18) | (2u << 16);
     g_drv->mmio.wr32(kRegMan, cmd);
     if (!mdio_wait_idle()) {
         kpi_IOLockUnlock(g_drv->mdio_lock);
@@ -284,8 +284,8 @@ bool mdio_write(uint32_t phy, uint32_t reg, uint16_t val) noexcept {
         kpi_IOLockUnlock(g_drv->mdio_lock);
         return false;
     }
-    const uint32_t cmd = (1u << 30) | (1u << 28) | ((phy & 0x1Fu) << 23) |
-                         ((reg & 0x1Fu) << 18) | (2u << 16) | val;
+    const uint32_t cmd =
+        (1u << 30) | (1u << 28) | ((phy & 0x1Fu) << 23) | ((reg & 0x1Fu) << 18) | (2u << 16) | val;
     g_drv->mmio.wr32(kRegMan, cmd);
     const bool ok = mdio_wait_idle();
     kpi_IOLockUnlock(g_drv->mdio_lock);
@@ -321,12 +321,9 @@ bool reset_phy_via_rp1_gpio() noexcept {
 }
 
 void write_mac_hw(const uint8_t mac[6]) noexcept {
-    const uint32_t bot = static_cast<uint32_t>(mac[0]) |
-                         (static_cast<uint32_t>(mac[1]) << 8) |
-                         (static_cast<uint32_t>(mac[2]) << 16) |
-                         (static_cast<uint32_t>(mac[3]) << 24);
-    const uint32_t top = static_cast<uint32_t>(mac[4]) |
-                         (static_cast<uint32_t>(mac[5]) << 8);
+    const uint32_t bot = static_cast<uint32_t>(mac[0]) | (static_cast<uint32_t>(mac[1]) << 8) |
+                         (static_cast<uint32_t>(mac[2]) << 16) | (static_cast<uint32_t>(mac[3]) << 24);
+    const uint32_t top = static_cast<uint32_t>(mac[4]) | (static_cast<uint32_t>(mac[5]) << 8);
     g_drv->mmio.wr32(kRegSa1b, bot);
     g_drv->mmio.wr32(kRegSa1t, top);
 }
@@ -365,6 +362,7 @@ bool poll_phy_link(bool log_changes) noexcept {
             kpi_ifnet_set_baudrate(
                 g_drv->ifp, next.state.up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
         }
+        display::update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
         if (log_changes && next.log) {
             if (next.fault)
                 klog(
@@ -417,10 +415,14 @@ void arm_rx_desc(uint32_t idx, uint64_t dma_pa) noexcept {
 }
 
 bool init_rings() noexcept {
-    g_drv->rx_ring_md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
-    g_drv->tx_ring_md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
-    g_drv->dummy_md   = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
-    g_drv->tx_lin_md  = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+    g_drv->rx_ring_md =
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+    g_drv->tx_ring_md =
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+    g_drv->dummy_md =
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+    g_drv->tx_lin_md =
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
     if (!g_drv->rx_ring_md || !g_drv->tx_ring_md || !g_drv->dummy_md || !g_drv->tx_lin_md) {
         return false;
     }
@@ -450,10 +452,10 @@ bool init_rings() noexcept {
         return kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd);
     };
 
-    g_drv->rx_ring    = static_cast<GemDesc64 *>(prep_uncached(g_drv->rx_ring_md, &g_drv->rx_ring_pa));
-    g_drv->tx_ring    = static_cast<GemDesc64 *>(prep_uncached(g_drv->tx_ring_md, &g_drv->tx_ring_pa));
-    g_drv->dummy_desc = static_cast<GemDesc64 *>(prep_uncached(g_drv->dummy_md,   &g_drv->dummy_pa));
-    g_drv->tx_lin_va  = static_cast<uint8_t *>(prep_cached(g_drv->tx_lin_md,      &g_drv->tx_lin_pa));
+    g_drv->rx_ring = static_cast<GemDesc64 *>(prep_uncached(g_drv->rx_ring_md, &g_drv->rx_ring_pa));
+    g_drv->tx_ring = static_cast<GemDesc64 *>(prep_uncached(g_drv->tx_ring_md, &g_drv->tx_ring_pa));
+    g_drv->dummy_desc = static_cast<GemDesc64 *>(prep_uncached(g_drv->dummy_md, &g_drv->dummy_pa));
+    g_drv->tx_lin_va = static_cast<uint8_t *>(prep_cached(g_drv->tx_lin_md, &g_drv->tx_lin_pa));
     if (!g_drv->rx_ring || !g_drv->tx_ring || !g_drv->dummy_desc || !g_drv->tx_lin_va) {
         return false;
     }
@@ -603,8 +605,8 @@ uint32_t poll_rx_batch() noexcept {
     if ((rsr & 0x0Fu) != 0u) {
         g_drv->mmio.wr32(kRegRsr, rsr & 0x0Fu);
         if ((rsr & 0x08u) != 0u) {
-            klog("[RAVYN-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n",
-                 rsr, g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
+            klog("[RAVYN-ETH] RX HRESP error! RSR=0x%08x RBQP=0x%08x tail=%u\n", rsr,
+                 g_drv->mmio.rd32(kRegRbqp), g_drv->rx_tail);
         }
     }
 
@@ -730,68 +732,71 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
 errno_t macb_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
     if (!g_drv) return 19; /* ENODEV */
     switch (cmd) {
-        case kSiocSifFlags: {
-            const uint16_t fl = kpi_ifnet_flags(ifp);
-            const bool want_up = ((fl & kIffUp) != 0u);
-            const bool want_promisc = ((fl & kIffPromisc) != 0u);
-            if (want_promisc != g_drv->promisc) {
-                g_drv->promisc = want_promisc;
-                apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
-            }
-            if (want_up && !g_drv->running) {
-                g_drv->running = true;
-                g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
-                kpi_ifnet_set_flags(ifp, kIffRunning, kIffRunning);
-            } else if (!want_up && g_drv->running) {
-                g_drv->running = false;
-                g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrThalt);
-                kpi_ifnet_set_flags(ifp, 0u, kIffRunning);
-            }
-            return 0;
+    case kSiocSifFlags: {
+        const uint16_t fl = kpi_ifnet_flags(ifp);
+        const bool want_up = ((fl & kIffUp) != 0u);
+        const bool want_promisc = ((fl & kIffPromisc) != 0u);
+        if (want_promisc != g_drv->promisc) {
+            g_drv->promisc = want_promisc;
+            apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
         }
-        case kSiocAddMulti:
-        case kSiocDelMulti:
-            /* Hash filter accepts all multicast (HRB/HRT = 0xFFFFFFFF); upper stack filters cleanly */
-            return 0;
-        case kSiocSifMtu: {
-            if (!data) return 22;
-            const auto *req = static_cast<const IfReqMtu *>(data);
-            if (req->ifr_mtu < 68 || req->ifr_mtu > 1500) return 22; /* EINVAL */
-            g_drv->mtu = static_cast<uint32_t>(req->ifr_mtu);
-            kpi_ifnet_set_mtu(ifp, g_drv->mtu);
-            return 0;
+        if (want_up && !g_drv->running) {
+            g_drv->running = true;
+            g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
+            kpi_ifnet_set_flags(ifp, kIffRunning, kIffRunning);
+        } else if (!want_up && g_drv->running) {
+            g_drv->running = false;
+            g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrThalt);
+            kpi_ifnet_set_flags(ifp, 0u, kIffRunning);
         }
-        case kSiocSifLladdr: {
-            if (!data) return 22;
-            const auto *req = static_cast<const IfReqLladdr *>(data);
-            mem_copy(g_drv->mac, req->sa_data, 6u);
-            write_mac_hw(g_drv->mac);
-            kpi_ifnet_set_lladdr(ifp, g_drv->mac, 6u);
-            return 0;
+        return 0;
+    }
+    case kSiocAddMulti:
+    case kSiocDelMulti:
+        /* Hash filter accepts all multicast (HRB/HRT = 0xFFFFFFFF); upper stack filters cleanly */
+        return 0;
+    case kSiocSifMtu: {
+        if (!data) return 22;
+        const auto *req = static_cast<const IfReqMtu *>(data);
+        if (req->ifr_mtu < 68 || req->ifr_mtu > 1500) return 22; /* EINVAL */
+        g_drv->mtu = static_cast<uint32_t>(req->ifr_mtu);
+        kpi_ifnet_set_mtu(ifp, g_drv->mtu);
+        return 0;
+    }
+    case kSiocSifLladdr: {
+        if (!data) return 22;
+        const auto *req = static_cast<const IfReqLladdr *>(data);
+        mem_copy(g_drv->mac, req->sa_data, 6u);
+        write_mac_hw(g_drv->mac);
+        kpi_ifnet_set_lladdr(ifp, g_drv->mac, 6u);
+        return 0;
+    }
+    case kSiocSifMedia:
+        return 0;
+    case kSiocGifMedia64:
+    case kSiocGifMedia32:
+    case kSiocGifXMedia64: {
+        if (!data) return 22;
+        auto *ifmr = static_cast<IfMediaReq64 *>(data);
+        ifmr->ifm_current = kIfmEther | kIfmAuto;
+        ifmr->ifm_mask = 0;
+        ifmr->ifm_status = kIfmAvalid | (g_drv->link_up ? kIfmActive : 0);
+        int active = kIfmEther;
+        if (g_drv->link_up) {
+            if (g_drv->speed_mbps == 1000u)
+                active |= kIfm1000T;
+            else if (g_drv->speed_mbps == 100u)
+                active |= kIfm100Tx;
+            else
+                active |= kIfm10T;
+            active |= g_drv->full_duplex ? (kIfmFdx | kIfmFlow) : kIfmHdx;
         }
-        case kSiocSifMedia:
-            return 0;
-        case kSiocGifMedia64:
-        case kSiocGifMedia32:
-        case kSiocGifXMedia64: {
-            if (!data) return 22;
-            auto *ifmr = static_cast<IfMediaReq64 *>(data);
-            ifmr->ifm_current = kIfmEther | kIfmAuto;
-            ifmr->ifm_mask = 0;
-            ifmr->ifm_status = kIfmAvalid | (g_drv->link_up ? kIfmActive : 0);
-            int active = kIfmEther;
-            if (g_drv->link_up) {
-                if (g_drv->speed_mbps == 1000u) active |= kIfm1000T;
-                else if (g_drv->speed_mbps == 100u) active |= kIfm100Tx;
-                else active |= kIfm10T;
-                active |= g_drv->full_duplex ? (kIfmFdx | kIfmFlow) : kIfmHdx;
-            }
-            ifmr->ifm_active = active;
-            ifmr->ifm_count = 0;
-            return 0;
-        }
-        default:
-            return kpi_ether_ioctl(ifp, static_cast<uint32_t>(cmd), data);
+        ifmr->ifm_active = active;
+        ifmr->ifm_count = 0;
+        return 0;
+    }
+    default:
+        return kpi_ether_ioctl(ifp, static_cast<uint32_t>(cmd), data);
     }
 }
 
@@ -856,26 +861,27 @@ uint64_t discover_rp1_gem_phys() noexcept {
         return kRp1GemPhys;
     }
 
-    const uint32_t st        = pcie2.rd32(0x4068u);
-    const uint32_t rc_cmd    = pcie2.rd32(0x0004u);
-    const uint32_t rc_bus    = pcie2.rd32(0x0018u);
-    const uint32_t rc_mem    = pcie2.rd32(0x0020u);
+    const uint32_t st = pcie2.rd32(0x4068u);
+    const uint32_t rc_cmd = pcie2.rd32(0x0004u);
+    const uint32_t rc_bus = pcie2.rd32(0x0018u);
+    const uint32_t rc_mem = pcie2.rd32(0x0020u);
     const uint32_t misc_ctrl = pcie2.rd32(0x4008u);
-    const uint32_t w0_lo     = pcie2.rd32(0x400Cu);
-    const uint32_t w0_hi     = pcie2.rd32(0x4010u);
-    const uint32_t w0_bl     = pcie2.rd32(0x4070u);
-    const uint32_t w0_bhi    = pcie2.rd32(0x4080u);
-    const uint32_t w0_lhi    = pcie2.rd32(0x4084u);
+    const uint32_t w0_lo = pcie2.rd32(0x400Cu);
+    const uint32_t w0_hi = pcie2.rd32(0x4010u);
+    const uint32_t w0_bl = pcie2.rd32(0x4070u);
+    const uint32_t w0_bhi = pcie2.rd32(0x4080u);
+    const uint32_t w0_lhi = pcie2.rd32(0x4084u);
     const uint32_t rc_bar2_lo = pcie2.rd32(0x4034u);
     const uint32_t rc_bar2_hi = pcie2.rd32(0x4038u);
-    const uint32_t ubus_bar2  = pcie2.rd32(0x40B4u);
+    const uint32_t ubus_bar2 = pcie2.rd32(0x40B4u);
     const uint32_t rc_bar4_lo = pcie2.rd32(0x40D4u);
     const uint32_t rc_bar4_hi = pcie2.rd32(0x40D8u);
-    const uint32_t ubus_bar4  = pcie2.rd32(0x410Cu);
+    const uint32_t ubus_bar4 = pcie2.rd32(0x410Cu);
 
-    klog("[RAVYN-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
-         st, misc_ctrl, w0_hi, w0_lo, w0_bl, w0_bhi & 0xFFu, w0_lhi & 0xFFu,
-         rc_bar2_hi, rc_bar2_lo, ubus_bar2, rc_bar4_hi, rc_bar4_lo, ubus_bar4);
+    klog("[RAVYN-ETH] PCIe2 st=0x%08x misc=0x%08x win0=(0x%x:%08x bl=0x%08x hi=%x/%x) "
+         "bar2=0x%x:%08x(ub=0x%08x) bar4=0x%x:%08x(ub=0x%08x)\n",
+         st, misc_ctrl, w0_hi, w0_lo, w0_bl, w0_bhi & 0xFFu, w0_lhi & 0xFFu, rc_bar2_hi, rc_bar2_lo,
+         ubus_bar2, rc_bar4_hi, rc_bar4_lo, ubus_bar4);
 
     if ((st & 0x30u) != 0x30u) {
         klog("[RAVYN-ETH] PCIe2 link not up (st=0x%08x)\n", st);
@@ -889,9 +895,10 @@ uint64_t discover_rp1_gem_phys() noexcept {
     /* Fast path: probe firmware's active WIN0 directly (Pi 5 EEPROM maps RP1 BAR1 @ WIN0 CPU base,
      * e.g. 0x1c_0000_0000 -> RP1 UART @ 0x1c_0003_0000, RP1 GEM @ 0x1c_0010_0000) without disturbing BARs! */
     const uint64_t win0_base_mb = ((static_cast<uint64_t>(w0_bhi & 0xFFu) << 12) | ((w0_bl >> 4) & 0xFFFu));
-    const uint64_t win0_lim_mb  = ((static_cast<uint64_t>(w0_lhi & 0xFFu) << 12) | ((w0_bl >> 20) & 0xFFFu));
+    const uint64_t win0_lim_mb = ((static_cast<uint64_t>(w0_lhi & 0xFFu) << 12) | ((w0_bl >> 20) & 0xFFFu));
     const uint64_t win0_cpu = win0_base_mb << 20;
-    const uint64_t win0_len = (win0_lim_mb >= win0_base_mb) ? ((win0_lim_mb - win0_base_mb + 1ULL) << 20) : 0ULL;
+    const uint64_t win0_len =
+        (win0_lim_mb >= win0_base_mb) ? ((win0_lim_mb - win0_base_mb + 1ULL) << 20) : 0ULL;
 
     if (win0_len >= 0x400000ULL) {
         const uint64_t cand_gem = win0_cpu + 0x100000ULL;
@@ -912,10 +919,10 @@ uint64_t discover_rp1_gem_phys() noexcept {
     }
     pcie2.wr32(0x9000u, 0x00100000u);
     const uint32_t vid_did = pcie2.rd32(0x8000u);
-    const uint32_t ep_cmd  = pcie2.rd32(0x8004u);
-    const uint32_t bar0    = pcie2.rd32(0x8010u);
-    const uint32_t bar1    = pcie2.rd32(0x8014u);
-    const uint32_t bar2    = pcie2.rd32(0x8018u);
+    const uint32_t ep_cmd = pcie2.rd32(0x8004u);
+    const uint32_t bar0 = pcie2.rd32(0x8010u);
+    const uint32_t bar1 = pcie2.rd32(0x8014u);
+    const uint32_t bar2 = pcie2.rd32(0x8018u);
     klog("[RAVYN-ETH] RP1 EP vid_did=0x%08x cmd=0x%08x bar0=0x%08x bar1=0x%08x bar2=0x%08x (rc_mem=0x%08x)\n",
          vid_did, ep_cmd, bar0, bar1, bar2, rc_mem);
 
@@ -952,10 +959,13 @@ uint64_t discover_rp1_gem_phys() noexcept {
     return kRp1GemPhys;
 }
 
-}  // namespace
+} // namespace
 
 bool register_ethernet() noexcept {
     if (g_drv && g_drv->online) return true;
+
+    /* Clear the Stage-4 stub's optimistic 1 Gbps link-up until real PHY init succeeds. */
+    display::update_ethernet_stub_link(false, 0u);
 
     g_drv = static_cast<DriverState *>(kpi_IOMallocData(sizeof(DriverState)));
     if (!g_drv) return false;
@@ -970,8 +980,7 @@ bool register_ethernet() noexcept {
     g_drv->rp1_bar1_pa = gem_phys - 0x100000ULL;
 
     if (!g_drv->mmio.map(gem_phys, 0x4000u)) {
-        klog("[RAVYN-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n",
-             static_cast<unsigned long long>(gem_phys));
+        klog("[RAVYN-ETH] failed to map RP1 GEM MMIO @ 0x%llx\n", static_cast<unsigned long long>(gem_phys));
         return false;
     }
 
@@ -984,8 +993,8 @@ bool register_ethernet() noexcept {
     const uint32_t prev_sa1b = g_drv->mmio.rd32(kRegSa1b);
     const uint32_t prev_sa1t = g_drv->mmio.rd32(kRegSa1t);
 
-    klog("[RAVYN-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n",
-         mid, dcfg1, dcfg6, prev_rbqph, prev_rbqp, prev_dmacfg);
+    klog("[RAVYN-ETH] RP1 GEM MID=0x%08x DCFG1=0x%08x DCFG6=0x%08x prev(RBQP=0x%x:%08x DMACFG=0x%08x)\n", mid,
+         dcfg1, dcfg6, prev_rbqph, prev_rbqp, prev_dmacfg);
 
     if (((mid >> 16) & 0xFFFFu) != 0x0007u && ((mid >> 16) & 0xFFFFu) != 0x0002u) {
         klog("[RAVYN-ETH] RP1 PCIe link/GEM not present (MID=0x%08x) -> skipping\n", mid);
@@ -1027,10 +1036,8 @@ bool register_ethernet() noexcept {
     const int phy_id1 = mdio_read(kPhyAddr, 2u);
     const int phy_id2 = mdio_read(kPhyAddr, 3u);
     klog("[RAVYN-ETH] BCM54213PE PHY@%u ID=%04x:%04x MAC=%02x:%02x:%02x:%02x:%02x:%02x dmaHi=0x%llx\n",
-         kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF,
-         g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
-         g_drv->mac[3], g_drv->mac[4], g_drv->mac[5],
-         static_cast<unsigned long long>(g_drv->dma_hi_mask));
+         kPhyAddr, phy_id1 & 0xFFFF, phy_id2 & 0xFFFF, g_drv->mac[0], g_drv->mac[1], g_drv->mac[2],
+         g_drv->mac[3], g_drv->mac[4], g_drv->mac[5], static_cast<unsigned long long>(g_drv->dma_hi_mask));
     if (phy_id1 < 0 || phy_id2 < 0 || ((phy_id1 & 0xFFFF) == 0xFFFF && (phy_id2 & 0xFFFF) == 0xFFFF)) {
         klog("[RAVYN-ETH] PHY not responding after GPIO32 reset (MDIO=0x%04x:0x%04x)\n", phy_id1 & 0xFFFF,
              phy_id2 & 0xFFFF);
@@ -1064,9 +1071,9 @@ bool register_ethernet() noexcept {
     /* Program Queue 0 64-bit RX & TX ring bases */
     const uint64_t rx_dma = to_rp1_dma(g_drv->rx_ring_pa);
     const uint64_t tx_dma = to_rp1_dma(g_drv->tx_ring_pa);
-    g_drv->mmio.wr32(kRegRbqp,  static_cast<uint32_t>(rx_dma & 0xFFFFFFFFULL));
+    g_drv->mmio.wr32(kRegRbqp, static_cast<uint32_t>(rx_dma & 0xFFFFFFFFULL));
     g_drv->mmio.wr32(kRegRbqph, static_cast<uint32_t>(rx_dma >> 32));
-    g_drv->mmio.wr32(kRegTbqp,  static_cast<uint32_t>(tx_dma & 0xFFFFFFFFULL));
+    g_drv->mmio.wr32(kRegTbqp, static_cast<uint32_t>(tx_dma & 0xFFFFFFFFULL));
     g_drv->mmio.wr32(kRegTbqph, static_cast<uint32_t>(tx_dma >> 32));
     klog("[RAVYN-ETH] Rings rx_dma=0x%llx tx_dma=0x%llx DMACFG=0x%08x\n",
          static_cast<unsigned long long>(rx_dma), static_cast<unsigned long long>(tx_dma), dmacfg);
@@ -1079,7 +1086,7 @@ bool register_ethernet() noexcept {
         if ((qmask & (1u << q)) != 0u) {
             g_drv->mmio.wr32(kRegRbqpQ + ((q - 1u) << 2), static_cast<uint32_t>(dummy_rx));
             g_drv->mmio.wr32(kRegTbqpQ + ((q - 1u) << 2), static_cast<uint32_t>(dummy_tx));
-            g_drv->mmio.wr32(kRegIdrQ  + ((q - 1u) << 2), 0xFFFFFFFFu);
+            g_drv->mmio.wr32(kRegIdrQ + ((q - 1u) << 2), 0xFFFFFFFFu);
         }
     }
 
@@ -1129,12 +1136,9 @@ bool register_ethernet() noexcept {
     kpi_ifnet_set_hdrlen(g_drv->ifp, 14u);
     kpi_ifnet_set_baudrate(g_drv->ifp,
                            g_drv->link_up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
-    kpi_ifnet_set_flags(g_drv->ifp,
-                        kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning,
-                        0xFFFFu);
-    kpi_ifnet_set_offload(g_drv->ifp,
-                          kIfnetCsumIp | kIfnetCsumTcp | kIfnetCsumUdp |
-                          kIfnetCsumTcp6 | kIfnetCsumUdp6 | kIfnetVlanMtu | kIfnetRxCsum);
+    kpi_ifnet_set_flags(g_drv->ifp, kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning, 0xFFFFu);
+    kpi_ifnet_set_offload(g_drv->ifp, kIfnetCsumIp | kIfnetCsumTcp | kIfnetCsumUdp | kIfnetCsumTcp6 |
+                                          kIfnetCsumUdp6 | kIfnetVlanMtu | kIfnetRxCsum);
 
     sockaddr_dl sdl{};
     sdl.sdl_len = sizeof(sockaddr_dl);
@@ -1156,18 +1160,20 @@ bool register_ethernet() noexcept {
     g_drv->running = true;
     g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
     g_drv->online = true;
+    display::update_ethernet_stub_link(g_drv->link_up, g_drv->speed_mbps);
     g_drv->last_activity_us = now_usec();
     kpi_IOCreateThread(napi_worker_thread, nullptr);
 
     klog("[RAVYN-ETH] ONLINE! en0 (RP1 Cadence GEM 64-bit DMA, %u/%u uncached rings, HW CSUM, AMP=0x10808) "
          "link=%s %uMbps %s\n",
-         kRxRingSize, kTxRingSize,
-         g_drv->link_up ? "UP" : "NEGOTIATING", g_drv->speed_mbps,
+         kRxRingSize, kTxRingSize, g_drv->link_up ? "UP" : "NEGOTIATING", g_drv->speed_mbps,
          g_drv->full_duplex ? "FD" : "HD");
     return true;
 }
 
-bool is_online() noexcept { return g_drv && g_drv->online; }
+bool is_online() noexcept {
+    return g_drv && g_drv->online;
+}
 
 void get_mac_address(uint8_t out_mac[6]) noexcept {
     if (!out_mac) return;
@@ -1186,4 +1192,4 @@ uint64_t rp1_bar1_phys() noexcept {
     return (g_drv && g_drv->rp1_bar1_pa) ? g_drv->rp1_bar1_pa : 0x1c00000000ULL;
 }
 
-}  // namespace ravyn::eth
+} // namespace ravyn::eth

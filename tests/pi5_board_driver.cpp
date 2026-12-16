@@ -450,6 +450,25 @@ static bool sd_card_detect() {
     return true;
 }
 
+static bool link_registry_props() {
+    const auto down = ravyn::link::registry_link_props(false, 1000u);
+    CHECK(down.status == 1ULL);
+    CHECK(down.speed_bps == 0ULL);
+
+    const auto up1g = ravyn::link::registry_link_props(true, 1000u);
+    CHECK(up1g.status == 3ULL);
+    CHECK(up1g.speed_bps == 1000000000ULL);
+
+    const auto up100m = ravyn::link::registry_link_props(true, 100u);
+    CHECK(up100m.status == 3ULL);
+    CHECK(up100m.speed_bps == 100000000ULL);
+
+    const auto up10m = ravyn::link::registry_link_props(true, 10u);
+    CHECK(up10m.status == 3ULL);
+    CHECK(up10m.speed_bps == 10000000ULL);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -479,5 +498,6 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;
+    if (!std::strcmp(argv[1], "link_registry_props")) return link_registry_props() ? 0 : 1;
     return 2;
 }

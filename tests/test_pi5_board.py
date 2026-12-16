@@ -109,3 +109,6 @@ class TestPi5Board(unittest.TestCase):
 
     def test_link_mdio_fault(self):
         self.run_case("link_mdio_fault")
+
+    def test_link_registry_props(self):
+        self.run_case("link_registry_props")
