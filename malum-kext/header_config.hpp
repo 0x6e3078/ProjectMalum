@@ -52,6 +52,7 @@ inline uint32_t rate(firmware::Tree t, unsigned clock) noexcept {
 struct SerialGroup {
     const char *path, *data, *flow;
 };
+// clang-format off
 inline constexpr SerialGroup groups[] = {
 #define SERIAL_GROUP(addr, pair, extra)                                                                      \
     {"/axi/pcie@1000120000/rp1/serial@" addr, "/axi/pcie@1000120000/rp1/gpio@d0000/rp1_uart" pair,           \
@@ -61,6 +62,7 @@ inline constexpr SerialGroup groups[] = {
     SERIAL_GROUP("40000", "4_12_13", "4_ctsrts_14_15")
 #undef SERIAL_GROUP
 };
+// clang-format on
 
 constexpr unsigned source(unsigned vector) noexcept {
     return vector == 0 ? 0 : vector == 1 ? 25 : 40 + vector;
