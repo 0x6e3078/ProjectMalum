@@ -15,6 +15,7 @@ DRIVER = Path(__file__).resolve().parent / "cpu_dvfs_driver.cpp"
 
 CASES = [
     "table",
+    "report_table",
     "load",
     "boost_and_hold",
     "proportional_and_hysteresis",
@@ -86,6 +87,7 @@ class TestCpuDvfs(unittest.TestCase):
             [cxx, *flags, "-I", str(KEXT), "-"],
             input='#include "cpu_dvfs_governor.hpp"\n'
             '#include "clock_policy.hpp"\n'
+            '#include "cpu_report.hpp"\n'
             "uint32_t probe(const ravyn::dvfs::Table &t, ravyn::dvfs::State &s, "
             "const ravyn::mbox::clock_policy::Policy &p) {\n"
             "  return ravyn::dvfs::evaluate(t, ravyn::dvfs::default_params(), s, 600u, p.limits(false).arm);\n"
