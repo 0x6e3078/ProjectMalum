@@ -88,6 +88,8 @@ bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
 bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
                     uint32_t *actual_hz = nullptr) noexcept;
 bool get_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
+bool get_max_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
+bool get_min_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_temperature(uint32_t *out_millic) noexcept;
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept;
@@ -103,5 +105,18 @@ uint32_t arm_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;
 void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
                        uint32_t *actual_v3d_mhz) noexcept;
+
+/* Cortex-A76 idle <-> boost governor (cpu_dvfs_governor.hpp). Default OFF;
+ * enabled via boot-arg malum_dvfs=1. */
+struct CpuDvfsStatus {
+    bool governed;
+    uint32_t cur_hz;
+    uint32_t min_hz;
+    uint32_t max_hz;
+    uint32_t ceiling_hz;
+    uint64_t transitions;
+};
+void cpu_dvfs_start() noexcept;
+void cpu_dvfs_status(CpuDvfsStatus &out) noexcept;
 
 } // namespace ravyn::mbox
