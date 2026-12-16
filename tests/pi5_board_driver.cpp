@@ -2,6 +2,7 @@
 #include "board_info.hpp"
 #include "fan_control.hpp"
 #include "led_bcm2712.hpp"
+#include "rtc_policy.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -145,6 +146,65 @@ static bool led_wrap() {
     return true;
 }
 
+static bool rtc_reply() {
+    CHECK(board::rtc_reply(0x80000004u, 0, 0));
+    CHECK(board::rtc_reply(0x80000004u, 5, 0));
+    CHECK(board::rtc_reply(0x80000004u, 7, 0));
+    CHECK(!board::rtc_reply(0x80000004u, 5, 7));
+    CHECK(!board::rtc_reply(0x80000000u, 0, 0));
+    CHECK(!board::rtc_reply(4, 5, 0));
+    CHECK(board::rtc_reply(0x80000008u, 5, 5));
+    CHECK(!board::rtc_reply(0x80000008u, 5, 7));
+    return true;
+}
+
+static bool charge_opt_in() {
+    using rtc::Charge;
+    CHECK(rtc::charge_request(nullptr).mode == Charge::Absent);
+    CHECK(rtc::charge_request("").mode == Charge::Absent);
+    CHECK(rtc::charge_request("xmalum_rtc_charge=max malum_rtc_charge_other=3000000").mode == Charge::Absent);
+    CHECK(rtc::charge_request("malum_rtc_charge").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=").mode == Charge::Invalid);
+    CHECK(rtc::charge_request(" malum_rtc_charge=0").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=3000000 malum_rtc_charge=max").mode == Charge::Invalid);
+    auto value = rtc::charge_request("a=13\tmalum_rtc_charge=3000000 x=y");
+    CHECK(value.mode == Charge::Voltage && value.uv == 3000000);
+    CHECK(rtc::charge_request("malum_rtc_charge=max\t").mode == Charge::Max);
+    return true;
+}
+
+static bool charge_invalid() {
+    using rtc::Charge;
+    CHECK(rtc::charge_request("malum_rtc_charge=+1").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=-1").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=3000000uV").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=3M").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=maximum").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=4294967295").uv == 4294967295u);
+    CHECK(rtc::charge_request("malum_rtc_charge=4294967296").mode == Charge::Invalid);
+    CHECK(rtc::charge_request("malum_rtc_charge=123456789012345678901").mode == Charge::Invalid);
+    return true;
+}
+
+static bool charge_clamp() {
+    CHECK(rtc::charge_request("malum_rtc_charge=1").clamp(1600000, 3500000) == 1600000);
+    CHECK(rtc::charge_request("malum_rtc_charge=1777000").clamp(1600000, 3500000) == 1777000);
+    CHECK(rtc::charge_request("malum_rtc_charge=3690000").clamp(1600000, 3500000) == 3500000);
+    CHECK(rtc::charge_request("malum_rtc_charge=max").clamp(1600000, 3500000) == 3500000);
+    CHECK(rtc::charge_request("malum_rtc_charge=2000000").clamp(1600000, 1600000) == 1600000);
+    return true;
+}
+
+static bool charge_no_write() {
+    CHECK(rtc::charge_request("").clamp(100, 200) == 0);
+    CHECK(rtc::charge_request("malum_rtc_charge=oops").clamp(100, 200) == 0);
+    const auto req = rtc::charge_request("malum_rtc_charge=max");
+    CHECK(req.clamp(0, 3000000) == 0);
+    CHECK(req.clamp(3000000, 0) == 0);
+    CHECK(req.clamp(3100000, 3000000) == 0);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -159,5 +219,10 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "led_mux")) return led_mux() ? 0 : 1;
     if (!std::strcmp(argv[1], "led_pulses")) return led_pulses() ? 0 : 1;
     if (!std::strcmp(argv[1], "led_wrap")) return led_wrap() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_reply")) return rtc_reply() ? 0 : 1;
+    if (!std::strcmp(argv[1], "charge_opt_in")) return charge_opt_in() ? 0 : 1;
+    if (!std::strcmp(argv[1], "charge_invalid")) return charge_invalid() ? 0 : 1;
+    if (!std::strcmp(argv[1], "charge_clamp")) return charge_clamp() ? 0 : 1;
+    if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     return 2;
 }

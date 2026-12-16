@@ -7,6 +7,7 @@
  */
 
 #include "rtc_bcm2712.hpp"
+#include "rtc_policy.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -73,6 +74,34 @@ void rtc_setUTCTimeOfDay(void *, unsigned long secs, unsigned int) noexcept {
     const uint32_t epoch = static_cast<uint32_t>(secs);
     const bool ok = write_epoch(epoch);
     klog("[PI5-RTC] setUTCTimeOfDay(%u) -> %s\n", epoch, ok ? "OK" : "FAIL");
+}
+
+/* Linux drivers/rtc/rtc-rpi.c: SET_RTC_REG {4, microvolts}, limits in 5 and 6.
+ * Never retry a write. Publish only the effective setting read from firmware. */
+bool configure_charge(uint32_t min_uv, uint32_t &actual_uv) noexcept {
+    const auto request = charge_request(kpi_PE_boot_args());
+    uint32_t target = 0;
+    if (request.mode == Charge::Invalid) {
+        klog("[PI5-RTC] invalid malum_rtc_charge, no write\n");
+    } else if (request.mode != Charge::Absent) {
+        uint32_t max_uv = 0;
+        if (mbox::get_rtc_reg(mbox::kRtcRegBbatChgVoltsMax, &max_uv)) target = request.clamp(min_uv, max_uv);
+        if (!target) klog("[PI5-RTC] invalid charge range %u..%u uV, no write\n", min_uv, max_uv);
+    }
+
+    const bool wrote = target && mbox::set_rtc_reg(mbox::kRtcRegBbatChgVolts, target);
+    const bool read = mbox::get_rtc_reg(mbox::kRtcRegBbatChgVolts, &actual_uv);
+    if (target) {
+        klog("[PI5-RTC] charge set=%u uV write=%s readback=%u uV (%s)\n", target, wrote ? "ok" : "failed",
+             actual_uv,
+             !read                 ? "read failed"
+             : actual_uv == target ? "match"
+                                   : "mismatch");
+    } else {
+        klog("[PI5-RTC] charge unchanged (no write) readback=%u uV (%s)\n", actual_uv,
+             read ? "ok" : "read failed");
+    }
+    return read;
 }
 
 void rtc_setAlarmEnable(void *, uint32_t enable) noexcept {
@@ -148,7 +177,9 @@ bool register_rtc() noexcept {
     uint32_t chg_uv = 0u;
     uint32_t alarm_en = 0u;
     (void)mbox::get_rtc_reg(mbox::kRtcRegBbatVolts, &bbat_uv);
-    (void)mbox::get_rtc_reg(mbox::kRtcRegBbatChgVolts, &chg_uv);
+    uint32_t min_uv = 0;
+    (void)mbox::get_rtc_reg(mbox::kRtcRegBbatChgVoltsMin, &min_uv);
+    const bool charge_ok = configure_charge(min_uv, chg_uv);
     (void)mbox::get_rtc_reg(mbox::kRtcRegAlarmEnable, &alarm_en);
 
     retire_virtual_rtcs();
@@ -188,7 +219,7 @@ bool register_rtc() noexcept {
     kpi_IORegistryEntry_setPropU64(svc, "RTCEpochSeconds", epoch, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCPlausible", epoch >= kRtcFloorEpoch ? 1u : 0u, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCBatteryMicrovolts", bbat_uv, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "RTCChargeMicrovolts", chg_uv, 32u);
+    if (charge_ok) kpi_IORegistryEntry_setPropU64(svc, "RTCChargeMicrovolts", chg_uv, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCAlarmEnabled", alarm_en & 1u, 32u);
 
     kpi_IOService_start(svc, resources);
@@ -201,9 +232,10 @@ bool register_rtc() noexcept {
     // Re-run XNU calendar initialization so wall-clock, boottime, and commpage
     // immediately sync from the physical DA9091 PMIC RTC before launchd starts.
     kpi_clock_initialize_calendar();
-    klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u%s bbat=%u.%03uV chg=%u.%03uV alarm=%u\n", epoch,
+    klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u%s bbat=%u.%03uV chg=%u.%03uV%s alarm=%u\n", epoch,
          epoch >= kRtcFloorEpoch ? "" : " (implausible: no RTC battery?)", bbat_uv / 1000000u,
-         (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u, alarm_en & 1u);
+         (bbat_uv / 1000u) % 1000u, chg_uv / 1000000u, (chg_uv / 1000u) % 1000u, charge_ok ? "" : " (unread)",
+         alarm_en & 1u);
     return true;
 }
 

@@ -174,6 +174,7 @@ ravyn::IOLock *kpi_IOLockAlloc(void);
 void kpi_IOLockLock(ravyn::IOLock *lock);
 void kpi_IOLockUnlock(ravyn::IOLock *lock);
 void kpi_IOLockFree(ravyn::IOLock *lock);
+char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);

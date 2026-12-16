@@ -476,7 +476,9 @@ bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept 
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept {
     if (!g.ready || !out_val) return false;
     uint32_t req[8] = {32u, 0u, kTagGetRtcReg, 8u, 8u, reg_id, 0u, 0u};
-    if (!call_property(req, 8u) || (req[4] & 0x80000000u) == 0u) return false;
+    if (!call_property(req, 8u) || req[2] != kTagGetRtcReg || req[3] != 8u ||
+        !board::rtc_reply(req[4], reg_id, req[5]))
+        return false;
     *out_val = req[6];
     return true;
 }

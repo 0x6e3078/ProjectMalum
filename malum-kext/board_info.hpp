@@ -16,6 +16,13 @@ constexpr bool id_reply(uint32_t code, uint32_t id, uint32_t echo, bool measured
     return has_reply(code, 8u) && (echo == id || (measured && echo == 0));
 }
 
+/* Linux drivers/rtc/rtc-rpi.c consumes word 1. Pi 5 firmware 1793277666
+ * fills it but reports four bytes and returns zero in word 0. */
+constexpr bool rtc_reply(uint32_t code, uint32_t reg, uint32_t echo) noexcept {
+    if (code == 0x80000004u) return echo == 0;
+    return id_reply(code, reg, echo, false);
+}
+
 /* GET_BOARD_SERIAL returns a little-endian u64. Preserve all 16 hex digits. */
 inline bool format_serial(uint32_t lo, uint32_t hi, char (&out)[17]) noexcept {
     if (!(lo | hi)) return false;

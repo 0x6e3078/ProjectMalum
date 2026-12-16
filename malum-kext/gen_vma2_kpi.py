@@ -30,6 +30,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOLockLock", "_IOLockLock"),
     ("kpi_IOLockUnlock", "_IOLockUnlock"),
     ("kpi_IOLockFree", "_IOLockFree"),
+    ("kpi_PE_boot_args", "_PE_boot_args"),
     ("kpi_PE_parse_boot_argn", "_PE_parse_boot_argn"),
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),

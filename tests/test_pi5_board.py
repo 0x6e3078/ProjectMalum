@@ -64,3 +64,18 @@ class TestPi5Board(unittest.TestCase):
 
     def test_led_wrap(self):
         self.run_case("led_wrap")
+
+    def test_rtc_reply(self):
+        self.run_case("rtc_reply")
+
+    def test_charge_opt_in(self):
+        self.run_case("charge_opt_in")
+
+    def test_charge_invalid(self):
+        self.run_case("charge_invalid")
+
+    def test_charge_clamp(self):
+        self.run_case("charge_clamp")
+
+    def test_charge_no_write(self):
+        self.run_case("charge_no_write")
