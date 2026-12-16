@@ -47,7 +47,7 @@ RD_PA     = 0x48400000
 
 def align64(x): return (x + 63) & ~63
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
     ap.add_argument("--deploy-tftp", action="store_true", help="Backup Big Sur & deploy to pi5-tftp/kernel_2712.img")
@@ -55,7 +55,8 @@ def main():
     ap.add_argument("--el2-ramdisk-check", action="store_true",
                     help="EL2 verifies the staged ramdisk copy at boot (diagnostic; off by default)")
     ap.add_argument("--cpus", type=int, default=4)
-    ap.add_argument("--keep-rtc", action="store_true", default=True, help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
+    ap.add_argument("--keep-rtc", action=argparse.BooleanOptionalAction, default=True,
+                    help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
     ap.add_argument("--mem-gb", type=int, default=7, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
     ap.add_argument("--trustcache", type=Path, default=None, help="Single raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
     ap.add_argument("--trustcaches", default="", help="Comma-separated list of raw/IM4P TrustCache files to combine into a multi-module External TrustCache")
@@ -66,7 +67,11 @@ def main():
     ap.add_argument("--console", choices=sorted(CONSOLE_UART_PA), default="rp1",
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     uart_pa = CONSOLE_UART_PA[args.console]
     mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
