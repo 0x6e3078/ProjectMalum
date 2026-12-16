@@ -603,7 +603,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
             }
             break;
         }
-        case 72u: {  /* SetNotify (IOMobileFramebuffer hot-plug callout) */
+        case 72u: { /* SetNotify (IOMobileFramebuffer hot-plug callout) */
             if (!args->scalarInput || args->scalarInputCount < 3u || !g_notify_lock) {
                 ret = kIOReturnBadArgument;
             } else {
