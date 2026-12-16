@@ -15,6 +15,7 @@
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "wifi_bcm43455.hpp"
+#include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
@@ -134,8 +135,14 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 stages.usb = ravyn::xhci::register_usb();
             }
 
-            ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
-            stages.wifi = ravyn::wifi::register_wifi();
+            if (ravyn::wifi_native::selected()) {
+                ravyn::klog(
+                    "[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
+                stages.wifi = ravyn::wifi_native::register_wifi();
+            } else {
+                ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+                stages.wifi = ravyn::wifi::register_wifi();
+            }
             ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
             stages.power_button = ravyn::pwrbtn::register_power_button();
             ravyn::klog("[RAVYN-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");

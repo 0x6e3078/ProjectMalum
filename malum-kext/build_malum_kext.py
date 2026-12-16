@@ -48,6 +48,22 @@ SOURCES = [
     "xhci_rp1.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
+    "wifi_sdio_bcm2712.cpp",
+    "wifi_sdio_dat1.cpp",
+    "cyw43455_firmware.cpp",
+    "cyw43455_link.cpp",
+    "wifi_native_wcl_scan.cpp",
+    "wifi_native_scan_worker.cpp",
+    "wifi_native_scan_events.cpp",
+    "wifi_native_wcl_kernel.cpp",
+    "wifi_native_wcl_join.cpp",
+    "wifi_native_join_worker.cpp",
+    "wifi_native_skywalk.cpp",
+    "wifi_native_skywalk_radio.cpp",
+    "wifi_native_wpa2.cpp",
+    "wifi_native_registry.cpp",
+    "wifi_native_boot.cpp",
+    "wifi_native.cpp",
     "pwrbtn_bcm2712.cpp",
     "smc_pi5.cpp",
     "apple_usb.cpp",
@@ -111,6 +127,8 @@ def main() -> None:
         "-ffreestanding",
         "-nostdlib",
         "-O2",
+        "-ffunction-sections",
+        "-fdata-sections",
         "-mcpu=cortex-a76",
         "-mgeneral-regs-only",
         # DMA rings and buffers are ml_io_map()ped as Device memory, where misaligned accesses fault;
@@ -130,9 +148,21 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
+    size_opt_sources = {
+        "wifi_sdio_bcm2712.cpp",
+        "wifi_sdio_dat1.cpp",
+        "cyw43455_firmware.cpp",
+        "cyw43455_link.cpp",
+        "wifi_native_registry.cpp",
+        "wifi_native_boot.cpp",
+        "wifi_native_join_worker.cpp",
+        "wifi_native_wpa2.cpp",
+        "wifi_native.cpp",
+    }
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        subprocess.run([*cflags, "-c", str(here / src_name), "-o", str(obj)], check=True)
+        opt = ["-Os"] if src_name in size_opt_sources else []
+        subprocess.run([*cflags, *opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
         objs.append(obj)
 
     # 3. Link into exact RX (FairPlayIOKit __TEXT_EXEC) and RW (FairPlayIOKit __DATA) addresses

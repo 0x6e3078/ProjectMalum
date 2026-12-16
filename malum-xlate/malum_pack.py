@@ -12,7 +12,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48280000 : vma2_boot_args.bin (populated with real HDMI framebuffer from VC Mailbox!)
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
 """
-import argparse, os, shutil, struct, subprocess, sys, tempfile
+import argparse, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
@@ -36,6 +36,9 @@ ARM_IO_BASE     = 0x1000000000
 VC_MBOX_PA      = 0x107c013880
 
 EL2_PA    = 0x40080000
+WIFI_FW_PA = 0x42E00000
+BT_HCD_PA = 0x42EF0000
+RADIO_FW_LIMIT = 0x42F00000
 PHYS_BASE = 0x42F04000
 VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
@@ -44,6 +47,29 @@ KC_PA     = 0x43004000
 DT_PA     = 0x48200000
 BA_PA     = 0x48280000
 RD_PA     = 0x48400000
+
+
+def load_wifi_firmware(directory: Path) -> tuple[bytes, bytes]:
+    """Load external CYW43455 Wi-Fi firmware (bin, txt, clm_blob) for native Wi-Fi boot handoff.
+
+    Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
+    """
+    names = ("brcmfmac43455-sdio.bin", "brcmfmac43455-sdio.txt", "brcmfmac43455-sdio.clm_blob")
+    capacity = BT_HCD_PA - WIFI_FW_PA
+    files: list[bytes] = []
+    remaining = capacity
+    for name in names:
+        path = directory / name
+        with path.open("rb") as source:
+            contents = source.read(remaining + 1)
+        if not contents or len(contents) > remaining:
+            raise SystemExit(f"Empty or oversized Wi-Fi firmware file: {path}")
+        files.append(contents)
+        remaining -= len(contents)
+    payload = b"".join(files)
+    checksum = zlib.crc32(payload) & 0xFFFFFFFF
+    descriptor = struct.pack("<QQIIII", WIFI_FW_PA, len(payload), *map(len, files), checksum)
+    return payload, descriptor
 
 def align64(x): return (x + 63) & ~63
 
@@ -66,6 +92,8 @@ def build_parser():
                     help="BSD root device, e.g. disk0s3, or 'system' to match the APFS System-role volume")
     ap.add_argument("--console", choices=sorted(CONSOLE_UART_PA), default="rp1",
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
+    ap.add_argument("--wifi-firmware-dir", type=Path, default=None,
+                    help="Stage external CYW43455 bin/txt/clm_blob at 0x42e00000 for malum_wifi=native")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     return ap
 
@@ -293,6 +321,28 @@ def main():
         dt.children["/device-tree"].remove("/device-tree/port-virtual-1")
         del dt.nodes["/device-tree/port-virtual-1"]
 
+    extra_tokens = (args.extra_args or "").split()
+    wifi_native_mode = "malum_wifi=native" in extra_tokens
+    wifi_payload, wifi_descriptor = b"", b""
+    if args.wifi_firmware_dir is not None:
+        wifi_payload, wifi_descriptor = load_wifi_firmware(args.wifi_firmware_dir)
+        print(f"[PI5-M27] Wi-Fi firmware: PA={WIFI_FW_PA:#x}, bytes={len(wifi_payload)}, "
+              f"CRC32={zlib.crc32(wifi_payload) & 0xFFFFFFFF:08x}")
+    if wifi_native_mode or args.wifi_firmware_dir is not None:
+        gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+        wifi_path = "/device-tree/arm-io/sdio2"
+        dt.nodes[wifi_path] = {
+            "name": Property("name", b"sdio2\x00"),
+            "compatible": Property("compatible", b"brcm,bcm2712-sdhci\x00"),
+            "reg": Property("reg", struct.pack("<QQ", 0x01100000, 0x600)),
+            "interrupt-parent": Property("interrupt-parent", gic_phandle),
+            "interrupts": Property("interrupts", struct.pack("<II", 306, 1)),
+        }
+        dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
+        dt.children[wifi_path] = []
+    if wifi_descriptor:
+        dt.put("/device-tree/chosen", "pi5-wifi-firmware", wifi_descriptor)
+
     # Register display-subsystem node under /arm-io so IOMobileFramebuffer.framework's
     # getDisplayListNumber() counts Ref_FB = 1 and matches RavynPi5MobileFramebuffer!
     disp_path = "/device-tree/arm-io/disp0"
@@ -346,7 +396,30 @@ def main():
     dt_off  = tc_off  + align64(len(tc_blob))
     ba_off  = dt_off  + align64(len(dt_blob))
     kc_off  = ba_off  + align64(len(ba))
-    total_sz = kc_off + align64(len(kc_blob))
+    wifi_off = kc_off + align64(len(kc_blob))
+    total_sz = wifi_off + (align64(len(wifi_payload)) if wifi_payload else 0)
+    wifi_copy_asm = (
+        f"""    /* Copy external Wi-Fi firmware -> {hex(WIFI_FW_PA)} */
+    adr     x10, _start
+    ldr     x11, ={hex(wifi_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(WIFI_FW_PA)}
+    ldr     x2, ={hex(align64(len(wifi_payload)))}
+    bl      copy64
+"""
+        if wifi_payload else ""
+    )
+    wifi_flush_asm = (
+        f"""    ldr     x0, ={hex(WIFI_FW_PA)}
+    ldr     x1, ={hex(WIFI_FW_PA + align64(len(wifi_payload)))}
+fl_wifi:
+    dc      cvac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    fl_wifi
+"""
+        if wifi_payload else ""
+    )
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
 
     asm = f"""
@@ -385,6 +458,7 @@ real_start:
     ldr     x2, ={hex(align64(len(tc_blob)))}
     bl      copy64
 
+{wifi_copy_asm}
     /* Copy DeviceTree -> {hex(DT_PA)} */
     adr     x10, _start
     ldr     x11, ={hex(dt_off)}
@@ -546,6 +620,7 @@ fl_el2:
     cmp     x0, x1
     b.lo    fl_el2
 
+{wifi_flush_asm}
     ldr     x0, ={hex(PHYS_BASE)}
     ldr     x1, ={hex(top_kd)}
 fl_kc:
@@ -630,6 +705,8 @@ msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2
     out[dt_off:dt_off + len(dt_blob)] = dt_blob
     out[ba_off:ba_off + len(ba)] = ba
     out[kc_off:kc_off + len(kc_blob)] = kc_blob
+    if wifi_payload:
+        out[wifi_off:wifi_off + len(wifi_payload)] = wifi_payload
     args.out.write_bytes(out)
     print(f"[PI5-M27] Packed {args.out} ({len(out) / (1024*1024):.2f} MiB) | MEM={mem_size >> 30} GiB | RD={rd_sz >> 20} MiB")
 
