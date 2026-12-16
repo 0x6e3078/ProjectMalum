@@ -21,6 +21,7 @@
 #include "sdio_bcm2712.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
+#include "wifi_sdio_perf.hpp"
 
 namespace ravyn::wifi {
 
@@ -269,7 +270,7 @@ struct Driver {
     uint8_t tx_max; // SDPCM credit: highest sequence the chip will accept
     uint16_t req_id;
     uint8_t tx_buf[kMaxFrameBytes + kF2BlockBytes + 64u];
-    uint8_t rx_buf[kMaxRxFrameBytes + 64u];
+    uint8_t rx_buf[wifi_perf::kSdpcmFirstRead + kMaxRxFrameBytes + kF2BlockBytes];
 
     // Control reply mailbox populated by SDPCM RX loop
     uint8_t ctrl_reply[kMaxIoctlPayload + 32u];
@@ -356,12 +357,10 @@ bool set_bp_window_locked(uint32_t addr) noexcept {
     const uint32_t win = addr & kSbWindowMask;
     if (g_wifi->bp_window_valid && g_wifi->cur_bp_window == win) return true;
 
-    const uint8_t lo = static_cast<uint8_t>((win >> 8) & 0x80u);
-    const uint8_t mid = static_cast<uint8_t>((win >> 16) & 0xFFu);
-    const uint8_t hi = static_cast<uint8_t>((win >> 24) & 0xFFu);
-
-    if (!sdio::cmd52_write(1u, kSbAddrLow, lo) || !sdio::cmd52_write(1u, kSbAddrMid, mid) ||
-        !sdio::cmd52_write(1u, kSbAddrHigh, hi)) {
+    const auto diff = wifi_perf::compute_bp_window_diff(g_wifi->bp_window_valid, g_wifi->cur_bp_window, win);
+    if ((diff.write_lo && !sdio::cmd52_write(1u, kSbAddrLow, diff.lo)) ||
+        (diff.write_mid && !sdio::cmd52_write(1u, kSbAddrMid, diff.mid)) ||
+        (diff.write_hi && !sdio::cmd52_write(1u, kSbAddrHigh, diff.hi))) {
         g_wifi->bp_window_valid = false;
         return false;
     }
@@ -694,8 +693,7 @@ void deliver_eth_to_bsd(const uint8_t *eth, uint32_t len) noexcept {
 
     auto *raw = static_cast<uint8_t *>(kpi_mbuf_data(m));
     uint8_t *hdr = raw + 2u;
-    for (uint32_t i = 0u; i < len; ++i)
-        hdr[i] = eth[i];
+    wifi_perf::fast_copy(hdr, eth, len);
 
     kpi_mbuf_pkthdr_setheader(m, hdr);
     kpi_mbuf_setdata(m, hdr + 14u, len - 14u);
@@ -742,11 +740,12 @@ void flush_rx_queue() noexcept {
 
 // Poll and drain one pending SDPCM frame from SDIO Function 2 (caller holds bus_lock).
 bool poll_one_rx_frame_locked() noexcept {
-    uint8_t hdr[12] = {};
-    if (!sdio::cmd53_read(2u, 0u, false, hdr, 12u)) return false;
+    constexpr uint32_t kFirstRead = wifi_perf::kSdpcmFirstRead;
+    uint8_t *rx = g_wifi->rx_buf;
+    if (!sdio::cmd53_read(2u, 0u, false, rx, kFirstRead)) return false;
 
-    const uint16_t len = rd_le16(hdr + 0u);
-    const uint16_t check = rd_le16(hdr + 2u);
+    const uint16_t len = rd_le16(rx + 0u);
+    const uint16_t check = rd_le16(rx + 2u);
     if (len == 0u && check == 0u) return false;
     if (static_cast<uint16_t>(len ^ check) != 0xFFFFu || len < kSdpcmHdrLen || len > kMaxRxFrameBytes) {
         // Abort bad frame cleanly
@@ -756,26 +755,25 @@ bool poll_one_rx_frame_locked() noexcept {
         return false;
     }
 
-    const uint32_t sw0 = rd_le32(hdr + 4u);
+    const uint32_t sw0 = rd_le32(rx + 4u);
     const uint8_t chan = static_cast<uint8_t>((sw0 >> 8) & 0x0Fu);
     const uint8_t doff = static_cast<uint8_t>((sw0 >> 24) & 0xFFu);
     // brcmf_sdio_hdparse: hw header byte 9 = tx window; ignore implausible jumps (> 0x40)
-    const uint8_t win = hdr[9];
+    const uint8_t win = rx[9];
     if (static_cast<uint8_t>(win - g_wifi->tx_seq) <= 0x40u) g_wifi->tx_max = win;
 
-    const uint32_t rem = len - 12u;
-    uint32_t rd_rem = (rem + 3u) & ~3u;
-    if (rd_rem > kMaxRxFrameBytes) rd_rem = kMaxRxFrameBytes;
-    if (rd_rem > 0u && !sdio::cmd53_read(2u, 0u, false, g_wifi->rx_buf, rd_rem)) {
+    const uint32_t rd_rem =
+        wifi_perf::sdpcm_rx_tail_bytes(len, kFirstRead, kF2BlockBytes, sizeof(g_wifi->rx_buf));
+    if (rd_rem > 0u && !sdio::cmd53_read(2u, 0u, false, rx + kFirstRead, rd_rem)) {
         g_wifi->rx_errors++;
         g_wifi->rx_read_fail++;
         (void)sdio::cmd52_write(1u, kSbFrameCtrl, 0x01u);
         return false;
     }
 
-    g_wifi->rx_read_bytes += 12u + rd_rem;
+    g_wifi->rx_read_bytes += kFirstRead + rd_rem;
     if (doff < kSdpcmHdrLen || doff > len) return true;
-    const uint8_t *payload = g_wifi->rx_buf + (doff - 12u);
+    const uint8_t *payload = rx + doff;
     const uint32_t plen = len - doff;
 
     if (chan == kSdpcmChanCtrl) {
@@ -805,11 +803,11 @@ bool poll_one_rx_frame_locked() noexcept {
     return true;
 }
 
-bool send_sdpcm_frame_locked(uint8_t chan, const uint8_t *payload, uint32_t plen) noexcept {
+// Transmit a payload already placed at g_wifi->tx_buf + kSdpcmHdrLen (caller holds bus_lock).
+bool send_sdpcm_txbuf_locked(uint8_t chan, uint32_t plen) noexcept {
     const uint32_t raw_len = kSdpcmHdrLen + plen;
-    uint32_t xfer_len = (raw_len + 3u) & ~3u;
-    if (xfer_len > kF2BlockBytes) xfer_len = (xfer_len + kF2BlockBytes - 1u) & ~(kF2BlockBytes - 1u);
-    if (xfer_len > sizeof(g_wifi->tx_buf)) return false;
+    const uint32_t xfer_len = wifi_perf::sdpcm_tx_xfer_len(raw_len, kF2BlockBytes);
+    if (xfer_len == 0u || xfer_len > sizeof(g_wifi->tx_buf)) return false;
 
     // brcmf_sdio_txctl / data_ok: only send while tx_seq is inside the chip's credit window.
     auto has_credit = [] {
@@ -818,28 +816,32 @@ bool send_sdpcm_frame_locked(uint8_t chan, const uint8_t *payload, uint32_t plen
     };
     if (!has_credit()) {
         g_wifi->tx_credit_waits++;
-        for (int i = 0; i < 100 && !has_credit(); ++i) {
-            if (!poll_one_rx_frame_locked()) udelay(1000u);
+        for (int i = 0; i < 1000 && !has_credit(); ++i) {
+            if (!poll_one_rx_frame_locked()) udelay(100u);
         }
         if (!has_credit()) return false;
     }
 
     uint8_t *f = g_wifi->tx_buf;
-    mem_zero(f, kSdpcmHdrLen);
     wr_le16(f + 0u, static_cast<uint16_t>(raw_len));
     wr_le16(f + 2u, static_cast<uint16_t>(~raw_len));
     const uint32_t sw0 = static_cast<uint32_t>(g_wifi->tx_seq) | (static_cast<uint32_t>(chan & 0xFu) << 8) |
                          (static_cast<uint32_t>(kSdpcmHdrLen) << 24);
     wr_le32(f + 4u, sw0);
     wr_le32(f + 8u, 0u);
-    for (uint32_t i = 0u; i < plen; ++i)
-        f[kSdpcmHdrLen + i] = payload[i];
-    for (uint32_t i = raw_len; i < xfer_len; ++i)
-        f[i] = 0u;
+    if (xfer_len > raw_len) {
+        mem_zero(f + raw_len, xfer_len - raw_len);
+    }
 
     if (!sdio::cmd53_write(2u, 0u, false, f, xfer_len)) return false;
     g_wifi->tx_seq = static_cast<uint8_t>(g_wifi->tx_seq + 1u);
     return true;
+}
+
+bool send_sdpcm_frame_locked(uint8_t chan, const uint8_t *payload, uint32_t plen) noexcept {
+    if (kSdpcmHdrLen + plen > sizeof(g_wifi->tx_buf)) return false;
+    wifi_perf::fast_copy(g_wifi->tx_buf + kSdpcmHdrLen, payload, plen);
+    return send_sdpcm_txbuf_locked(chan, plen);
 }
 
 bool bcdc_dcmd_wait_locked(bool set, uint32_t cmd, void *buf, uint32_t len, uint32_t *out_status,
@@ -964,34 +966,31 @@ errno_t wifi_if_output(ifnet_t ifp, mbuf_t m) noexcept {
 
     kpi_bpf_tap_out(ifp, kDltEn10mb, m, nullptr, 0u);
 
-    uint8_t pkt[4u + 1536u];
+    kpi_IOLockLock(g_wifi->bus_lock);
+    uint8_t *bcdc = g_wifi->tx_buf + kSdpcmHdrLen;
     // 4-byte BCDC data header: ver=2, priority=0, ifidx=0, data_offset=0
-    pkt[0] = static_cast<uint8_t>(kBcdcProtoVer << 4);
-    pkt[1] = 0u;
-    pkt[2] = 0u;
-    pkt[3] = 0u;
+    bcdc[0] = static_cast<uint8_t>(kBcdcProtoVer << 4);
+    bcdc[1] = 0u;
+    bcdc[2] = 0u;
+    bcdc[3] = 0u;
 
+    uint8_t *dst = bcdc + 4u;
     uint32_t copied = 0u;
     for (mbuf_t cur = m; cur && copied < total; cur = kpi_mbuf_next(cur)) {
         const size_t clen = kpi_mbuf_len(cur);
         const auto *src = static_cast<const uint8_t *>(kpi_mbuf_data(cur));
         const size_t take = (copied + clen <= total) ? clen : (total - copied);
-        for (size_t i = 0u; i < take; ++i)
-            pkt[4u + copied + i] = src[i];
+        wifi_perf::fast_copy(dst + copied, src, take);
         copied += static_cast<uint32_t>(take);
     }
-    kpi_mbuf_freem(m);
-
-    const bool eapol = copied >= 14u && rd_be16(pkt + 4u + 12u) == 0x888Eu;
-    if (!g_wifi->link_up && !eapol) {
-        kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
-        return 0;
+    const bool eapol = copied >= 14u && rd_be16(dst + 12u) == 0x888Eu;
+    bool ok = false;
+    if (g_wifi->link_up || eapol) {
+        ok = send_sdpcm_txbuf_locked(kSdpcmChanData, 4u + copied);
     }
-    if (eapol) klog("[PI5-WIFI] EAPOL tx len=%u\n", copied);
-
-    kpi_IOLockLock(g_wifi->bus_lock);
-    const bool ok = send_sdpcm_frame_locked(kSdpcmChanData, pkt, 4u + copied);
     kpi_IOLockUnlock(g_wifi->bus_lock);
+    kpi_mbuf_freem(m);
+    if (eapol) klog("[PI5-WIFI] EAPOL tx len=%u\n", copied);
 
     if (ok) {
         g_wifi->tx_packets++;
@@ -1069,7 +1068,7 @@ void attach_bsd_en1() noexcept {
          g_wifi->mac[1], g_wifi->mac[2], g_wifi->mac[3], g_wifi->mac[4], g_wifi->mac[5]);
 }
 
-inline constexpr int kRxFramesPerWake = 16;
+inline constexpr uint32_t kRxFramesPerWake = wifi_perf::kRxFramesPerWake;
 
 void wifi_rx_worker(void *) noexcept {
     // Under a saturated userspace (load ~170 at first boot) a timeshare worker woke ~once per 5 s, so EAPOL
@@ -1077,22 +1076,26 @@ void wifi_rx_worker(void *) noexcept {
     const int rt = make_current_thread_realtime(2000u, 500u);
     klog("[PI5-WIFI] rx worker real-time policy %s (kr=%d)\n", rt == 0 ? "on" : "FAILED", rt);
     uint64_t last_beat = 0u;
+    uint32_t consecutive_bursts = 0u;
     while (true) {
+        uint32_t drained = 0u;
+        const bool active = g_wifi && g_wifi->fw_booted && (g_wifi->link_up || g_wifi->scan_active);
         if (g_wifi && g_wifi->fw_booted) {
             kpi_IOLockLock(g_wifi->bus_lock);
-            uint32_t intst = 0u;
-            if (sdio::card_irq_pending() || g_wifi->scan_active || g_wifi->link_up) {
-                if (bp_read32_locked(g_wifi->sdio_core.base + kSdRegIntStatus, intst) && intst != 0u) {
+            const bool irq_pending = sdio::card_irq_pending();
+            if (irq_pending || g_wifi->scan_active || g_wifi->link_up) {
+                uint32_t intst = 0u;
+                if (irq_pending && bp_read32_locked(g_wifi->sdio_core.base + kSdRegIntStatus, intst) &&
+                    intst != 0u) {
                     (void)bp_write32_locked(g_wifi->sdio_core.base + kSdRegIntStatus, intst);
                 }
                 const uint64_t r0 = now_usec();
                 if (!g_wifi->rx_prof_start_us && g_wifi->link_up) g_wifi->rx_prof_start_us = r0;
-                int frames = 0;
-                while (frames < kRxFramesPerWake && poll_one_rx_frame_locked())
-                    ++frames;
+                while (drained < kRxFramesPerWake && poll_one_rx_frame_locked())
+                    ++drained;
                 g_wifi->rx_read_us += now_usec() - r0;
                 g_wifi->rx_cycles++;
-                if (frames == kRxFramesPerWake) g_wifi->rx_cap_hits++;
+                if (drained == kRxFramesPerWake) g_wifi->rx_cap_hits++;
             }
             kpi_IOLockUnlock(g_wifi->bus_lock);
             flush_rx_queue();
@@ -1110,7 +1113,14 @@ void wifi_rx_worker(void *) noexcept {
                      static_cast<unsigned long long>(g_wifi->rx_read_bytes));
             }
         }
-        kpi_IOSleep(g_wifi && (g_wifi->link_up || g_wifi->scan_active) ? 2u : 25u);
+        const uint32_t sleep_ms =
+            wifi_perf::rx_worker_sleep_ms(active, drained, kRxFramesPerWake, consecutive_bursts);
+        if (sleep_ms == 0u) {
+            ++consecutive_bursts;
+        } else {
+            consecutive_bursts = 0u;
+            kpi_IOSleep(sleep_ms);
+        }
     }
 }
 
