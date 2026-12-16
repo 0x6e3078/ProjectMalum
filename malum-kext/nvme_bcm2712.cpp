@@ -13,6 +13,7 @@
 #include "malum_platform.hpp"
 #include "partition_map.hpp"
 #include "pcie_bcm2712.hpp"
+#include "pcie_link_wait.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
@@ -776,6 +777,13 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
 
 bool register_nvme() noexcept {
     if (g_nvme && g_nvme->online) return true;
+
+    uint32_t nvme_arg = 1u;
+    const bool has_nvme_arg = kpi_PE_parse_boot_argn("malum_nvme", &nvme_arg, sizeof(nvme_arg));
+    if (!pcie::nvme_enabled(has_nvme_arg, nvme_arg)) {
+        klog("[PI5-NVME] skipped (malum_nvme=0)\n");
+        return false;
+    }
 
     MmioRegion rc{};
     if (!rc.map(platform::kPcie1RcBase, 0x10000u)) return false;

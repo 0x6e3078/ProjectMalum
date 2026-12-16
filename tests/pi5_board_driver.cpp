@@ -3,6 +3,7 @@
 #include "fan_control.hpp"
 #include "led_bcm2712.hpp"
 #include "link_state.hpp"
+#include "pcie_link_wait.hpp"
 #include "rtc_policy.hpp"
 #include "nvme_smart.hpp"
 #include "sd_cid.hpp"
@@ -421,6 +422,12 @@ static bool sd_cid_decode() {
     CHECK(ravyn::link::poll_interval_us(false) == ravyn::link::kPollIntervalNegotiatingUs);
     CHECK(ravyn::link::poll_interval_us(true) == ravyn::link::kPollIntervalUpUs);
     CHECK(ravyn::link::poll_interval_us(false) < ravyn::link::poll_interval_us(true));
+    CHECK(ravyn::pcie::cem_remaining_ms(10u) == 90u);
+    CHECK(ravyn::pcie::cem_remaining_ms(100u) == 0u);
+    CHECK(ravyn::pcie::cem_remaining_ms(150u) == 0u);
+    CHECK(ravyn::pcie::nvme_enabled(false, 0u));
+    CHECK(ravyn::pcie::nvme_enabled(true, 1u));
+    CHECK(!ravyn::pcie::nvme_enabled(true, 0u));
     return true;
 }
 

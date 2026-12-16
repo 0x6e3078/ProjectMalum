@@ -57,6 +57,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_sd_removable` | `0` | Set to `1` to report the microSD slot as removable/ejectable and log `gio_aon[5]` insert/remove transitions (no hot re-init). |
 | `ravyn_gpt_repair` | `0` | **Writes SD sectors 0 and 1** independently of `ravyn_sdhci_rw`. Set to `1` only for recovery of missing protective MBR and primary GPT signatures using a valid backup header. |
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. |
+| `malum_nvme` | `1` | Set to `0` to skip Stage 2b PCIe1/NVMe bring-up on systems with no NVMe HAT attached. |
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |

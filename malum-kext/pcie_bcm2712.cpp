@@ -8,6 +8,7 @@
 
 #include "pcie_bcm2712.hpp"
 #include "malum_platform.hpp"
+#include "pcie_link_wait.hpp"
 
 namespace ravyn::pcie {
 
@@ -217,13 +218,18 @@ bool bring_up_pcie1(MmioRegion &rc, uint8_t max_gen) noexcept {
     rc.wr16(kCapRegs + 0x30u, static_cast<uint16_t>((rc.rd16(kCapRegs + 0x30u) & ~0xfu) | max_gen));
     rmw(rc, kHardDebug, kHdClkreqMask, 0u);
     rmw(rc, kPcieCtrl, 0u, kCtrlPerstb);
-    kpi_IOSleep(100u); /* PCIe CEM: 100 ms after PERST# deassertion */
-    for (uint32_t ms = 0; ms < 100u && !link_up(rc); ms += 5u)
-        kpi_IOSleep(5u);
+    kpi_IOSleep(kPerstSettleMs);
+    uint32_t elapsed_ms = kPerstSettleMs;
+    while (elapsed_ms < kLinkTimeoutMs && !link_up(rc)) {
+        kpi_IOSleep(kLinkPollStepMs);
+        elapsed_ms += kLinkPollStepMs;
+    }
     if (!link_up(rc)) {
-        klog("[PI5-PCIE] Link did not train (status=0x%08x)\n", rc.rd32(kPcieStatus));
+        klog("[PI5-PCIE] Link did not train in %u ms (status=0x%08x)\n", elapsed_ms, rc.rd32(kPcieStatus));
         return false;
     }
+    const uint32_t rem_ms = cem_remaining_ms(elapsed_ms);
+    if (rem_ms != 0u) kpi_IOSleep(rem_ms); /* PCIe CEM T_pvperl before endpoint config */
     /* clkreq-mode "safe" (bcm2712-rpi-5-b.dts): RC drives refclk; L1 substates un-advertised */
     rmw(rc, kHardDebug, kHdClkreqMask, kHdRefclkOvrdOut | kHdRefclkOvrdEn);
     rmw(rc, kPriv1RootCap, 0xf8u, 2u << 3);
