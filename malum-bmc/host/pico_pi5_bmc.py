@@ -16,6 +16,7 @@ Examples:
 """
 
 import argparse
+import os
 import json
 import shutil
 import sys
@@ -77,33 +78,46 @@ def cmd_boot_test(client, args):
     cycle_res = client.rpc({"cmd": "power_cycle"})
 
     log_chunks = []
+    total_bytes = 0
     cursor = start_offset
     deadline = time.monotonic() + args.timeout
     matched = False
     panic_detected = False
     start_panics = st.get("panic_count", 0)
+    poll_interval = getattr(args, "poll_interval", 0.25)
+    panic_markers = ("panic(", "Debugger called:")
+    carry_len = max([len(m) for m in panic_markers] + ([len(args.wait)] if args.wait else [0])) - 1
+    carry_len = max(carry_len, 0)
+    tail_window = ""
 
     while time.monotonic() < deadline:
         r = client.rpc({"cmd": "uart_read", "since": cursor, "max_bytes": 4096})
         if not r.get("ok"):
-            time.sleep(0.1)
+            if poll_interval > 0:
+                time.sleep(min(0.1, poll_interval))
             continue
         cursor = r.get("next", cursor)
         data = r.get("data", "")
         if data:
             log_chunks.append(data)
+            total_bytes += len(data)
             if not args.quiet:
                 sys.stdout.write(data)
                 sys.stdout.flush()
-        full = "".join(log_chunks)
-        if r.get("panic_count", 0) > start_panics or "panic(" in full or "Debugger called:" in full:
+            scan_buf = tail_window + data
+            if any(m in scan_buf for m in panic_markers):
+                panic_detected = True
+            if args.wait and args.wait in scan_buf:
+                matched = True
+            tail_window = scan_buf[-carry_len:] if carry_len > 0 else ""
+        if r.get("panic_count", 0) > start_panics:
             panic_detected = True
-            if args.stop_on_panic:
-                break
-        if args.wait and args.wait in full:
-            matched = True
+        if panic_detected and args.stop_on_panic:
             break
-        time.sleep(0.25)
+        if matched:
+            break
+        if poll_interval > 0:
+            time.sleep(poll_interval)
 
     if args.log_out:
         Path(args.log_out).write_text("".join(log_chunks), encoding="utf-8")
@@ -114,16 +128,16 @@ def cmd_boot_test(client, args):
         "matched": matched,
         "wait_pattern": args.wait,
         "panic_detected": panic_detected,
-        "bytes_captured": sum(len(c) for c in log_chunks),
+        "bytes_captured": total_bytes,
         "log_out": args.log_out,
     }
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--usb", help="Pico WH USB serial port (e.g. COM5 or /dev/ttyACM0)")
-    p.add_argument("--http", help="Pico WH HTTP base URL (e.g. http://192.168.1.50)")
-    p.add_argument("--token", help="Optional X-API-Token header for HTTP mode")
+    p.add_argument("--usb", default=os.environ.get("PI5_PICO_PORT"), help="Pico WH USB serial port (e.g. COM5 or /dev/ttyACM0)")
+    p.add_argument("--http", default=os.environ.get("PI5_BMC_HTTP"), help="Pico WH HTTP base URL (e.g. http://192.168.1.50)")
+    p.add_argument("--token", default=os.environ.get("PI5_BMC_TOKEN"), help="Optional X-API-Token header for HTTP mode")
     p.add_argument("--timeout", type=float, default=15.0)
     sub = p.add_subparsers(dest="action", required=True)
 
@@ -153,6 +167,7 @@ def main():
     p_bt.add_argument("--log-out", help="Save captured serial output to file")
     p_bt.add_argument("--stop-on-panic", action="store_true")
     p_bt.add_argument("--quiet", action="store_true")
+    p_bt.add_argument("--poll-interval", type=float, default=0.25, help="Poll interval in seconds (default 0.25)")
 
     p_morse = sub.add_parser("morse")
     p_morse.add_argument("text")

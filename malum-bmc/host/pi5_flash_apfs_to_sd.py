@@ -4,12 +4,13 @@
 (/dev/mmcblk0) over 1 Gbps direct Ethernet, AFTER verifying 100% SHA-256 backup
 completion of the user's Nintendo 3DS SD card!
 """
-import argparse, base64, hashlib, json, socket, struct, time
+import argparse
+import os, base64, hashlib, json, socket, struct, time
 from pathlib import Path
 
-PI5_HOST = "192.168.77.2"
-PI5_CTRL_PORT = 2324
-PI5_DATA_PORT = 2326
+PI5_HOST = os.environ.get("PI5_HOST", "192.168.77.2")
+PI5_CTRL_PORT = int(os.environ.get("PI5_CTRL_PORT", "2324"))
+PI5_DATA_PORT = int(os.environ.get("PI5_DATA_PORT", "2326"))
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 

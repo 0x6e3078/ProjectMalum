@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Send HID keyboard and mouse events over 1 Gbps Ethernet UDP :9999 to Pi 5 XNU."""
 import argparse
+import os
 import socket
 import struct
 import time
@@ -43,16 +44,20 @@ def send_mouse(sock, addr, dx, dy, buttons):
     pkt = b'RVMS' + struct.pack('>hhBB', dx, dy, buttons & 0xFF, 0)
     return send_pkt(sock, addr, pkt)
 
-def main():
+def build_parser():
     p = argparse.ArgumentParser()
-    p.add_argument('--host', default='192.168.77.2')
-    p.add_argument('--port', type=int, default=9999)
+    p.add_argument('--host', default=os.environ.get('PI5_HOST', '192.168.77.2'))
+    p.add_argument('--port', type=int, default=int(os.environ.get('PI5_UDP_PORT', '9999')))
     p.add_argument('--type', dest='text', help='Type ASCII string (use \\n for Return)')
     p.add_argument('--key', help='Tap a named key (return, esc, space, up, down, ...)')
     p.add_argument('--move', help='Relative mouse move dx,dy (e.g. 20,10)')
     p.add_argument('--click', action='store_true', help='Left-click after move')
     p.add_argument('--abs', help='Move to approximate x,y by homing top-left then stepping')
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = build_parser().parse_args()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(0.3)
