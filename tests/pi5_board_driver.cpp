@@ -2,6 +2,7 @@
 #include "board_info.hpp"
 #include "fan_control.hpp"
 #include "led_bcm2712.hpp"
+#include "link_state.hpp"
 #include "rtc_policy.hpp"
 
 #include <cstdio>
@@ -223,6 +224,62 @@ static bool battery_unread() {
     return true;
 }
 
+static bool link_transitions() {
+    using link::State;
+    using link::step;
+    State st{false, 1000, true, false};
+    auto r = step(st, 0, 0);
+    CHECK(!r.changed && r.link_down && !r.fault && !r.state.up);
+    for (uint32_t hcd = 0; hcd < 8u; ++hcd) {
+        const int aux = static_cast<int>(hcd << 8);
+        r = step(r.state, 0x0024, aux);
+        CHECK(r.changed && !r.link_down && !r.fault && r.state.up);
+        if (hcd == 7u) CHECK(r.state.speed_mbps == 1000u && r.state.full_duplex);
+        if (hcd == 6u) CHECK(r.state.speed_mbps == 1000u && !r.state.full_duplex);
+        if (hcd == 5u) CHECK(r.state.speed_mbps == 100u && r.state.full_duplex);
+        if (hcd == 3u) CHECK(r.state.speed_mbps == 100u && !r.state.full_duplex);
+        if (hcd == 2u) CHECK(r.state.speed_mbps == 10u && r.state.full_duplex);
+        if (hcd == 1u) CHECK(r.state.speed_mbps == 10u && !r.state.full_duplex);
+        if (hcd == 0u || hcd == 4u) CHECK(r.state.speed_mbps == 1000u && r.state.full_duplex);
+        r = step(r.state, 0x0024, aux);
+        CHECK(!r.changed && r.state.up);
+    }
+    State half{true, 100u, false, false};
+    r = step(half, 0, 0);
+    CHECK(r.changed && r.link_down && !r.fault && !r.state.up);
+    CHECK(r.state.speed_mbps == 100u && !r.state.full_duplex);
+    r = step(r.state, 0, 0);
+    CHECK(!r.changed && !r.state.up);
+    return true;
+}
+
+static bool link_mdio_fault() {
+    using link::State;
+    using link::step;
+    State down{false, 1000u, true, false};
+    auto r = step(down, -1, -1);
+    CHECK(r.changed && r.log && !r.state.up && r.fault && r.link_down);
+    r = step(r.state, 0xFFFF, -1);
+    CHECK(!r.changed && !r.log && r.fault);
+    r = step(r.state, 0, -1);
+    CHECK(!r.changed && !r.log && !r.fault && !r.state.up);
+    r = step(r.state, -1, -1);
+    CHECK(r.changed && r.log && r.fault);
+    State up{true, 100u, false, false};
+    r = step(up, -1, -1);
+    CHECK(r.changed && r.fault && r.link_down && !r.state.up);
+    CHECK(r.state.speed_mbps == 100u && !r.state.full_duplex);
+    r = step(r.state, 0xFFFF, -1);
+    CHECK(!r.changed && !r.log && r.fault && !r.state.up);
+    r = step(r.state, 0x0024, 7 << 8);
+    CHECK(r.changed && r.log && !r.fault && !r.link_down && r.state.up);
+    CHECK(r.state.speed_mbps == 1000u && r.state.full_duplex);
+    State up_aux_bad{true, 100u, true, false};
+    r = step(up_aux_bad, 0x0024, -1);
+    CHECK(!r.changed && !r.log && r.state.up && r.state.speed_mbps == 100u && r.state.full_duplex);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -244,5 +301,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
+    if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
+    if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;
     return 2;
 }

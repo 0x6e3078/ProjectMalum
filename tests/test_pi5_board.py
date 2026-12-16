@@ -85,3 +85,9 @@ class TestPi5Board(unittest.TestCase):
 
     def test_battery_unread(self):
         self.run_case("battery_unread")
+
+    def test_link_transitions(self):
+        self.run_case("link_transitions")
+
+    def test_link_mdio_fault(self):
+        self.run_case("link_mdio_fault")
