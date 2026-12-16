@@ -11,6 +11,7 @@
  */
 
 #include "display_bcm2712.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "link_state.hpp"
 #include "iomfb_pi5.hpp"
@@ -857,6 +858,20 @@ bool register_display() noexcept {
              g_edid_mode.width, g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u,
              g_edid_mode.refresh_mhz % 1000u, g_edid_mode.width_cm, g_edid_mode.height_cm, g_display_count,
              static_cast<int>(mbox::edid_display_id()));
+        if (hdmi_audio::enabled() && g_edid_block0[126] >= 1u) {
+            uint8_t edid_256[256]{};
+            mem_copy(edid_256, g_edid_block0, sizeof(g_edid_block0));
+            if (mbox::get_edid_block(1u, edid_256 + 128u)) {
+                MmioRegion hvs{};
+                if (hvs.map(0x107c580000ULL, 0x100u)) {
+                    const uint32_t hvs_ver = hvs.rd32(0u) & 0xffu;
+                    const uint32_t hdmi_port = (mbox::edid_display_id() == 7u) ? 1u : 0u;
+                    hdmi_audio::capture_boot_sink(hdmi_port, edid_256, sizeof(edid_256), hvs_ver,
+                                                  g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name
+                                                                              : "HDMI");
+                }
+            }
+        }
     } else {
         klog("[PI5-DISP] EDID unavailable (headless or no monitor), displays=%u\n", g_display_count);
     }

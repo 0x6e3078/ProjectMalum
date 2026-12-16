@@ -14,6 +14,7 @@
 #include "boot_device.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
@@ -143,6 +144,10 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.smc = ravyn::smc::start();
             ravyn::klog("[RAVYN-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
             stages.header = ravyn::header::start();
+            if (ravyn::hdmi_audio::enabled()) {
+                ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
+                stages.hdmi_audio = ravyn::hdmi_audio::register_device();
+            }
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);
