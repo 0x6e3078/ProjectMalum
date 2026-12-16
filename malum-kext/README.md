@@ -31,6 +31,10 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_pi5` | `0` | Set to `1` to run the Pi hardware stages before root discovery. |
 | `pi5_arm_mhz` | `0` | ARM target in MHz. Zero selects the firmware maximum. Positive values are clamped to firmware limits. |
 | `pi5_v3d_mhz` | `0` | V3D target in MHz, with the same limits and zero convention as ARM. |
+| `malum_dvfs` | `0` | Set to `1` to enable the Cortex-A76 idle-to-boost CPU DVFS governor (boosts up to the configured `pi5_arm_mhz` / firmware max target, respects the 82 °C thermal drop and keeps the fan overclock safeguard intact). |
+| `malum_dvfs_ms` | `100` | CPU DVFS sampling period in ms (`20`–`1000`) when `malum_dvfs=1`. |
+| `malum_dvfs_up` | `50` | Busiest-CPU load percentage (`10`–`95`) that triggers a boost to the configured ceiling when `malum_dvfs=1`. |
+| `malum_dvfs_down` | `50` | `sampling_down_factor` hold multiplier (`1`–`100`) after boosting when `malum_dvfs=1`. |
 | `malum_fan` | Clock dependent | `pios` through 2400 MHz ARM, `frosty` above it. Explicit modes are `pios`, `quiet`, `frosty` and `max`. |
 | `malum_smc` | `1` | Set to `0` to disable the `AppleSMC` subclass and `IOHIDEventService` thermal sensors. |
 | `malum_pmic_s` | `30` | DA9091 PMIC ADC (`pmic_read_adc`) polling period in seconds (clamped to `>= 5`; set to `0` to disable). |
