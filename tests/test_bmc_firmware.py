@@ -1,0 +1,175 @@
+"""Host unit tests for malum-bmc MicroPython firmware (RingLog and Pi5PowerController)."""
+
+import asyncio
+import importlib.util
+import sys
+import time
+import types
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+FW_DIR = REPO_ROOT / "malum-bmc" / "firmware"
+
+
+class FakePin:
+    IN = 0
+    OUT = 1
+    PULL_DOWN = 2
+    instances = []
+
+    def __init__(self, pin_id, mode=None, pull=None, value=None):
+        self.pin_id = pin_id
+        self.mode = mode
+        self.pull = pull
+        self._value = 0 if value is None else int(value)
+        self.history = [("init", mode, value)]
+        FakePin.instances.append(self)
+
+    def init(self, mode, pull=None, value=None):
+        self.mode = mode
+        if pull is not None:
+            self.pull = pull
+        if value is not None:
+            self._value = int(value)
+        self.history.append(("reinit", mode, value))
+
+    def value(self, val=None):
+        if val is None:
+            return self._value
+        self._value = int(val)
+        self.history.append(("value", self._value))
+        return self._value
+
+
+class FakeUART:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+
+def _load_firmware_main():
+    FakePin.instances.clear()
+    saved = {}
+    stub_names = ["machine", "rp2", "uselect", "uasyncio", "network", "config"]
+    for name in stub_names:
+        if name in sys.modules:
+            saved[name] = sys.modules[name]
+
+    machine_mod = types.ModuleType("machine")
+    machine_mod.Pin = FakePin
+    machine_mod.UART = FakeUART
+    sys.modules["machine"] = machine_mod
+
+    rp2_mod = types.ModuleType("rp2")
+    rp2_mod.bootsel_button = lambda: 0
+    sys.modules["rp2"] = rp2_mod
+
+    uselect_mod = types.ModuleType("uselect")
+    uselect_mod.POLLIN = 1
+    sys.modules["uselect"] = uselect_mod
+
+    uasyncio_mod = types.ModuleType("uasyncio")
+    uasyncio_mod.Lock = asyncio.Lock
+    uasyncio_mod.sleep_ms_calls = []
+
+    async def _sleep_ms(ms):
+        uasyncio_mod.sleep_ms_calls.append(ms)
+        await asyncio.sleep(0)
+
+    uasyncio_mod.sleep_ms = _sleep_ms
+    sys.modules["uasyncio"] = uasyncio_mod
+
+    network_mod = types.ModuleType("network")
+    sys.modules["network"] = network_mod
+
+    if not hasattr(time, "ticks_ms"):
+        time.ticks_ms = lambda: int(time.monotonic() * 1000)
+    if not hasattr(time, "ticks_diff"):
+        time.ticks_diff = lambda a, b: a - b
+
+    cfg_spec = importlib.util.spec_from_file_location("config", FW_DIR / "config.py")
+    cfg_mod = importlib.util.module_from_spec(cfg_spec)
+    cfg_spec.loader.exec_module(cfg_mod)
+    sys.modules["config"] = cfg_mod
+
+    main_spec = importlib.util.spec_from_file_location("bmc_firmware_main", FW_DIR / "main.py")
+    main_mod = importlib.util.module_from_spec(main_spec)
+    main_spec.loader.exec_module(main_mod)
+    return main_mod, cfg_mod, uasyncio_mod, saved
+
+
+def _restore_modules(saved):
+    for name in ["machine", "rp2", "uselect", "uasyncio", "network", "config"]:
+        if name in saved:
+            sys.modules[name] = saved[name]
+        else:
+            sys.modules.pop(name, None)
+
+
+class TestRingLog(unittest.TestCase):
+    def setUp(self):
+        self.fw, self.cfg, self.uasyncio, self._saved = _load_firmware_main()
+
+    def tearDown(self):
+        _restore_modules(self._saved)
+
+    def test_large_read_detects_early_marker(self):
+        rl = self.fw.RingLog(2048)
+        payload = b"boot ok\npanic(cpu 0): bad\n" + (b"x" * 512)
+        rl.write(payload)
+        self.assertEqual(rl.panic_count, 1)
+        self.assertEqual(rl.last_panic_offset, len(b"boot ok\npanic("))
+
+    def test_multiple_markers_in_single_write(self):
+        rl = self.fw.RingLog(2048)
+        payload = b"panic(a) " + b"y" * 120 + b"Debugger called: x " + b"z" * 120 + b"Kernel panic"
+        rl.write(payload)
+        self.assertEqual(rl.panic_count, 3)
+        self.assertEqual(rl.last_panic_offset, len(payload))
+
+    def test_straddling_marker_across_writes(self):
+        rl = self.fw.RingLog(256)
+        rl.write(b"abc Synchronous ")
+        self.assertEqual(rl.panic_count, 0)
+        rl.write(b"Exception at EL1\n")
+        self.assertEqual(rl.panic_count, 1)
+        self.assertEqual(rl.last_panic_offset, len(b"abc Synchronous Exception"))
+        # Subsequent unrelated write must not re-trigger the carry-over
+        rl.write(b"more log output\n")
+        self.assertEqual(rl.panic_count, 1)
+
+    def test_clear_preserves_monotonic_counters(self):
+        rl = self.fw.RingLog(128)
+        rl.write(b"hello panic(1) world")
+        self.assertEqual(rl.panic_count, 1)
+        prev_total = rl.total
+        prev_panic_off = rl.last_panic_offset
+
+        rl.clear()
+        self.assertEqual(rl.total, prev_total)
+        self.assertEqual(rl.panic_count, 1)
+        self.assertEqual(rl.last_panic_offset, prev_panic_off)
+        out, nxt, dropped = rl.read_since(0)
+        self.assertEqual(out, b"")
+        self.assertEqual(nxt, prev_total)
+        self.assertEqual(dropped, prev_total)
+
+        rl.write(b"after clear")
+        out2, nxt2, dropped2 = rl.read_since(prev_total)
+        self.assertEqual(out2, b"after clear")
+        self.assertEqual(nxt2, prev_total + len(b"after clear"))
+        self.assertEqual(dropped2, 0)
+
+    def test_wrap_and_read_since(self):
+        rl = self.fw.RingLog(16)
+        rl.write(b"0123456789")
+        rl.write(b"abcdefghij")
+        out, nxt, dropped = rl.read_since(0)
+        self.assertEqual(out, b"456789abcdefghij")
+        self.assertEqual(nxt, 20)
+        self.assertEqual(dropped, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,17 +60,44 @@ class RingLog:
         self._size = size
         self._head = 0      # Next write index in _buf
         self.total = 0      # Monotonic total bytes written
+        self.cleared_offset = 0
+        self.clear_count = 0
         self.panic_count = 0
         self.last_panic_offset = -1
         self._tail_window = bytearray()
+        self._carry_max = max(len(m) for m in PANIC_MARKERS) - 1
 
     def write(self, data):
         n = len(data)
         if n == 0:
             return
+        start_offset = self.total
+
+        # Scan carry-over + entire new read for all panic markers (including straddling ones)
+        carry_len = len(self._tail_window)
+        haystack = bytes(self._tail_window) + bytes(data)
+        for marker in PANIC_MARKERS:
+            mlen = len(marker)
+            pos = 0
+            while True:
+                idx = haystack.find(marker, pos)
+                if idx == -1:
+                    break
+                end_idx = idx + mlen
+                if end_idx > carry_len:
+                    self.panic_count += 1
+                    match_offset = start_offset + (end_idx - carry_len)
+                    if match_offset > self.last_panic_offset:
+                        self.last_panic_offset = match_offset
+                pos = idx + 1
+        if self._carry_max > 0:
+            self._tail_window = bytearray(haystack[-self._carry_max:])
+        else:
+            self._tail_window = bytearray()
+
         if n >= self._size:
-            data = data[-self._size:]
-            self._buf[:] = data
+            tail = data[-self._size:]
+            self._buf[:] = tail
             self._head = 0
             self.total += n
         else:
@@ -84,19 +111,8 @@ class RingLog:
             self._head = end % self._size
             self.total += n
 
-        # Lightweight rolling panic marker scan (last 96 bytes)
-        self._tail_window.extend(data)
-        if len(self._tail_window) > 96:
-            self._tail_window = self._tail_window[-96:]
-        for marker in PANIC_MARKERS:
-            if marker in self._tail_window:
-                self.panic_count += 1
-                self.last_panic_offset = self.total
-                self._tail_window = bytearray()
-                break
-
     def read_since(self, since_offset, max_bytes=4096):
-        oldest = max(0, self.total - self._size)
+        oldest = max(self.cleared_offset, self.total - self._size)
         dropped = 0
         if since_offset < oldest:
             dropped = oldest - since_offset
@@ -116,10 +132,10 @@ class RingLog:
 
     def clear(self):
         self._head = 0
-        self.panic_count = 0
-        self.last_panic_offset = -1
+        self.cleared_offset = self.total
+        self.clear_count += 1
         self._tail_window = bytearray()
-        # Keep total monotonic so clients never confuse old offsets
+        # Keep total and panic counters monotonic so polling clients never see counter regressions
 
 
 class Pi5PowerController:
@@ -248,6 +264,8 @@ class PicoBMC:
             "last_power_action": self.pwr.last_action,
             "uart_baud": config.UART_BAUD,
             "uart_rx_total": self.log.total,
+            "uart_cleared_offset": self.log.cleared_offset,
+            "uart_clear_count": self.log.clear_count,
             "panic_count": self.log.panic_count,
             "last_panic_offset": self.log.last_panic_offset,
             "wifi_ip": self.wifi_ip,
