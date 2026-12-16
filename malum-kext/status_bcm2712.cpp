@@ -64,6 +64,7 @@ bool publish(const Stages &s) noexcept {
     put("WiFi", s.wifi);
     put("PowerButton", s.power_button);
     put("SMC", s.smc);
+    put("Header", s.header);
     uint32_t fw;
     if (mbox::firmware_revision(fw)) put("FirmwareRevision", fw);
     if (mbox::board_revision()) put("BoardRevision", mbox::board_revision());

@@ -117,8 +117,13 @@ static inline uint64_t read_isr_el1(void) {
     return v;
 }
 
-/* Returns 1 when GIC-400 has a genuine pending PPI 27 (vtimer) or SGI (0..15)
- * on this core while physical nIRQ (ISR_EL1.I) is not being asserted. */
+#define RAVYN_HVC_SPI_RELAY_SET 0x77770008ULL
+#define SPI_RELAY_WORDS 16u
+static volatile uint32_t g_spi_relay_mask[SPI_RELAY_WORDS];
+
+/* Returns 1 when GIC-400 has a genuine pending PPI 27 (vtimer), SGI (0..15),
+ * or registered SPI (e.g. RP1 MIP0 MSI-X) on this core while physical nIRQ
+ * (ISR_EL1.I) is not being asserted. */
 static inline int el2_gic_needs_relay(void) {
     if ((read_isr_el1() & 0x80ULL) != 0ULL) {
         return 0;
@@ -130,6 +135,11 @@ static inline int el2_gic_needs_relay(void) {
     }
     if (hppir < 16u) {
         return 1;
+    }
+    if (hppir >= 32u && hppir < (SPI_RELAY_WORDS * 32u)) {
+        if ((g_spi_relay_mask[hppir >> 5] & (1u << (hppir & 31u))) != 0u) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -359,6 +369,34 @@ void el2_handle_sync(TrapFrame *tf) {
                 uart_puts(" pa="); uart_hex(tf->x[3]); uart_puts("\n");
             }
             tf->x[0] = 0ULL;
+        } else if (fid == 0x77770008ULL) {
+#ifdef TARGET_PI5
+            const uint32_t intid = (uint32_t)tf->x[1];
+            const uint32_t en = (uint32_t)tf->x[2];
+            if (intid >= 32u && intid < (SPI_RELAY_WORDS * 32u)) {
+                const uint32_t w = intid >> 5;
+                const uint32_t bit = 1u << (intid & 31u);
+                if (en) {
+                    g_spi_relay_mask[w] |= bit;
+                    /* Route this SPI to all 4 Cortex-A76 cores (GIC-400 1-N model)
+                     * so any idle core in WFI/EL2 delivers it immediately. */
+                    volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
+                    const uint32_t reg = (0x800u / 4u) + (intid >> 2);
+                    const uint32_t shift = (intid & 3u) * 8u;
+                    uint32_t cur = gicd[reg];
+                    cur = (cur & ~(0xffu << shift)) | (0x0fu << shift);
+                    gicd[reg] = cur;
+                    __asm__ volatile("dsb sy\nisb" ::: "memory");
+                } else {
+                    g_spi_relay_mask[w] &= ~bit;
+                }
+                tf->x[0] = 0ULL;
+            } else {
+                tf->x[0] = (uint64_t)-2LL;
+            }
+#else
+            tf->x[0] = 0ULL;
+#endif
         } else if ((fid & 0xffff0000ULL) == 0xc1000000ULL) {
             tf->x[0] = 0ULL;
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {

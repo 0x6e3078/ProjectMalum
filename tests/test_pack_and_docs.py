@@ -94,6 +94,12 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
         self.assertIn("serialize_indexed()", src)
         self.assertIn("mov     x17, x0", src)
 
+    def test_packer_defines_rp1_msi_node(self):
+        src = PACK_PATH.read_text(encoding="utf-8")
+        self.assertIn("/device-tree/arm-io/rp1-msi", src)
+        self.assertIn("brcm,bcm2712-mip", src)
+        self.assertIn("160, 0, 161, 0, 162, 0, 163, 0, 164, 0, 165, 0", src)
+
 
 if __name__ == "__main__":
     unittest.main()
