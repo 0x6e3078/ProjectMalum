@@ -53,7 +53,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_sdhci_rw` | `0` | Set to `1` to allow writes through the SD block device. |
 | `ravyn_sdhci_no_uhs` | `0` | Set to `1` to skip the 1.8 V UHS pass and use 3.3 V. |
 | `ravyn_sdhci_no_dma` | `0` | Set to `1` to use programmed I/O for SD transfers. |
-| `malum_sd_bench` | `1` | Set to `0` to skip the 8 MiB sequential read benchmark during SD init. |
+| `malum_sd_bench` | `0` | Set to `1` to run the 8 MiB sequential read benchmark during SD init. |
 | `malum_sd_removable` | `0` | Set to `1` to report the microSD slot as removable/ejectable and log `gio_aon[5]` insert/remove transitions (no hot re-init). |
 | `ravyn_gpt_repair` | `0` | **Writes SD sectors 0 and 1** independently of `ravyn_sdhci_rw`. Set to `1` only for recovery of missing protective MBR and primary GPT signatures using a valid backup header. |
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. |

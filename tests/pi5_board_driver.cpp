@@ -416,7 +416,8 @@ static bool sd_cid_decode() {
     CHECK(!z_id.valid);
     CHECK(std::strcmp(z_id.vendor, "Broadcom") == 0);
 
-    CHECK(ravyn::sd::bench_enabled(false, 0));
+    CHECK(!ravyn::sd::bench_enabled(false, 0));
+    CHECK(!ravyn::sd::bench_enabled(false, 1));
     CHECK(ravyn::sd::bench_enabled(true, 1));
     CHECK(!ravyn::sd::bench_enabled(true, 0));
     CHECK(ravyn::link::poll_interval_us(false) == ravyn::link::kPollIntervalNegotiatingUs);

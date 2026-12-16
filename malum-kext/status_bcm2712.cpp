@@ -67,6 +67,7 @@ bool publish(const Stages &s) noexcept {
     put("SMC", s.smc);
     put("Header", s.header);
     put("HDMIAudio", s.hdmi_audio);
+    put("BootInitMs", s.boot_init_ms);
     uint32_t fw;
     if (mbox::firmware_revision(fw)) put("FirmwareRevision", fw);
     if (mbox::board_revision()) put("BoardRevision", mbox::board_revision());

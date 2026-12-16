@@ -151,11 +151,11 @@ void apply_pinmux_and_power_on() noexcept {
     uint32_t iodir = g_host->gio.rd32(kGioIoDir);
     g_host->gio.wr32(kGioIoDir, iodir & ~kWlRegOnBit); // 0 = output
 
-    udelay(20000u);
+    kpi_IOSleep(20u);
 
     data = g_host->gio.rd32(kGioData);
     g_host->gio.wr32(kGioData, data | kWlRegOnBit);
-    udelay(150000u);
+    kpi_IOSleep(150u);
 }
 
 bool reset_host(uint8_t mask) noexcept {
