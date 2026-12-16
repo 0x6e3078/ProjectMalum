@@ -35,7 +35,11 @@ inline constexpr uint8_t kAdminCreateIoSq = 0x01u;
 inline constexpr uint8_t kAdminGetLogPage = 0x02u;
 inline constexpr uint8_t kAdminCreateIoCq = 0x05u;
 inline constexpr uint8_t kAdminIdentify = 0x06u;
+/* Linux include/linux/nvme.h: nvme_admin_set_features=0x09, nvme_admin_get_features=0x0a,
+ * NVME_FEAT_VOLATILE_WC=0x06 (bit 0 of CDW11/CQE DW0 = WCE). */
 inline constexpr uint8_t kAdminSetFeatures = 0x09u;
+inline constexpr uint8_t kAdminGetFeatures = 0x0Au;
+inline constexpr uint32_t kFeatVolatileWc = 0x06u;
 
 inline constexpr uint8_t kIoFlush = 0x00u;
 inline constexpr uint8_t kIoWrite = 0x01u;
@@ -328,6 +332,17 @@ bool submit_io_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us
     return ok;
 }
 
+bool submit_admin_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us,
+                             uint32_t *dw0_out = nullptr) noexcept {
+    if (!d.online) return false;
+    if (d.needs_reset && !nvme_recover_controller_locked(d)) return false;
+    const bool ok = submit_sync_cmd(d, d.admin_q, cmd, timeout_us, dw0_out);
+    if (!ok && (d.needs_reset || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
+        (void)nvme_recover_controller_locked(d);
+    }
+    return ok;
+}
+
 bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe id_ctrl{};
     id_ctrl.opc = kAdminIdentify;
@@ -569,11 +584,41 @@ IOReturn blk_reportWriteProtection(void *, bool *wp) noexcept {
     return kIOReturnSuccess;
 }
 IOReturn blk_getWriteCache(void *, bool *en) noexcept {
-    if (en) *en = g_nvme && g_nvme->info.supports_vwc;
+    if (!en) return kIOReturnBadArgument;
+    if (!g_nvme || !g_nvme->online) {
+        *en = false;
+        return kIOReturnNotReady;
+    }
+    if (!g_nvme->info.supports_vwc) {
+        *en = false;
+        return kIOReturnSuccess;
+    }
+    NvmeSqe cmd{};
+    cmd.opc = kAdminGetFeatures;
+    cmd.cdw10 = kFeatVolatileWc; /* SEL=0: current value */
+    uint32_t dw0 = 0u;
+    bool ok = false;
+    {
+        platform::ScopedIoLock guard(g_nvme->lock);
+        ok = submit_admin_cmd_locked(*g_nvme, cmd, 1000000ULL, &dw0);
+    }
+    if (!ok) return kIOReturnIOError;
+    *en = (dw0 & 1u) != 0u;
     return kIOReturnSuccess;
 }
-IOReturn blk_setWriteCache(void *, bool) noexcept {
-    return kIOReturnSuccess;
+IOReturn blk_setWriteCache(void *, bool enable) noexcept {
+    if (!g_nvme || !g_nvme->online) return kIOReturnNotReady;
+    if (!g_nvme->info.supports_vwc) return kIOReturnUnsupported;
+    NvmeSqe cmd{};
+    cmd.opc = kAdminSetFeatures;
+    cmd.cdw10 = kFeatVolatileWc;
+    cmd.cdw11 = enable ? 1u : 0u;
+    bool ok = false;
+    {
+        platform::ScopedIoLock guard(g_nvme->lock);
+        ok = submit_admin_cmd_locked(*g_nvme, cmd, 1000000ULL);
+    }
+    return ok ? kIOReturnSuccess : kIOReturnIOError;
 }
 IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
     return blk_doSynchronizeCache(self);
