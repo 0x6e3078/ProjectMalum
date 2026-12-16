@@ -189,7 +189,7 @@ Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFramew
 
 ## Milestone 9 — Clean-Room C++20 Raspberry Pi 5 (`BCM2712`) Native Driver Suite (`pi5_kext`) Verified Live on Bare-Metal Silicon
 
-We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 50 macOS 27.2.1 KPIs and 38 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` space (`28 KiB RX @ 0xfffffe0008d88000`, `705 B RW @ 0xfffffe000ad1e000`), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
+We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 50 macOS 27.2.1 KPIs and 38 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` cipher space (`508 KiB RO @ 0xfffffe0008d00000`, `444 KiB RX @ 0xfffffe0008d88000`, `24 KiB RW @ 0xfffffe000ad1e000`, leaving `com.apple.filesystems.udf` untouched), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `ravyn_pi5=1` is passed):
 
 - **Darwin ARM64 Variadic Trampoline (`ravyn::klog`):** Marshals ELF-compiled C++20 variadic arguments onto the stack (`[sp + 0..]`) to match Darwin ARM64 PCS `_IOLog`.
 - **VideoCore Property Mailbox (`vc_mailbox.{hpp,cpp}`):** Live BCM2712 silicon verified (`rev=0xd04170`, `temp=33.9 C`, `ARM=2700/2700 MHz`, `V3D=1000/1000 MHz`, `CORE=910/910 MHz`) plus automatic thermal protection watchdog (`82 C` step-down / `72 C` restore).

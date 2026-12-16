@@ -2,9 +2,14 @@
 """Build and inject the clean-room C++20 Raspberry Pi 5 (BCM2712) hardware driver
 suite (`pi5_kext`) into macOS 27.2.1 `vma2_arm64_e.img`.
 
-Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap):
-  - RX (.text + .rodata): 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
+Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap,
+zero writes outside FairPlayIOKit; com.apple.filesystems.udf is untouched):
+  - RO (.rodata)        : 0xfffffe0008d00000 .. 0xfffffe0008d7f000 (508 KiB max)
+  - RX (.text)          : 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
   - RW (.data + .bss)   : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
+
+RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo
+(github.com/Cosmo/pectin), used with permission.
 
 Single-instruction hook in bsd_init:
   - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl ravyn_pi5_before_find_bsd_root`
@@ -21,12 +26,15 @@ import subprocess
 from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
+KEXT_RO_VA = 0xfffffe0008d00000
+KEXT_RO_MAX = 0x7f000
 KEXT_RX_VA = 0xfffffe0008d88000
 KEXT_RX_MAX = 0x6f000
 KEXT_RW_VA = 0xfffffe000ad1e000
 KEXT_RW_MAX = 0x6000
 HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
+BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 
 SOURCES = [
     "boot_device.cpp",
@@ -81,6 +89,69 @@ SOURCES = [
     "malum_pi5_entry.cpp",
 ]
 
+# Per-file optimisation policy (all units also pass -fno-unroll-loops):
+# - -O2 for hot-path block I/O, Ethernet, xHCI, SDHCI, and the mailbox.
+# - -Oz for cold, init-only, and opt-in modules.
+# - -Os for the remaining active drivers (GPU, display, default SDIO/Wi-Fi).
+SPEED_OPT_SOURCES: frozenset[str] = frozenset({
+    "vc_mailbox.cpp",
+    "sdhci_bcm2712.cpp",
+    "nvme_bcm2712.cpp",
+    "eth_rp1_macb.cpp",
+    "usb_storage_rp1.cpp",
+    "xhci_rp1.cpp",
+    "apple_usb.cpp",
+})
+
+COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
+    "boot_device.cpp",
+    "cpu_report.cpp",
+    "sysinfo_pi5.cpp",
+    "status_bcm2712.cpp",
+    "led_bcm2712.cpp",
+    "rtc_bcm2712.cpp",
+    "pcie_bcm2712.cpp",
+    "nvme_smart_uc.cpp",
+    "bluetooth_cyw43455.cpp",
+    "wifi_sdio_bcm2712.cpp",
+    "wifi_sdio_dat1.cpp",
+    "cyw43455_firmware.cpp",
+    "cyw43455_link.cpp",
+    "wifi_native_wcl_scan.cpp",
+    "wifi_native_scan_worker.cpp",
+    "wifi_native_scan_events.cpp",
+    "wifi_native_wcl_kernel.cpp",
+    "wifi_native_wcl_join.cpp",
+    "wifi_native_join_worker.cpp",
+    "wifi_native_skywalk.cpp",
+    "wifi_native_skywalk_radio.cpp",
+    "wifi_native_wpa2.cpp",
+    "wifi_native_registry.cpp",
+    "wifi_native_boot.cpp",
+    "wifi_native.cpp",
+    "pwrbtn_bcm2712.cpp",
+    "smc_pi5.cpp",
+    "hdmi_audio_bcm2712.cpp",
+    "hdmi_audio_iokit.cpp",
+    "rp1_bus.cpp",
+    "rp1_msi.cpp",
+    "serial_pl011.cpp",
+    "header_rp1.cpp",
+    "malum_pi5_entry.cpp",
+    "eth_registry.cpp",
+    "display_edid.cpp",
+    "hdmi_kms_bcm2712.cpp",
+})
+
+
+def opt_flag_for_source(src_name: str) -> str:
+    """Return the compiler optimisation flag (-O2, -Oz, or -Os) for a source file."""
+    if src_name in SPEED_OPT_SOURCES:
+        return "-O2"
+    if src_name in COMPACT_OPT_SOURCES:
+        return "-Oz"
+    return "-Os"
+
 
 def enc_bl(pc: int, target: int) -> int:
     delta = (target - pc) >> 2
@@ -94,6 +165,146 @@ def enc_b(pc: int, target: int) -> int:
     if not (-(1 << 25) <= delta < (1 << 25)):
         raise ValueError(f"B target out of range: {pc:#x} -> {target:#x}")
     return 0x14000000 | (delta & 0x3ffffff)
+
+
+def validate_region_sizes(
+    ro_len: int,
+    ro_span: int,
+    rx_len: int,
+    rx_span: int,
+    rw_span: int,
+    ro_max: int = KEXT_RO_MAX,
+    rx_max: int = KEXT_RX_MAX,
+    rw_max: int = KEXT_RW_MAX,
+) -> None:
+    """Fail if RO, RX, or RW overflows its fixed FairPlayIOKit kernelcache slot."""
+    if not (0 <= ro_len <= ro_max and 0 <= ro_span <= ro_max):
+        raise ValueError(f"RO overflow: len={ro_len:#x}, span={ro_span:#x} > {ro_max:#x}")
+    if not (0 < rx_len <= rx_max and 0 < rx_span <= rx_max):
+        raise ValueError(f"RX overflow: len={rx_len:#x}, span={rx_span:#x} > {rx_max:#x}")
+    if not (0 <= rw_span <= rw_max):
+        raise ValueError(f"RW overflow: span={rw_span:#x} > {rw_max:#x}")
+
+
+def generate_linker_script(
+    kpi_ld_path: Path,
+    brk_test_ro: bool = False,
+    ro_va: int = KEXT_RO_VA,
+    rx_va: int = KEXT_RX_VA,
+    rw_va: int = KEXT_RW_VA,
+) -> str:
+    """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
+    if brk_test_ro:
+        return f"""
+INCLUDE "{kpi_ld_path}"
+ENTRY(ravyn_pi5_before_find_bsd_root)
+SECTIONS {{
+  . = {ro_va:#x};
+  _ro_end = .;
+
+  . = {rx_va:#x};
+  .text : ALIGN(16) {{
+    *(.text.startup*)
+    KEEP(*(.text.malum_hooks))
+    *(.text*)
+  }}
+  .rodata : ALIGN(16) {{
+    KEEP(*(.rodata.malum_msi_frame))
+    *(.rodata*)
+  }}
+  _rx_end = .;
+
+  . = {rw_va:#x};
+  .data : ALIGN(16) {{
+    *(.data*)
+  }}
+  .bss : ALIGN(16) {{
+    *(.bss*)
+    *(COMMON)
+  }}
+  _rw_end = .;
+
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM*) }}
+}}
+"""
+
+    return f"""
+INCLUDE "{kpi_ld_path}"
+ENTRY(ravyn_pi5_before_find_bsd_root)
+SECTIONS {{
+  . = {ro_va:#x};
+  .rodata : ALIGN(16) {{
+    KEEP(*(.rodata.malum_msi_frame))
+    *(.rodata*)
+  }}
+  _ro_end = .;
+
+  . = {rx_va:#x};
+  .text : ALIGN(16) {{
+    *(.text.startup*)
+    KEEP(*(.text.malum_hooks))
+    *(.text*)
+  }}
+  _rx_end = .;
+
+  . = {rw_va:#x};
+  .data : ALIGN(16) {{
+    *(.data*)
+  }}
+  .bss : ALIGN(16) {{
+    *(.bss*)
+    *(COMMON)
+  }}
+  _rw_end = .;
+
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM*) }}
+}}
+"""
+
+
+def inject_kext_regions(
+    kc: bytearray,
+    ro_bytes: bytes,
+    rx_bytes: bytes,
+    rw_bytes: bytes,
+    rw_span: int,
+    brk_test_ro: bool = False,
+    virt_base: int = VIRT_BASE,
+    ro_va: int = KEXT_RO_VA,
+    ro_max: int = KEXT_RO_MAX,
+    rx_va: int = KEXT_RX_VA,
+    rx_max: int = KEXT_RX_MAX,
+    rw_va: int = KEXT_RW_VA,
+    rw_max: int = KEXT_RW_MAX,
+) -> None:
+    """Write RO, RX, and RW payloads into kc in place without touching any other region."""
+    validate_region_sizes(
+        ro_len=len(ro_bytes),
+        ro_span=len(ro_bytes),
+        rx_len=len(rx_bytes),
+        rx_span=len(rx_bytes),
+        rw_span=rw_span,
+        ro_max=ro_max,
+        rx_max=rx_max,
+        rw_max=rw_max,
+    )
+    if len(rw_bytes) > rw_span:
+        raise ValueError(f"RW init payload ({len(rw_bytes):#x}) exceeds rw_span ({rw_span:#x})")
+
+    ro_off = ro_va - virt_base
+    if brk_test_ro:
+        brk_fill = struct.pack("<I", BRK_DEAD_INSN) * (ro_max // 4)
+        kc[ro_off : ro_off + ro_max] = brk_fill
+    elif ro_bytes:
+        kc[ro_off : ro_off + len(ro_bytes)] = ro_bytes
+
+    rx_off = rx_va - virt_base
+    kc[rx_off : rx_off + len(rx_bytes)] = rx_bytes
+
+    rw_off = rw_va - virt_base
+    kc[rw_off : rw_off + rw_span] = b"\x00" * rw_span
+    if rw_bytes:
+        kc[rw_off : rw_off + len(rw_bytes)] = rw_bytes
 
 
 def main() -> None:
@@ -114,18 +325,28 @@ def main() -> None:
     ap.add_argument("--apple-usb", action="store_true",
                     help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
                          "the boot image also needs apple_usb_dt.py")
+    ap.add_argument("--brk-test-ro", action="store_true",
+                    help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
+                         "to prove the RO slot is dead on hardware")
     args = ap.parse_args()
 
     if args.synthetic_kpi and not args.compile_only:
         raise SystemExit(
-            'ERROR: --synthetic-kpi is restricted to --compile-only verification '
-            'and cannot patch or emit deployable hardware images.'
+            "ERROR: --synthetic-kpi is restricted to --compile-only verification "
+            "and cannot patch or emit deployable hardware images."
         )
 
-    missing_tools = [t for t in ('clang++', 'ld.lld', 'llvm-objcopy', 'llvm-nm') if shutil.which(t) is None]
+    unknown_opt = sorted((SPEED_OPT_SOURCES | COMPACT_OPT_SOURCES) - set(SOURCES))
+    if unknown_opt:
+        raise SystemExit(f"ERROR: optimisation sets contain unknown files: {unknown_opt}")
+    overlap_opt = sorted(SPEED_OPT_SOURCES & COMPACT_OPT_SOURCES)
+    if overlap_opt:
+        raise SystemExit(f"ERROR: sources listed in both -O2 and -Oz sets: {overlap_opt}")
+
+    missing_tools = [t for t in ("clang++", "ld.lld", "llvm-objcopy", "llvm-nm") if shutil.which(t) is None]
     if missing_tools:
         raise SystemExit(
-            f'ERROR: missing required toolchain binaries in PATH: {", ".join(missing_tools)}'
+            f"ERROR: missing required toolchain binaries in PATH: {', '.join(missing_tools)}"
         )
 
     build = args.build_dir
@@ -136,7 +357,7 @@ def main() -> None:
     kpi_cmd += ["--synthetic"] if args.synthetic_kpi else ["--kc", str(args.kc_ref)]
     subprocess.run(kpi_cmd, check=True)
 
-    # 2. Compile every C++20 translation unit with strict zero-warning flags
+    # 2. Compile every C++20 translation unit with strict zero-warning flags and per-file opt policy
     objs: list[Path] = []
     cflags = [
         "clang++",
@@ -148,7 +369,6 @@ def main() -> None:
         "-ffixed-x18",
         "-fno-unroll-loops",
         "-nostdlib",
-        "-O2",
         "-ffunction-sections",
         "-fdata-sections",
         "-mcpu=cortex-a76",
@@ -170,64 +390,15 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
-    # Match pectin's size policy for discovery and setup in the fixed 444 KiB region.
-    compact_sources = {
-        "header_rp1.cpp", "rp1_bus.cpp", "rp1_msi.cpp", "serial_pl011.cpp",
-        "boot_device.cpp", "sysinfo_pi5.cpp", "bluetooth_cyw43455.cpp",
-        "vc_mailbox.cpp", "eth_registry.cpp", "display_edid.cpp", "hdmi_kms_bcm2712.cpp",
-    }
-    size_opt_sources = {
-        "v3d71_hw.cpp",
-        "malum_v3d_service.cpp",
-        "display_bcm2712.cpp",
-        "wifi_sdio_bcm2712.cpp",
-        "wifi_sdio_dat1.cpp",
-        "cyw43455_firmware.cpp",
-        "cyw43455_link.cpp",
-        "wifi_native_registry.cpp",
-        "wifi_native_boot.cpp",
-        "wifi_native_join_worker.cpp",
-        "wifi_native_wpa2.cpp",
-        "wifi_native.cpp",
-    }
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        name = Path(src_name).name
-        opt = ["-Oz"] if name in compact_sources else ["-Os"] if name in size_opt_sources else []
-        subprocess.run([*cflags, *opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
+        opt = opt_flag_for_source(src_name)
+        subprocess.run([*cflags, opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
         objs.append(obj)
 
-    # 3. Link into exact RX (FairPlayIOKit __TEXT_EXEC) and RW (FairPlayIOKit __DATA) addresses
+    # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
     ld_path = build / "pi5_kext.ld"
-    ld_path.write_text(f"""
-INCLUDE "{build / 'vma2_kpi_addrs.ld'}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
-SECTIONS {{
-  . = {KEXT_RX_VA:#x};
-  .text : ALIGN(16) {{
-    *(.text.startup*)
-    KEEP(*(.text.malum_hooks))
-    *(.text*)
-  }}
-  .rodata : ALIGN(16) {{
-    KEEP(*(.rodata.malum_msi_frame))
-    *(.rodata*)
-  }}
-  _rx_end = .;
-
-  . = {KEXT_RW_VA:#x};
-  .data : ALIGN(16) {{
-    *(.data*)
-  }}
-  .bss : ALIGN(16) {{
-    *(.bss*)
-    *(COMMON)
-  }}
-  _rw_end = .;
-
-  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM*) }}
-}}
-""")
+    ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro))
 
     elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
     elf_path = build / elf_name
@@ -238,13 +409,25 @@ SECTIONS {{
         check=True,
     )
 
-    # 4. Extract RX and RW payloads and verify symbol & size invariants
+    # 4. Extract RO, RX, and RW payloads and verify symbol & size invariants
+    ro_bin = build / ("pi5_kext_ro.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_ro.bin")
     rx_bin = build / ("pi5_kext_rx.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx.bin")
     rw_bin = build / ("pi5_kext_rw.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rw.bin")
-    subprocess.run(
-        ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
-        check=True,
-    )
+    if args.brk_test_ro:
+        ro_bin.unlink(missing_ok=True)
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".text", "-j", ".rodata", str(elf_path), str(rx_bin)],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".rodata", str(elf_path), str(ro_bin)],
+            check=True,
+        )
+        subprocess.run(
+            ["llvm-objcopy", "-O", "binary", "-j", ".text", str(elf_path), str(rx_bin)],
+            check=True,
+        )
     subprocess.run(
         ["llvm-objcopy", "-O", "binary", "-j", ".data", str(elf_path), str(rw_bin)],
         check=True,
@@ -260,37 +443,39 @@ SECTIONS {{
             except ValueError:
                 pass
 
+    ro_bytes = b"" if args.brk_test_ro else ro_bin.read_bytes()
     rx_bytes = rx_bin.read_bytes()
     rw_bytes = rw_bin.read_bytes()
     if args.synthetic_kpi:
+        ro_bin.unlink(missing_ok=True)
         rx_bin.unlink(missing_ok=True)
         rw_bin.unlink(missing_ok=True)
+
+    ro_span = syms["_ro_end"] - KEXT_RO_VA
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]
     vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
 
-    if not (0 < len(rx_bytes) <= rx_span <= KEXT_RX_MAX and len(rw_bytes) <= rw_span <= KEXT_RW_MAX):
-        raise SystemExit(f"Kext does not fit: RX {rx_span:#x}/{KEXT_RX_MAX:#x}, RW {rw_span:#x}/{KEXT_RW_MAX:#x}")
+    validate_region_sizes(len(ro_bytes), ro_span, len(rx_bytes), rx_span, rw_span)
 
+    ro_free = KEXT_RO_MAX - ro_span
+    rx_free = KEXT_RX_MAX - rx_span
+    rw_free = KEXT_RW_MAX - rw_span
+    mode_tag = " [BRK-TEST-RO]" if args.brk_test_ro else ""
     print(
-        f"[PI5-KEXT] Built clean C++20 suite: RX={len(rx_bytes)}B @ {KEXT_RX_VA:#x} | "
-        f"RW(data+bss)={rw_span}B ({len(rw_bytes)}B init) @ {KEXT_RW_VA:#x} | "
+        f"[PI5-KEXT] Built clean C++20 suite{mode_tag}: "
+        f"RX={rx_span}B/{KEXT_RX_MAX}B (+{rx_free}B free) @ {KEXT_RX_VA:#x} | "
+        f"RO={ro_span}B/{KEXT_RO_MAX}B (+{ro_free}B free) @ {KEXT_RO_VA:#x} | "
+        f"RW(data+bss)={rw_span}B/{KEXT_RW_MAX}B ({len(rw_bytes)}B init, +{rw_free}B free) @ {KEXT_RW_VA:#x} | "
         f"entry={entry_va:#x}"
     )
     if args.compile_only:
         return
 
-    # 5. Inject RX payload, zero+write RW payload, and patch bsd_init BL -> entry
+    # 5. Inject RO+RX payloads, zero+write RW payload, and patch bsd_init BL -> entry
     kc = bytearray(args.kc_in.read_bytes())
-
-    rx_off = KEXT_RX_VA - VIRT_BASE
-    kc[rx_off : rx_off + len(rx_bytes)] = rx_bytes
-
-    rw_off = KEXT_RW_VA - VIRT_BASE
-    kc[rw_off : rw_off + rw_span] = b"\x00" * rw_span
-    if rw_bytes:
-        kc[rw_off : rw_off + len(rw_bytes)] = rw_bytes
+    inject_kext_regions(kc, ro_bytes, rx_bytes, rw_bytes, rw_span, brk_test_ro=args.brk_test_ro)
 
     hook_off = HOOK_BL_VA - VIRT_BASE
     cur_insn = struct.unpack_from("<I", kc, hook_off)[0]

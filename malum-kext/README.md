@@ -27,7 +27,7 @@
 | `wifi_native.cpp/.hpp`, `wifi_native_*`, `wifi_sdio_*`, `cyw43455_*` | **Native macOS Wi-Fi Menu (opt-in, `malum_wifi=native`)** | Dedicated BCM2712 SDIO2 + DAT1 IRQ (`GIC SPI 274`), CYW43455 FullMAC firmware/CLM/NVRAM handoff from `/chosen/pi5-wifi-firmware`, native `IO80211Controller`/`IO80211InfraProtocol`/`IOSkywalk` + WCL scan/join integration, and in-driver IEEE 802.11i WPA2-PSK 4-way/group handshake supplicant (external firmware stays out of the repo) |
 | `apple_usb.cpp/.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | **Apple USB stack (experimental, `--apple-usb`)** | Hands both RP1 xHCIs to Apple's own `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, INTx resolver + polled GIC pend, DWC3 host setup, RC_BAR4 DMA addressing, write-combine rings and non-coherent `IODMACommand` for data. Not yet run on hardware; see [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md) |
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | **KPI Linker Generator** | Automatically extracts 378 XNU KPIs and 195 IOKit vtable slot offsets (including AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily, and IO80211/IOSkywalk) directly from the user's `vma2` kernelcache |
-| `build_malum_kext.py` | **Builder & Injector** | Compiles, links (`ld.lld`), verifies RX/RW bounds, and patches the single `bsd_init` entry hook |
+| `build_malum_kext.py` | **Builder & Injector** | Compiles with per-file `-O2`/`-Os`/`-Oz` + `-fno-unroll-loops`, links (`ld.lld`) into FairPlayIOKit RO (`508 KiB @ 0xfffffe0008d00000`), RX (`444 KiB @ 0xfffffe0008d88000`), and RW (`24 KiB @ 0xfffffe000ad1e000`), verifies per-region bounds, supports `--brk-test-ro`, and patches the `bsd_init` entry hook |
 
 ## Pi 5 boot arguments
 
