@@ -67,4 +67,24 @@ constexpr Battery battery_state(bool plausible, uint32_t uv, uint32_t min_uv, bo
     return uv < min_uv ? Battery::Low : Battery::Good;
 }
 
+inline constexpr uint32_t kFloorEpoch = 1796083200u;
+
+constexpr bool epoch_plausible(uint32_t epoch) noexcept {
+    return epoch >= kFloorEpoch;
+}
+
+struct AlarmEnableProp {
+    uint32_t value{0u};
+    bool published{false};
+
+    constexpr bool wrote(bool ok, uint32_t enable) noexcept {
+        if (!ok) return false;
+        const uint32_t next = enable & 1u;
+        if (published && value == next) return false;
+        value = next;
+        published = true;
+        return true;
+    }
+};
+
 } // namespace ravyn::rtc

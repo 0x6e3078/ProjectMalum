@@ -35,6 +35,9 @@ class TestPi5Board(unittest.TestCase):
     def test_tag_reply(self):
         self.run_case("tag_reply")
 
+    def test_reply_validation(self):
+        self.run_case("reply_validation")
+
     def test_measured_reply(self):
         self.run_case("measured_reply")
 
@@ -83,5 +86,29 @@ class TestPi5Board(unittest.TestCase):
     def test_battery_low(self):
         self.run_case("battery_low")
 
+    def test_rtc_property_policy(self):
+        self.run_case("rtc_property_policy")
+
+    def test_nvme_smart_decode(self):
+        self.run_case("nvme_smart_decode")
+
+    def test_nvme_smart_refresh(self):
+        self.run_case("nvme_smart_refresh")
+
+    def test_sd_cid_decode(self):
+        self.run_case("sd_cid_decode")
+
+    def test_sd_card_detect(self):
+        self.run_case("sd_card_detect")
+
     def test_battery_unread(self):
         self.run_case("battery_unread")
+
+    def test_link_transitions(self):
+        self.run_case("link_transitions")
+
+    def test_link_mdio_fault(self):
+        self.run_case("link_mdio_fault")
+
+    def test_link_registry_props(self):
+        self.run_case("link_registry_props")

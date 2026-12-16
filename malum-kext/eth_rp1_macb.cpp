@@ -14,6 +14,8 @@
  */
 
 #include "eth_rp1_macb.hpp"
+#include "display_bcm2712.hpp"
+#include "link_state.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
@@ -230,6 +232,7 @@ struct DriverState {
     uint32_t speed_mbps;
     bool full_duplex;
     bool link_up;
+    bool mdio_fault;
     bool promisc;
     bool running;
     bool online;
@@ -346,48 +349,35 @@ bool poll_phy_link(bool log_changes) noexcept {
     /* Read BMSR twice (link-down bit is latch-low per IEEE 802.3) */
     (void)mdio_read(kPhyAddr, 1u);
     const int bmsr = mdio_read(kPhyAddr, 1u);
-    if (bmsr < 0 || (bmsr & 0xFFFF) == 0xFFFF) {
-        g_drv->link_up = false;
-        return false;
+    int aux = -1;
+    if (bmsr >= 0 && (bmsr & 0xFFFF) != 0xFFFF && (bmsr & 0x0004) != 0) {
+        aux = mdio_read(kPhyAddr, 0x19u);
     }
-    const bool up = ((bmsr & 0x0004) != 0);
+    const link::State prev{g_drv->link_up, g_drv->speed_mbps, g_drv->full_duplex, g_drv->mdio_fault};
+    const link::Step next = link::step(prev, bmsr, aux);
+    g_drv->link_up = next.state.up;
+    g_drv->speed_mbps = next.state.speed_mbps;
+    g_drv->full_duplex = next.state.full_duplex;
+    g_drv->mdio_fault = next.state.mdio_fault;
 
-    uint32_t spd = g_drv->speed_mbps ? g_drv->speed_mbps : 1000u;
-    bool fdx = true;
-    if (up) {
-        /* Broadcom BCM54213PE Auxiliary Status Summary (reg 0x19) bits [10:8] = HCD */
-        const int aux = mdio_read(kPhyAddr, 0x19u);
-        if (aux >= 0) {
-            const uint32_t hcd = static_cast<uint32_t>((aux >> 8) & 0x7u);
-            switch (hcd) {
-                case 7u: spd = 1000u; fdx = true;  break;
-                case 6u: spd = 1000u; fdx = false; break;
-                case 5u: spd = 100u;  fdx = true;  break;
-                case 3u: spd = 100u;  fdx = false; break;
-                case 2u: spd = 10u;   fdx = true;  break;
-                case 1u: spd = 10u;   fdx = false; break;
-                default: spd = 1000u; fdx = true;  break;
-            }
-        }
-    }
-
-    const bool changed = (up != g_drv->link_up) || (spd != g_drv->speed_mbps) ||
-                         (fdx != g_drv->full_duplex);
-    g_drv->link_up = up;
-    g_drv->speed_mbps = spd;
-    g_drv->full_duplex = fdx;
-
-    if (changed) {
-        apply_mac_link_config(spd, fdx, g_drv->promisc);
+    if (next.changed) {
+        apply_mac_link_config(g_drv->speed_mbps, g_drv->full_duplex, g_drv->promisc);
         if (g_drv->ifp) {
-            kpi_ifnet_set_baudrate(g_drv->ifp, up ? static_cast<uint64_t>(spd) * 1000000ULL : 0ULL);
+            kpi_ifnet_set_baudrate(
+                g_drv->ifp, next.state.up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
         }
-        if (log_changes) {
-            klog("[RAVYN-ETH] Link %s: %u Mbps %s-duplex (BCM54213PE RGMII-ID)\n",
-                 up ? "UP" : "DOWN", spd, fdx ? "full" : "half");
+        display::update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
+        if (log_changes && next.log) {
+            if (next.fault)
+                klog(
+                    "[RAVYN-ETH] Link DOWN (MDIO fault): %u Mbps %s-duplex preserved (BCM54213PE RGMII-ID)\n",
+                    g_drv->speed_mbps, g_drv->full_duplex ? "full" : "half");
+            else
+                klog("[RAVYN-ETH] Link %s: %u Mbps %s-duplex (BCM54213PE RGMII-ID)\n",
+                     next.state.up ? "UP" : "DOWN", g_drv->speed_mbps, g_drv->full_duplex ? "full" : "half");
         }
     }
-    return up;
+    return next.state.up;
 }
 
 /* =========================================================================
@@ -969,6 +959,9 @@ uint64_t discover_rp1_gem_phys() noexcept {
 bool register_ethernet() noexcept {
     if (g_drv && g_drv->online) return true;
 
+    /* Clear the Stage-4 stub's optimistic 1 Gbps link-up until real PHY init succeeds. */
+    display::update_ethernet_stub_link(false, 0u);
+
     g_drv = static_cast<DriverState *>(kpi_IOMallocData(sizeof(DriverState)));
     if (!g_drv) return false;
     mem_zero(g_drv, sizeof(DriverState));
@@ -1168,6 +1161,7 @@ bool register_ethernet() noexcept {
     g_drv->running = true;
     g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
     g_drv->online = true;
+    display::update_ethernet_stub_link(g_drv->link_up, g_drv->speed_mbps);
     g_drv->last_activity_us = now_usec();
     kpi_IOCreateThread(napi_worker_thread, nullptr);
 

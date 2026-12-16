@@ -3,7 +3,8 @@
 running macOS Big Sur 11.6 over 1 Gbps RP1 Ethernet (UDP port 9999).
 Uses pure Python stdlib (socket + zlib PNG writer).
 """
-import argparse, socket, struct, time, zlib
+import argparse
+import os, socket, struct, time, zlib
 from pathlib import Path
 
 
@@ -40,10 +41,10 @@ def write_png_rgb(path: Path, width: int, height: int, bgra_rows: list[bytes]):
     return non_black, (width // 16) * height
 
 
-def grab_screenshot(host: str, port: int, out_path: Path, timeout: float = 5.0):
+def grab_screenshot(host: str, port: int, out_path: Path, timeout: float = 5.0, bind: str = "192.168.77.1"):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
-    sock.bind(("192.168.77.1", 0))
+    sock.bind((bind, 0))
     sock.settimeout(0.8)
 
     width = 1024
@@ -140,13 +141,18 @@ def grab_screenshot(host: str, port: int, out_path: Path, timeout: float = 5.0):
     return got_chunks, total_chunks, non_black, sampled
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="192.168.77.2")
-    ap.add_argument("--port", type=int, default=9999)
+    ap.add_argument("--host", default=os.environ.get("PI5_HOST", "192.168.77.2"))
+    ap.add_argument("--bind", default=os.environ.get("PI5_BIND", "192.168.77.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PI5_UDP_PORT", "9999")))
     ap.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args()
-    grab_screenshot(args.host, args.port, args.out)
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
+    grab_screenshot(args.host, args.port, args.out, bind=args.bind)
 
 
 if __name__ == "__main__":

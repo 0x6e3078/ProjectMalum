@@ -29,13 +29,17 @@ HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 
 SOURCES = [
+    "boot_device.cpp",
     "vc_mailbox.cpp",
+    "cpu_report.cpp",
+    "sysinfo_pi5.cpp",
     "status_bcm2712.cpp",
     "led_bcm2712.cpp",
     "rtc_bcm2712.cpp",
     "sdhci_bcm2712.cpp",
     "pcie_bcm2712.cpp",
     "nvme_bcm2712.cpp",
+    "nvme_smart_uc.cpp",
     "v3d71_hw.cpp",
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
@@ -45,8 +49,32 @@ SOURCES = [
     "xhci_rp1.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
+    "bluetooth_cyw43455.cpp",
+    "wifi_sdio_bcm2712.cpp",
+    "wifi_sdio_dat1.cpp",
+    "cyw43455_firmware.cpp",
+    "cyw43455_link.cpp",
+    "wifi_native_wcl_scan.cpp",
+    "wifi_native_scan_worker.cpp",
+    "wifi_native_scan_events.cpp",
+    "wifi_native_wcl_kernel.cpp",
+    "wifi_native_wcl_join.cpp",
+    "wifi_native_join_worker.cpp",
+    "wifi_native_skywalk.cpp",
+    "wifi_native_skywalk_radio.cpp",
+    "wifi_native_wpa2.cpp",
+    "wifi_native_registry.cpp",
+    "wifi_native_boot.cpp",
+    "wifi_native.cpp",
     "pwrbtn_bcm2712.cpp",
+    "smc_pi5.cpp",
+    "hdmi_audio_bcm2712.cpp",
+    "hdmi_audio_iokit.cpp",
     "apple_usb.cpp",
+    "rp1_bus.cpp",
+    "rp1_msi.cpp",
+    "serial_pl011.cpp",
+    "header_rp1.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -56,6 +84,13 @@ def enc_bl(pc: int, target: int) -> int:
     if not (-(1 << 25) <= delta < (1 << 25)):
         raise ValueError(f"BL target out of range: {pc:#x} -> {target:#x}")
     return 0x94000000 | (delta & 0x3ffffff)
+
+
+def enc_b(pc: int, target: int) -> int:
+    delta = (target - pc) >> 2
+    if not (-(1 << 25) <= delta < (1 << 25)):
+        raise ValueError(f"B target out of range: {pc:#x} -> {target:#x}")
+    return 0x14000000 | (delta & 0x3ffffff)
 
 
 def main() -> None:
@@ -107,6 +142,8 @@ def main() -> None:
         "-ffreestanding",
         "-nostdlib",
         "-O2",
+        "-ffunction-sections",
+        "-fdata-sections",
         "-mcpu=cortex-a76",
         "-mgeneral-regs-only",
         # DMA rings and buffers are ml_io_map()ped as Device memory, where misaligned accesses fault;
@@ -126,9 +163,21 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
+    size_opt_sources = {
+        "wifi_sdio_bcm2712.cpp",
+        "wifi_sdio_dat1.cpp",
+        "cyw43455_firmware.cpp",
+        "cyw43455_link.cpp",
+        "wifi_native_registry.cpp",
+        "wifi_native_boot.cpp",
+        "wifi_native_join_worker.cpp",
+        "wifi_native_wpa2.cpp",
+        "wifi_native.cpp",
+    }
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        subprocess.run([*cflags, "-c", str(here / src_name), "-o", str(obj)], check=True)
+        opt = ["-Os"] if src_name in size_opt_sources else []
+        subprocess.run([*cflags, *opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
         objs.append(obj)
 
     # 3. Link into exact RX (FairPlayIOKit __TEXT_EXEC) and RW (FairPlayIOKit __DATA) addresses
@@ -167,6 +216,7 @@ SECTIONS {{
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
+         "-u", "ravyn_hv_vmm_present_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
@@ -201,6 +251,7 @@ SECTIONS {{
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]
+    vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
 
     assert 0 < len(rx_bytes) <= KEXT_RX_MAX and rx_span <= KEXT_RX_MAX, (
         f"RX overflow: {rx_span:#x} > {KEXT_RX_MAX:#x}"
@@ -240,12 +291,29 @@ SECTIONS {{
         raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
     struct.pack_into("<I", kc, hook_off, new_insn)
 
+    import gen_vma2_kpi
+
+    ref = args.kc_ref.read_bytes()
+    kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
+
+    # Patch sysctl_hv_vmm_present -> ravyn_hv_vmm_present_hook (no-op unless malum_bt=1)
+    vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
+    vmm_off = vmm_target_va - VIRT_BASE
+    cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
+    new_vmm = enc_b(vmm_target_va, vmm_hook_va)
+    cur_is_kext_b = False
+    if (cur_vmm & 0xfc000000) == 0x14000000:
+        imm26 = cur_vmm & 0x3ffffff
+        if imm26 & (1 << 25):
+            imm26 -= (1 << 26)
+        cur_target = vmm_target_va + (imm26 << 2)
+        cur_is_kext_b = KEXT_RX_VA <= cur_target < KEXT_RX_VA + KEXT_RX_MAX
+    if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
+        raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
+    struct.pack_into("<I", kc, vmm_off, new_vmm)
+
     if args.apple_usb:
         import apple_usb_patches
-        import gen_vma2_kpi
-
-        ref = args.kc_ref.read_bytes()
-        kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
         set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
                                             KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
@@ -255,7 +323,10 @@ SECTIONS {{
         print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
 
     args.kc_out.write_bytes(kc)
-    print(f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x}")
+    print(
+        f"[PI5-KEXT] Injected into {args.kc_out} | hook {HOOK_BL_VA:#x} -> {entry_va:#x} | "
+        f"vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}"
+    )
 
 
 if __name__ == "__main__":

@@ -12,7 +12,11 @@
  */
 
 #include "sdhci_bcm2712.hpp"
+#include "boot_device.hpp"
 #include "led_bcm2712.hpp"
+#include "partition_map.hpp"
+#include "sd_cid.hpp"
+#include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::sdhci {
@@ -54,9 +58,10 @@ inline constexpr uint32_t kCfgCqCapability   = kCfgBase + 0x04Cu;
 inline constexpr uint32_t kCfgMax50MhzMode   = kCfgBase + 0x1ACu;
 
 /* BCM2712 Always-On GPIO (gio_aon @ 0x107d517c00)
- * bcm2712-rpi-5-b.dts:
+ * bcm2712-rpi-5-b.dts (&sdio1):
  *   pin 3: sd_io_1v8_reg (0 = 3.3V, 1 = 1.8V)
- *   pin 4: sd_vcc_reg    (0 = OFF,  1 = 3.3V ON) */
+ *   pin 4: sd_vcc_reg    (0 = OFF,  1 = 3.3V ON)
+ *   pin 5: cd-gpios = <&gio_aon 5 GPIO_ACTIVE_LOW> (0 = present, 1 = absent) */
 inline constexpr uint32_t kGioData  = 0x04u;
 inline constexpr uint32_t kGioIoDir = 0x08u;
 inline constexpr uint32_t kPinIo1v8 = (1u << 3);
@@ -122,7 +127,14 @@ struct Controller {
     bool has_cmd23;
     bool read_only;
     bool online;
+    bool removable;
+    bool card_present;
+    bool card_changed;
+    bool is_root_card;
+    bool publish_deferred;
+    IOService *svc;
     const char *mode_name;
+    sd::CardIdentity ident;
 };
 
 Controller g_ctl{};
@@ -771,8 +783,10 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         klog("[RAVYN-SDHCI] CMD2 failed\n");
         return false;
     }
-    const uint32_t cid3 = resp[3];
-    const uint32_t cid2 = resp[2];
+    const uint32_t cid_resp[4] = {resp[0], resp[1], resp[2], resp[3]};
+    const uint32_t cid3 = cid_resp[3];
+    const uint32_t cid2 = cid_resp[2];
+    g_ctl.ident = sd::decode_sdhci_cid(cid_resp, g_ctl.sdhc);
 
     if (!send_cmd(3u, 0u, kResp48, resp)) {
         klog("[RAVYN-SDHCI] CMD3 failed\n");
@@ -926,14 +940,18 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         g_ctl.read_only = false;
     }
 
-    /* Quick 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts!) */
+    /* Quick 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts); opt out with malum_sd_bench=0. */
     uint32_t mbps = 0u;
-    if (g_ctl.block_count >= 16384ULL) {
+    int bench_arg = 1;
+    const bool bench_present = kpi_PE_parse_boot_argn("malum_sd_bench", &bench_arg, sizeof(bench_arg));
+    if (sd::bench_enabled(bench_present, bench_arg) && g_ctl.block_count >= 16384ULL) {
         const uint64_t t0 = now_usec();
         bool bench_ok = true;
+        uint32_t failed_burst = 0u;
         for (uint32_t i = 0; i < 16u; ++i) {
             if (!transfer(static_cast<uint64_t>(i) * kMaxChunkSectors, kMaxChunkSectors, true, g_ctl.bounce)) {
                 bench_ok = false;
+                failed_burst = i;
                 break;
             }
         }
@@ -941,6 +959,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         if (bench_ok && dt > 0ULL) {
             /* 8 MiB = 8,388,608 bytes; MB/s = (8388608 / dt_us) */
             mbps = static_cast<uint32_t>((8ULL * 1000000ULL) / dt);
+        } else if (!bench_ok) {
+            klog("[RAVYN-SDHCI] 8 MiB boot benchmark failed at burst %u/16\n", failed_burst);
         }
     }
 
@@ -985,16 +1005,13 @@ IOReturn blk_doSynchronizeCache(void *) noexcept { return kIOReturnSuccess; }
 IOReturn blk_doSynchronize(void *, uint64_t, uint64_t, uint32_t) noexcept { return kIOReturnSuccess; }
 
 char *blk_getVendorString(void *) noexcept {
-    static char s[] = "Broadcom";
-    return s;
+    return g_ctl.ident.vendor;
 }
 char *blk_getProductString(void *) noexcept {
-    static char s[] = "BCM2712 SDHCI UHS-I SDXC";
-    return s;
+    return g_ctl.ident.product;
 }
 char *blk_getRevisionString(void *) noexcept {
-    static char s[] = "2.0";
-    return s;
+    return g_ctl.ident.revision;
 }
 char *blk_getAdditionalInfo(void *) noexcept {
     static char s[] = "Project Malum BCM2712 SDR104 ADMA2-64";
@@ -1014,6 +1031,11 @@ IOReturn blk_reportMaxValidBlock(void *, uint64_t *out) noexcept {
 }
 
 IOReturn blk_reportMediaState(void *, bool *media_present, bool *changed_state) noexcept {
+    if (g_ctl.removable) {
+        if (media_present) *media_present = __atomic_load_n(&g_ctl.card_present, __ATOMIC_RELAXED);
+        if (changed_state) *changed_state = __atomic_exchange_n(&g_ctl.card_changed, false, __ATOMIC_RELAXED);
+        return kIOReturnSuccess;
+    }
     if (media_present) *media_present = g_ctl.online;
     if (changed_state) *changed_state = false;
     return kIOReturnSuccess;
@@ -1021,7 +1043,7 @@ IOReturn blk_reportMediaState(void *, bool *media_present, bool *changed_state) 
 
 IOReturn blk_reportEjectability(void *, bool *out) noexcept {
     if (!out) return kIOReturnBadArgument;
-    *out = false;
+    *out = g_ctl.removable;
     return kIOReturnSuccess;
 }
 
@@ -1039,8 +1061,30 @@ IOReturn blk_reportPollRequirements(void *, bool *poll_req, bool *poll_exp) noex
 
 IOReturn blk_reportRemovability(void *, bool *out) noexcept {
     if (!out) return kIOReturnBadArgument;
-    *out = false;
+    *out = g_ctl.removable;
     return kIOReturnSuccess;
+}
+
+void card_detect_poll(void *) noexcept {
+    sd::CardDetectDebounce cd{};
+    cd.sample(__atomic_load_n(&g_ctl.card_present, __ATOMIC_RELAXED));
+    for (;;) {
+        kpi_IOSleep(250u);
+        if (!g_ctl.gio_aon.valid()) continue;
+        const bool present = sd::cd_pin_present(g_ctl.gio_aon.rd32(kGioData));
+        const auto tr = cd.sample(present);
+        if (tr == sd::CardDetectDebounce::Transition::Removed) {
+            __atomic_store_n(&g_ctl.card_present, false, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_ctl.card_changed, true, __ATOMIC_RELAXED);
+            if (g_ctl.svc) kpi_IORegistryEntry_setPropBool(g_ctl.svc, "CardPresent", false);
+            klog("[RAVYN-SDHCI] card removed (gio_aon[5]=1)\n");
+        } else if (tr == sd::CardDetectDebounce::Transition::Inserted) {
+            __atomic_store_n(&g_ctl.card_present, true, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_ctl.card_changed, true, __ATOMIC_RELAXED);
+            if (g_ctl.svc) kpi_IORegistryEntry_setPropBool(g_ctl.svc, "CardPresent", true);
+            klog("[RAVYN-SDHCI] card inserted (gio_aon[5]=0; hot re-init disabled)\n");
+        }
+    }
 }
 
 IOReturn blk_reportWriteProtection(void *, bool *out) noexcept {
@@ -1252,11 +1296,13 @@ bool register_service() noexcept {
         repair_primary_gpt_from_backup();
     }
 
-    if (transfer(0ULL, 6u, true, g_ctl.bounce)) {
+    storage::gpt::Partitions disk{};
+    if (transfer(0ULL, 34u, true, g_ctl.bounce)) {
         const uint16_t mbr_sig = *reinterpret_cast<const uint16_t *>(g_ctl.bounce + 510);
         const uint64_t gpt_sig = *reinterpret_cast<const uint64_t *>(g_ctl.bounce + 512);
         klog("[RAVYN-SDHCI] LBA0 MBR=0x%04x LBA1 GPT=0x%016llx\n",
              mbr_sig, static_cast<unsigned long long>(gpt_sig));
+        disk = storage::gpt::prefix(g_ctl.bounce, 34u, bootdev::entry_is_recorded_root);
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -1308,13 +1354,31 @@ bool register_service() noexcept {
         return false;
     }
 
+    const bool publish_now =
+        bootdev::publish_before_root(bootdev::Transport::Sd, disk.hasApfs, disk.hasRoot, "microSD");
+    g_ctl.is_root_card = publish_now;
+    g_ctl.publish_deferred = !publish_now;
+
+    int rem_arg = 0;
+    g_ctl.removable =
+        (kpi_PE_parse_boot_argn("malum_sd_removable", &rem_arg, sizeof(rem_arg)) && rem_arg == 1) ||
+        !g_ctl.is_root_card;
+    g_ctl.card_present =
+        g_ctl.gio_aon.valid() ? sd::cd_pin_present(g_ctl.gio_aon.rd32(kGioData)) : g_ctl.online;
+    g_ctl.card_changed = false;
+
     auto *svc = static_cast<IOService *>(g_instance);
+    g_ctl.svc = svc;
     kpi_IORegistryEntry_setName(svc, "RavynPi5SDHCI", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5SDHCI");
+    kpi_IORegistryEntry_setPropBool(svc, "CardPresent", g_ctl.card_present);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountRead", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountWrite", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkSectors, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountWrite", kMaxChunkSectors, 64u);
+    storage_props::publish(svc,
+                           {nullptr, blk_getProductString(svc), blk_getRevisionString(svc), nullptr,
+                            "Solid State", "Secure Digital", g_ctl.is_root_card ? "Internal" : "External"});
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) {
@@ -1322,9 +1386,28 @@ bool register_service() noexcept {
         return false;
     }
     kpi_IOService_start(svc, resources);
-    kpi_IOService_registerService(svc, 0u);
-    klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice -> publishing disk0/APFS!\n");
+    if (g_ctl.publish_deferred) {
+        klog("[RAVYN-SDHCI] card is not the startup disk -> deferring registration until after root\n");
+    } else {
+        kpi_IOService_registerService(svc, 0u);
+        klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice (CardPresent=%d removable=%d) -> "
+             "publishing disk0/APFS!\n",
+             g_ctl.card_present ? 1 : 0, g_ctl.removable ? 1 : 0);
+    }
+    if (g_ctl.removable && g_ctl.gio_aon.valid()) {
+        if (!kpi_IOCreateThread(card_detect_poll, nullptr)) {
+            klog("[RAVYN-SDHCI] warning: card-detect poll thread creation failed\n");
+        }
+    }
     return true;
+}
+
+void root_device_resolved() noexcept {
+    if (g_ctl.online && g_ctl.publish_deferred && g_ctl.svc) {
+        g_ctl.publish_deferred = false;
+        klog("[RAVYN-SDHCI] root device resolved -> registering deferred microSD now\n");
+        kpi_IOService_registerService(g_ctl.svc, 0u);
+    }
 }
 
 bool is_online() noexcept { return g_ctl.online; }

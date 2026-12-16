@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 
+#include "board_info.hpp"
+
 namespace ravyn::led {
 
 enum class Mode { Activity, Steady, Off, Invalid };
@@ -26,7 +28,7 @@ constexpr bool is_pi5(uint32_t rev) noexcept {
     return (rev & (1u << 23)) && ((rev >> 12) & 15u) == 4u && ((rev >> 4) & 255u) == 0x17u;
 }
 constexpr uint32_t mux_shift(uint32_t rev) noexcept {
-    return (rev & 15u) ? 0u : 4u;
+    return board::is_bcm2712_d0(rev) ? 0u : 4u;
 }
 
 inline constexpr uint32_t kAct = 1u << 9;

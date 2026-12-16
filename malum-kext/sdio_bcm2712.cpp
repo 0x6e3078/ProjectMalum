@@ -12,6 +12,7 @@
  */
 
 #include "sdio_bcm2712.hpp"
+#include "board_info.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -117,11 +118,8 @@ struct Host {
 Host *g_host = nullptr;
 
 void apply_pinmux_and_power_on() noexcept {
-    // Pi 5 board revision low nibble: 0 = C0 (0xd04170), >= 1 = D0 (0xd04171).
-    mbox::Telemetry tel{};
-    mbox::query_telemetry(tel);
-    const uint32_t rev = tel.board_rev;
-    const bool is_d0 = ((rev & 0xFu) >= 1u);
+    const uint32_t rev = mbox::board_revision();
+    const bool is_d0 = board::is_bcm2712_d0(rev);
     const PinMuxDesc *table = is_d0 ? kPinsD0 : kPinsC0;
     const size_t count =
         is_d0 ? (sizeof(kPinsD0) / sizeof(kPinsD0[0])) : (sizeof(kPinsC0) / sizeof(kPinsC0[0]));
@@ -490,7 +488,8 @@ bool init() noexcept {
     g_host->lock = kpi_IOLockAlloc();
     if (!g_host->lock) return false;
 
-    if (!g_host->mmio.map(kSdio2Phys, 0x1000u) || !g_host->pinctrl.map(kPinctrlPhys, 0x1000u) ||
+    const bool is_d0 = board::is_bcm2712_d0(mbox::board_revision());
+    if (!g_host->mmio.map(kSdio2Phys, 0x1000u) || !g_host->pinctrl.map(kPinctrlPhys, is_d0 ? 0x20u : 0x30u) ||
         !g_host->gio.map(kGioPhys, 0x1000u)) {
         klog("[PI5-SDIO2] Failed to map SDIO2/pinctrl/gio MMIO\n");
         return false;

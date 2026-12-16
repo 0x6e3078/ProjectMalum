@@ -11,6 +11,7 @@ Supports:
   - Clean request/transfer logging for autonomous bring-up verification
 """
 import argparse
+import os
 import socket
 import struct
 import threading
@@ -161,12 +162,16 @@ def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
         tsock.close()
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True, help="TFTP root directory")
-    ap.add_argument("--bind", default="0.0.0.0", help="Bind IP address")
-    ap.add_argument("--port", type=int, default=69, help="UDP port (default 69)")
-    args = ap.parse_args()
+    ap.add_argument("--bind", default=os.environ.get("PI5_TFTP_BIND", "0.0.0.0"), help="Bind IP address")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PI5_TFTP_PORT", "69")), help="UDP port (default 69)")
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     root = Path(args.root).resolve()
     root.mkdir(parents=True, exist_ok=True)

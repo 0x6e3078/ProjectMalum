@@ -1,6 +1,7 @@
 /* One named IOService under IOResources. It needs no custom methods or user client. */
 #include "status_bcm2712.hpp"
 #include "led_bcm2712.hpp"
+#include "pmic_rails.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::status {
@@ -61,7 +62,11 @@ bool publish(const Stages &s) noexcept {
     put("AppleUSBSelected", s.apple_usb);
     if (!s.apple_usb) put("USB", s.usb);
     put("WiFi", s.wifi);
+    put("Bluetooth", s.bluetooth);
     put("PowerButton", s.power_button);
+    put("SMC", s.smc);
+    put("Header", s.header);
+    put("HDMIAudio", s.hdmi_audio);
     uint32_t fw;
     if (mbox::firmware_revision(fw)) put("FirmwareRevision", fw);
     if (mbox::board_revision()) put("BoardRevision", mbox::board_revision());
@@ -106,6 +111,42 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
     const bool arm_ok = arm.sample(svc, mbox::kClkArm, mbox::arm_target_hz());
     const bool v3d_ok = v3d.sample(svc, mbox::kClkV3d, mbox::v3d_target_hz());
     clocks_valid.set(svc, arm_ok && v3d_ok);
+}
+
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+bool update_pmic(const char *pmic_text) noexcept {
+    auto *svc = __atomic_load_n(&g_service, __ATOMIC_ACQUIRE);
+    if (!svc) return false;
+
+    const auto core = pmic::read(pmic_text, "VDD_CORE");
+    if (core.paired()) {
+        kpi_IORegistryEntry_setPropU64(svc, "CoreRailMicrovolts", core.uv, 64u);
+        kpi_IORegistryEntry_setPropU64(svc, "CoreRailMicroamps", core.ua, 64u);
+    }
+    kpi_IORegistryEntry_setPropBool(svc, "CoreRailValid", core.paired());
+
+    auto *sample = kpi_OSDictionary_withCapacity(sizeof(pmic::rails) / sizeof(pmic::rails[0]));
+    if (!sample) return true;
+    auto put_u64 = [](OSObject *dict, const char *key, uint64_t val) {
+        if (auto *num = kpi_OSNumber_withNumber(val, 64u)) {
+            kpi_OSDictionary_setObject(dict, key, num);
+            kpi_OSObject_release(num);
+        }
+    };
+    for (const auto *name : pmic::rails) {
+        const auto r = pmic::read(pmic_text, name);
+        if (!r.voltage && !r.current) continue;
+        auto *rail = kpi_OSDictionary_withCapacity(3u);
+        if (!rail) continue;
+        if (r.voltage) put_u64(rail, "Microvolts", r.uv);
+        if (r.current) put_u64(rail, "Microamps", r.ua);
+        if (r.paired()) put_u64(rail, "Microwatts", r.microwatts());
+        kpi_OSDictionary_setObject(sample, name, rail);
+        kpi_OSObject_release(rail);
+    }
+    kpi_IORegistryEntry_setPropObj(svc, "PowerRails", sample);
+    kpi_OSObject_release(sample);
+    return true;
 }
 
 } // namespace ravyn::status

@@ -5,6 +5,7 @@ Binds UDP 67 on the direct Ethernet interface (192.168.77.1) and leases 192.168.
 with Gateway=192.168.77.1 and TFTP Next-Server (siaddr)=192.168.77.1 + Option 43 RPi PXE.
 """
 import argparse
+import os
 import socket
 import struct
 
@@ -67,11 +68,16 @@ def build_reply(req: bytes, msg_type: int, server_ip: str, client_ip: str) -> by
     opts += b"\xff"
     return hdr + bytes(opts)
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--server-ip", default="192.168.77.1")
-    ap.add_argument("--client-ip", default="192.168.77.2")
-    args = ap.parse_args()
+    ap.add_argument("--server-ip", default=os.environ.get("PI5_BIND", "192.168.77.1"))
+    ap.add_argument("--client-ip", default=os.environ.get("PI5_HOST", "192.168.77.2"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PI5_DHCP_PORT", "67")))
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     # Windows requires binding 0.0.0.0:67 to receive 255.255.255.255 DHCP DISCOVERs!
     # Filter strictly to Raspberry Pi MAC OUIs so we never answer other LAN devices.
@@ -79,7 +85,7 @@ def main():
     rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    rx_sock.bind(("0.0.0.0", 67))
+    rx_sock.bind(("0.0.0.0", args.port))
 
     tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

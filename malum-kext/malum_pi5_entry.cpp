@@ -11,16 +11,24 @@
  */
 
 #include "apple_usb.hpp"
+#include "bluetooth_cyw43455.hpp"
+#include "boot_device.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
+#include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
+#include "header_rp1.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
+#include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
+#include "sysinfo_pi5.hpp"
+#include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
 #include "led_bcm2712.hpp"
@@ -46,31 +54,29 @@ extern "C" void *memset(void *dst, int c, size_t n) {
 /* Darwin ARM64 variadic ABI trampoline:
  *   x0 = fmt, x1 = const uint64_t *args, x2 = count
  * Places args[0..count-1] sequentially at [sp + 0..], 16-byte aligned, then calls kpi_IOLog. */
-__asm__(
-    ".text\n"
-    ".balign 4\n"
-    ".global ravyn_darwin_iolog_tramp\n"
-    "ravyn_darwin_iolog_tramp:\n"
-    "  stp x29, x30, [sp, #-16]!\n"
-    "  mov x29, sp\n"
-    "  cbz x2, 2f\n"
-    "  lsl x3, x2, #3\n"
-    "  add x3, x3, #15\n"
-    "  and x3, x3, #~15\n"
-    "  sub sp, sp, x3\n"
-    "  mov x4, #0\n"
-    "1:\n"
-    "  ldr x5, [x1, x4, lsl #3]\n"
-    "  str x5, [sp, x4, lsl #3]\n"
-    "  add x4, x4, #1\n"
-    "  cmp x4, x2\n"
-    "  b.lo 1b\n"
-    "2:\n"
-    "  bl kpi_IOLog\n"
-    "  mov sp, x29\n"
-    "  ldp x29, x30, [sp], #16\n"
-    "  ret\n"
-);
+__asm__(".text\n"
+        ".balign 4\n"
+        ".global ravyn_darwin_iolog_tramp\n"
+        "ravyn_darwin_iolog_tramp:\n"
+        "  stp x29, x30, [sp, #-16]!\n"
+        "  mov x29, sp\n"
+        "  cbz x2, 2f\n"
+        "  lsl x3, x2, #3\n"
+        "  add x3, x3, #15\n"
+        "  and x3, x3, #~15\n"
+        "  sub sp, sp, x3\n"
+        "  mov x4, #0\n"
+        "1:\n"
+        "  ldr x5, [x1, x4, lsl #3]\n"
+        "  str x5, [sp, x4, lsl #3]\n"
+        "  add x4, x4, #1\n"
+        "  cmp x4, x2\n"
+        "  b.lo 1b\n"
+        "2:\n"
+        "  bl kpi_IOLog\n"
+        "  mov sp, x29\n"
+        "  ldp x29, x30, [sp], #16\n"
+        "  ret\n");
 
 /* The platform device already exists at bsd_init. Replace only the public
  * OSString. The device tree and the platform UUID keep their original values. */
@@ -88,18 +94,24 @@ static void publish_board_serial() noexcept {
     ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
 }
 
-extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize,
-                                              uint32_t *rootDev, uint32_t *flags) {
+extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
+                                              uint32_t *flags) {
     static bool s_initialized = false;
+    static bool s_pi5_active = false;
     if (!s_initialized) {
         s_initialized = true;
         int is_pi5 = 0;
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
+            s_pi5_active = true;
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
+            ravyn::bootdev::init();
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
             ravyn::status::Stages stages{};
             stages.mailbox = ravyn::mbox::init();
-            if (stages.mailbox) publish_board_serial();
+            if (stages.mailbox) {
+                publish_board_serial();
+                ravyn::sysinfo::publish();
+            }
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
             stages.rtc = ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
@@ -126,10 +138,28 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 stages.usb = ravyn::xhci::register_usb();
             }
 
-            ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
-            stages.wifi = ravyn::wifi::register_wifi();
+            if (ravyn::wifi_native::selected()) {
+                ravyn::klog(
+                    "[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
+                stages.wifi = ravyn::wifi_native::register_wifi();
+            } else {
+                ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+                stages.wifi = ravyn::wifi::register_wifi();
+            }
+            if (ravyn::bt::enabled()) {
+                ravyn::klog("[RAVYN-PI5] Stage 7b: BCM2712 CYW43455 Bluetooth H4 UART (malum_bt=1)...\n");
+                stages.bluetooth = ravyn::bt::register_bluetooth();
+            }
             ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
             stages.power_button = ravyn::pwrbtn::register_power_button();
+            ravyn::klog("[RAVYN-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
+            stages.smc = ravyn::smc::start();
+            ravyn::klog("[RAVYN-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
+            stages.header = ravyn::header::start();
+            if (ravyn::hdmi_audio::enabled()) {
+                ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
+                stages.hdmi_audio = ravyn::hdmi_audio::register_device();
+            }
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);
@@ -137,5 +167,15 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
     }
-    return kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    if (s_pi5_active) {
+        if (rootName && rootNameSize) {
+            const uint64_t root_id = ravyn::bootdev::root_resolved(rootName);
+            if (status == 0) ravyn::bootdev::publish_boot_uuid(root_id);
+        }
+        ravyn::usb_stor::root_device_resolved();
+        ravyn::sdhci::root_device_resolved();
+        ravyn::nvme::root_device_resolved();
+    }
+    return status;
 }

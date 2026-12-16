@@ -7,23 +7,10 @@
  * SMART/Health telemetry, TRIM/DSM, HMB capability reporting, and CSTS.CFS reset recovery.
  */
 
+#include "nvme_smart.hpp"
 #include <stdint.h>
 
 namespace ravyn::nvme {
-
-struct SmartHealth {
-    bool valid;
-    uint8_t critical_warning;
-    uint16_t temperature_k;
-    uint8_t avail_spare;
-    uint8_t avail_spare_thresh;
-    uint8_t pct_used;
-    uint64_t data_units_read;
-    uint64_t data_units_written;
-    uint64_t power_cycles;
-    uint64_t power_on_hours;
-    uint64_t media_errors;
-};
 
 struct ControllerInfo {
     bool online;
@@ -46,8 +33,11 @@ struct ControllerInfo {
 };
 
 bool register_nvme() noexcept;
+void root_device_resolved() noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;
+void poll_smart(uint32_t now_ms) noexcept;
+bool read_temperature_millic(uint32_t *out_millic) noexcept;
 
 } // namespace ravyn::nvme
