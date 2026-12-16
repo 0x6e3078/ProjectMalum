@@ -7,10 +7,13 @@
  */
 
 #include "nvme_bcm2712.hpp"
+#include "boot_device.hpp"
 #include "nvme_smart_uc.hpp"
-#include "malum_platform.hpp"
-#include "pcie_bcm2712.hpp"
 #include "led_bcm2712.hpp"
+#include "malum_platform.hpp"
+#include "partition_map.hpp"
+#include "pcie_bcm2712.hpp"
+#include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::nvme {
@@ -134,6 +137,7 @@ uint64_t *g_prov_vptr = nullptr;
 uint64_t *g_blk_vptr = nullptr;
 void *g_prov_inst = nullptr;
 void *g_blk_inst = nullptr;
+bool g_publish_deferred = false;
 SmartRefreshPolicy g_smart_policy{};
 
 inline void trim_ascii(char *dst, const uint8_t *src, size_t len) noexcept {
@@ -699,6 +703,26 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     return kIOReturnSuccess;
 }
 
+storage::gpt::Partitions probe_nvme_partitions(NvmeDriver &d) noexcept {
+    if (!d.online || !d.info.sector_bytes || d.info.sector_bytes > 4096u || !d.scratch_dma.valid()) return {};
+    const uint32_t batch = 4096u / d.info.sector_bytes;
+    return storage::gpt::probe(
+        d.info.total_blocks, d.info.sector_bytes, batch,
+        [&](uint64_t lba, uint32_t blocks) -> const uint8_t * {
+            if (blocks == 0u || blocks > batch) return nullptr;
+            NvmeSqe cmd{};
+            cmd.opc = kIoRead;
+            cmd.nsid = 1u;
+            cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+            cmd.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);
+            cmd.cdw11 = static_cast<uint32_t>(lba >> 32);
+            cmd.cdw12 = blocks - 1u;
+            if (!submit_sync_cmd(d, d.io_q, cmd, 500000ULL)) return nullptr;
+            return d.scratch_dma.as<const uint8_t>();
+        },
+        bootdev::entry_is_recorded_root);
+}
+
 } // namespace
 
 bool is_online() noexcept {
@@ -904,6 +928,8 @@ bool register_nvme() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_blk_meta.as_meta());
     if (!kpi_IOBlockStorageDevice_init(blk, nullptr)) return false; /* see usb_storage_rp1.cpp */
     kpi_IORegistryEntry_setName(blk, "RavynPi5NVMe", nullptr);
+    storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
+                                 "Solid State", "PCI-Express", "Internal"});
     if (drv->info.smart.valid) {
         const smart::Backend backend{
             drv,
@@ -945,8 +971,24 @@ bool register_nvme() noexcept {
     kpi_IOService_start(prov, resources);
     if (!kpi_IOService_attach(blk, prov)) return false;
     kpi_IOService_start(blk, prov);
-    kpi_IOService_registerService(blk, 0u);
+
+    const auto disk = probe_nvme_partitions(*drv);
+    if (bootdev::publish_before_root(bootdev::Transport::Nvme, disk.hasApfs, disk.hasRoot, drv->info.model)) {
+        g_publish_deferred = false;
+        kpi_IOService_registerService(blk, 0u);
+    } else {
+        g_publish_deferred = true;
+        klog("[PI5-NVME] drive is not the startup disk -> deferring registration until after root\n");
+    }
     return true;
+}
+
+void root_device_resolved() noexcept {
+    if (g_nvme && g_nvme->online && g_publish_deferred && g_blk_inst) {
+        g_publish_deferred = false;
+        klog("[PI5-NVME] root device resolved -> registering deferred NVMe drive now\n");
+        kpi_IOService_registerService(static_cast<IOService *>(g_blk_inst), 0u);
+    }
 }
 
 void poll_smart(uint32_t now_ms) noexcept {

@@ -33,6 +33,7 @@ struct ControllerInfo {
 };
 
 bool register_nvme() noexcept;
+void root_device_resolved() noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;
