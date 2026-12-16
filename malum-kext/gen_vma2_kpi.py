@@ -30,15 +30,38 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOLockLock", "_IOLockLock"),
     ("kpi_IOLockUnlock", "_IOLockUnlock"),
     ("kpi_IOLockFree", "_IOLockFree"),
+    ("kpi_IOLockSleep", "_IOLockSleep"),
+    ("kpi_IOLockSleepDeadline", "_IOLockSleepDeadline"),
+    ("kpi_IOLockWakeup", "_IOLockWakeup"),
+    ("kpi_IOSimpleLockAlloc", "_IOSimpleLockAlloc"),
+    ("kpi_IOSimpleLockFree", "_IOSimpleLockFree"),
+    ("kpi_IOSimpleLockLock", "_IOSimpleLockLock"),
+    ("kpi_IOSimpleLockUnlock", "_IOSimpleLockUnlock"),
+    ("kpi_IORecursiveLockLock", "_IORecursiveLockLock"),
+    ("kpi_IORecursiveLockUnlock", "_IORecursiveLockUnlock"),
+    ("kpi_ml_set_interrupts_enabled", "_ml_set_interrupts_enabled"),
+    ("kpi_assert_wait_deadline", "_assert_wait_deadline"),
+    ("kpi_thread_block", "_thread_block"),
+    ("kpi_thread_wakeup_prim", "_thread_wakeup_prim"),
+    ("kpi_IOService_registerInterrupt", "__ZN9IOService17registerInterruptEiP8OSObjectPFvS1_PvPS_iES2_"),
+    ("kpi_IOService_enableInterrupt", "__ZN9IOService15enableInterruptEi"),
+    ("kpi_IOService_disableInterrupt", "__ZN9IOService16disableInterruptEi"),
+    ("kpi_IOService_unregisterInterrupt", "__ZN9IOService19unregisterInterruptEi"),
     ("kpi_PE_boot_args", "_PE_boot_args"),
     ("kpi_PE_parse_boot_argn", "_PE_parse_boot_argn"),
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
+    ("kpi_mach_absolute_time", "_mach_absolute_time"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
-    ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
+    ("kpi_IOExitThread", "_IOExitThread"),
     ("kpi_current_thread", "_current_thread"),
     ("kpi_thread_policy_set", "_thread_policy_set"),
     ("kpi_nanoseconds_to_absolutetime", "_nanoseconds_to_absolutetime"),
+    # Per-CPU idle accounting (PROCESSOR_CPU_LOAD_INFO) for CPU DVFS governor
+    ("kpi_processor_info", "_processor_info"),
+    ("kpi_cpu_to_processor", "_cpu_to_processor"),
+    ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
+    ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
     # OSMetaClass & OSObject
@@ -46,14 +69,18 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSMetaClass_postModLoad", "__ZN11OSMetaClass11postModLoadEPv"),
     ("kpi_OSMetaClass_ctor", "__ZN11OSMetaClassC2EPKcPKS_j"),
     ("kpi_OSMetaClass_instanceConstructed", "__ZNK11OSMetaClass19instanceConstructedEv"),
+    ("kpi_OSMetaClass_getClassSize", "__ZNK11OSMetaClass12getClassSizeEv"),
+    ("kpi_OSMetaClassBase_metaCast", "__ZNK15OSMetaClassBase8metaCastEPKc"),
+    ("kpi_OSCollectionIterator_getNextObject", "__ZN20OSCollectionIterator13getNextObjectEv"),
     ("kpi_OSObject_retain", "__ZNK8OSObject6retainEv"),
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
     ("kpi_OSData_withBytes", "__ZN6OSData9withBytesEPKvj"),
-    # IORegistryEntry & IOService
+    # IORegistryEntry, IOService & IOReporter
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
     ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
     ("kpi_IOService_serviceMatching", "__ZN9IOService15serviceMatchingEPKcP12OSDictionary"),
     ("kpi_IOService_copyMatchingService", "__ZN9IOService19copyMatchingServiceEP12OSDictionary"),
+    ("kpi_IOService_getMatchingServices", "__ZN9IOService19getMatchingServicesEP12OSDictionary"),
     ("kpi_IOPlatformExpert_getConsoleInfo", "__ZN16IOPlatformExpert14getConsoleInfoEP8PE_Video"),
     ("kpi_IOPlatformExpert_setConsoleInfo", "__ZN16IOPlatformExpert14setConsoleInfoEP8PE_Videoj"),
     ("kpi_IOBootFramebuffer_alloc", "__ZNK17IOBootFramebuffer9MetaClass5allocEv"),
@@ -62,22 +89,43 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOService_ctor", "__ZN9IOServiceC2EPK11OSMetaClass"),
     ("kpi_IOService_init", "__ZN9IOService4initEP12OSDictionary"),
     ("kpi_IOService_attach", "__ZN9IOService6attachEPS_"),
+    ("kpi_IOService_detach", "__ZN9IOService6detachEPS_"),
     ("kpi_IOService_start", "__ZN9IOService5startEPS_"),
     ("kpi_IOService_registerService", "__ZN9IOService15registerServiceEj"),
     ("kpi_IOService_publishResource", "__ZN9IOService15publishResourceEPKcP8OSObject"),
+    ("kpi_IOStateReporter_with", "__ZN15IOStateReporter4withEP9IOServicetiy"),
+    ("kpi_IOStateReporter_setChannelState", "__ZN15IOStateReporter15setChannelStateEyy"),
+    ("kpi_IOReporter_addChannel", "__ZN10IOReporter10addChannelEyPKc"),
+    ("kpi_IOReporter_configureReport", "__ZN10IOReporter15configureReportEP19IOReportChannelListjPvS2_"),
+    ("kpi_IOReporter_updateReport", "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_"),
+    ("kpi_IOReportLegend_addReporterLegend", "__ZN14IOReportLegend17addReporterLegendEP9IOServiceP10IOReporterPKcS5_"),
     ("kpi_IORTC_ctor", "__ZN5IORTCC2EPK11OSMetaClass"),
     ("kpi_gMetaClass_IORTC", "__ZN5IORTC10gMetaClassE"),
     ("kpi_vtable_IORTC", "__ZTV5IORTC"),
     ("kpi_IOService_terminate", "__ZN9IOService9terminateEj"),
+    ("kpi_IORegistryEntry_alloc", "__ZNK15IORegistryEntry9MetaClass5allocEv"),
+    ("kpi_IORegistryEntry_init", "__ZN15IORegistryEntry4initEP12OSDictionary"),
     ("kpi_IORegistryEntry_setName", "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"),
     ("kpi_IORegistryEntry_setPropStr", "__ZN15IORegistryEntry11setPropertyEPKcS1_"),
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
     ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),
     ("kpi_IORegistryEntry_setPropObj", "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject"),
-    ("kpi_IORegistryEntry_copyProperty", "__ZNK15IORegistryEntry12copyPropertyEPKc"),
-    ("kpi_IORegistryEntry_getPlane", "__ZN15IORegistryEntry8getPlaneEPKc"),
-    ("kpi_IORegistryEntry_fromPath", "__ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_"),
     ("kpi_IORegistryEntry_getRegistryEntryID", "__ZN15IORegistryEntry18getRegistryEntryIDEv"),
+    ("kpi_IORegistryEntry_getRegistryRoot", "__ZN15IORegistryEntry15getRegistryRootEv"),
+    ("kpi_IORegistryEntry_getPlane", "__ZN15IORegistryEntry8getPlaneEPKc"),
+    ("kpi_IORegistryEntry_makePlane", "__ZN15IORegistryEntry9makePlaneEPKc"),
+    ("kpi_IORegistryEntry_attachToParent", "__ZN15IORegistryEntry14attachToParentEPS_PK15IORegistryPlane"),
+    ("kpi_IORegistryEntry_detachFromParent", "__ZN15IORegistryEntry16detachFromParentEPS_PK15IORegistryPlane"),
+    ("kpi_IORegistryEntry_copyParentEntry", "__ZNK15IORegistryEntry15copyParentEntryEPK15IORegistryPlane"),
+    ("kpi_IORegistryEntry_isParent", "__ZNK15IORegistryEntry8isParentEPS_PK15IORegistryPlaneb"),
+    ("kpi_IORegistryEntry_copyProperty", "__ZNK15IORegistryEntry12copyPropertyEPKc"),
+    ("kpi_IORegistryEntry_fromPath", "__ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_"),
+    ("kpi_gMetaClass_IORegistryEntry", "__ZN15IORegistryEntry10gMetaClassE"),
+    ("kpi_gIODTPlane", "_gIODTPlane"),
+    ("kpi_gIOServicePlane", "_gIOServicePlane"),
+    ("kpi_IOBSDNameMatching", "_IOBSDNameMatching"),
+    ("kpi_IOBSDRegistryEntryForDeviceTree", "_IOBSDRegistryEntryForDeviceTree"),
+    ("kpi_uuid_parse", "_uuid_parse"),
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),
     ("kpi_IOBlockStorageDevice_init", "__ZN20IOBlockStorageDevice4initEP12OSDictionary"),
@@ -85,6 +133,13 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOUserClient_ctor", "__ZN12IOUserClientC2EPK11OSMetaClass"),
     ("kpi_IOUserClient_initWithTask4", "__ZN12IOUserClient12initWithTaskEP4taskPvjP12OSDictionary"),
     ("kpi_IOUserClient_clientHasPrivilege", "__ZN12IOUserClient18clientHasPrivilegeEPvPKc"),
+    ("kpi_IOUserClient_copyClientEntitlement", "__ZN12IOUserClient21copyClientEntitlementEP4taskPKc"),
+    ("kpi_IOUserClient_setAsyncReference64", "__ZN12IOUserClient19setAsyncReference64EPyP8ipc_portyyP4task"),
+    ("kpi_ipc_port_release_send", "_ipc_port_release_send"),
+    ("kpi_copyout", "_copyout"),
+    ("kpi_kauth_getuid", "_kauth_getuid"),
+    ("kpi_kauth_cred_get", "_kauth_cred_get"),
+    ("kpi_kauth_cred_getuid", "_kauth_cred_getuid"),
     ("kpi_IOAccelerator_ctor", "__ZN13IOAcceleratorC2EPK11OSMetaClass"),
     ("kpi_IOGPU_ctor", "__ZN5IOGPUC2EPK11OSMetaClass"),
     ("kpi_IOMobileFramebuffer_ctor", "__ZN19IOMobileFramebufferC2EPK11OSMetaClass"),
@@ -120,6 +175,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # BSD Networking KPI (ifnet, ether, mbuf, bpf) for native Gigabit en0
     ("kpi_ifnet_allocate", "_ifnet_allocate"),
     ("kpi_ifnet_attach", "_ifnet_attach"),
+    ("kpi_ifnet_release", "_ifnet_release"),
+    ("kpi_ifnet_event", "_ifnet_event"),
     ("kpi_ifnet_input_extended", "_ifnet_input_extended"),
     ("kpi_ifnet_softc", "_ifnet_softc"),
     ("kpi_ifnet_flags", "_ifnet_flags"),
@@ -164,7 +221,21 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOHIDDevice_init", "__ZN11IOHIDDevice4initEP12OSDictionary"),
     ("kpi_IOHIDDevice_start", "__ZN11IOHIDDevice5startEP9IOService"),
     ("kpi_IOHIDDevice_handleReport", "__ZN11IOHIDDevice12handleReportEP18IOMemoryDescriptor15IOHIDReportTypej"),
-    # IOMobileFramebufferLegacy display driver (iomfb_pi5.cpp)
+    # AppleSMC & IOHIDEventService thermal / button sensors
+    ("kpi_gMetaClass_AppleSMC", "__ZN8AppleSMC10gMetaClassE"),
+    ("kpi_vtable_AppleSMC", "__ZTV8AppleSMC"),
+    ("kpi_vtable_IOHIDEventService", "__ZTV17IOHIDEventService"),
+    ("kpi_gMetaClass_IOHIDEventService", "__ZN17IOHIDEventService10gMetaClassE"),
+    ("kpi_IOHIDEventService_ctor", "__ZN17IOHIDEventServiceC2EPK11OSMetaClass"),
+    ("kpi_IOHIDEventService_init", "__ZN17IOHIDEventService4initEP12OSDictionary"),
+    ("kpi_IOHIDEventService_start", "__ZN17IOHIDEventService5startEP9IOService"),
+    ("kpi_IOHIDEventService_handleStart", "__ZN17IOHIDEventService11handleStartEP9IOService"),
+    ("kpi_IOHIDEventService_dispatchEvent", "__ZN17IOHIDEventService13dispatchEventEP10IOHIDEventj"),
+    ("kpi_IOHIDEvent_keyboardEvent", "__ZN10IOHIDEvent13keyboardEventEyjjbj"),
+    ("kpi_IOHIDEvent_temperatureEvent", "__ZN10IOHIDEvent16temperatureEventEyij"),
+    ("kpi_IOHIDEvent_getIntegerValue", "__ZN10IOHIDEvent15getIntegerValueEjj"),
+    ("kpi_IOWorkLoop_workLoop", "__ZN10IOWorkLoop8workLoopEv"),
+    # IOMobileFramebufferLegacy & IOAVFamily display driver
     ("kpi_IOMobileFramebufferLegacy_init", "__ZN25IOMobileFramebufferLegacy4initEP12OSDictionary"),
     ("kpi_IOMFBLegacy_update_swap_info_state_gated",
      "__ZN25IOMobileFramebufferLegacy28update_swap_info_state_gatedEP18IOMFBSwapIORequest24IOMFBSwapCompletionState"),
@@ -173,13 +244,19 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOUserClient_sendAsyncResult64WithOptions", "__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj"),
     ("kpi_IOAVVideoTimingElement_withData",
      "__ZN22IOAVVideoTimingElement8withDataEPK19IOAVVideoTimingData16IOAVStandardType23IOAVVideoTimingStandard"),
+    ("kpi_IOAVVideoTimingElement_setIsPreferred", "__ZN22IOAVVideoTimingElement14setIsPreferredEb"),
+    ("kpi_IOAVVideoTimingElement_setColorElements", "__ZN22IOAVVideoTimingElement16setColorElementsEP7OSArray"),
     ("kpi_IOAVVideoColorElement_withCapabilities",
      "__ZN21IOAVVideoColorElement16withCapabilitiesE16IOAVStandardTypej22IOAVVideoPixelEncoding"
      "26IOAVVideoColorDynamicRange18IOAVVideoColorEOTF20IOAVVideoColorimetrybPK12OSDictionaryS7_S7_PK5OSSet"),
+    ("kpi_gMetaClass_IOAVVideoTimingElement", "__ZN22IOAVVideoTimingElement10gMetaClassE"),
+    ("kpi_gMetaClass_IOAVVideoColorElement", "__ZN21IOAVVideoColorElement10gMetaClassE"),
     ("kpi_OSArray_withCapacity", "__ZN7OSArray12withCapacityEj"),
     ("kpi_OSArray_setObject", "__ZN7OSArray9setObjectEPK15OSMetaClassBase"),
     ("kpi_OSDictionary_withCapacity", "__ZN12OSDictionary12withCapacityEj"),
     ("kpi_OSDictionary_setObject", "__ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase"),
+    ("kpi_OSDictionary_getObject", "__ZNK12OSDictionary9getObjectEPKc"),
+    ("kpi_OSBoolean_withBoolean", "__ZN9OSBoolean11withBooleanEb"),
     ("kpi_kOSBooleanTrue", "_kOSBooleanTrue"),
     ("kpi_kOSBooleanFalse", "_kOSBooleanFalse"),
     ("kpi_IOSurface_getLockSeed", "__ZNK9IOSurface11getLockSeedEv"),
@@ -203,6 +280,160 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_ml_static_ptovirt", "_ml_static_ptovirt"),
     ("kpi_IOMemoryDescriptor_performOperation", "__ZN18IOMemoryDescriptor16performOperationEjyy"),
     ("kpi_kernel_task", "_kernel_task"),
+    # Serial (IORS232SerialStreamSync) & sysctl/proc helpers (40-pin UART0 & Bluetooth CYW43455)
+    ("kpi_sysctl_handle_int", "_sysctl_handle_int"),
+    ("kpi_proc_selfname", "_proc_selfname"),
+    ("kpi_PE_get_default", "_PE_get_default"),
+    ("kpi_IORS232SerialStreamSync_ctor", "__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass"),
+    ("kpi_vtable_IORS232SerialStreamSync", "__ZTV23IORS232SerialStreamSync"),
+    ("kpi_gMetaClass_IORS232SerialStreamSync", "__ZN23IORS232SerialStreamSync10gMetaClassE"),
+    # IOAudioFamily (native HDMI audio)
+    ("kpi_vtable_IOAudioDevice", "__ZTV13IOAudioDevice"),
+    ("kpi_vtable_IOAudioEngine", "__ZTV13IOAudioEngine"),
+    ("kpi_gMetaClass_IOAudioDevice", "__ZN13IOAudioDevice10gMetaClassE"),
+    ("kpi_gMetaClass_IOAudioEngine", "__ZN13IOAudioEngine10gMetaClassE"),
+    ("kpi_gMetaClass_IOAudioStream", "__ZN13IOAudioStream10gMetaClassE"),
+    ("kpi_IOAudioDevice_ctor", "__ZN13IOAudioDeviceC2EPK11OSMetaClass"),
+    ("kpi_IOAudioDevice_dtor", "__ZN13IOAudioDeviceD1Ev"),
+    ("kpi_IOAudioDevice_start", "__ZN13IOAudioDevice5startEP9IOService"),
+    ("kpi_IOAudioDevice_init", "__ZN13IOAudioDevice4initEP12OSDictionary"),
+    ("kpi_IOAudioDevice_initHardware", "__ZN13IOAudioDevice12initHardwareEP9IOService"),
+    ("kpi_IOAudioDevice_getPowerState", "__ZN13IOAudioDevice13getPowerStateEv"),
+    ("kpi_IOAudioDevice_getPendingPowerState", "__ZN13IOAudioDevice20getPendingPowerStateEv"),
+    ("kpi_IOAudioDevice_setDeviceName", "__ZN13IOAudioDevice13setDeviceNameEPKc"),
+    ("kpi_IOAudioDevice_setManufacturerName", "__ZN13IOAudioDevice19setManufacturerNameEPKc"),
+    ("kpi_IOAudioDevice_setDeviceModelName", "__ZN13IOAudioDevice18setDeviceModelNameEPKc"),
+    ("kpi_IOAudioDevice_setDeviceTransportType", "__ZN13IOAudioDevice22setDeviceTransportTypeEj"),
+    ("kpi_IOAudioDevice_activateAudioEngine", "__ZN13IOAudioDevice19activateAudioEngineEP13IOAudioEngine"),
+    ("kpi_IOTimerEventSource_create", "__ZN18IOTimerEventSource16timerEventSourceEjP8OSObjectPFvS1_PS_E"),
+    ("kpi_IOTimerEventSource_setTimeoutMS", "__ZN18IOTimerEventSource12setTimeoutMSEj"),
+    ("kpi_IOTimerEventSource_cancelTimeout", "__ZN18IOTimerEventSource13cancelTimeoutEv"),
+    ("kpi_IOWorkLoop_addEventSource", "__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"),
+    ("kpi_IOWorkLoop_removeEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"),
+    ("kpi_IOAudioEngine_ctor", "__ZN13IOAudioEngineC2EPK11OSMetaClass"),
+    ("kpi_IOAudioEngine_dtor", "__ZN13IOAudioEngineD1Ev"),
+    ("kpi_IOAudioEngine_free", "__ZN13IOAudioEngine4freeEv"),
+    ("kpi_IOAudioEngine_init", "__ZN13IOAudioEngine4initEP12OSDictionary"),
+    ("kpi_IOAudioEngine_initHardware", "__ZN13IOAudioEngine12initHardwareEP9IOService"),
+    ("kpi_IOAudioEngine_getState", "__ZN13IOAudioEngine8getStateEv"),
+    ("kpi_IOAudioEngine_getWorkLoop", "__ZNK13IOAudioEngine11getWorkLoopEv"),
+    ("kpi_IOAudioEngine_stop", "__ZN13IOAudioEngine4stopEP9IOService"),
+    ("kpi_IOAudioEngine_startAudioEngine", "__ZN13IOAudioEngine16startAudioEngineEv"),
+    ("kpi_IOAudioEngine_stopAudioEngine", "__ZN13IOAudioEngine15stopAudioEngineEv"),
+    ("kpi_IOAudioEngine_incrementActiveUserClients", "__ZN13IOAudioEngine26incrementActiveUserClientsEv"),
+    ("kpi_IOAudioEngine_decrementActiveUserClients", "__ZN13IOAudioEngine26decrementActiveUserClientsEv"),
+    ("kpi_IOAudioEngine_startClient", "__ZN13IOAudioEngine11startClientEP23IOAudioEngineUserClient"),
+    ("kpi_IOAudioEngine_setSampleRate", "__ZN13IOAudioEngine13setSampleRateEPK18_IOAudioSampleRate"),
+    ("kpi_IOAudioEngine_addAudioStream", "__ZN13IOAudioEngine14addAudioStreamEP13IOAudioStream"),
+    ("kpi_IOAudioEngine_setDescription", "__ZN13IOAudioEngine14setDescriptionEPKc"),
+    ("kpi_IOAudioEngine_setSampleOffset", "__ZN13IOAudioEngine15setSampleOffsetEj"),
+    ("kpi_IOAudioEngine_setNumSampleFramesPerBuffer", "__ZN13IOAudioEngine27setNumSampleFramesPerBufferEj"),
+    ("kpi_IOAudioEngine_takeTimeStamp", "__ZN13IOAudioEngine13takeTimeStampEbPy"),
+    ("kpi_IOAudioEngine_eraseOutputSamples",
+     "__ZN13IOAudioEngine18eraseOutputSamplesEPKvPvjjPK20_IOAudioStreamFormatP13IOAudioStream"),
+    ("kpi_IOAudioStream_alloc", "__ZNK13IOAudioStream9MetaClass5allocEv"),
+    ("kpi_IOAudioStream_initWithAudioEngine",
+     "__ZN13IOAudioStream19initWithAudioEngineEP13IOAudioEngine23_IOAudioStreamDirectionjPKcP12OSDictionary"),
+    ("kpi_IOAudioStream_setSampleBuffer", "__ZN13IOAudioStream15setSampleBufferEPvj"),
+    ("kpi_IOAudioStream_addAvailableFormat",
+     "__ZN13IOAudioStream18addAvailableFormatEPK20_IOAudioStreamFormatPK18_IOAudioSampleRateS5_PKPFiPKvPvjjS2_PS_Ej"),
+    ("kpi_IOAudioStream_setFormat", "__ZN13IOAudioStream9setFormatEPK20_IOAudioStreamFormatb"),
+    # IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi menu)
+    ("kpi_IO80211Controller_ctor", "__ZN17IO80211ControllerC2EPK11OSMetaClass"),
+    ("kpi_IO80211Controller_alloc", "__ZN17IO80211ControllernwEm"),
+    ("kpi_IO80211Controller_init", "__ZN17IO80211Controller4initEP12OSDictionary"),
+    ("kpi_IO80211Controller_start", "__ZN17IO80211Controller5startEP9IOService"),
+    ("kpi_IO80211Controller_stop", "__ZN17IO80211Controller4stopEP9IOService"),
+    ("kpi_IONetworkController_publishMediumDictionary",
+     "__ZN19IONetworkController23publishMediumDictionaryEPK12OSDictionary"),
+    ("kpi_IONetworkController_setSelectedMedium",
+     "__ZN19IONetworkController17setSelectedMediumEPK15IONetworkMedium"),
+    ("kpi_IONetworkMedium_medium", "__ZN15IONetworkMedium6mediumEjyjjPKc"),
+    ("kpi_IONetworkMedium_addMedium", "__ZN15IONetworkMedium9addMediumEP12OSDictionaryPKS_"),
+    ("kpi_IO80211Controller_postMessage",
+     "__ZN17IO80211Controller11postMessageEP23IO80211SkywalkInterfacejPvmb"),
+    ("kpi_IO80211Controller_postMessageSync",
+     "__ZN17IO80211Controller15postMessageSyncEP23IO80211SkywalkInterfacejPvmb"),
+    ("kpi_IO80211Controller_getControllerMonitor", "__ZN17IO80211Controller20getControllerMonitorEv"),
+    ("kpi_IO80211ControllerMonitor_getDriverAvailable",
+     "__ZN24IO80211ControllerMonitor18getDriverAvailableEv"),
+    ("kpi_IO80211Controller_getCommandGate", "__ZNK17IO80211Controller21getIO80211CommandGateEv"),
+    ("kpi_IO80211CommandGate_runAction",
+     "__ZN18IO80211CommandGate9runActionEPFiP8OSObjectPvS2_S2_S2_ES2_S2_S2_S2_"),
+    ("kpi_IO80211Controller_attachInterface",
+     "__ZN17IO80211Controller15attachInterfaceEP8OSObjectP9IOService"),
+    ("kpi_IO80211Controller_detachInterface", "__ZN17IO80211Controller15detachInterfaceEP8OSObjectb"),
+    ("kpi_gMetaClass_IO80211Controller", "__ZN17IO80211Controller10gMetaClassE"),
+    ("kpi_vtable_IO80211Controller", "__ZTV17IO80211Controller"),
+    ("kpi_IO80211InfraProtocol_ctor", "__ZN20IO80211InfraProtocolC2EPK11OSMetaClass"),
+    ("kpi_IO80211InfraProtocol_alloc", "__ZN20IO80211InfraProtocolnwEm"),
+    ("kpi_IO80211InfraInterface_init", "__ZN21IO80211InfraInterface4initEv"),
+    ("kpi_IO80211SkywalkInterface_init", "__ZN23IO80211SkywalkInterface4initEP9IOServiceP10ether_addr"),
+    ("kpi_IO80211InfraInterface_start", "__ZN21IO80211InfraInterface5startEP9IOService"),
+    ("kpi_IO80211InfraInterface_stop", "__ZN21IO80211InfraInterface4stopEP9IOService"),
+    ("kpi_IO80211SkywalkInterface_setInterfaceRole", "__ZN23IO80211SkywalkInterface16setInterfaceRoleEj"),
+    ("kpi_IO80211InfraInterface_registerInfraEthernetInterface",
+     "__ZN21IO80211InfraInterface30registerInfraEthernetInterface"
+     "EPN26IOSkywalkEthernetInterface16RegistrationInfoEPP20IOSkywalkPacketQueuej"
+     "P25IOSkywalkPacketBufferPoolS7_"),
+    ("kpi_gMetaClass_IO80211InfraProtocol", "__ZN20IO80211InfraProtocol10gMetaClassE"),
+    ("kpi_vtable_IO80211InfraProtocol", "__ZTV20IO80211InfraProtocol"),
+    ("kpi_IO80211WorkQueue_workQueue", "__ZN16IO80211WorkQueue9workQueueEv"),
+    ("kpi_CCPipe_withOwnerNameCapacity",
+     "__ZN6CCPipe21withOwnerNameCapacityEP9IOServicePKcS3_PK13CCPipeOptions"),
+    ("kpi_CCLogPipe_start", "__ZN9CCLogPipe5startEP9IOService"),
+    ("kpi_CCDataPipe_start", "__ZN10CCDataPipe5startEP9IOService"),
+    ("kpi_CCLogStream_withPipeAndName",
+     "__ZN11CCLogStream15withPipeAndNameEP6CCPipePKcPK15CCStreamOptions"),
+    ("kpi_CCDataStream_withPipeAndName",
+     "__ZN12CCDataStream15withPipeAndNameEP6CCPipePKcPK15CCStreamOptions"),
+    ("kpi_CCFaultReporter_withStreamWorkloop",
+     "__ZN15CCFaultReporter18withStreamWorkloopEP12CCDataStreamP10IOWorkLoop"),
+    ("kpi_IO80211FaultReporter_allocWithParams",
+     "__ZN20IO80211FaultReporter15allocWithParamsEP15CCFaultReporter"),
+    ("kpi_IOSkywalkEthernetInterface_initRegistrationInfo",
+     "__ZN26IOSkywalkEthernetInterface20initRegistrationInfoEPNS_16RegistrationInfoEjm"),
+    ("kpi_IOSkywalkNetworkInterface_deferBSDAttach",
+     "__ZN25IOSkywalkNetworkInterface14deferBSDAttachEb"),
+    ("kpi_IOSkywalkPacketBufferPool_withName",
+     "__ZN25IOSkywalkPacketBufferPool8withNameEPKcP8OSObjectjPKNS_11PoolOptionsE"),
+    ("kpi_IOSkywalkRxCompletionQueue_withPool",
+     "__ZN26IOSkywalkRxCompletionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObject"
+     "PFjS3_PS_PP15IOSkywalkPacketjPvES8_j"),
+    ("kpi_IOSkywalkTxCompletionQueue_withPool",
+     "__ZN26IOSkywalkTxCompletionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObject"
+     "PFjS3_PS_PP15IOSkywalkPacketjPvES8_j"),
+    ("kpi_IOSkywalkTxSubmissionQueue_withPool",
+     "__ZN26IOSkywalkTxSubmissionQueue8withPoolEP25IOSkywalkPacketBufferPooljjP8OSObject"
+     "PFjS3_PS_PKP15IOSkywalkPacketjPvES9_j"),
+    ("kpi_SkywalkPool_allocatePacket",
+     "__ZN25IOSkywalkPacketBufferPool14allocatePacketEPP15IOSkywalkPacketj"),
+    ("kpi_SkywalkPool_deallocatePacket",
+     "__ZN25IOSkywalkPacketBufferPool16deallocatePacketEP15IOSkywalkPacket"),
+    ("kpi_SkywalkPacket_prepare",
+     "__ZN15IOSkywalkPacket7prepareEP20IOSkywalkPacketQueueyj"),
+    ("kpi_SkywalkPacket_getPacketBuffers",
+     "__ZNK15IOSkywalkPacket16getPacketBuffersEPP21IOSkywalkPacketBufferj"),
+    ("kpi_SkywalkPacket_getPacketBufferCount",
+     "__ZNK15IOSkywalkPacket20getPacketBufferCountEv"),
+    ("kpi_SkywalkPacket_setDataOffsetAndLength",
+     "__ZN15IOSkywalkPacket22setDataOffsetAndLengthEtj"),
+    ("kpi_SkywalkNetworkPacket_setLinkHeaderLength",
+     "__ZN22IOSkywalkNetworkPacket19setLinkHeaderLengthEh"),
+    ("kpi_SkywalkBuffer_getBufferSize", "__ZNK21IOSkywalkPacketBuffer13getBufferSizeEv"),
+    ("kpi_SkywalkBuffer_getDataLength", "__ZNK21IOSkywalkPacketBuffer13getDataLengthEv"),
+    ("kpi_SkywalkBuffer_getDataOffset", "__ZNK21IOSkywalkPacketBuffer13getDataOffsetEv"),
+    ("kpi_SkywalkBuffer_getMemorySegment", "__ZNK21IOSkywalkPacketBuffer16getMemorySegmentEv"),
+    ("kpi_SkywalkBuffer_getMemorySegmentOffset",
+     "__ZNK21IOSkywalkPacketBuffer22getMemorySegmentOffsetEv"),
+    ("kpi_SkywalkMemorySegment_getVirtualAddress",
+     "__ZNK22IOSkywalkMemorySegment17getVirtualAddressEv"),
+    ("kpi_SkywalkRxQueue_enqueuePackets",
+     "__ZN26IOSkywalkRxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj"),
+    ("kpi_SkywalkTxQueue_enqueuePackets",
+     "__ZN26IOSkywalkTxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj"),
+    ("kpi_SkywalkTxQueue_completePackets",
+     "__ZN26IOSkywalkTxCompletionQueue15completePacketsEPP15IOSkywalkPacketj"),
     # Kernel base vtables & gMetaClass singletons
     ("kpi_vtable_OSMetaClass", "__ZTV11OSMetaClass"),
     ("kpi_vtable_IOService", "__ZTV9IOService"),
@@ -224,6 +455,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_gMetaClass_IOMobileFramebufferLegacy", "__ZN25IOMobileFramebufferLegacy10gMetaClassE"),
     ("kpi_gMetaClass_IOEthernetInterface", "__ZN19IOEthernetInterface10gMetaClassE"),
     ("kpi_gMetaClass_IOHIDDevice", "__ZN11IOHIDDevice10gMetaClassE"),
+    ("kpi_gMetaClass_AppleARMIODevice", "__ZN16AppleARMIODevice10gMetaClassE"),
+    ("kpi_gMetaClass_AppleUSBHostController", "__ZN22AppleUSBHostController10gMetaClassE"),
+    ("kpi_gMetaClass_IOUSBHostDevice", "__ZN15IOUSBHostDevice10gMetaClassE"),
+    ("kpi_gMetaClass_AppleSDXC", "__ZN9AppleSDXC10gMetaClassE"),
+    ("kpi_gMetaClass_AppleSDXCSlot", "__ZN13AppleSDXCSlot10gMetaClassE"),
+    ("kpi_gMetaClass_IOPCIDevice", "__ZN11IOPCIDevice10gMetaClassE"),
 ]
 
 
@@ -281,7 +518,7 @@ def decode_chained_ptr(val: int, fmt: int | None) -> int:
     return VIRT_BASE + (val & ((1 << 43) - 1))
 
 
-def vtable_slots(raw: bytes, base_addr: int, max_slots: int = 560) -> list[int]:
+def vtable_slots(raw: bytes, base_addr: int, max_slots: int = 800) -> list[int]:
     fmt = chained_pointer_format(raw)
     off = base_addr - VIRT_BASE + 16  # skip offset-to-top + RTTI
     slots: list[int] = []
@@ -301,12 +538,51 @@ def find_slot(slots: list[int], addr2sym: dict[int, list[str]], substr: str) -> 
     raise RuntimeError(f"Could not find vtable slot matching {substr!r}")
 
 
-
 def find_slot_exact(slots: list[int], addr2sym: dict[int, list[str]], name: str) -> int:
     for idx, val in enumerate(slots):
         if name in addr2sym.get(val, ()):
             return idx
     raise RuntimeError(f"Could not find vtable slot {name!r}")
+
+
+def find_slot_with_fallback(
+    base_slots: list[int],
+    concrete_slots: list[int],
+    addr2sym: dict[int, list[str]],
+    pure_va: int,
+    substr: str,
+) -> int:
+    """Resolve a vtable slot from an abstract base class, falling back to a concrete subclass
+    for pure-virtual entries (___cxa_pure_virtual)."""
+    limit = min(len(base_slots), len(concrete_slots))
+    for idx in range(limit):
+        val = concrete_slots[idx] if base_slots[idx] == pure_va else base_slots[idx]
+        for name in addr2sym.get(val, ()):
+            if substr in name:
+                return idx
+    raise RuntimeError(f"Could not find vtable slot matching {substr!r} (with concrete fallback)")
+
+
+def find_slot_cross_checked(
+    base_slots: list[int],
+    concrete_slots: list[int],
+    syms: dict[str, int],
+    base_sym: str,
+    concrete_sym: str,
+) -> int:
+    """Resolve a vtable slot by verifying that the concrete override sits at a unique index
+    whose base vtable entry holds the expected base-class method."""
+    if base_sym not in syms or concrete_sym not in syms:
+        raise RuntimeError(f"Missing symbols for cross-check: {base_sym}, {concrete_sym}")
+    base_va = syms[base_sym]
+    concrete_va = syms[concrete_sym]
+    ib = [i for i, v in enumerate(base_slots) if v == base_va]
+    ic = [i for i, v in enumerate(concrete_slots) if v == concrete_va]
+    if len(ic) != 1 or ic[0] not in ib:
+        raise RuntimeError(
+            f"Vtable cross-check mismatch: {concrete_sym} at {ic}, {base_sym} at {ib}"
+        )
+    return ic[0]
 
 
 def find_clock_initialize_calendar(raw: bytes) -> int:
@@ -411,8 +687,8 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.synthetic:
-        # Deterministic synthetic KPI addresses & verified macOS 27.2.1 (26B131) vtable slots
-        # so CI and contributors can cross-compile all freestanding C++20 drivers with -Werror
+        # Deterministic synthetic KPI addresses & placeholder vtable slots so CI and
+        # contributors can cross-compile all freestanding C++20 drivers with -Werror
         # without requiring any proprietary Apple kernelcache binary.
         ld_lines = ["/* MALUM_SYNTHETIC_KPI_DO_NOT_DEPLOY — CI/host -Werror verification only */"]
         base_addr = 0xfffffe0007100000
@@ -428,11 +704,18 @@ def main() -> None:
             ("kVtableSlotsIOAccelerator", 320), ("kVtableSlotsIOGPU", 350),
             ("kVtableSlotsIOMobileFramebuffer", 320), ("kVtableSlotsIOMobileFramebufferLegacy", 330),
             ("kVtableSlotsIOEthernetInterface", 310), ("kVtableSlotsIOHIDDevice", 334),
+            ("kVtableSlotsAppleSMC", 311), ("kVtableSlotsIOHIDEventService", 326),
+            ("kVtableSlotsIORS232SerialStreamSync", 301),
+            ("kVtableSlotsIOAudioDevice", 330), ("kVtableSlotsIOAudioEngine", 390),
+            ("kVtableSlotsIO80211Controller", 471), ("kVtableSlotsIO80211InfraProtocol", 684),
             ("kSlotDtorD1", 0), ("kSlotDtorD0", 1), ("kSlotGetMetaClass", 7),
-            ("kSlotFree", 22), ("kSlotStart", 190), ("kSlotStop", 191),
+            ("kSlotFree", 22), ("kSlotConfigureReport", 137), ("kSlotUpdateReport", 138),
+            ("kSlotStart", 190), ("kSlotStop", 191),
+            ("kSlotMatchPropertyTableScore", 205), ("kSlotMatchPropertyTable", 206),
             ("kSlotNewUserClient5", 244), ("kSlotNewUserClient4", 245),
             ("kSlotMetaClassAlloc", 11), ("kSlotUCExternalMethod", 295),
             ("kSlotUCInitWithTask4", 279), ("kSlotUCClientClose", 285),
+            ("kSlotUCRegisterNotificationPort", 295),
             ("kSlotUCClientMemoryForType", 291),
             ("kSlotBlkDoEjectMedia", 283), ("kSlotBlkDoFormatMedia", 284),
             ("kSlotBlkDoGetFormatCapacities", 285), ("kSlotBlkDoLockUnlockMedia", 286),
@@ -444,6 +727,7 @@ def main() -> None:
             ("kSlotBlkReportPollRequirements", 297), ("kSlotBlkReportRemovability", 298),
             ("kSlotBlkReportWriteProtection", 299), ("kSlotBlkGetWriteCacheState", 300),
             ("kSlotBlkSetWriteCacheState", 301), ("kSlotBlkDoAsyncReadWrite", 302),
+            ("kSlotBlkDoDiscard", 293), ("kSlotBlkDoUnmap", 294),
             ("kSlotBlkDoSynchronize", 303),
             ("kSlotEthIsPrimary", 272), ("kSlotEthIsRegistered", 273),
             ("kSlotEthGetController", 274), ("kSlotEthGetNamePrefix", 275),
@@ -456,10 +740,49 @@ def main() -> None:
             ("kSlotHidNewProductIDNumber", 279), ("kSlotHidNewPrimaryUsageNumber", 282),
             ("kSlotHidNewPrimaryUsagePageNumber", 283), ("kSlotHidNewReportDescriptor", 284),
             ("kSlotHidSetReport", 287), ("kSlotHidSetReportAsync", 298),
+            ("kSlotHidSvcHandleStart", 272), ("kSlotHidSvcGetPrimaryUsagePage", 303),
+            ("kSlotHidSvcGetPrimaryUsage", 304), ("kSlotHidSvcCopyEvent", 305),
+            ("kSlotHidSvcGetWorkLoop", 215),
             ("kVtableSlotsIORTC", 288),
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
             ("kSlotRtcSetAlarmEnable", 276),
+            ("kSlotSerAttach", 212), ("kSlotSerAcquirePort", 272), ("kSlotSerReleasePort", 273),
+            ("kSlotSerSetState", 274), ("kSlotSerGetState", 275), ("kSlotSerWatchState", 276),
+            ("kSlotSerNextEvent", 277), ("kSlotSerExecuteEvent", 278), ("kSlotSerRequestEvent", 279),
+            ("kSlotSerEnqueueEvent", 280), ("kSlotSerDequeueEvent", 281),
+            ("kSlotSerEnqueueData", 282), ("kSlotSerDequeueData", 283),
+            ("kSlotAudioDeviceInitHardware", 304),
+            ("kSlotAudioFormatExtended", 272), ("kSlotAudioErase", 277),
+            ("kSlotAudioEngineInitHardware", 322), ("kSlotAudioStartEngine", 338),
+            ("kSlotAudioStopEngine", 339), ("kSlotAudioClip", 351),
+            ("kSlotAudioFormat", 357), ("kSlotAudioStartClient", 384),
+            ("kSlotAudioIncrementClients", 386),
+            ("kSlotAudioCurrentFrame", 333), ("kSlotAudioHiRes", 389),
+            ("kSlotWifiCtlGetMeta", 7), ("kSlotWifiCtlWorkLoop", 215),
+            ("kSlotWifiCtlCreateWorkLoop", 312), ("kSlotWifiCtlMac", 362),
+            ("kSlotWifiCtlProhibit", 400), ("kSlotWifiCtlCreateWorkQueue", 401),
+            ("kSlotWifiCtlWorkQueue", 403), ("kSlotWifiCtlCardSpecific", 409),
+            ("kSlotWifiCtlDriverVersion", 414), ("kSlotWifiCtlHardwareVersion", 415),
+            ("kSlotWifiCtlCapabilities", 416), ("kSlotWifiCtlGetPower", 417),
+            ("kSlotWifiCtlSetPower", 418), ("kSlotWifiCtlGetCountry", 419),
+            ("kSlotWifiCtlSetCountry", 420), ("kSlotWifiCtlDebugInfo", 421),
+            ("kSlotWifiCtlLogger", 430), ("kSlotWifiCtlFaultReporter", 438),
+            ("kSlotWifiStaGetMeta", 7), ("kSlotWifiStaWorkLoop", 215),
+            ("kSlotWifiStaProhibit", 421), ("kSlotWifiStaLogger", 429),
+            ("kSlotWifiStaRxCompletion", 442), ("kSlotWifiStaTxCompletion", 443),
+            ("kSlotWifiStaTxSubmission", 444), ("kSlotWifiStaTxPool", 445),
+            ("kSlotWifiStaRxPool", 446), ("kSlotWifiStaTxQueueCount", 449),
+            ("kSlotWifiStaSetMacAddress", 483), ("kSlotWifiStaChannel", 484),
+            ("kSlotWifiStaRate", 487), ("kSlotWifiStaOpMode", 488),
+            ("kSlotWifiStaRSSI", 489), ("kSlotWifiStaSupportedChannels", 490),
+            ("kSlotWifiStaHwAddr", 524), ("kSlotWifiStaBssInfo", 537),
+            ("kSlotWifiStaTrafficCounters", 538), ("kSlotWifiStaSetKey", 562),
+            ("kSlotWifiStaBssBlacklist", 598), ("kSlotWifiStaLeaveNetwork", 603),
+            ("kSlotWifiStaScanAbort", 609), ("kSlotWifiStaJoinAbort", 612),
+            ("kSlotWifiStaScan", 614), ("kSlotWifiStaAssociate", 615),
+            ("kSlotWifiStaLinkUpDone", 617),
+            ("kSlotWifiFaultRegisterCallbacks", 40), ("kSlotWifiFaultUnregisterCallbacks", 41),
             ("kSlotInitDict", 70),
             ("kSlotGetWorkLoop", 215),
             ("kSlotMfbStartHardware", 409),
@@ -526,6 +849,7 @@ def main() -> None:
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices
+    pure_va = syms["___cxa_pure_virtual"]
     vt_mc = vtable_slots(raw, syms["__ZTV11OSMetaClass"])
     vt_svc = vtable_slots(raw, syms["__ZTV9IOService"])
     vt_blk = vtable_slots(raw, syms["__ZTV20IOBlockStorageDevice"])
@@ -537,8 +861,31 @@ def main() -> None:
     vt_mfbl = vtable_slots(raw, syms["__ZTV25IOMobileFramebufferLegacy"])
     vt_eth = vtable_slots(raw, syms["__ZTV19IOEthernetInterface"])
     vt_hid = vtable_slots(raw, syms["__ZTV11IOHIDDevice"])
+    vt_smc = vtable_slots(raw, syms["__ZTV8AppleSMC"])
+    vt_hid_svc = vtable_slots(raw, syms["__ZTV17IOHIDEventService"])
+    vt_avpb = vtable_slots(raw, syms["__ZTV27AppleVirtualPlatformButtons"])
+    if len(vt_hid_svc) != len(vt_avpb):
+        raise RuntimeError(
+            f"IOHIDEventService has {len(vt_hid_svc)} slots, AppleVirtualPlatformButtons has {len(vt_avpb)}"
+        )
+    for idx, name in (
+        (0, "__ZN17IOHIDEventServiceD1Ev"),
+        (1, "__ZN17IOHIDEventServiceD0Ev"),
+        (7, "__ZNK17IOHIDEventService12getMetaClassEv"),
+    ):
+        if name in syms and vt_hid_svc[idx] != syms[name]:
+            raise RuntimeError(f"IOHIDEventService vtable slot {idx} is not {name}")
     vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
     vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
+    vt_ser = vtable_slots(raw, syms["__ZTV23IORS232SerialStreamSync"])
+    vt_aud_dev = vtable_slots(raw, syms["__ZTV13IOAudioDevice"])
+    vt_aud_eng = vtable_slots(raw, syms["__ZTV13IOAudioEngine"])
+    vt_usb_aud_eng = vtable_slots(raw, syms["__ZTV19AppleUSBAudioEngine"])
+    vt_wifi_ctl = vtable_slots(raw, syms["__ZTV17IO80211Controller"])
+    vt_wifi_ctl_ref = vtable_slots(raw, syms["__ZTV16AppleBCMWLANCore"])
+    vt_wifi_sta = vtable_slots(raw, syms["__ZTV20IO80211InfraProtocol"])
+    vt_wifi_sta_ref = vtable_slots(raw, syms["__ZTV28AppleBCMWLANSkywalkInterface"])
+    vt_wifi_fault = vtable_slots(raw, syms["__ZTV20IO80211FaultReporter"])
     # Apple's paravirtual display: same slot layout as IOMobileFramebufferLegacy, with the pure virtuals filled in,
     # so every hook a concrete IOMobileFramebufferLegacy driver must provide can be found by name.
     vt_apd = vtable_slots(raw, syms["__ZTV20AppleParavirtDisplay"])
@@ -557,13 +904,24 @@ def main() -> None:
         ("kVtableSlotsIOMobileFramebufferLegacy", len(vt_mfbl)),
         ("kVtableSlotsIOEthernetInterface", len(vt_eth)),
         ("kVtableSlotsIOHIDDevice", len(vt_hid)),
+        ("kVtableSlotsAppleSMC", len(vt_smc)),
+        ("kVtableSlotsIOHIDEventService", len(vt_hid_svc)),
+        ("kVtableSlotsIORS232SerialStreamSync", len(vt_ser)),
+        ("kVtableSlotsIOAudioDevice", len(vt_aud_dev)),
+        ("kVtableSlotsIOAudioEngine", len(vt_aud_eng)),
+        ("kVtableSlotsIO80211Controller", len(vt_wifi_ctl)),
+        ("kVtableSlotsIO80211InfraProtocol", len(vt_wifi_sta)),
         # Common OSObject / IOService slots
         ("kSlotDtorD1", 0),
         ("kSlotDtorD0", 1),
         ("kSlotGetMetaClass", find_slot(vt_svc, addr2sym, "12getMetaClassEv")),
         ("kSlotFree", find_slot(vt_svc, addr2sym, "4freeEv")),
+        ("kSlotConfigureReport", find_slot(vt_svc, addr2sym, "15configureReportEP19IOReportChannelListjPvS2_")),
+        ("kSlotUpdateReport", find_slot(vt_svc, addr2sym, "12updateReportEP19IOReportChannelListjPvS2_")),
         ("kSlotStart", find_slot(vt_svc, addr2sym, "5startEPS_")),
         ("kSlotStop", find_slot(vt_svc, addr2sym, "4stopEPS_")),
+        ("kSlotMatchPropertyTableScore", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi")),
+        ("kSlotMatchPropertyTable", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionary")),
         ("kSlotNewUserClient5", find_slot(vt_svc, addr2sym, "13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient")),
         ("kSlotNewUserClient4", find_slot(vt_svc, addr2sym, "13newUserClientEP4taskPvjPP12IOUserClient")),
         # OSMetaClass
@@ -572,6 +930,7 @@ def main() -> None:
         ("kSlotUCExternalMethod", find_slot(vt_uc, addr2sym, "14externalMethodE")),
         ("kSlotUCInitWithTask4", find_slot(vt_uc, addr2sym, "12initWithTaskEP4taskPvjP12OSDictionary")),
         ("kSlotUCClientClose", find_slot(vt_uc, addr2sym, "11clientCloseEv")),
+        ("kSlotUCRegisterNotificationPort", find_slot(vt_uc, addr2sym, "24registerNotificationPortEP8ipc_portjj")),
         ("kSlotUCClientMemoryForType", find_slot(vt_uc, addr2sym, "19clientMemoryForTypeE")),
         # IOBlockStorageDevice (resolved from concrete AppleVirtIOBlockStorageDevice vtable)
         ("kSlotBlkDoEjectMedia", find_slot(vt_vblk, addr2sym, "12doEjectMediaEv")),
@@ -594,6 +953,8 @@ def main() -> None:
         ("kSlotBlkGetWriteCacheState", find_slot(vt_vblk, addr2sym, "18getWriteCacheStateEPb")),
         ("kSlotBlkSetWriteCacheState", find_slot(vt_vblk, addr2sym, "18setWriteCacheStateEb")),
         ("kSlotBlkDoAsyncReadWrite", find_slot(vt_vblk, addr2sym, "16doAsyncReadWriteE")),
+        ("kSlotBlkDoDiscard", find_slot(vt_vblk, addr2sym, "9doDiscardEyy")),
+        ("kSlotBlkDoUnmap", find_slot(vt_vblk, addr2sym, "7doUnmapEP26IOBlockStorageDeviceExtentjj")),
         ("kSlotBlkDoSynchronize", find_slot(vt_vblk, addr2sym, "13doSynchronizeEyyj")),
         # IOEthernetInterface (for IOTimeSyncClockManager PTP ClockID derivation)
         ("kSlotEthIsPrimary", find_slot(vt_eth, addr2sym, "18isPrimaryInterfaceEv")),
@@ -621,6 +982,27 @@ def main() -> None:
         ("kSlotHidSetReportAsync", find_slot_exact(
             vt_hid, addr2sym,
             "__ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypejjP15IOHIDCompletion")),
+        # IOHIDEventService (thermal sensors & power button, cross-checked against AppleVirtualPlatformButtons)
+        ("kSlotHidSvcHandleStart", find_slot_cross_checked(
+            vt_hid_svc, vt_avpb, syms,
+            "__ZN17IOHIDEventService11handleStartEP9IOService",
+            "__ZN27AppleVirtualPlatformButtons11handleStartEP9IOService")),
+        ("kSlotHidSvcGetPrimaryUsagePage", find_slot_cross_checked(
+            vt_hid_svc, vt_avpb, syms,
+            "__ZN17IOHIDEventService19getPrimaryUsagePageEv",
+            "__ZN27AppleVirtualPlatformButtons19getPrimaryUsagePageEv")),
+        ("kSlotHidSvcGetPrimaryUsage", find_slot_cross_checked(
+            vt_hid_svc, vt_avpb, syms,
+            "__ZN17IOHIDEventService15getPrimaryUsageEv",
+            "__ZN27AppleVirtualPlatformButtons15getPrimaryUsageEv")),
+        ("kSlotHidSvcCopyEvent", find_slot_cross_checked(
+            vt_hid_svc, vt_avpb, syms,
+            "__ZN17IOHIDEventService9copyEventEjP10IOHIDEventj",
+            "__ZN27AppleVirtualPlatformButtons9copyEventEjP10IOHIDEventj")),
+        ("kSlotHidSvcGetWorkLoop", find_slot_cross_checked(
+            vt_hid_svc, vt_avpb, syms,
+            "__ZNK9IOService11getWorkLoopEv",
+            "__ZNK27AppleVirtualPlatformButtons11getWorkLoopEv")),
         ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
         # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
@@ -630,6 +1012,104 @@ def main() -> None:
         ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),
         ("kSlotRtcSetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15setUTCTimeOfDayEmj")),
         ("kSlotRtcSetAlarmEnable", find_slot(vt_vrtc, addr2sym, "14setAlarmEnableEj")),
+        # IORS232SerialStreamSync (PL011 UART0 & Bluetooth CYW43455 H4)
+        ("kSlotSerAttach", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync6attachEP9IOService")),
+        ("kSlotSerAcquirePort", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync11acquirePortEb")),
+        ("kSlotSerReleasePort", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync11releasePortEv")),
+        ("kSlotSerSetState", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync8setStateEjj")),
+        ("kSlotSerGetState", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync8getStateEv")),
+        ("kSlotSerWatchState", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync10watchStateEPjj")),
+        ("kSlotSerNextEvent", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync9nextEventEv")),
+        ("kSlotSerExecuteEvent", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync12executeEventEjj")),
+        ("kSlotSerRequestEvent", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync12requestEventEjPj")),
+        ("kSlotSerEnqueueEvent", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync12enqueueEventEjjb")),
+        ("kSlotSerDequeueEvent", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync12dequeueEventEPjS0_b")),
+        ("kSlotSerEnqueueData", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync11enqueueDataEPhjPjb")),
+        ("kSlotSerDequeueData", find_slot_exact(vt_ser, addr2sym, "__ZN18IOSerialStreamSync11dequeueDataEPhjPjj")),
+        # IOAudioDevice & IOAudioEngine (HDMI audio)
+        ("kSlotAudioDeviceInitHardware",
+         find_slot_exact(vt_aud_dev, addr2sym, "__ZN13IOAudioDevice12initHardwareEP9IOService")),
+        ("kSlotAudioFormatExtended", find_slot_exact(
+            vt_aud_eng, addr2sym,
+            "__ZN13IOAudioEngine19performFormatChangeEP13IOAudioStreamPK20_IOAudioStreamFormat"
+            "PK29_IOAudioStreamFormatExtensionPK18_IOAudioSampleRate")),
+        ("kSlotAudioErase", find_slot_exact(
+            vt_aud_eng, addr2sym,
+            "__ZN13IOAudioEngine18eraseOutputSamplesEPKvPvjjPK20_IOAudioStreamFormatP13IOAudioStream")),
+        ("kSlotAudioEngineInitHardware",
+         find_slot_exact(vt_aud_eng, addr2sym, "__ZN13IOAudioEngine12initHardwareEP9IOService")),
+        ("kSlotAudioStartEngine",
+         find_slot_exact(vt_aud_eng, addr2sym, "__ZN13IOAudioEngine23performAudioEngineStartEv")),
+        ("kSlotAudioStopEngine",
+         find_slot_exact(vt_aud_eng, addr2sym, "__ZN13IOAudioEngine22performAudioEngineStopEv")),
+        ("kSlotAudioClip", find_slot_exact(
+            vt_aud_eng, addr2sym,
+            "__ZN13IOAudioEngine17clipOutputSamplesEPKvPvjjPK20_IOAudioStreamFormatP13IOAudioStream")),
+        ("kSlotAudioFormat", find_slot_exact(
+            vt_aud_eng, addr2sym,
+            "__ZN13IOAudioEngine19performFormatChangeEP13IOAudioStreamPK20_IOAudioStreamFormatPK18_IOAudioSampleRate")),
+        ("kSlotAudioStartClient",
+         find_slot_exact(vt_aud_eng, addr2sym, "__ZN13IOAudioEngine11startClientEP23IOAudioEngineUserClient")),
+        ("kSlotAudioIncrementClients",
+         find_slot_exact(vt_aud_eng, addr2sym, "__ZN13IOAudioEngine26incrementActiveUserClientsEv")),
+        ("kSlotAudioCurrentFrame",
+         find_slot_exact(vt_usb_aud_eng, addr2sym, "__ZN19AppleUSBAudioEngine21getCurrentSampleFrameEv")),
+        ("kSlotAudioHiRes",
+         find_slot_exact(vt_usb_aud_eng, addr2sym, "__ZN19AppleUSBAudioEngine33driverDesiresHiResSampleIntervalsEv")),
+        # IO80211Controller (native macOS Wi-Fi, pure virtuals resolved against AppleBCMWLANCore)
+        ("kSlotWifiCtlGetMeta", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getMetaClassEv")),
+        ("kSlotWifiCtlWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "11getWorkLoopEv")),
+        ("kSlotWifiCtlCreateWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "14createWorkLoopEv")),
+        ("kSlotWifiCtlMac", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18getHardwareAddressE")),
+        ("kSlotWifiCtlProhibit", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "19isCommandProhibitedE")),
+        ("kSlotWifiCtlCreateWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "15createWorkQueueEv")),
+        ("kSlotWifiCtlWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getWorkQueueEv")),
+        ("kSlotWifiCtlCardSpecific", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18handleCardSpecificE")),
+        ("kSlotWifiCtlDriverVersion", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "17getDRIVER_VERSIONE")),
+        ("kSlotWifiCtlHardwareVersion", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "19getHARDWARE_VERSIONE")),
+        ("kSlotWifiCtlCapabilities", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "20getCARD_CAPABILITIESE")),
+        ("kSlotWifiCtlGetPower", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "8getPOWERE")),
+        ("kSlotWifiCtlSetPower", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "8setPOWERE")),
+        ("kSlotWifiCtlGetCountry", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "15getCOUNTRY_CODEE")),
+        ("kSlotWifiCtlSetCountry", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "15setCOUNTRY_CODEE")),
+        ("kSlotWifiCtlDebugInfo", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "17setGET_DEBUG_INFOE")),
+        ("kSlotWifiCtlLogger", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "9getLoggerEv")),
+        ("kSlotWifiCtlFaultReporter", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "26getFaultReporterFromDriverEv")),
+        # IO80211InfraProtocol (native macOS Wi-Fi station, pure virtuals resolved against AppleBCMWLANSkywalkInterface)
+        ("kSlotWifiStaGetMeta", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "12getMetaClassEv")),
+        ("kSlotWifiStaWorkLoop", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "11getWorkLoopEv")),
+        ("kSlotWifiStaProhibit", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "19isCommandProhibitedE")),
+        ("kSlotWifiStaLogger", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "9getLoggerEv")),
+        ("kSlotWifiStaRxCompletion", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "14getRxCompQueueEv")),
+        ("kSlotWifiStaTxCompletion", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "14getTxCompQueueEv")),
+        ("kSlotWifiStaTxSubmission", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "13getTxSubQueueE")),
+        ("kSlotWifiStaTxPool", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "15getTxPacketPoolEv")),
+        ("kSlotWifiStaRxPool", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "15getRxPacketPoolEv")),
+        ("kSlotWifiStaTxQueueCount", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "14getNumTxQueuesEv")),
+        ("kSlotWifiStaSetMacAddress", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "13setMacAddressE")),
+        ("kSlotWifiStaChannel", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "10getCHANNELE")),
+        ("kSlotWifiStaRate", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "7getRATEE")),
+        ("kSlotWifiStaOpMode", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "10getOP_MODEE")),
+        ("kSlotWifiStaRSSI", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "7getRSSIE")),
+        ("kSlotWifiStaSupportedChannels", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "21getSUPPORTED_CHANNELSE")),
+        ("kSlotWifiStaHwAddr", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "10getHW_ADDRE")),
+        ("kSlotWifiStaBssInfo", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "15getWCL_BSS_INFOE")),
+        ("kSlotWifiStaTrafficCounters", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "23getWCL_TRAFFIC_COUNTERSE")),
+        ("kSlotWifiStaSetKey", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "13setCIPHER_KEYE")),
+        ("kSlotWifiStaBssBlacklist", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "16setBSS_BLACKLISTE")),
+        ("kSlotWifiStaLeaveNetwork", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "20setWCL_LEAVE_NETWORKE")),
+        ("kSlotWifiStaScanAbort", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "17setWCL_SCAN_ABORTE")),
+        ("kSlotWifiStaJoinAbort", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "17setWCL_JOIN_ABORTE")),
+        ("kSlotWifiStaScan", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "15setWCL_SCAN_REQE")),
+        ("kSlotWifiStaAssociate", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "16setWCL_ASSOCIATEE")),
+        ("kSlotWifiStaLinkUpDone", find_slot_with_fallback(vt_wifi_sta, vt_wifi_sta_ref, addr2sym, pure_va, "19setWCL_LINK_UP_DONEE")),
+        # IO80211FaultReporter
+        ("kSlotWifiFaultRegisterCallbacks", find_slot_exact(
+            vt_wifi_fault, addr2sym,
+            "__ZN20IO80211FaultReporter17registerCallbacksEPN15CCFaultReporter19register_callback_tEjP8OSObjectPKc")),
+        ("kSlotWifiFaultUnregisterCallbacks", find_slot_exact(
+            vt_wifi_fault, addr2sym,
+            "__ZN20IO80211FaultReporter19unregisterCallbacksEP8OSObject")),
         # IOMobileFramebufferLegacy display driver hooks (iomfb_pi5.cpp)
         ("kSlotInitDict", find_slot(vt_mfbl, addr2sym, "4initEP12OSDictionary")),
         ("kSlotGetWorkLoop", find_slot(vt_mfbl, addr2sym, "11getWorkLoopEv")),
@@ -683,7 +1163,9 @@ def main() -> None:
     print(
         f"[KPI-GEN] Resolved {len(REQUIRED_KPIS)} KPIs & {len(slot_constants)} vtable slots "
         f"(OSMetaClass={len(vt_mc)}, IOService={len(vt_svc)}, IOBlockStorageDevice={len(vt_blk)}, "
-        f"IOUserClient={len(vt_uc)})"
+        f"IOUserClient={len(vt_uc)}, AppleSMC={len(vt_smc)}, IOHIDEventService={len(vt_hid_svc)}, "
+        f"IOAudioEngine={len(vt_aud_eng)}, IO80211Controller={len(vt_wifi_ctl)}, "
+        f"IO80211InfraProtocol={len(vt_wifi_sta)})"
     )
 
 

@@ -45,7 +45,7 @@ bool gencmd_line(const char *cmd, uint32_t lines, char *out, uint32_t out_len) n
     return out[0] != '\0';
 }
 
-void set_data(IOService *entry, const char *key, const void *bytes, uint32_t len) noexcept {
+void set_data(IORegistryEntry *entry, const char *key, const void *bytes, uint32_t len) noexcept {
     if (OSData *d = kpi_OSData_withBytes(bytes, len)) {
         kpi_IORegistryEntry_setPropObj(entry, key, reinterpret_cast<OSObject *>(d));
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(d));
@@ -53,7 +53,7 @@ void set_data(IOService *entry, const char *key, const void *bytes, uint32_t len
 }
 
 /* NUL-terminated string as OSData, like the DeviceTree properties it replaces. */
-void set_cstr(IOService *entry, const char *key, const char *s, uint32_t min_len) noexcept {
+void set_cstr(IORegistryEntry *entry, const char *key, const char *s, uint32_t min_len) noexcept {
     char buf[128];
     mem_zero(buf, sizeof(buf));
     uint32_t n = 0;
@@ -70,10 +70,10 @@ void set_cstr(IOService *entry, const char *key, const char *s, uint32_t min_len
 // boot tree alone preserves XNU's single symmetric scheduling tier.
 void publish_cpu_cluster(const IORegistryPlane *plane) noexcept {
     constexpr uint32_t count = 4;
-    if (!plane || kpi_ml_get_cpu_count() != count) return;
-    IOService *cpus = kpi_IORegistryEntry_fromPath("/cpus", plane, nullptr, nullptr, nullptr);
+    if (!plane || kpi_ml_get_cpu_count() != static_cast<int>(count)) return;
+    IORegistryEntry *cpus = kpi_IORegistryEntry_fromPath("/cpus", plane, nullptr, nullptr, nullptr);
     if (!cpus) return;
-    IOService *cores[count]{};
+    IORegistryEntry *cores[count]{};
     char path[] = "/cpus/cpu0";
     uint32_t found = 0;
     for (; found < count; ++found) {
@@ -99,7 +99,7 @@ void publish_product_name(const IORegistryPlane *dt_plane) noexcept {
     const char *soc = decode_soc_name(rev);
     if (!have_name && !soc) return;
 
-    IOService *product = kpi_IORegistryEntry_fromPath("/product", dt_plane, nullptr, nullptr, nullptr);
+    IORegistryEntry *product = kpi_IORegistryEntry_fromPath("/product", dt_plane, nullptr, nullptr, nullptr);
     if (!product) return;
     if (have_name) {
         set_cstr(product, "product-name", name, 0u);
@@ -122,7 +122,7 @@ void publish() noexcept {
 
     const IORegistryPlane *dt_plane = kpi_IORegistryEntry_getPlane("IODeviceTree");
     publish_cpu_cluster(dt_plane);
-    IOService *chosen =
+    IORegistryEntry *chosen =
         dt_plane ? kpi_IORegistryEntry_fromPath("/chosen", dt_plane, nullptr, nullptr, nullptr) : nullptr;
     if (!chosen) {
         klog("[RAVYN-SYSINFO] IODeviceTree:/chosen not found; nothing published\n");
