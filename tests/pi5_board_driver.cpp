@@ -5,6 +5,7 @@
 #include "link_state.hpp"
 #include "rtc_policy.hpp"
 #include "nvme_smart.hpp"
+#include "sd_cid.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -385,6 +386,41 @@ static bool nvme_smart_refresh() {
     return true;
 }
 
+
+static bool sd_cid_decode() {
+    /* Real Pi 5 bench Samsung card: CID=001b534d:38453453 (MID=0x1b, OID="SM", PNM="8E4S0", PRV=1.2) */
+    const uint32_t resp[4] = {0x00001801u, 0x30120000u, 0x38453453u, 0x001b534du};
+    const auto id = ravyn::sd::decode_sdhci_cid(resp, true);
+    CHECK(id.valid);
+    CHECK(id.mid == 0x1bu);
+    CHECK(std::strcmp(id.oid, "SM") == 0);
+    CHECK(std::strcmp(id.pnm, "8E4S0") == 0);
+    CHECK(id.prv_major == 1u && id.prv_minor == 2u);
+    CHECK(std::strcmp(id.vendor, "Samsung") == 0);
+    CHECK(std::strcmp(id.product, "8E4S0 SDHC/SDXC") == 0);
+    CHECK(std::strcmp(id.revision, "1.2") == 0);
+
+    /* SanDisk card with trailing spaces in PNM */
+    const uint32_t sd_resp[4] = {0u, 0x20800000u, 0x53443634u, 0x00035344u};
+    const auto sd_id = ravyn::sd::decode_sdhci_cid(sd_resp, false);
+    CHECK(sd_id.valid);
+    CHECK(std::strcmp(sd_id.vendor, "SanDisk") == 0);
+    CHECK(std::strcmp(sd_id.pnm, "SD64") == 0);
+    CHECK(std::strcmp(sd_id.product, "SD64 SD") == 0);
+    CHECK(std::strcmp(sd_id.revision, "8.0") == 0);
+
+    /* Unknown MID falls back to printable OID or hex MID, and all-zero falls back cleanly */
+    const uint32_t zero_resp[4] = {0u, 0u, 0u, 0u};
+    const auto z_id = ravyn::sd::decode_sdhci_cid(zero_resp, true);
+    CHECK(!z_id.valid);
+    CHECK(std::strcmp(z_id.vendor, "Broadcom") == 0);
+
+    CHECK(ravyn::sd::bench_enabled(false, 0));
+    CHECK(ravyn::sd::bench_enabled(true, 1));
+    CHECK(!ravyn::sd::bench_enabled(true, 0));
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -409,6 +445,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
+    if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;

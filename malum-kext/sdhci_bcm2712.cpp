@@ -12,6 +12,7 @@
  */
 
 #include "sdhci_bcm2712.hpp"
+#include "sd_cid.hpp"
 #include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
@@ -19,70 +20,70 @@ namespace ravyn::sdhci {
 
 namespace {
 
-inline constexpr uint64_t kSdhciPhys       = 0x1000fff000ULL;
-inline constexpr uint64_t kGioAonPhys      = 0x107d517c00ULL;
-inline constexpr uint64_t kBlockSize       = 512ULL;
-inline constexpr uint32_t kMaxChunkSectors = 1024u;  /* 512 KiB ADMA2 bursts! */
-inline constexpr size_t   kDmaBufBytes     = kMaxChunkSectors * kBlockSize;
-inline constexpr uint32_t kMaxAdmaDescs    = 128u;
+inline constexpr uint64_t kSdhciPhys = 0x1000fff000ULL;
+inline constexpr uint64_t kGioAonPhys = 0x107d517c00ULL;
+inline constexpr uint64_t kBlockSize = 512ULL;
+inline constexpr uint32_t kMaxChunkSectors = 1024u; /* 512 KiB ADMA2 bursts! */
+inline constexpr size_t kDmaBufBytes = kMaxChunkSectors * kBlockSize;
+inline constexpr uint32_t kMaxAdmaDescs = 128u;
 
 /* SDHCI v3.0 standard register offsets */
-inline constexpr uint32_t kRegSdmaArg2   = 0x00u;  /* Auto-CMD23 block count in ADMA2 mode */
+inline constexpr uint32_t kRegSdmaArg2 = 0x00u; /* Auto-CMD23 block count in ADMA2 mode */
 inline constexpr uint32_t kRegBlkSizeCnt = 0x04u;
-inline constexpr uint32_t kRegArg        = 0x08u;
-inline constexpr uint32_t kRegXferCmd    = 0x0Cu;
-inline constexpr uint32_t kRegResp0      = 0x10u;
-inline constexpr uint32_t kRegDataPort   = 0x20u;
-inline constexpr uint32_t kRegPresent    = 0x24u;
-inline constexpr uint32_t kRegHostCtl1   = 0x28u;
-inline constexpr uint32_t kRegClockCtl   = 0x2Cu;
-inline constexpr uint32_t kRegIntStatus  = 0x30u;
-inline constexpr uint32_t kRegIntStsEn   = 0x34u;
-inline constexpr uint32_t kRegIntSigEn   = 0x38u;
+inline constexpr uint32_t kRegArg = 0x08u;
+inline constexpr uint32_t kRegXferCmd = 0x0Cu;
+inline constexpr uint32_t kRegResp0 = 0x10u;
+inline constexpr uint32_t kRegDataPort = 0x20u;
+inline constexpr uint32_t kRegPresent = 0x24u;
+inline constexpr uint32_t kRegHostCtl1 = 0x28u;
+inline constexpr uint32_t kRegClockCtl = 0x2Cu;
+inline constexpr uint32_t kRegIntStatus = 0x30u;
+inline constexpr uint32_t kRegIntStsEn = 0x34u;
+inline constexpr uint32_t kRegIntSigEn = 0x38u;
 inline constexpr uint32_t kRegAutoCmdErr = 0x3Cu;
-inline constexpr uint32_t kRegHostCtl2_16= 0x3Eu;  /* 16-bit Host Control 2 */
-inline constexpr uint32_t kRegCap0       = 0x40u;
-inline constexpr uint32_t kRegCap1       = 0x44u;
-inline constexpr uint32_t kRegAdmaErr    = 0x54u;
+inline constexpr uint32_t kRegHostCtl2_16 = 0x3Eu; /* 16-bit Host Control 2 */
+inline constexpr uint32_t kRegCap0 = 0x40u;
+inline constexpr uint32_t kRegCap1 = 0x44u;
+inline constexpr uint32_t kRegAdmaErr = 0x54u;
 inline constexpr uint32_t kRegAdmaAddrLo = 0x58u;
 inline constexpr uint32_t kRegAdmaAddrHi = 0x5Cu;
 
 /* BCM2712 SDIO_CFG register block (at kSdhciPhys + 0x400) */
-inline constexpr uint32_t kCfgBase           = 0x400u;
-inline constexpr uint32_t kCfgSdPinSel       = kCfgBase + 0x044u;
-inline constexpr uint32_t kCfgCqCapability   = kCfgBase + 0x04Cu;
-inline constexpr uint32_t kCfgMax50MhzMode   = kCfgBase + 0x1ACu;
+inline constexpr uint32_t kCfgBase = 0x400u;
+inline constexpr uint32_t kCfgSdPinSel = kCfgBase + 0x044u;
+inline constexpr uint32_t kCfgCqCapability = kCfgBase + 0x04Cu;
+inline constexpr uint32_t kCfgMax50MhzMode = kCfgBase + 0x1ACu;
 
 /* BCM2712 Always-On GPIO (gio_aon @ 0x107d517c00)
  * bcm2712-rpi-5-b.dts:
  *   pin 3: sd_io_1v8_reg (0 = 3.3V, 1 = 1.8V)
  *   pin 4: sd_vcc_reg    (0 = OFF,  1 = 3.3V ON) */
-inline constexpr uint32_t kGioData  = 0x04u;
+inline constexpr uint32_t kGioData = 0x04u;
 inline constexpr uint32_t kGioIoDir = 0x08u;
 inline constexpr uint32_t kPinIo1v8 = (1u << 3);
 inline constexpr uint32_t kPinVccEn = (1u << 4);
 
 /* SDHCI Host Control 2 (16-bit @ 0x3E) bits */
-inline constexpr uint16_t kHc2UhsMask   = 0x0007u;
-inline constexpr uint16_t kHc2UhsSdr25  = 0x0001u;
-inline constexpr uint16_t kHc2UhsSdr50  = 0x0002u;
+inline constexpr uint16_t kHc2UhsMask = 0x0007u;
+inline constexpr uint16_t kHc2UhsSdr25 = 0x0001u;
+inline constexpr uint16_t kHc2UhsSdr50 = 0x0002u;
 inline constexpr uint16_t kHc2UhsSdr104 = 0x0003u;
-inline constexpr uint16_t kHc2UhsDdr50  = 0x0004u;
-inline constexpr uint16_t kHc2Sig1v8    = 0x0008u;
-inline constexpr uint16_t kHc2ExecTune  = 0x0040u;
-inline constexpr uint16_t kHc2TunedClk  = 0x0080u;
+inline constexpr uint16_t kHc2UhsDdr50 = 0x0004u;
+inline constexpr uint16_t kHc2Sig1v8 = 0x0008u;
+inline constexpr uint16_t kHc2ExecTune = 0x0040u;
+inline constexpr uint16_t kHc2TunedClk = 0x0080u;
 
 /* SDHCI command response flags (placed in upper 16 bits of kRegXferCmd) */
-inline constexpr uint32_t kRespNone    = 0x00u;
-inline constexpr uint32_t kResp136     = 0x01u | 0x08u;          /* R2 */
-inline constexpr uint32_t kResp48      = 0x02u | 0x08u | 0x10u;  /* R1/R6/R7 */
-inline constexpr uint32_t kResp48NoCrc = 0x02u;                  /* R3 (ACMD41) */
-inline constexpr uint32_t kResp48Busy  = 0x03u | 0x08u | 0x10u;  /* R1b */
+inline constexpr uint32_t kRespNone = 0x00u;
+inline constexpr uint32_t kResp136 = 0x01u | 0x08u;            /* R2 */
+inline constexpr uint32_t kResp48 = 0x02u | 0x08u | 0x10u;     /* R1/R6/R7 */
+inline constexpr uint32_t kResp48NoCrc = 0x02u;                /* R3 (ACMD41) */
+inline constexpr uint32_t kResp48Busy = 0x03u | 0x08u | 0x10u; /* R1b */
 
 /* SDHCI v3.0 64-bit ADMA2 descriptor (96-bit / 12 bytes, packed) */
 struct __attribute__((packed, aligned(4))) Adma2Desc64 {
-    uint16_t cmd;      /* bit0=Valid, bit1=End, bits[5:4]=10 (Tran) -> 0x21 / 0x23 */
-    uint16_t len;      /* transfer bytes (0 encodes 65536 bytes) */
+    uint16_t cmd; /* bit0=Valid, bit1=End, bits[5:4]=10 (Tran) -> 0x21 / 0x23 */
+    uint16_t len; /* transfer bytes (0 encodes 65536 bytes) */
     uint32_t addr_lo;
     uint32_t addr_hi;
 };
@@ -123,6 +124,7 @@ struct Controller {
     bool read_only;
     bool online;
     const char *mode_name;
+    sd::CardIdentity ident;
 };
 
 Controller g_ctl{};
@@ -141,8 +143,14 @@ void gio_set_sd_rails(bool vcc_on, bool io_1v8) noexcept {
     g_ctl.gio_aon.wr32(kGioIoDir, dir);
 
     uint32_t data = g_ctl.gio_aon.rd32(kGioData);
-    if (io_1v8) data |= kPinIo1v8; else data &= ~kPinIo1v8;
-    if (vcc_on) data |= kPinVccEn; else data &= ~kPinVccEn;
+    if (io_1v8)
+        data |= kPinIo1v8;
+    else
+        data &= ~kPinIo1v8;
+    if (vcc_on)
+        data |= kPinVccEn;
+    else
+        data &= ~kPinVccEn;
     g_ctl.gio_aon.wr32(kGioData, data);
 }
 
@@ -215,8 +223,10 @@ bool wait_inhibit(uint32_t mask, uint32_t timeout_ms) noexcept {
     const uint32_t iters = timeout_ms * 200u;
     for (uint32_t i = 0; i < iters; ++i) {
         if ((g_ctl.mmio.rd32(kRegPresent) & mask) == 0u) return true;
-        if (i < 64u) __asm__ volatile("yield");
-        else udelay(5u);
+        if (i < 64u)
+            __asm__ volatile("yield");
+        else
+            udelay(5u);
     }
     return false;
 }
@@ -225,8 +235,7 @@ bool send_cmd(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32_t out_
     uint32_t inhibit = 0x01u;
     if ((resp_flags & 0x03u) == 0x03u && cmd_idx != 12u) inhibit |= 0x02u;
     if (!wait_inhibit(inhibit, 500u)) {
-        klog("[RAVYN-SDHCI] CMD%u inhibit timeout (PSTATE=0x%08x)\n",
-             cmd_idx, g_ctl.mmio.rd32(kRegPresent));
+        klog("[RAVYN-SDHCI] CMD%u inhibit timeout (PSTATE=0x%08x)\n", cmd_idx, g_ctl.mmio.rd32(kRegPresent));
         return false;
     }
 
@@ -248,8 +257,10 @@ bool send_cmd(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32_t out_
             done = true;
             break;
         }
-        if (i < 256u) __asm__ volatile("yield");
-        else udelay(2u);
+        if (i < 256u)
+            __asm__ volatile("yield");
+        else
+            udelay(2u);
     }
     if (!done) {
         reset_lines(0x06u);
@@ -333,7 +344,8 @@ bool read_small_pio(uint32_t cmd_idx, uint32_t arg, uint32_t nbytes, uint8_t *ou
     auto *data_port = reinterpret_cast<volatile uint32_t *>(g_ctl.mmio.raw() + kRegDataPort);
     const uint32_t nwords = (nbytes + 3u) / 4u;
     auto *dst32 = reinterpret_cast<uint32_t *>(out);
-    for (uint32_t w = 0; w < nwords; ++w) dst32[w] = *data_port;
+    for (uint32_t w = 0; w < nwords; ++w)
+        dst32[w] = *data_port;
     __asm__ volatile("dsb sy" ::: "memory");
 
     for (uint32_t i = 0; i < 100000u; ++i) {
@@ -365,8 +377,7 @@ bool switch_to_1v8_signaling() noexcept {
         udelay(2u);
     }
     if (!dat_low) {
-        klog("[RAVYN-SDHCI] CMD11 DAT[3:0] stayed high (PSTATE=0x%08x)\n",
-             g_ctl.mmio.rd32(kRegPresent));
+        klog("[RAVYN-SDHCI] CMD11 DAT[3:0] stayed high (PSTATE=0x%08x)\n", g_ctl.mmio.rd32(kRegPresent));
         return false;
     }
 
@@ -375,7 +386,7 @@ bool switch_to_1v8_signaling() noexcept {
     uint16_t hc2 = g_ctl.mmio.rd16(kRegHostCtl2_16);
     hc2 |= kHc2Sig1v8;
     g_ctl.mmio.wr16(kRegHostCtl2_16, hc2);
-    udelay(6000u);  /* regulator-settling-time-us = 5000 + margin */
+    udelay(6000u); /* regulator-settling-time-us = 5000 + margin */
 
     if ((g_ctl.mmio.rd16(kRegHostCtl2_16) & kHc2Sig1v8) == 0u) {
         klog("[RAVYN-SDHCI] HOST_CTL2 1.8V bit did not stick\n");
@@ -470,7 +481,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
             if (desc_cnt >= kMaxAdmaDescs) return false;
             const uint32_t piece = (slen > 65536u) ? 65536u : slen;
             Adma2Desc64 &d = g_ctl.desc_va[desc_cnt++];
-            d.cmd = 0x0021u;  /* TRAN | VALID */
+            d.cmd = 0x0021u; /* TRAN | VALID */
             d.len = (piece == 65536u) ? 0u : static_cast<uint16_t>(piece);
             d.addr_lo = static_cast<uint32_t>(pa & 0xFFFFFFFFULL);
             d.addr_hi = static_cast<uint32_t>(pa >> 32);
@@ -480,7 +491,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
         }
     }
     if (rem != 0u || desc_cnt == 0u) return false;
-    g_ctl.desc_va[desc_cnt - 1u].cmd |= 0x0002u;  /* END bit on final descriptor */
+    g_ctl.desc_va[desc_cnt - 1u].cmd |= 0x0002u; /* END bit on final descriptor */
 
     /* Ensure descriptor table & data buffer are coherent with SDHCI DMA master */
     cpu_cache_clean_inv(g_ctl.desc_va, static_cast<size_t>(desc_cnt) * sizeof(Adma2Desc64));
@@ -495,11 +506,10 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
     g_ctl.mmio.wr32(kRegAdmaAddrLo, static_cast<uint32_t>(g_ctl.desc_pa & 0xFFFFFFFFULL));
     g_ctl.mmio.wr32(kRegAdmaAddrHi, static_cast<uint32_t>(g_ctl.desc_pa >> 32));
     g_ctl.mmio.wr32(kRegBlkSizeCnt, (count << 16) | 0x7200u);
-    g_ctl.mmio.wr32(kRegArg, g_ctl.sdhc ? static_cast<uint32_t>(lba)
-                                        : static_cast<uint32_t>(lba * 512ULL));
+    g_ctl.mmio.wr32(kRegArg, g_ctl.sdhc ? static_cast<uint32_t>(lba) : static_cast<uint32_t>(lba * 512ULL));
 
     uint32_t cmd_idx = 0;
-    uint32_t xfer_mode = 0x0001u;  /* DMA_ENABLE */
+    uint32_t xfer_mode = 0x0001u; /* DMA_ENABLE */
     if (count == 1u) {
         cmd_idx = is_read ? 17u : 24u;
         if (is_read) xfer_mode |= 0x0010u;
@@ -508,9 +518,9 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
         xfer_mode |= 0x0022u | (is_read ? 0x0010u : 0x0000u); /* MULTI_BLK | BLK_CNT_EN */
         if (g_ctl.has_cmd23) {
             g_ctl.mmio.wr32(kRegSdmaArg2, count);
-            xfer_mode |= 0x0008u;  /* Auto-CMD23: eliminates CMD12 stop stall! */
+            xfer_mode |= 0x0008u; /* Auto-CMD23: eliminates CMD12 stop stall! */
         } else {
-            xfer_mode |= 0x0004u;  /* Auto-CMD12 */
+            xfer_mode |= 0x0004u; /* Auto-CMD12 */
         }
     }
     const uint32_t cmd_word = (cmd_idx << 8) | 0x3Au;
@@ -523,8 +533,8 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
-            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x02u) != 0u) {
@@ -557,8 +567,7 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
 
     g_ctl.mmio.wr32(kRegIntStatus, 0xFFFFFFFFu);
     g_ctl.mmio.wr32(kRegBlkSizeCnt, (count << 16) | 0x7200u);
-    g_ctl.mmio.wr32(kRegArg, g_ctl.sdhc ? static_cast<uint32_t>(lba)
-                                        : static_cast<uint32_t>(lba * 512ULL));
+    g_ctl.mmio.wr32(kRegArg, g_ctl.sdhc ? static_cast<uint32_t>(lba) : static_cast<uint32_t>(lba * 512ULL));
 
     uint32_t cmd_idx = 0;
     uint32_t xfer_mode = 0;
@@ -579,8 +588,8 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
-            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x01u) != 0u) {
@@ -588,8 +597,10 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             cmd_ok = true;
             break;
         }
-        if (i < 512u) __asm__ volatile("yield");
-        else udelay(1u);
+        if (i < 512u)
+            __asm__ volatile("yield");
+        else
+            udelay(1u);
     }
     if (!cmd_ok) return false;
 
@@ -609,16 +620,20 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
                 blk_ready = true;
                 break;
             }
-            if (i < 2048u) __asm__ volatile("yield");
-            else udelay(1u);
+            if (i < 2048u)
+                __asm__ volatile("yield");
+            else
+                udelay(1u);
         }
         if (!blk_ready) return false;
 
         auto *words = reinterpret_cast<uint32_t *>(buf + static_cast<size_t>(b) * 512u);
         if (is_read) {
-            for (uint32_t w = 0; w < 128u; ++w) words[w] = *data_port;
+            for (uint32_t w = 0; w < 128u; ++w)
+                words[w] = *data_port;
         } else {
-            for (uint32_t w = 0; w < 128u; ++w) *data_port = words[w];
+            for (uint32_t w = 0; w < 128u; ++w)
+                *data_port = words[w];
         }
         __asm__ volatile("dsb sy" ::: "memory");
     }
@@ -630,8 +645,8 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
-            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
-                 st, aerr, cerr, static_cast<unsigned long long>(lba), count);
+            klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n", st, aerr,
+                 cerr, static_cast<unsigned long long>(lba), count);
             return false;
         }
         if ((st & 0x02u) != 0u) {
@@ -639,8 +654,10 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             xfer_ok = true;
             break;
         }
-        if (i < 512u) __asm__ volatile("yield");
-        else udelay(1u);
+        if (i < 512u)
+            __asm__ volatile("yield");
+        else
+            udelay(1u);
     }
     if (!xfer_ok) return false;
 
@@ -710,7 +727,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     }
 
     g_ctl.mmio.wr16(kRegHostCtl2_16, 0u);
-    g_ctl.mmio.wr32(kRegHostCtl1, 0x00000F00u);  /* 3.3V | Bus Power ON */
+    g_ctl.mmio.wr32(kRegHostCtl1, 0x00000F00u); /* 3.3V | Bus Power ON */
     udelay(15000u);
 
     g_ctl.mmio.wr32(kRegIntStsEn, 0xFFFFFFFFu);
@@ -731,7 +748,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     uint32_t acmd41_arg = 0x00FF8000u;
     if (v2) {
         acmd41_arg |= 0x40000000u | 0x10000000u;
-        if (allow_uhs_1v8) acmd41_arg |= 0x01000000u;  /* S18R */
+        if (allow_uhs_1v8) acmd41_arg |= 0x01000000u; /* S18R */
     }
 
     uint32_t ocr = 0;
@@ -771,8 +788,10 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         klog("[RAVYN-SDHCI] CMD2 failed\n");
         return false;
     }
-    const uint32_t cid3 = resp[3];
-    const uint32_t cid2 = resp[2];
+    const uint32_t cid_resp[4] = {resp[0], resp[1], resp[2], resp[3]};
+    const uint32_t cid3 = cid_resp[3];
+    const uint32_t cid2 = cid_resp[2];
+    g_ctl.ident = sd::decode_sdhci_cid(cid_resp, g_ctl.sdhc);
 
     if (!send_cmd(3u, 0u, kResp48, resp)) {
         klog("[RAVYN-SDHCI] CMD3 failed\n");
@@ -793,8 +812,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         const uint32_t read_bl_len = (resp[2] >> 8) & 0xFu;
         const uint32_t c_size = ((resp[2] & 0x03u) << 10) | ((resp[1] >> 22) & 0x3FFu);
         const uint32_t c_size_mult = (resp[1] >> 7) & 0x7u;
-        g_ctl.capacity_bytes =
-            (static_cast<uint64_t>(c_size + 1u) << (c_size_mult + 2u)) << read_bl_len;
+        g_ctl.capacity_bytes = (static_cast<uint64_t>(c_size + 1u) << (c_size_mult + 2u)) << read_bl_len;
         g_ctl.block_count = g_ctl.capacity_bytes / kBlockSize;
     }
 
@@ -805,7 +823,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
 
     /* Switch to 4-bit bus */
     if (send_cmd(55u, g_ctl.rca, kResp48, resp) && send_cmd(6u, 2u, kResp48, resp)) {
-        g_ctl.mmio.wr32(kRegHostCtl1, 0x00000F02u);  /* 3.3V ON | 4-bit bus */
+        g_ctl.mmio.wr32(kRegHostCtl1, 0x00000F02u); /* 3.3V ON | 4-bit bus */
     }
     if (!g_ctl.sdhc) send_cmd(16u, 512u, kResp48, resp);
 
@@ -814,8 +832,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     if (send_cmd(55u, g_ctl.rca, kResp48, resp) && read_small_pio(51u, 0u, 8u, scr)) {
         /* SCR[33] = byte 3 bit 1 -> SET_BLOCK_COUNT (CMD23) supported */
         g_ctl.has_cmd23 = ((scr[3] & 0x02u) != 0u);
-        klog("[RAVYN-SDHCI] SCR=%02x%02x%02x%02x cmd23=%d\n",
-             scr[0], scr[1], scr[2], scr[3], g_ctl.has_cmd23 ? 1 : 0);
+        klog("[RAVYN-SDHCI] SCR=%02x%02x%02x%02x cmd23=%d\n", scr[0], scr[1], scr[2], scr[3],
+             g_ctl.has_cmd23 ? 1 : 0);
     }
 
     /* Switch to fastest supported bus speed mode */
@@ -836,9 +854,12 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             klog("[RAVYN-SDHCI] CMD6 caps: access_g1=0x%02x curlim_g4=0x%02x\n", g1_mask, g4_mask);
         }
         uint32_t cur_lim = 0u; /* 200 mA */
-        if ((g4_mask & (1u << 3)) != 0u) cur_lim = 3u;       /* 800 mA */
-        else if ((g4_mask & (1u << 2)) != 0u) cur_lim = 2u;  /* 600 mA */
-        else if ((g4_mask & (1u << 1)) != 0u) cur_lim = 1u;  /* 400 mA */
+        if ((g4_mask & (1u << 3)) != 0u)
+            cur_lim = 3u; /* 800 mA */
+        else if ((g4_mask & (1u << 2)) != 0u)
+            cur_lim = 2u; /* 600 mA */
+        else if ((g4_mask & (1u << 1)) != 0u)
+            cur_lim = 1u; /* 400 mA */
 
         /* Try UHS-I SDR104 (200 MHz!) first */
         if (!mode_set && max_mhz_arg >= 200 && ((g1_mask & (1u << 3)) != 0u) &&
@@ -876,8 +897,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
                     target_mhz = 100u;
                     g_ctl.mode_name = "UHS-SDR50";
                     mode_set = true;
-                    klog("[RAVYN-SDHCI] SDR50 100MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x)\n",
-                         tloops, g_ctl.mmio.rd16(kRegHostCtl2_16));
+                    klog("[RAVYN-SDHCI] SDR50 100MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x)\n", tloops,
+                         g_ctl.mmio.rd16(kRegHostCtl2_16));
                 } else {
                     set_clock(25000000u);
                 }
@@ -903,7 +924,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             if (switch_cmd6_mode(1u, 0u)) {
                 g_ctl.mmio.wr32(kRegHostCtl1, g_ctl.mmio.rd32(kRegHostCtl1) | 0x04u);
                 if (g_ctl.uhs_1v8) {
-                    uint16_t hc2 = (g_ctl.mmio.rd16(kRegHostCtl2_16) & ~(kHc2UhsMask | kHc2TunedClk)) | kHc2UhsSdr25;
+                    uint16_t hc2 =
+                        (g_ctl.mmio.rd16(kRegHostCtl2_16) & ~(kHc2UhsMask | kHc2TunedClk)) | kHc2UhsSdr25;
                     g_ctl.mmio.wr16(kRegHostCtl2_16, hc2);
                 }
                 g_ctl.mode_name = g_ctl.uhs_1v8 ? "UHS-SDR25" : "HS-50";
@@ -926,14 +948,19 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         g_ctl.read_only = false;
     }
 
-    /* Quick 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts!) */
+    /* Quick 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts); opt out with malum_sd_bench=0. */
     uint32_t mbps = 0u;
-    if (g_ctl.block_count >= 16384ULL) {
+    int bench_arg = 1;
+    const bool bench_present = kpi_PE_parse_boot_argn("malum_sd_bench", &bench_arg, sizeof(bench_arg));
+    if (sd::bench_enabled(bench_present, bench_arg) && g_ctl.block_count >= 16384ULL) {
         const uint64_t t0 = now_usec();
         bool bench_ok = true;
+        uint32_t failed_burst = 0u;
         for (uint32_t i = 0; i < 16u; ++i) {
-            if (!transfer(static_cast<uint64_t>(i) * kMaxChunkSectors, kMaxChunkSectors, true, g_ctl.bounce)) {
+            if (!transfer(static_cast<uint64_t>(i) * kMaxChunkSectors, kMaxChunkSectors, true,
+                          g_ctl.bounce)) {
                 bench_ok = false;
+                failed_burst = i;
                 break;
             }
         }
@@ -941,15 +968,15 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         if (bench_ok && dt > 0ULL) {
             /* 8 MiB = 8,388,608 bytes; MB/s = (8388608 / dt_us) */
             mbps = static_cast<uint32_t>((8ULL * 1000000ULL) / dt);
+        } else if (!bench_ok) {
+            klog("[RAVYN-SDHCI] 8 MiB boot benchmark failed at burst %u/16\n", failed_burst);
         }
     }
 
     klog("[RAVYN-SDHCI] ONLINE! mode=%s clk=%uMHz dma=%s cmd23=%d bench=%uMB/s RCA=0x%04x "
          "SDHC=%d CSDv%u CID=%08x:%08x ro=%d sectors=%llu (%llu MiB)\n",
-         g_ctl.mode_name, g_ctl.active_mhz, g_ctl.use_adma2 ? "ADMA2-64" : "PIO",
-         g_ctl.has_cmd23 ? 1 : 0, mbps,
-         g_ctl.rca >> 16, g_ctl.sdhc ? 1 : 0, csd_ver + 1u, cid3, cid2,
-         g_ctl.read_only ? 1 : 0,
+         g_ctl.mode_name, g_ctl.active_mhz, g_ctl.use_adma2 ? "ADMA2-64" : "PIO", g_ctl.has_cmd23 ? 1 : 0,
+         mbps, g_ctl.rca >> 16, g_ctl.sdhc ? 1 : 0, csd_ver + 1u, cid3, cid2, g_ctl.read_only ? 1 : 0,
          static_cast<unsigned long long>(g_ctl.block_count),
          static_cast<unsigned long long>(g_ctl.capacity_bytes / (1024ULL * 1024ULL)));
     return true;
@@ -968,33 +995,44 @@ bool init_card() noexcept {
 /* =========================================================================
  * IOBlockStorageDevice virtual method implementations
  * ========================================================================= */
-const OSMetaClass *mc_getMetaClass(const void *) noexcept { return g_meta.as_meta(); }
-OSObject *mc_alloc(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *mc_getMetaClass(const void *) noexcept {
+    return g_meta.as_meta();
+}
+OSObject *mc_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void dtor_noop(void *) noexcept {}
 
-IOReturn blk_doEjectMedia(void *) noexcept { return kIOReturnUnsupported; }
-IOReturn blk_doFormatMedia(void *, uint64_t) noexcept { return kIOReturnUnsupported; }
+IOReturn blk_doEjectMedia(void *) noexcept {
+    return kIOReturnUnsupported;
+}
+IOReturn blk_doFormatMedia(void *, uint64_t) noexcept {
+    return kIOReturnUnsupported;
+}
 
 uint32_t blk_doGetFormatCapacities(const void *, uint64_t *capacities, uint32_t max_count) noexcept {
     if (capacities && max_count >= 1u) capacities[0] = g_ctl.capacity_bytes;
     return 1u;
 }
 
-IOReturn blk_doLockUnlockMedia(void *, bool) noexcept { return kIOReturnUnsupported; }
-IOReturn blk_doSynchronizeCache(void *) noexcept { return kIOReturnSuccess; }
-IOReturn blk_doSynchronize(void *, uint64_t, uint64_t, uint32_t) noexcept { return kIOReturnSuccess; }
+IOReturn blk_doLockUnlockMedia(void *, bool) noexcept {
+    return kIOReturnUnsupported;
+}
+IOReturn blk_doSynchronizeCache(void *) noexcept {
+    return kIOReturnSuccess;
+}
+IOReturn blk_doSynchronize(void *, uint64_t, uint64_t, uint32_t) noexcept {
+    return kIOReturnSuccess;
+}
 
 char *blk_getVendorString(void *) noexcept {
-    static char s[] = "Broadcom";
-    return s;
+    return g_ctl.ident.vendor;
 }
 char *blk_getProductString(void *) noexcept {
-    static char s[] = "BCM2712 SDHCI UHS-I SDXC";
-    return s;
+    return g_ctl.ident.product;
 }
 char *blk_getRevisionString(void *) noexcept {
-    static char s[] = "2.0";
-    return s;
+    return g_ctl.ident.revision;
 }
 char *blk_getAdditionalInfo(void *) noexcept {
     static char s[] = "Project Malum BCM2712 SDR104 ADMA2-64";
@@ -1055,7 +1093,9 @@ IOReturn blk_getWriteCacheState(void *, bool *out) noexcept {
     return kIOReturnSuccess;
 }
 
-IOReturn blk_setWriteCacheState(void *, bool) noexcept { return kIOReturnUnsupported; }
+IOReturn blk_setWriteCacheState(void *, bool) noexcept {
+    return kIOReturnUnsupported;
+}
 
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t count,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
@@ -1075,9 +1115,8 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     static uint32_t s_io_logs = 0;
     if (s_io_logs < 6u) {
         s_io_logs++;
-        klog("[RAVYN-SDHCI] I/O #%u dir=%u lba=%llu cnt=%llu\n",
-             s_io_logs, dir, static_cast<unsigned long long>(block),
-             static_cast<unsigned long long>(count));
+        klog("[RAVYN-SDHCI] I/O #%u dir=%u lba=%llu cnt=%llu\n", s_io_logs, dir,
+             static_cast<unsigned long long>(block), static_cast<unsigned long long>(count));
     }
     if (!g_ctl.online) {
         kpi_IOLockUnlock(g_ctl.lock);
@@ -1101,7 +1140,8 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
 
         if (dir == kIODirectionIn) {
             if (!transfer(cur_lba, chunk, true, g_ctl.bounce) ||
-                kpi_IOMemoryDescriptor_writeBytes(buffer, buf_off, g_ctl.bounce, chunk_bytes) != chunk_bytes) {
+                kpi_IOMemoryDescriptor_writeBytes(buffer, buf_off, g_ctl.bounce, chunk_bytes) !=
+                    chunk_bytes) {
                 ok = false;
                 break;
             }
@@ -1136,7 +1176,7 @@ uint32_t crc32_ieee(const uint8_t *data, size_t len) noexcept {
 bool repair_primary_gpt_from_backup() noexcept {
     if (g_ctl.block_count <= 64ULL) return false;
     uint8_t *lba01 = g_ctl.bounce;
-    uint8_t *bak   = g_ctl.bounce + 4096u;
+    uint8_t *bak = g_ctl.bounce + 4096u;
 
     if (!transfer(0ULL, 2u, true, lba01)) return false;
     const uint16_t cur_mbr = *reinterpret_cast<const uint16_t *>(lba01 + 510);
@@ -1164,12 +1204,18 @@ bool repair_primary_gpt_from_backup() noexcept {
 
     uint8_t mbr[512];
     mem_zero(mbr, 512u);
-    mbr[446 + 1] = 0x00u; mbr[446 + 2] = 0x02u; mbr[446 + 3] = 0x00u;
-    mbr[446 + 4] = 0xEEu; mbr[446 + 5] = 0xFFu; mbr[446 + 6] = 0xFFu; mbr[446 + 7] = 0xFFu;
+    mbr[446 + 1] = 0x00u;
+    mbr[446 + 2] = 0x02u;
+    mbr[446 + 3] = 0x00u;
+    mbr[446 + 4] = 0xEEu;
+    mbr[446 + 5] = 0xFFu;
+    mbr[446 + 6] = 0xFFu;
+    mbr[446 + 7] = 0xFFu;
     *reinterpret_cast<uint32_t *>(mbr + 446 + 8) = 1u;
     const uint32_t mbr_secs = (last_lba > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(last_lba);
     *reinterpret_cast<uint32_t *>(mbr + 446 + 12) = mbr_secs;
-    mbr[510] = 0x55u; mbr[511] = 0xAAu;
+    mbr[510] = 0x55u;
+    mbr[511] = 0xAAu;
 
     mem_copy(lba01, mbr, 512u);
     mem_copy(lba01 + 512u, hdr, 512u);
@@ -1182,10 +1228,8 @@ bool setup_dma_buffers() noexcept {
     int no_dma = 0;
     kpi_PE_parse_boot_argn("ravyn_sdhci_no_dma", &no_dma, sizeof(no_dma));
 
-    g_ctl.dma_md = kpi_IOBufferMemoryDescriptor_withOptions(
-        kIODirectionInOut, kDmaBufBytes, kHostPageSize);
-    g_ctl.desc_md = kpi_IOBufferMemoryDescriptor_withOptions(
-        kIODirectionInOut, kHostPageSize, kHostPageSize);
+    g_ctl.dma_md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kDmaBufBytes, kHostPageSize);
+    g_ctl.desc_md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
 
     if (g_ctl.dma_md && g_ctl.desc_md) {
         auto *dmd = reinterpret_cast<IOMemoryDescriptor *>(g_ctl.dma_md);
@@ -1193,7 +1237,8 @@ bool setup_dma_buffers() noexcept {
         if (kpi_IOGeneralMemoryDescriptor_prepare(dmd, kIODirectionInOut) == kIOReturnSuccess &&
             kpi_IOGeneralMemoryDescriptor_prepare(tmd, kIODirectionInOut) == kIOReturnSuccess) {
             g_ctl.bounce = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g_ctl.dma_md));
-            g_ctl.desc_va = static_cast<Adma2Desc64 *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g_ctl.desc_md));
+            g_ctl.desc_va =
+                static_cast<Adma2Desc64 *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g_ctl.desc_md));
             IOByteCount tlen = 0;
             g_ctl.desc_pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(tmd, 0u, &tlen, 0u);
 
@@ -1225,7 +1270,7 @@ bool setup_dma_buffers() noexcept {
     return (g_ctl.bounce != nullptr);
 }
 
-}  // namespace
+} // namespace
 
 bool register_service() noexcept {
     if (g_ctl.online) return true;
@@ -1255,8 +1300,8 @@ bool register_service() noexcept {
     if (transfer(0ULL, 6u, true, g_ctl.bounce)) {
         const uint16_t mbr_sig = *reinterpret_cast<const uint16_t *>(g_ctl.bounce + 510);
         const uint64_t gpt_sig = *reinterpret_cast<const uint64_t *>(g_ctl.bounce + 512);
-        klog("[RAVYN-SDHCI] LBA0 MBR=0x%04x LBA1 GPT=0x%016llx\n",
-             mbr_sig, static_cast<unsigned long long>(gpt_sig));
+        klog("[RAVYN-SDHCI] LBA0 MBR=0x%04x LBA1 GPT=0x%016llx\n", mbr_sig,
+             static_cast<unsigned long long>(gpt_sig));
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -1327,6 +1372,8 @@ bool register_service() noexcept {
     return true;
 }
 
-bool is_online() noexcept { return g_ctl.online; }
+bool is_online() noexcept {
+    return g_ctl.online;
+}
 
-}  // namespace ravyn::sdhci
+} // namespace ravyn::sdhci

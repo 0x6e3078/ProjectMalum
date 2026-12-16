@@ -95,6 +95,9 @@ class TestPi5Board(unittest.TestCase):
     def test_nvme_smart_refresh(self):
         self.run_case("nvme_smart_refresh")
 
+    def test_sd_cid_decode(self):
+        self.run_case("sd_cid_decode")
+
     def test_battery_unread(self):
         self.run_case("battery_unread")
 
