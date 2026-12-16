@@ -418,6 +418,9 @@ static bool sd_cid_decode() {
     CHECK(ravyn::sd::bench_enabled(false, 0));
     CHECK(ravyn::sd::bench_enabled(true, 1));
     CHECK(!ravyn::sd::bench_enabled(true, 0));
+    CHECK(ravyn::link::poll_interval_us(false) == ravyn::link::kPollIntervalNegotiatingUs);
+    CHECK(ravyn::link::poll_interval_us(true) == ravyn::link::kPollIntervalUpUs);
+    CHECK(ravyn::link::poll_interval_us(false) < ravyn::link::poll_interval_us(true));
     return true;
 }
 

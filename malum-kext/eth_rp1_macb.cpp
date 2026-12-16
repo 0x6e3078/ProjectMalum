@@ -312,11 +312,12 @@ bool reset_phy_via_rp1_gpio() noexcept {
     gpio.wr32(pad_off, 1u << 6u);
     gpio.wr32(rio_off + 0x2004u, mask); /* RIO_OE_SET */
 
-    /* BCM54213PE PHY reset is active-low on GPIO 32: assert 5 ms, then deassert. */
+    /* BCM54213PE PHY reset is active-low on GPIO 32: assert 5 ms, then deassert.
+     * Sleep cooperatively so concurrent IOKit/APFS/IOMFB boot threads can progress. */
     gpio.wr32(rio_off + 0x3000u, mask); /* RIO_OUT_CLR */
-    udelay(5000u);
+    kpi_IOSleep(5u);
     gpio.wr32(rio_off + 0x2000u, mask); /* RIO_OUT_SET */
-    udelay(150000u);
+    kpi_IOSleep(150u);
     return true;
 }
 
@@ -827,8 +828,8 @@ void napi_worker_thread(void *) {
             continue;
         }
 
-        /* Periodically monitor BCM54213PE PHY link state every 2 seconds */
-        if (now - last_phy_us >= 2000000ULL) {
+        /* Poll BCM54213PE PHY link rapidly while negotiating, then every 2 s once up. */
+        if (now - last_phy_us >= link::poll_interval_us(g_drv->link_up)) {
             last_phy_us = now;
             poll_phy_link(true);
         }
@@ -1041,17 +1042,12 @@ bool register_ethernet() noexcept {
         return false;
     }
 
-    /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation. */
+    /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation asynchronously.
+     * Gigabit auto-negotiation takes >1.5 s after GPIO32 reset; blocking boot here always timed out
+     * while napi_worker_thread polls link state at 200 ms intervals and brings en0 up in parallel. */
     (void)mdio_write(kPhyAddr, 4u, 0x01E1u);
     (void)mdio_write(kPhyAddr, 9u, 0x0300u);
     (void)mdio_write(kPhyAddr, 0u, 0x1200u);
-    const bool phy_linked = platform::wait_us_until(1000000u, 10000u, []() noexcept {
-        const int bmsr = mdio_read(kPhyAddr, 1u);
-        return bmsr >= 0 && (bmsr & 0xFFFF) != 0xFFFF && (bmsr & 0x0024u) == 0x0024u;
-    });
-    if (!phy_linked) {
-        klog("[RAVYN-ETH] PHY no link after auto-negotiation wait; continuing\n");
-    }
 
     /* Allocate 64-bit DMA rings & pre-arm 256 zero-copy RX mbufs */
     if (!init_rings()) {
@@ -1092,13 +1088,11 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
 
-    /* Query negotiated PHY link speed/duplex & configure GEM_NCFGR. */
+    /* Query live PHY link speed/duplex without blocking; napi_worker_thread tracks negotiation. */
     g_drv->mtu = 1500u;
     g_drv->speed_mbps = 1000u;
     g_drv->full_duplex = true;
-    if (phy_linked) {
-        (void)poll_phy_link(true);
-    } else {
+    if (!poll_phy_link(true)) {
         apply_mac_link_config(1000u, true, false);
     }
 
