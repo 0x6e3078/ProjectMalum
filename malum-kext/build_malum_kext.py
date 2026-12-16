@@ -37,6 +37,7 @@ SOURCES = [
     "sdhci_bcm2712.cpp",
     "pcie_bcm2712.cpp",
     "nvme_bcm2712.cpp",
+    "nvme_smart_uc.cpp",
     "v3d71_hw.cpp",
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
