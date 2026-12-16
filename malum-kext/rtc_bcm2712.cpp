@@ -33,13 +33,13 @@ bool g_logged_read = false;
  * Publishing that would start macOS in 1970: certificate checks fail until timed fixes the clock.
  * Below this floor (2026-12-01 00:00 UTC, before any Malum build) we report the floor instead, so
  * the calendar starts close and timed/NTP corrects it; RTCPlausible=0 in the registry says which. */
-inline constexpr uint32_t kRtcFloorEpoch = 1796083200u;
 /* Voltage is a boot snapshot. A later calendar correction can change plausibility. */
 uint32_t g_bbat_uv = 0, g_min_uv = 0;
 bool g_bbat_ok = false;
+AlarmEnableProp g_alarm_prop{};
 
 Battery publish_epoch(IOService *svc, uint32_t epoch) noexcept {
-    const bool plausible = epoch >= kRtcFloorEpoch;
+    const bool plausible = epoch_plausible(epoch);
     const Battery battery = battery_state(plausible, g_bbat_uv, g_min_uv, g_bbat_ok);
     kpi_IORegistryEntry_setPropU64(svc, "RTCEpochSeconds", epoch, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "RTCPlausible", plausible, 32u);
@@ -137,7 +137,11 @@ bool configure_charge(uint32_t min_uv, uint32_t &actual_uv) noexcept {
 }
 
 void rtc_setAlarmEnable(void *, uint32_t enable) noexcept {
-    (void)mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, enable ? 1u : 0u);
+    const uint32_t next = enable ? 1u : 0u;
+    const bool ok = mbox::set_rtc_reg(mbox::kRtcRegAlarmEnable, next);
+    if (g_alarm_prop.wrote(ok, next) && g_rtc_svc)
+        kpi_IORegistryEntry_setPropU64(g_rtc_svc, "RTCAlarmEnabled", g_alarm_prop.value, 32u);
+    klog("[PI5-RTC] setAlarmEnable(%u) -> %s\n", next, ok ? "OK" : "FAIL");
 }
 
 // Retire any preexisting virtual IORTC instance (such as ApplePL031RTC matched
@@ -173,8 +177,8 @@ void retire_virtual_rtcs() noexcept {
 bool read_epoch(uint32_t &out_epoch) noexcept {
     uint32_t raw = 0u;
     if (!mbox::get_rtc_reg(mbox::kRtcRegTime, &raw)) return false;
-    const bool plausible = raw >= kRtcFloorEpoch;
-    out_epoch = plausible ? raw : kRtcFloorEpoch;
+    const bool plausible = epoch_plausible(raw);
+    out_epoch = plausible ? raw : kFloorEpoch;
     if (g_rtc_svc) publish_epoch(g_rtc_svc, raw);
     return true;
 }
@@ -238,11 +242,12 @@ bool register_rtc() noexcept {
     clear_pending(svc);
     if (publish_epoch(svc, epoch) == Battery::Low)
         klog("[PI5-RTC] battery missing or low (bbat=%u uV%s min=%u uV plausible=%u)\n", g_bbat_uv,
-             g_bbat_ok ? "" : " unread", g_min_uv, epoch >= kRtcFloorEpoch);
+             g_bbat_ok ? "" : " unread", g_min_uv, epoch_plausible(epoch));
     if (g_bbat_ok) kpi_IORegistryEntry_setPropU64(svc, "RTCBatteryMicrovolts", g_bbat_uv, 32u);
     if (g_min_uv) kpi_IORegistryEntry_setPropU64(svc, "RTCChargeMinMicrovolts", g_min_uv, 32u);
     if (charge_ok) kpi_IORegistryEntry_setPropU64(svc, "RTCChargeMicrovolts", chg_uv, 32u);
-    if (alarm_ok) kpi_IORegistryEntry_setPropU64(svc, "RTCAlarmEnabled", alarm_en & 1u, 32u);
+    if (g_alarm_prop.wrote(alarm_ok, alarm_en))
+        kpi_IORegistryEntry_setPropU64(svc, "RTCAlarmEnabled", g_alarm_prop.value, 32u);
 
     kpi_IOService_start(svc, resources);
     kpi_IOService_registerService(svc, 0u);
@@ -255,7 +260,7 @@ bool register_rtc() noexcept {
     // immediately sync from the physical DA9091 PMIC RTC before launchd starts.
     kpi_clock_initialize_calendar();
     klog("[PI5-RTC] ONLINE! DA9091 PMIC IORTC epoch=%u%s bbat=%u uV%s chg=%u uV%s alarm=%u%s\n", epoch,
-         epoch >= kRtcFloorEpoch ? "" : " (using build floor)", g_bbat_uv, g_bbat_ok ? "" : " (unread)",
+         epoch_plausible(epoch) ? "" : " (using build floor)", g_bbat_uv, g_bbat_ok ? "" : " (unread)",
          chg_uv, charge_ok ? "" : " (unread)", alarm_en & 1u, alarm_ok ? "" : " (unread)");
     return true;
 }

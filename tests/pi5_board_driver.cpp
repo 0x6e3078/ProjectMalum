@@ -219,6 +219,32 @@ static bool charge_no_write() {
     return true;
 }
 
+static bool rtc_property_policy() {
+    CHECK(rtc::epoch_plausible(rtc::kFloorEpoch));
+    CHECK(rtc::epoch_plausible(rtc::kFloorEpoch + 1u));
+    CHECK(!rtc::epoch_plausible(rtc::kFloorEpoch - 1u));
+    CHECK(!rtc::epoch_plausible(0u));
+    CHECK(!rtc::epoch_plausible(1700000000u));
+
+    rtc::AlarmEnableProp prop{0u, false};
+    CHECK(!prop.wrote(false, 1u)); /* failed write leaves the property untouched */
+    CHECK(!prop.published && prop.value == 0u);
+    CHECK(prop.wrote(true, 1u));
+    CHECK(prop.published && prop.value == 1u);
+    CHECK(!prop.wrote(true, 3u)); /* only bit 0 is defined, value unchanged */
+    CHECK(prop.value == 1u);
+    CHECK(!prop.wrote(false, 0u));
+    CHECK(prop.published && prop.value == 1u);
+    CHECK(prop.wrote(true, 0u));
+    CHECK(prop.value == 0u);
+
+    rtc::AlarmEnableProp seeded{1u, true};
+    CHECK(!seeded.wrote(false, 0u) && seeded.value == 1u && seeded.published);
+    CHECK(!seeded.wrote(true, 1u));
+    CHECK(seeded.wrote(true, 0u) && seeded.value == 0u);
+    return true;
+}
+
 static bool battery_low() {
     using rtc::Battery;
     CHECK(rtc::battery_state(true, 0, 1300000, true) == Battery::Low);
@@ -314,6 +340,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "charge_clamp")) return charge_clamp() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;

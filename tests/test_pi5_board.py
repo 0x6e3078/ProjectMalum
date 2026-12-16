@@ -86,6 +86,9 @@ class TestPi5Board(unittest.TestCase):
     def test_battery_low(self):
         self.run_case("battery_low")
 
+    def test_rtc_property_policy(self):
+        self.run_case("rtc_property_policy")
+
     def test_battery_unread(self):
         self.run_case("battery_unread")
 
