@@ -756,8 +756,17 @@ namespace ravyn {
 /* Minimal freestanding memory helpers (avoids compiler calls to libc memcpy/memset) */
 extern "C" void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
 
+/* Own pointer trait: `__is_pointer` is a builtin in some clangs but a libstdc++ template name in
+ * hosted test builds (clang 18 + libstdc++ treats it as an identifier and fails). */
+template <typename T> struct is_ptr_type {
+    static constexpr bool value = false;
+};
+template <typename T> struct is_ptr_type<T *> {
+    static constexpr bool value = true;
+};
+
 template <typename T> inline uint64_t to_darwin_vararg(T v) noexcept {
-    if constexpr (__is_pointer(T)) {
+    if constexpr (is_ptr_type<T>::value) {
         return reinterpret_cast<uint64_t>(v);
     } else {
         return static_cast<uint64_t>(v);
