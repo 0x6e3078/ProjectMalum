@@ -9,6 +9,7 @@
 
 #include "clock_policy.hpp"
 #include "cpu_dvfs_governor.hpp"
+#include "cpu_report.hpp"
 #include "fan_control.hpp"
 
 using namespace ravyn::dvfs;
@@ -420,6 +421,52 @@ void case_fan_overclock_lock_interplay() {
     CHECK(t.hz[dv.idx] == MHz(2400));
 }
 
+
+void case_report_table() {
+    using namespace ravyn::cpu_report;
+    OperatingPoint points[kMaxLevels]{};
+    Table levels{}; build_table(MHz(1500), MHz(2400), levels);
+    CHECK(encode(levels, points));
+    for (uint32_t i = 0; i < levels.count; ++i) {
+        CHECK(points[i].hz == MHz(1500 + 100 * i));
+        CHECK(points[i].sram_mv == 0u);
+    }
+    /* The highest stock clock (2400 MHz = 0x8f0d1800) is unsigned little-endian. */
+    const unsigned char expected_2400[] = {0x00, 0x18, 0x0d, 0x8f, 0, 0, 0, 0};
+    CHECK(memcmp(&points[9], expected_2400, sizeof(expected_2400)) == 0);
+
+    /* Overclocked Malum baseline (1500..3100 MHz, 17 levels, 3100 MHz = 0xb8c63f00). */
+    Table oc{};
+    build_table(MHz(1500), MHz(3100), oc);
+    CHECK(oc.count == 17u);
+    CHECK(encode(oc, points));
+    CHECK(points[0].hz == MHz(1500) && points[0].sram_mv == 0u);
+    CHECK(points[16].hz == MHz(3100) && points[16].sram_mv == 0u);
+    const unsigned char expected_3100[] = {0x00, 0x3f, 0xc6, 0xb8, 0, 0, 0, 0};
+    CHECK(memcmp(&points[16], expected_3100, sizeof(expected_3100)) == 0);
+    CHECK(index_of_rate(oc, MHz(3100)) == 16u);
+    CHECK(index_of_rate(oc, MHz(2400)) == 9u);
+
+    /* Collapsed endpoint table keeps index mapping against original subscriber table. */
+    auto reduced = levels;
+    collapse_to_endpoints(reduced);
+    CHECK(index_of_rate(levels, reduced.hz[1]) == 9u);
+    CHECK(encode(reduced, points) && points[1].hz == MHz(2400));
+
+    /* Invalid inputs are rejected. */
+    CHECK(!encode(levels, nullptr));
+    auto bad = levels;
+    bad.hz[2] = bad.hz[1];
+    CHECK(!encode(bad, points));
+    bad = levels;
+    bad.hz[0] = 0u;
+    CHECK(!encode(bad, points));
+    build_table(0u, MHz(2400), bad);
+    CHECK(!encode(bad, points));
+    bad.count = kMaxLevels + 1u;
+    CHECK(!encode(bad, points));
+}
+
 struct Case {
     const char *name;
     void (*fn)();
@@ -427,6 +474,7 @@ struct Case {
 
 constexpr Case kCases[] = {
     {"table", case_table},
+    {"report_table", case_report_table},
     {"load", case_load},
     {"boost_and_hold", case_boost_and_hold},
     {"proportional_and_hysteresis", case_proportional_and_hysteresis},

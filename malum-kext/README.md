@@ -13,6 +13,7 @@
 | `sdhci_bcm2712.cpp/.hpp` | **BCM2712 SDHCI / eMMC2** | Native `IOBlockStorageDevice` subclass driving the Pi 5 microSDXC APFS root volume (`Macintosh HD` + `Data` volume group + System Cryptex) |
 | `nvme_bcm2712.cpp/.hpp`, `nvme_smart.hpp`, `nvme_smart_uc.cpp/.hpp` | **NVMe 1.4+ Storage & SMART UserClient** | Native PCIe1 NVMe `IOBlockStorageDevice`, 64-bit PRP DMA, TRIM/DSM, CSTS.CFS reset recovery, periodic SMART IORegistry telemetry, and `NVMeSMARTLib.plugin` `IOUserClient` (client type 12, selectors 0/1/5/18 with `copyout` validation) |
 | `pcie_bcm2712.cpp/.hpp` | **PCIe1 Root Complex Bring-Up** | Resets, windows, 54 MHz PHY setup, PERST# and link training for the external PCIe connector when the bootloader left it down, then BAR0 assignment; follows the BCM2712 path of Linux `pcie-brcmstb.c` (raspberrypi/linux rpi-6.12.y). Boot-arg `pi5_pcie_gen=1..3` (default 2) |
+| `cpu_report.cpp/.hpp` | **CPU Operating-Point Reporting** | Publishes ARM frequency operating points (`voltage-states5-sram` on `IODeviceTree:/pmgr`) and an `IOStateReporter` (`RavynCPUClock`, `CPU Stats` / `PCPU`) updated on every ARM clock acknowledgement so Activity Monitor and Stats see all 4 cores and the live clock |
 | `vc_mailbox.cpp/.hpp` | **VideoCore Property Mailbox + Fan** | Firmware clock control (`V3D`, `ARM` frequency), `gencmd` queries, power domains, die temperature telemetry, framebuffer allocation, and a 1 s thermal watchdog that drives the Pi 5 fan (RP1 PWM1 channel 3 on GPIO45, 50 MHz crystal clock, step curve with hysteresis) |
 | `sysinfo_pi5.cpp/.hpp` | **System Information & Board Detection** | Detects Pi 5, CM5 (eMMC/Lite), Pi 500, and Pi 500+ from firmware board revisions; publishes LPDDR4X MR5 vendor, SPI EEPROM bootloader version, product/SoC names, and Cortex-A76 cluster properties to `IODeviceTree` |
 | `firmware_fdt.hpp`, `fdt_cooling.hpp`, `fdt_console.hpp` | **Firmware FDT Reader & Topology** | Bounded freestanding FDT v17+ reader for the Pi firmware DTB handed over in `/chosen/firmware-fdt`, plus cooling fan and console route discovery |
@@ -37,6 +38,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_bootdev` | `1` | Set to `0` to disable firmware-FDT `root=PARTUUID` matching and pre-root non-startup disk deferral. |
 | `pi5_arm_mhz` | `0` | ARM target in MHz. Zero selects the firmware maximum. Positive values are clamped to firmware limits. |
 | `pi5_v3d_mhz` | `0` | V3D target in MHz, with the same limits and zero convention as ARM. |
+| `malum_cpu_report` | `1` | Set to `0` to disable `IODeviceTree:/pmgr` `voltage-states5-sram` and `IOStateReporter` (`RavynCPUClock`) CPU operating-point reporting. |
 | `malum_dvfs` | `0` | Set to `1` to enable the Cortex-A76 idle-to-boost CPU DVFS governor (boosts up to the configured `pi5_arm_mhz` / firmware max target, respects the 82 °C thermal drop and keeps the fan overclock safeguard intact). |
 | `malum_dvfs_ms` | `100` | CPU DVFS sampling period in ms (`20`–`1000`) when `malum_dvfs=1`. |
 | `malum_dvfs_up` | `50` | Busiest-CPU load percentage (`10`–`95`) that triggers a boost to the configured ceiling when `malum_dvfs=1`. |

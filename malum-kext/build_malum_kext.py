@@ -31,6 +31,7 @@ HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 SOURCES = [
     "boot_device.cpp",
     "vc_mailbox.cpp",
+    "cpu_report.cpp",
     "sysinfo_pi5.cpp",
     "status_bcm2712.cpp",
     "led_bcm2712.cpp",

@@ -7,6 +7,7 @@
 #include "vma2_kpi.hpp"
 #include "clock_policy.hpp"
 #include "cpu_dvfs_governor.hpp"
+#include "cpu_report.hpp"
 #include "eth_rp1_macb.hpp"
 #include "fan_control.hpp"
 #include "pmic_rails.hpp"
@@ -370,6 +371,7 @@ bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo, uint
     uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
     if (!call_property(req, 9u) || !board::tag_reply(req[4], 8u, kTagSetClockRate, req[2], 12u, req[3]))
         return false;
+    if (clk_id == kClkArm) cpu_report::acknowledged(req[6]);
     if (actual_hz) *actual_hz = req[6];
     return true;
 }
@@ -1255,6 +1257,20 @@ void cpu_dvfs_start() noexcept {
     const int n = kpi_ml_get_cpu_count();
     gd.ncpu =
         (n <= 0) ? 1u : (static_cast<uint32_t>(n) > kDvfsMaxCpus ? kDvfsMaxCpus : static_cast<uint32_t>(n));
+
+    uint32_t report_on = 1u;
+    kpi_PE_parse_boot_argn("malum_cpu_report", &report_on, sizeof(report_on));
+    if (report_on != 0u && gd.table.count >= 2u && cur != 0u) {
+        if (cpu_report::start(gd.table, cur)) {
+            klog("[RAVYN-CLOCK] CPU operating-point reporting active (%u levels, %u..%u MHz, cur=%u MHz)\n",
+                 gd.table.count, gd.table.hz[0] / 1000000u, gd.table.hz[gd.table.count - 1u] / 1000000u,
+                 cur / 1000000u);
+        } else {
+            klog("[RAVYN-CLOCK] CPU residency reporting unavailable\n");
+        }
+    } else if (report_on == 0u) {
+        klog("[RAVYN-CLOCK] CPU operating-point reporting disabled (malum_cpu_report=0)\n");
+    }
 
     if (!on) {
         gd.enabled = false;
