@@ -10,6 +10,7 @@
 #include "cpu_report.hpp"
 #include "eth_rp1_macb.hpp"
 #include "fan_control.hpp"
+#include "mbox_protocol.hpp"
 #include "pmic_rails.hpp"
 
 namespace ravyn::mbox {
@@ -21,13 +22,6 @@ namespace {
  * optional initramfs (0x08000000), and XNU RAM (0x40000000+). */
 inline constexpr uint64_t kVcMboxPhys  = 0x107c013880ULL;
 inline constexpr uint64_t kMboxDmaPhys = 0x06000000ULL;
-
-inline constexpr uint32_t kMboxRegRead   = 0x00u;
-inline constexpr uint32_t kMboxRegStatus = 0x18u;
-inline constexpr uint32_t kMboxRegWrite  = 0x20u;
-inline constexpr uint32_t kMboxFull      = 0x80000000u;
-inline constexpr uint32_t kMboxEmpty     = 0x40000000u;
-inline constexpr uint32_t kPropChannel   = 8u;
 
 inline constexpr uint32_t kTagGetFirmwareRev = 0x00000001u;
 inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
@@ -55,6 +49,7 @@ struct State {
     IOLock *policy_lock; /* serializes clocks policy, arm_governed, and coordinated clock writes */
     MmioRegion reg;
     MmioRegion dma;
+    proto::SlotRing ring;
     uint32_t board_rev;
     clock_policy::Policy clocks;
     uint32_t arm_target_hz;  /* atomic mirror of clocks.requested.arm (configured target) */
@@ -74,55 +69,40 @@ struct State {
 State g{};
 bool g_timeout_logged = false;
 
-/* Raspberry Pi firmware wiki, Mailbox property interface: the response overwrites
- * the request, echoing buffer size, success code, tag and value-buffer size. A late
- * reply to an earlier timed-out call is rejected by the header/tag checks below. */
-bool call_property(uint32_t *words, uint32_t count) noexcept {
-    if (!g.ready || count < 4u || count > 272u) return false;
-    const uint32_t total_bytes = count * 4u;
+struct HwMboxOps {
+    MmioRegion &reg;
+    MmioRegion &dma;
+
+    uint32_t rd_reg(uint32_t off) noexcept { return reg.rd32(off); }
+    void wr_reg(uint32_t off, uint32_t val) noexcept { reg.wr32(off, val); }
+    volatile uint32_t *dma_slot(uint32_t slot_offset) noexcept {
+        return reinterpret_cast<volatile uint32_t *>(dma.raw() + slot_offset);
+    }
+    void barrier() noexcept { __asm__ volatile("dsb sy" ::: "memory"); }
+    uint64_t now_us() noexcept { return now_usec(); }
+    void pause() noexcept { __asm__ volatile("yield" ::: "memory"); }
+};
+
+/* Raspberry Pi firmware wiki, Mailbox property interface: drain any stale RX FIFO entries
+ * before writing, rotate alternating 2 KiB DMA slots, verify the returned channel and
+ * buffer address match the sent word, and use wall-clock microsecond timeouts. */
+bool call_property(uint32_t *words, uint32_t count, uint64_t timeout_us = proto::kDefaultTimeoutUs) noexcept {
+    if (!g.ready || count < proto::kMinWords || count > proto::kMaxWords) return false;
     const uint32_t req_tag = words[2];
     kpi_IOLockLock(g.lock);
 
-    auto *dst = reinterpret_cast<volatile uint32_t *>(g.dma.raw());
-    for (uint32_t i = 0; i < count; ++i) dst[i] = words[i];
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    bool ok = false;
-    for (uint32_t i = 0; i < 100000u; ++i) {
-        if ((g.reg.rd32(kMboxRegStatus) & kMboxFull) == 0u) {
-            ok = true;
-            break;
-        }
-    }
-    if (!ok) {
-        if (!g_timeout_logged) {
+    HwMboxOps ops{g.reg, g.dma};
+    proto::TransactionStats stats{};
+    const bool ok = proto::transact(ops, g.ring, kMboxDmaPhys, words, count, timeout_us, &stats);
+    if (!ok && !g_timeout_logged) {
+        if (stats.tx_timeout) {
             g_timeout_logged = true;
             klog("[RAVYN-MBOX] timeout waiting for mailbox full clear (tag=0x%08x)\n", req_tag);
+        } else if (stats.rx_timeout) {
+            g_timeout_logged = true;
+            klog("[RAVYN-MBOX] timeout waiting for property reply (tag=0x%08x drained=%u discarded=%u)\n",
+                 req_tag, stats.drained, stats.discarded);
         }
-        kpi_IOLockUnlock(g.lock);
-        return false;
-    }
-
-    const uint32_t msg = (static_cast<uint32_t>(kMboxDmaPhys) & ~0xfu) | kPropChannel;
-    g.reg.wr32(kMboxRegWrite, msg);
-
-    ok = false;
-    for (uint32_t i = 0; i < 500000u; ++i) {
-        if ((g.reg.rd32(kMboxRegStatus) & kMboxEmpty) != 0u) continue;
-        const uint32_t resp = g.reg.rd32(kMboxRegRead);
-        if ((resp & 0xfu) == kPropChannel) {
-            ok = true;
-            break;
-        }
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    if (ok) {
-        for (uint32_t i = 0; i < count; ++i) words[i] = dst[i];
-        ok = (words[0] == total_bytes) && (words[1] == 0x80000000u) && (words[2] == req_tag);
-    } else if (!g_timeout_logged) {
-        g_timeout_logged = true;
-        klog("[RAVYN-MBOX] timeout waiting for property reply (tag=0x%08x)\n", req_tag);
     }
     kpi_IOLockUnlock(g.lock);
     return ok;
@@ -210,77 +190,110 @@ bool poll_throttle() noexcept {
     return true;
 }
 
-void thermal_watchdog_thread(void *) {
+void lower_current_thread_priority() noexcept {
+    constexpr uint32_t kThreadPrecedencePolicy = 3u; /* THREAD_PRECEDENCE_POLICY */
+    const uint32_t importance = static_cast<uint32_t>(-10);
+    (void)kpi_thread_policy_set(kpi_current_thread(), kThreadPrecedencePolicy, &importance, 1u);
+}
+
+/* Dedicated low-priority poller for slow telemetry (NVMe SMART and PMIC ADC gencmd),
+ * kept completely out of thermal_watchdog_thread so 82 C thermal protection never blocks. */
+void telemetry_poller_thread(void *) {
+    lower_current_thread_priority();
     char *pmic_buf =
         g.pmic_period_s != 0u ? static_cast<char *>(kpi_IOMallocData(kGencmdMaxString)) : nullptr;
-    uint32_t pmic_countdown = 1u;
-    bool pmic_have_buf = false;
-    bool pmic_published = false;
+    poller::TelemetryPoller sched{};
+    sched.reset(pmic_buf ? g.pmic_period_s : 0u);
+    for (;;) {
+        kpi_IOSleep(poller::kPollerTickMs);
+        const auto act = sched.tick();
+        if (act.poll_nvme_smart) {
+            const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
+            nvme::poll_smart(now_ms);
+        }
+        if (act.poll_pmic_adc && pmic_buf) {
+            uint32_t pmic_status = 0u;
+            const bool ok =
+                gencmd("pmic_read_adc", pmic_buf, kGencmdMaxString, &pmic_status) && pmic_status == 0u;
+            const char *text = ok ? pmic_buf : nullptr;
+            const auto core = pmic::read(text, "VDD_CORE");
+            if (core.paired()) {
+                __atomic_store_n(&g.pmic_uv, core.uv, __ATOMIC_RELAXED);
+                __atomic_store_n(&g.pmic_ua, core.ua, __ATOMIC_RELAXED);
+            }
+            __atomic_store_n(&g.pmic_ok, core.paired(), __ATOMIC_RELEASE);
+            const bool published = status::update_pmic(text);
+            sched.on_pmic_result(ok, published);
+        } else if (act.retry_pmic_publish && pmic_buf) {
+            sched.on_pmic_publish_retry(status::update_pmic(pmic_buf));
+        }
+    }
+}
+
+void thermal_watchdog_thread(void *) {
+    thermal::ThermalWatchdog wd{};
+    bool bad_temp_logged = false;
     for (;;) {
         kpi_IOSleep(fanctl::kPollMs);
         const bool throttle_ok = poll_throttle();
         const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
-        nvme::poll_smart(now_ms);
-        if (pmic_buf && g.pmic_period_s != 0u) {
-            if (--pmic_countdown == 0u) {
-                pmic_countdown = g.pmic_period_s;
-                uint32_t pmic_status = 0u;
-                const bool ok =
-                    gencmd("pmic_read_adc", pmic_buf, kGencmdMaxString, &pmic_status) && pmic_status == 0u;
-                const char *text = ok ? pmic_buf : nullptr;
-                const auto core = pmic::read(text, "VDD_CORE");
-                if (core.paired()) {
-                    __atomic_store_n(&g.pmic_uv, core.uv, __ATOMIC_RELAXED);
-                    __atomic_store_n(&g.pmic_ua, core.ua, __ATOMIC_RELAXED);
-                }
-                __atomic_store_n(&g.pmic_ok, core.paired(), __ATOMIC_RELEASE);
-                pmic_have_buf = ok;
-                pmic_published = status::update_pmic(text);
-            } else if (pmic_have_buf && !pmic_published) {
-                pmic_published = status::update_pmic(pmic_buf);
-            }
+        uint32_t raw_temp = 0u;
+        const bool read_ok = get_temperature(&raw_temp);
+        const auto step = wd.step(read_ok, raw_temp);
+        if (step.implausible && !bad_temp_logged) {
+            bad_temp_logged = true;
+            klog("[RAVYN-THERMAL] rejecting implausible die temp raw=0x%08x (%d mC), fail=%u/%u\n", raw_temp,
+                 static_cast<int>(static_cast<int32_t>(raw_temp)), step.consecutive_failures,
+                 wd.fail_safe_threshold);
         }
-        uint32_t temp = 0;
-        const bool temp_ok = get_temperature(&temp);
-        if (temp_ok && temp > 0u && temp < 125000u)
-            __atomic_store_n(&g.last_temp_millic, temp, __ATOMIC_RELEASE);
+        if (step.temp_valid) {
+            bad_temp_logged = false;
+            if (step.temp_millic > 0)
+                __atomic_store_n(&g.last_temp_millic, step.temp_millic_u, __ATOMIC_RELEASE);
+        }
         bool hot = __atomic_load_n(&g.thermal_throttled, __ATOMIC_ACQUIRE);
-        if (temp_ok) {
-            const bool next_hot = clock_policy::Policy::throttled(hot, temp);
-            if (next_hot != hot) {
-                kpi_IOLockLock(g.policy_lock);
-                __atomic_store_n(&g.thermal_throttled, next_hot, __ATOMIC_RELEASE);
-                publish_clock_mirrors_locked();
-                const bool governed = __atomic_load_n(&g.arm_governed, __ATOMIC_ACQUIRE);
-                const auto cap = g.clocks.limits(next_hot);
-                const auto writes = g.clocks.writes(next_hot, governed, true, true);
-                const bool arm_ok = !writes.arm || set_clock_rate(kClkArm, writes.arm, 0u, nullptr);
-                const bool v3d_ok = !writes.v3d || set_clock_rate(kClkV3d, writes.v3d, 0u, nullptr);
-                kpi_IOLockUnlock(g.policy_lock);
-                hot = next_hot;
-                if (next_hot) {
-                    if (arm_ok && v3d_ok)
-                        klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz%s)\n",
-                             temp / 1000u, (temp % 1000u) / 100u, cap.arm / 1000000u, cap.v3d / 1000000u,
-                             governed ? ", dvfs-capped" : "");
-                    else
-                        klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clock set FAILED (arm=%s "
-                             "v3d=%s)\n",
-                             temp / 1000u, (temp % 1000u) / 100u, arm_ok ? "ok" : "failed",
-                             v3d_ok ? "ok" : "failed");
-                } else {
-                    if (arm_ok && v3d_ok)
-                        klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> restored clocks (%u/%u MHz%s)\n",
-                             temp / 1000u, (temp % 1000u) / 100u, cap.arm / 1000000u, cap.v3d / 1000000u,
-                             governed ? ", dvfs-uncapped" : "");
-                    else
-                        klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> clock restore FAILED\n", temp / 1000u,
-                             (temp % 1000u) / 100u);
-                }
+        if (step.throttled != hot) {
+            const bool next_hot = step.throttled;
+            kpi_IOLockLock(g.policy_lock);
+            __atomic_store_n(&g.thermal_throttled, next_hot, __ATOMIC_RELEASE);
+            publish_clock_mirrors_locked();
+            const bool governed = __atomic_load_n(&g.arm_governed, __ATOMIC_ACQUIRE);
+            const auto cap = g.clocks.limits(next_hot);
+            const auto writes = g.clocks.writes(next_hot, governed, true, true);
+            const bool arm_ok = !writes.arm || set_clock_rate(kClkArm, writes.arm, 0u, nullptr);
+            const bool v3d_ok = !writes.v3d || set_clock_rate(kClkV3d, writes.v3d, 0u, nullptr);
+            kpi_IOLockUnlock(g.policy_lock);
+            hot = next_hot;
+            if (next_hot && step.fail_safe) {
+                if (arm_ok && v3d_ok)
+                    klog("[RAVYN-THERMAL] %u consecutive temp failures -> fail-safe clocks (%u/%u MHz%s)\n",
+                         step.consecutive_failures, cap.arm / 1000000u, cap.v3d / 1000000u,
+                         governed ? ", dvfs-capped" : "");
+                else
+                    klog("[RAVYN-THERMAL] %u consecutive temp failures -> fail-safe clock set FAILED "
+                         "(arm=%s v3d=%s)\n",
+                         step.consecutive_failures, arm_ok ? "ok" : "failed", v3d_ok ? "ok" : "failed");
+            } else if (next_hot) {
+                if (arm_ok && v3d_ok)
+                    klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz%s)\n",
+                         step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u, cap.arm / 1000000u,
+                         cap.v3d / 1000000u, governed ? ", dvfs-capped" : "");
+                else
+                    klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clock set FAILED (arm=%s v3d=%s)\n",
+                         step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u,
+                         arm_ok ? "ok" : "failed", v3d_ok ? "ok" : "failed");
+            } else {
+                if (arm_ok && v3d_ok)
+                    klog("[RAVYN-THERMAL] die=%u.%u C -> restored clocks (%u/%u MHz%s)\n",
+                         step.temp_millic_u / 1000u, (step.temp_millic_u % 1000u) / 100u, cap.arm / 1000000u,
+                         cap.v3d / 1000000u, governed ? ", dvfs-uncapped" : "");
+                else
+                    klog("[RAVYN-THERMAL] die=%u.%u C -> clock restore FAILED\n", step.temp_millic_u / 1000u,
+                         (step.temp_millic_u % 1000u) / 100u);
             }
         }
-        const auto sample = fan::update(temp_ok, temp, now_ms, hot);
-        status::update(temp_ok, temp, throttle_ok, g.throttle, hot, sample);
+        const auto sample = fan::update(step.temp_valid, step.temp_millic_u, now_ms, hot);
+        status::update(step.temp_valid, step.temp_millic_u, throttle_ok, g.throttle, hot, sample);
     }
 }
 
@@ -342,6 +355,8 @@ bool init() noexcept {
     apply_target_clocks(true);
     klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
     kpi_IOCreateThread(thermal_watchdog_thread, nullptr);
+    klog("[RAVYN-MBOX] Starting low-priority telemetry poller thread...\n");
+    kpi_IOCreateThread(telemetry_poller_thread, nullptr);
     cpu_dvfs_start();
     klog("[RAVYN-MBOX] Mailbox ready!\n");
     return true;
@@ -850,7 +865,7 @@ bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status) 
 
     /* Layout used by vcgencmd: {size, code, tag, buf_len, req_len, status, string[1024], end}. */
     constexpr uint32_t kWords = 6u + kGencmdMaxString / 4u + 1u;
-    static_assert(kWords * 4u <= 0x1000u, "gencmd request must fit the 4 KiB DMA arena");
+    static_assert(kWords * 4u <= proto::kSlotBytes, "gencmd request must fit a 2 KiB DMA slot");
     uint32_t req[kWords];
     mem_zero(req, sizeof(req));
     req[0] = kWords * 4u;
@@ -859,7 +874,7 @@ bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status) 
     auto *str = reinterpret_cast<char *>(&req[6]);
     for (uint32_t i = 0; i < len; ++i)
         str[i] = cmd[i];
-    if (!call_property(req, kWords)) return false;
+    if (!call_property(req, kWords, proto::kGencmdTimeoutUs)) return false;
     if ((req[4] & 0x80000000u) == 0u) return false;
     if (out_status) *out_status = req[5];
     uint32_t i = 0;
@@ -894,7 +909,7 @@ uint32_t arm_target_hz() noexcept {
 bool latest_temperature_millic(uint32_t *out_millic) noexcept {
     if (!out_millic) return false;
     const uint32_t mc = __atomic_load_n(&g.last_temp_millic, __ATOMIC_ACQUIRE);
-    if (mc == 0u || mc >= 125000u) return false;
+    if (mc == 0u || mc > static_cast<uint32_t>(thermal::kMaxPlausibleMilliC)) return false;
     *out_millic = mc;
     return true;
 }
