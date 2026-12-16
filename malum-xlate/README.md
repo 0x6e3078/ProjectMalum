@@ -271,5 +271,6 @@ sudo reboot '0 tryboot'
 ## Architectural Guarantees
 
 - **Pure EL1 execution:** `HCR_EL2.VM = 0` — macOS owns the MMU, page tables, exceptions, and physical RAM directly at native Cortex-A76 clock speed.
+- **Native PSCI shutdown and restart:** `inject_el1_shim.py` patches XNU's `halt_all_cpus(reboot)` (in both fresh and `--reinject` modes) to issue `HVC #0` with PSCI `SYSTEM_OFF` (`0x84000008`) or `SYSTEM_RESET` (`0x84000009`), and `malum_el2.c` flushes the PL011 UART before forwarding the call to Pi 5 firmware via `SMC #0`.
 - **No Apple binaries distributed:** All scripts operate on a legally obtained macOS 27.2.1 IPSW / `vma2` kernelcache supplied by the user.
 - **Clean-room KPI resolution:** Works hand-in-hand with [`malum-kext`](../malum-kext/) so every kernel hook is resolved dynamically from the target kernelcache symbol/Mach-O layout.

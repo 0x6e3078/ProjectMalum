@@ -8,7 +8,8 @@ original instruction, installs the shim, its hooks and the one-time boot patches
 
 --reinject replaces the shim in a kernelcache that already carries an injected shim (for example
 one extracted from a booted kernel_2712 image). It checks that every hook site still branches into
-the shim region, relocates the shim and its trampolines, and leaves the one-time patches alone.
+the shim region, relocates the shim and its trampolines, ensures the PSCI halt/restart patch is
+present, and leaves the other one-time patches alone.
 Output is written atomically; the input is never modified in place unless --kc-out equals --kc-in.
 """
 from __future__ import annotations
@@ -237,6 +238,8 @@ HALT_PSCI = (
     0xD4000002,  # 1: hvc #0
     0x14000000,  # b .
 )
+HALT_PSCI_BYTES = struct.pack(f"<{len(HALT_PSCI)}I", *HALT_PSCI)
+HALT_STRINGS = (b"MACH Reboot\n\0", b"CPU halted\n\0")
 
 
 TEXT_EXEC_OFF, TEXT_EXEC_SIZE = 0x00F94000, 0x028D0000  # malum_xlate.py VMA2_TEXT_EXEC_*
@@ -287,6 +290,35 @@ def find_function_by_strings(kc: bytes, needles: tuple[bytes, ...],
     if len(common) != 1:
         raise RuntimeError(f"expected one function referencing {needles}, found {sorted(hex(v) for v in common)}")
     return common.pop()
+
+
+def ensure_halt_psci(
+    kc: bytearray,
+    *,
+    text_off: int = TEXT_EXEC_OFF,
+    text_size: int = TEXT_EXEC_SIZE,
+    allow_already_patched: bool = False,
+) -> tuple[int, bool]:
+    """Patch halt_all_cpus(reboot) with HALT_PSCI; return (va, was_patched).
+
+    In --reinject mode (allow_already_patched=True), an existing 4-byte-aligned HALT_PSCI
+    sequence in __TEXT_EXEC is treated as already patched so reinjection is idempotent while
+    still upgrading pre-PSCI extracted kernelcaches.
+    """
+    if allow_already_patched:
+        text = bytes(kc[text_off : text_off + text_size])
+        pos = text.find(HALT_PSCI_BYTES)
+        while pos >= 0:
+            if pos % 4 == 0:
+                return VIRT_BASE + text_off + pos, False
+            pos = text.find(HALT_PSCI_BYTES, pos + 1)
+
+    halt_va = find_function_by_strings(bytes(kc), HALT_STRINGS, text_off=text_off, text_size=text_size)
+    got = rd32(kc, halt_va)
+    if got != 0xD503237F:
+        raise RuntimeError(f"unexpected instruction at {halt_va:#x}: {got:#010x} != 0xd503237f")
+    struct.pack_into(f"<{len(HALT_PSCI)}I", kc, off(halt_va), *HALT_PSCI)
+    return halt_va, True
 
 
 HW_CRYPT_VA = 0xFFFFFE00089A88E0
@@ -386,10 +418,12 @@ def main() -> None:
         old_end = check_injected(kc)
         kc[off(SHIM_VA):off(old_end)] = b"\0" * (old_end - SHIM_VA)
         install(kc, shim, syms)
+        halt_va, halt_patched = ensure_halt_psci(kc, allow_already_patched=True)
+        print(f"[EL1-SHIM] halt_all_cpus @ {halt_va:#x}: {'patched' if halt_patched else 'already patched'} (PSCI)")
     else:
         check_fresh(kc)
         install(kc, shim, syms)
-        one_time_patches(kc, find_function_by_strings(bytes(kc), (b"MACH Reboot\n\0", b"CPU halted\n\0")),
+        one_time_patches(kc, find_function_by_strings(bytes(kc), HALT_STRINGS),
                          assemble_hw_crypt(args.work_dir))
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")

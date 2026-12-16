@@ -61,6 +61,13 @@ static void uart_puts(const char *s) {
     }
 }
 
+static void uart_flush(void) {
+    volatile uint32_t *fr = (volatile uint32_t *)(UART_BASE + 0x18);
+    for (uint32_t i = 0; i < 1000000u && (*fr & (1u << 3)); ++i) {
+        __asm__ volatile("yield");
+    }
+}
+
 static void uart_hex(uint64_t v) {
     static const char h[] = "0123456789abcdef";
     uart_puts("0x");
@@ -412,7 +419,13 @@ void el2_handle_sync(TrapFrame *tf) {
             /* PSCI SYSTEM_OFF / SYSTEM_RESET: advertised by PSCI_FEATURES below, so they
              * must actually reach firmware. On success neither call returns. */
             uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
-            tf->x[0] = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
+            uart_flush();
+            uint64_t rc = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
+            uart_puts("[EL2] PSCI rc=");
+            uart_hex(rc);
+            uart_puts("\n");
+            uart_flush();
+            tf->x[0] = rc;
         } else if (fid == 0x84000000ULL) {
             tf->x[0] = 0x00010001ULL; /* PSCI 1.1 */
         } else if (fid == 0x8400000aULL) {
