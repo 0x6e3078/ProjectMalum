@@ -12,7 +12,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48280000 : vma2_boot_args.bin (populated with real HDMI framebuffer from VC Mailbox!)
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
 """
-import argparse, os, shutil, struct, subprocess, sys, tempfile
+import argparse, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
@@ -35,8 +35,10 @@ CONSOLE_UART_PA = {"rp1": 0x1c00030000, "debug": 0x107d001000}  # RP1 UART0 (GPI
 ARM_IO_BASE     = 0x1000000000
 VC_MBOX_PA      = 0x107c013880
 
-EL2_PA    = 0x40080000
-PHYS_BASE = 0x42F04000
+EL2_PA         = 0x40080000
+BT_HCD_PA      = 0x42EF0000  # Optional external BCM4345C0.hcd staging (64 KiB max, below PHYS_BASE)
+RADIO_FW_LIMIT = 0x42F00000
+PHYS_BASE      = 0x42F04000
 VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
 TC_PA     = 0x42F04000
@@ -46,6 +48,19 @@ BA_PA     = 0x48280000
 RD_PA     = 0x48400000
 
 def align64(x): return (x + 63) & ~63
+
+
+def load_bluetooth_hcd(path: Path) -> tuple[bytes, bytes]:
+    """Load an external CYW43455 .hcd firmware blob and build its /chosen descriptor."""
+    payload = path.read_bytes()
+    max_bytes = RADIO_FW_LIMIT - BT_HCD_PA
+    if not payload or align64(len(payload)) > max_bytes:
+        raise SystemExit(
+            f"Bluetooth HCD {path} must be 1..{max_bytes} bytes (aligned); got {len(payload)} bytes"
+        )
+    crc32 = zlib.crc32(payload) & 0xFFFFFFFF
+    descriptor = struct.pack("<QQII", BT_HCD_PA, len(payload), crc32, 0)
+    return payload, descriptor
 
 def build_parser():
     ap = argparse.ArgumentParser()
@@ -67,6 +82,8 @@ def build_parser():
     ap.add_argument("--console", choices=sorted(CONSOLE_UART_PA), default="rp1",
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
+    ap.add_argument("--bt-hcd", type=Path, default=None,
+                    help="Optional path to external BCM4345C0.hcd firmware blob (staged at 0x42ef0000 for malum_bt=1)")
     return ap
 
 
@@ -304,6 +321,11 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []
 
+    hcd_blob, hcd_descriptor = (load_bluetooth_hcd(args.bt_hcd) if args.bt_hcd else (b"", b""))
+    if hcd_blob:
+        print(f"[PI5-M27] Bluetooth HCD: PA={BT_HCD_PA:#x}, bytes={len(hcd_blob)}, CRC32={zlib.crc32(hcd_blob) & 0xFFFFFFFF:08x}")
+        dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", hcd_descriptor)
+
     # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
     # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
@@ -346,7 +368,8 @@ def main():
     dt_off  = tc_off  + align64(len(tc_blob))
     ba_off  = dt_off  + align64(len(dt_blob))
     kc_off  = ba_off  + align64(len(ba))
-    total_sz = kc_off + align64(len(kc_blob))
+    hcd_off = kc_off  + align64(len(kc_blob))
+    total_sz = hcd_off + align64(len(hcd_blob))
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
 
     asm = f"""
@@ -449,6 +472,16 @@ fdt_done:
     ldr     x2, ={hex(align64(len(kc_blob)))}
     bl      copy64
 
+    /* Optional: copy external Bluetooth HCD firmware -> {hex(BT_HCD_PA)} */
+    ldr     x2, ={hex(align64(len(hcd_blob)))}
+    cbz     x2, skip_bt_hcd
+    adr     x10, _start
+    ldr     x11, ={hex(hcd_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(BT_HCD_PA)}
+    bl      copy64
+skip_bt_hcd:
+
     /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
     ldr     x2, ={hex(align64(rd_sz))}
     cbz     x2, skip_rd
@@ -546,6 +579,16 @@ fl_el2:
     cmp     x0, x1
     b.lo    fl_el2
 
+    ldr     x0, ={hex(BT_HCD_PA)}
+    ldr     x1, ={hex(BT_HCD_PA + align64(len(hcd_blob)))}
+fl_hcd:
+    cmp     x0, x1
+    b.hs    fl_hcd_done
+    dc      cvac, x0
+    add     x0, x0, #64
+    b       fl_hcd
+fl_hcd_done:
+
     ldr     x0, ={hex(PHYS_BASE)}
     ldr     x1, ={hex(top_kd)}
 fl_kc:
@@ -630,6 +673,8 @@ msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2
     out[dt_off:dt_off + len(dt_blob)] = dt_blob
     out[ba_off:ba_off + len(ba)] = ba
     out[kc_off:kc_off + len(kc_blob)] = kc_blob
+    if hcd_blob:
+        out[hcd_off:hcd_off + len(hcd_blob)] = hcd_blob
     args.out.write_bytes(out)
     print(f"[PI5-M27] Packed {args.out} ({len(out) / (1024*1024):.2f} MiB) | MEM={mem_size >> 30} GiB | RD={rd_sz >> 20} MiB")
 

@@ -232,5 +232,56 @@ class TestSlotResolutionHelpers(unittest.TestCase):
             gen_vma2_kpi.find_slot_cross_checked(base_vt, dup_sub_vt, syms, "base_fn", "sub_fn")
 
 
+class TestSysctlHvVmmPresent(unittest.TestCase):
+    def test_resolves_from_symbol_table_first(self) -> None:
+        va = 0xFFFFFE000A58961C
+        self.assertEqual(
+            gen_vma2_kpi.find_sysctl_hv_vmm_present(b"", {"_sysctl_hv_vmm_present": va}),
+            va,
+        )
+
+    def test_resolves_from_sysctl_oid_table(self) -> None:
+        base = gen_vma2_kpi.VIRT_BASE
+        text_va, text_fo, text_sz = base + 0x1000, 0x1000, 0x1000
+        data_va, data_fo, data_sz = base + 0x2000, 0x2000, 0x1000
+        handler_va = text_va + 0x40
+        str_va = data_va + 0x10
+
+        def seg_cmd(name: bytes, va: int, fo: int, sz: int) -> bytes:
+            return struct.pack(
+                "<2I16s4Q4I",
+                0x19,
+                72,
+                name.ljust(16, b"\x00"),
+                va,
+                sz,
+                fo,
+                sz,
+                0,
+                0,
+                0,
+                0,
+            )
+
+        lcs = seg_cmd(b"__TEXT_EXEC", text_va, text_fo, text_sz) + seg_cmd(
+            b"__DATA_CONST", data_va, data_fo, data_sz
+        )
+        header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 12, 2, len(lcs), 0, 0) + lcs
+        img = bytearray(0x3000)
+        img[: len(header)] = header
+        struct.pack_into("<I", img, text_fo + 0x40, 0xD503237F)  # PACIBSP
+        needle = b"hv_vmm_present\x00"
+        img[data_fo + 0x10 : data_fo + 0x10 + len(needle)] = needle
+        # sysctl_oid: oid_name @ +0x80, oid_handler @ +0x88
+        struct.pack_into("<QQ", img, data_fo + 0x80, str_va, handler_va)
+
+        self.assertEqual(gen_vma2_kpi.find_sysctl_hv_vmm_present(bytes(img), {}), handler_va)
+
+        # Corrupting prologue should fail cleanly
+        struct.pack_into("<I", img, text_fo + 0x40, 0xD503201F)  # NOP
+        with self.assertRaises(RuntimeError):
+            gen_vma2_kpi.find_sysctl_hv_vmm_present(bytes(img), {})
+
+
 if __name__ == "__main__":
     unittest.main()

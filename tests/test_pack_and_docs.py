@@ -43,6 +43,7 @@ class TestMalumPackCli(unittest.TestCase):
         self.assertFalse(args.with_ramdisk)
         self.assertFalse(args.el2_ramdisk_check)
         self.assertFalse(args.deploy_tftp)
+        self.assertIsNone(args.bt_hcd)
 
     def test_keep_rtc_boolean_optional(self):
         mod = _load_malum_pack()
@@ -93,6 +94,37 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
         self.assertIn('"firmware-fdt"', src)
         self.assertIn("serialize_indexed()", src)
         self.assertIn("mov     x17, x0", src)
+
+    def test_packer_bluetooth_hcd_helper(self):
+        import struct
+        import tempfile
+        import zlib
+
+        mod = _load_malum_pack()
+        with tempfile.TemporaryDirectory() as td:
+            hcd = Path(td) / "BCM4345C0.hcd"
+            sample = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"
+            hcd.write_bytes(sample)
+            payload, desc = mod.load_bluetooth_hcd(hcd)
+            self.assertEqual(payload, sample)
+            pa, size, crc, reserved = struct.unpack("<QQII", desc)
+            self.assertEqual(pa, mod.BT_HCD_PA)
+            self.assertEqual(size, len(sample))
+            self.assertEqual(crc, zlib.crc32(sample) & 0xFFFFFFFF)
+            self.assertEqual(reserved, 0)
+
+            args = mod.build_parser().parse_args(["--bt-hcd", str(hcd)])
+            self.assertEqual(args.bt_hcd, hcd)
+
+            empty = Path(td) / "empty.hcd"
+            empty.write_bytes(b"")
+            with self.assertRaises(SystemExit):
+                mod.load_bluetooth_hcd(empty)
+
+            huge = Path(td) / "huge.hcd"
+            huge.write_bytes(b"\x00" * (mod.RADIO_FW_LIMIT - mod.BT_HCD_PA + 1))
+            with self.assertRaises(SystemExit):
+                mod.load_bluetooth_hcd(huge)
 
 
 if __name__ == "__main__":
