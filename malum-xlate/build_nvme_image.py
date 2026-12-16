@@ -148,13 +148,27 @@ def root_file(path: Path, content: bytes, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
+DEFAULT_NTP_SERVER = "time.apple.com"
+
+
+def validate_ntp_server(server: str) -> bool:
+    if not server or len(server) > 253:
+        return False
+    if server.startswith(("-", ".")) or server.endswith(("-", ".")) or ".." in server:
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", server))
+
+
 def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface | None,
-                   hostname: str | None = None, timezone: str | None = None) -> None:
+                   hostname: str | None = None, timezone: str | None = None,
+                   ntp_server: str | None = None) -> None:
     launchd_db = data / "private/var/db/com.apple.xpc.launchd"
     disabled_path = launchd_db / "disabled.plist"
     disabled = plistlib.loads(disabled_path.read_bytes()) if disabled_path.exists() else {}
     disabled.update(DISABLED_SERVICES)
     disabled.update(dict.fromkeys(IDLE_DAEMONS, True))
+    if ntp_server:
+        disabled["com.apple.timed"] = False
     user_path = launchd_db / "disabled.501.plist"
     user_disabled = plistlib.loads(user_path.read_bytes()) if user_path.exists() else {}
     user_disabled.update(dict.fromkeys(IDLE_AGENTS, True))
@@ -175,6 +189,9 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
                           for key in ("ComputerName", "LocalHostName", "HostName"))
     if timezone:
         script += f"; /usr/sbin/systemsetup -settimezone {timezone}"
+    if ntp_server:
+        script += (f"; /usr/sbin/systemsetup -setnetworktimeserver {ntp_server}"
+                   "; /usr/sbin/systemsetup -setusingnetworktime on")
     netsetup = {"Label": "local.malum.netsetup", "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", script]}
     root_file(data / "Library/LaunchDaemons/local.malum.netsetup.plist", plistlib.dumps(netsetup))
     if ip:
@@ -201,6 +218,9 @@ def main() -> None:
     ap.add_argument("--root-ssh-key", type=Path, help="OpenSSH public key for root login (enables sshd)")
     ap.add_argument("--hostname", help="computer, local (Bonjour) and host name, e.g. malum")
     ap.add_argument("--timezone", help="time zone, e.g. America/Chicago (default: Pacific)")
+    ap.add_argument("--ntp-server", default=DEFAULT_NTP_SERVER,
+                    help=f"NTP server for timed (default: {DEFAULT_NTP_SERVER})")
+    ap.add_argument("--no-ntp", action="store_true", help="do not enable NTP/timed during first boot")
     ap.add_argument("--ip", type=ipaddress.IPv4Interface, help="static en0 address, e.g. 10.0.2.250/24")
     args = ap.parse_args()
     if sys.platform != "darwin" or os.geteuid() != 0:
@@ -212,6 +232,9 @@ def main() -> None:
         sys.exit("--hostname must be letters, digits and hyphens")
     if args.timezone and not re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", args.timezone):
         sys.exit("--timezone must be a zone name like America/Chicago")
+    ntp_server = None if args.no_ntp else args.ntp_server
+    if ntp_server is not None and not validate_ntp_server(ntp_server):
+        sys.exit("--ntp-server must be a valid hostname or IPv4 address")
     if args.ip and args.ip.network.prefixlen == 32:
         sys.exit("--ip needs a prefix length, e.g. 10.0.2.250/24")
     for name in (OS_DMG, SYSTEMOS_DMG, APPOS_DMG):
@@ -266,7 +289,7 @@ def main() -> None:
         sys_mnt = mount(system)
         data_mnt = mount(volume_with_role(c, "Data"))
         run("ditto", str(sys_mnt / "System/Library/Templates/Data"), str(data_mnt))
-        provision_data(data_mnt, ssh_key, args.ip, args.hostname, args.timezone)
+        provision_data(data_mnt, ssh_key, args.ip, args.hostname, args.timezone, ntp_server)
         # Malum's PAC rewriting fails cc_fips_test's integrity check, and launchd panics on that.
         run("mount", "-uw", str(sys_mnt))
         fips = sys_mnt / "usr/libexec/cc_fips_test"

@@ -229,8 +229,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
 - with `--root-ssh-key`, enables sshd with that key for root and `UsePAM no` (sshd drops the connection in
   PAM's account stage here).
 - adds a LaunchDaemon (`local.malum.netsetup`) that runs `networksetup -detectnewhardware` at boot, which
-  creates the Ethernet service so en0 gets a DHCP lease, and with `--hostname` sets the computer, Bonjour
-  and host names (otherwise macOS calls itself `Apple-Virtual-Machine-1`), and with `--timezone` the time
+  creates the Ethernet service so en0 gets a DHCP lease, enables `timed` NTP sync (`--ntp-server`, default
+  `time.apple.com`; opt out with `--no-ntp`), with `--hostname` sets the computer, Bonjour (`.local`), and
+  host names (otherwise macOS calls itself `Apple-Virtual-Machine-1`), and with `--timezone` sets the time
   zone (otherwise Pacific).
 - with `--ip`, adds a LaunchDaemon (`local.malum.en0`) that also sets that static address on en0, so SSH
   has a fixed address alongside the DHCP one.
