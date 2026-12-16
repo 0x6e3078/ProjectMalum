@@ -217,7 +217,7 @@ If you'd like to support the project, consider [sponsoring its development](http
 
 ## Acknowledgments
 
-- **Cosmo** ([Pectin](https://github.com/Cosmo/pectin), used with permission): BCM2712 C0/D0 stepping guards, bounded firmware FDT reader and cooling/console topology discovery, CM5 and Pi 500+ board detection, LPDDR4X/bootloader System Information reporting, Stage-1 firmware FDT handover, board `config/` profiles, `AppleSMC` + `IOHIDEventService` thermal sensors, DA9091 PMIC ADC rail telemetry, and the `NVMeSMARTLib.plugin` NVMe SMART `IOUserClient`.
+- **Cosmo** ([Pectin](https://github.com/Cosmo/pectin), used with permission): BCM2712 C0/D0 stepping guards, bounded firmware FDT reader and cooling/console topology discovery, CM5 and Pi 500+ board detection, LPDDR4X/bootloader System Information reporting, Stage-1 firmware FDT handover, board `config/` profiles, `AppleSMC` + `IOHIDEventService` thermal sensors, DA9091 PMIC ADC rail telemetry, the `NVMeSMARTLib.plugin` NVMe SMART `IOUserClient`, and BCM2712 HDMI audio (`IOAudioFamily` stereo output, IEC 60958 / Audio InfoFrame / DMA40).
 
 ## License
 

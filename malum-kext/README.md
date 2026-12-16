@@ -9,6 +9,7 @@
 | `v3d71_hw.cpp/.hpp` | **Broadcom VideoCore VII (`V3D 7.1.7`)** | Full `PM_GRAFX_2712` + `V3D_SMS` power-on/reset, 4 GiB flat 1-level GPU MMU (`4 KiB` PTEs, coalescing free-list VA allocator, `2,048` BOs), persistent `2 MiB` OOM tile overflow pool, **CLE** (`CT0` binning + `CT1` rendering), **TFU** (`3.17–3.43 GB/s` hardware 2D blit), **CSD** (`16-QPU`, `246.4 GFLOPS` FP32 @ 1.0 GHz, `295.5` @ 1.2 GHz), zero-copy `IOSurface` MMU import, single-syscall `SUBMIT_CL_BATCH` (up to 32 pre-sync + 4 post-sync BOs) |
 | `malum_v3d_service.cpp/.hpp` | **IOKit GPU UserClient** | Exposes `IOAccelV3DUserClient` selectors `0..11` (`GET_INFO`, `CREATE_BO`, `FREE_BO`, `SUBMIT_TFU`, `SUBMIT_CL`, `SUBMIT_CSD`, `CACHE_SYNC`, `IMPORT_IOSURFACE`, `GET_FB_INFO`, `GET_FB_GPU_VA`, `SUBMIT_CL_BATCH`) with `kIOMapCopybackCache` (`0x300`) ARM64 SIMD-safe BO mappings |
 | `display_bcm2712.cpp/.hpp` | **HDMI Framebuffer Display** | VideoCore Mailbox HDMI negotiation (`1920×1080×32` primary, `1024×768×32` fallback) + zero-copy GPU VA framebuffer export for hardware TFU scanout |
+| `hdmi_audio_bcm2712.cpp/.hpp`, `hdmi_audio_format.hpp`, `hdmi_audio_iokit.cpp` | **BCM2712 HDMI Audio (`IOAudioFamily`)** | Native HDMI0/HDMI1 MAI audio + DMA40 channel 10 ring + Audio InfoFrames + `IOAudioDevice`/`IOAudioEngine` (`RavynBCM2712HDMIAudio`) for CoreAudio stereo LPCM output, gated behind `malum_hdmi_audio=1` |
 | `sdhci_bcm2712.cpp/.hpp` | **BCM2712 SDHCI / eMMC2** | Native `IOBlockStorageDevice` subclass driving the Pi 5 microSDXC APFS root volume (`Macintosh HD` + `Data` volume group + System Cryptex) |
 | `nvme_bcm2712.cpp/.hpp`, `nvme_smart.hpp`, `nvme_smart_uc.cpp/.hpp` | **NVMe 1.4+ Storage & SMART UserClient** | Native PCIe1 NVMe `IOBlockStorageDevice`, 64-bit PRP DMA, TRIM/DSM, CSTS.CFS reset recovery, periodic SMART IORegistry telemetry, and `NVMeSMARTLib.plugin` `IOUserClient` (client type 12, selectors 0/1/5/18 with `copyout` validation) |
 | `pcie_bcm2712.cpp/.hpp` | **PCIe1 Root Complex Bring-Up** | Resets, windows, 54 MHz PHY setup, PERST# and link training for the external PCIe connector when the bootloader left it down, then BAR0 assignment; follows the BCM2712 path of Linux `pcie-brcmstb.c` (raspberrypi/linux rpi-6.12.y). Boot-arg `pi5_pcie_gen=1..3` (default 2) |
@@ -48,6 +49,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_iomfb_old` | `0` | Set to `1` to use the older framebuffer user client. |
 | `malum_iomfb_blank` | `0` | Set to `1` to blank the display on a framebuffer power-off request. |
 | `malum_iomfb_linear` | `0` | Set to `1` to convert linear half-float pixels to sRGB on scanout. |
+| `malum_hdmi_audio` | `0` | Set to `1` to enable the BCM2712 HDMI audio `IOAudioFamily` stereo output driver (`RavynBCM2712HDMIAudio`). |
 
 **RTC charging requires a compatible rechargeable cell.** Check the cell's rated charge voltage first.
 The firmware maximum can exceed it. Never charge a primary cell or use a lithium-ion cell.

@@ -49,6 +49,8 @@ SOURCES = [
     "wifi_bcm43455.cpp",
     "pwrbtn_bcm2712.cpp",
     "smc_pi5.cpp",
+    "hdmi_audio_bcm2712.cpp",
+    "hdmi_audio_iokit.cpp",
     "apple_usb.cpp",
     "malum_pi5_entry.cpp",
 ]

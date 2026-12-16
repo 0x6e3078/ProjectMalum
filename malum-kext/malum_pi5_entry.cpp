@@ -13,6 +13,7 @@
 #include "apple_usb.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
@@ -135,6 +136,10 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.power_button = ravyn::pwrbtn::register_power_button();
             ravyn::klog("[RAVYN-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
             stages.smc = ravyn::smc::start();
+            if (ravyn::hdmi_audio::enabled()) {
+                ravyn::klog("[RAVYN-PI5] Stage 8c: BCM2712 HDMI Audio (IOAudioFamily)...\n");
+                stages.hdmi_audio = ravyn::hdmi_audio::register_device();
+            }
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);
