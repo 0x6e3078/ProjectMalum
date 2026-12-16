@@ -205,6 +205,24 @@ static bool charge_no_write() {
     return true;
 }
 
+static bool battery_low() {
+    using rtc::Battery;
+    CHECK(rtc::battery_state(true, 0, 1300000, true) == Battery::Low);
+    CHECK(rtc::battery_state(true, 1299999, 1300000, true) == Battery::Low);
+    CHECK(rtc::battery_state(true, 1300000, 1300000, true) == Battery::Good);
+    CHECK(rtc::battery_state(true, 2900000, 1300000, true) == Battery::Good);
+    CHECK(rtc::battery_state(false, 2900000, 1300000, true) == Battery::Low);
+    return true;
+}
+
+static bool battery_unread() {
+    using rtc::Battery;
+    CHECK(rtc::battery_state(true, 0, 1300000, false) == Battery::Unknown);
+    CHECK(rtc::battery_state(true, 2800000, 0, true) == Battery::Unknown);
+    CHECK(rtc::battery_state(false, 0, 0, false) == Battery::Low);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -224,5 +242,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "charge_invalid")) return charge_invalid() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_clamp")) return charge_clamp() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
+    if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
+    if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     return 2;
 }

@@ -59,4 +59,12 @@ inline ChargeRequest charge_request(const char *args) noexcept {
     return request;
 }
 
+enum class Battery { Unknown, Low, Good };
+
+constexpr Battery battery_state(bool plausible, uint32_t uv, uint32_t min_uv, bool voltage_ok) noexcept {
+    if (!plausible) return Battery::Low;
+    if (!voltage_ok || !min_uv) return Battery::Unknown;
+    return uv < min_uv ? Battery::Low : Battery::Good;
+}
+
 } // namespace ravyn::rtc

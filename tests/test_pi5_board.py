@@ -79,3 +79,9 @@ class TestPi5Board(unittest.TestCase):
 
     def test_charge_no_write(self):
         self.run_case("charge_no_write")
+
+    def test_battery_low(self):
+        self.run_case("battery_low")
+
+    def test_battery_unread(self):
+        self.run_case("battery_unread")
