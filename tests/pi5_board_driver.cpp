@@ -4,6 +4,7 @@
 #include "led_bcm2712.hpp"
 #include "link_state.hpp"
 #include "rtc_policy.hpp"
+#include "nvme_smart.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -319,6 +320,71 @@ static bool link_mdio_fault() {
     return true;
 }
 
+
+static bool nvme_smart_decode() {
+    uint8_t raw[512]{};
+    raw[0] = 0x05u;          /* critical_warning */
+    raw[1] = 0x3Eu;          /* temperature_k = 0x013E = 318 K = 45 C */
+    raw[2] = 0x01u;
+    raw[3] = 95u;            /* avail_spare */
+    raw[4] = 10u;            /* avail_spare_thresh */
+    raw[5] = 12u;            /* pct_used */
+    /* data_units_read @ 32 */
+    raw[32] = 0x78u; raw[33] = 0x56u; raw[34] = 0x34u; raw[35] = 0x12u;
+    /* data_units_written @ 48 */
+    raw[48] = 0x01u; raw[49] = 0x02u;
+    /* power_cycles @ 112 */
+    raw[112] = 42u;
+    /* power_on_hours @ 128 */
+    raw[128] = 0xE8u; raw[129] = 0x03u; /* 1000 */
+    /* unsafe_shutdowns @ 144 */
+    raw[144] = 7u;
+    /* media_errors @ 160 */
+    raw[160] = 3u;
+
+    const auto s = ravyn::nvme::decode_smart_log(raw);
+    CHECK(s.valid);
+    CHECK(s.critical_warning == 0x05u);
+    CHECK(s.temperature_k == 318u);
+    CHECK(ravyn::nvme::temperature_c(s.temperature_k) == 45u);
+    CHECK(ravyn::nvme::temperature_c(200u) == 0u);
+    CHECK(s.avail_spare == 95u);
+    CHECK(s.avail_spare_thresh == 10u);
+    CHECK(s.pct_used == 12u);
+    CHECK(s.data_units_read == 0x12345678ULL);
+    CHECK(s.data_units_written == 0x0201ULL);
+    CHECK(s.power_cycles == 42ULL);
+    CHECK(s.power_on_hours == 1000ULL);
+    CHECK(s.unsafe_shutdowns == 7ULL);
+    CHECK(s.media_errors == 3ULL);
+    return true;
+}
+
+static bool nvme_smart_refresh() {
+    ravyn::nvme::SmartRefreshPolicy pol{};
+    CHECK(pol.should_refresh(1000u));
+    pol.mark_refreshed(1000u);
+    CHECK(!pol.should_refresh(1000u));
+    CHECK(!pol.should_refresh(60999u));
+    CHECK(pol.should_refresh(61000u));
+    /* wraparound check */
+    pol.mark_refreshed(0xFFFFF000u);
+    CHECK(!pol.should_refresh(0xFFFFF500u));
+    CHECK(pol.should_refresh(0xFFFFF000u + 60000u));
+
+    uint8_t prev = 0xFFu;
+    CHECK(!pol.warning_changed(0u, prev)); /* initial 0 does not fire */
+    CHECK(!pol.warning_changed(0u, prev));
+    CHECK(pol.warning_changed(0x02u, prev) && prev == 0u);
+    CHECK(!pol.warning_changed(0x02u, prev));
+    CHECK(pol.warning_changed(0x06u, prev) && prev == 0x02u);
+    CHECK(pol.warning_changed(0x00u, prev) && prev == 0x06u);
+
+    ravyn::nvme::SmartRefreshPolicy non_zero_init{};
+    CHECK(non_zero_init.warning_changed(0x01u, prev) && prev == 0u);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -341,6 +407,8 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
+    if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
+    if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;

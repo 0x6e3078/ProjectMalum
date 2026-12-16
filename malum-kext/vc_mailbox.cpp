@@ -1,6 +1,7 @@
 /* Clean-room BCM2712 VideoCore Property Mailbox implementation. */
 
 #include "vc_mailbox.hpp"
+#include "nvme_bcm2712.hpp"
 #include "board_info.hpp"
 #include "status_bcm2712.hpp"
 #include "vma2_kpi.hpp"
@@ -14,31 +15,31 @@ namespace {
 /* Verified BCM2712 physical addresses (bcm2712-rpi-5-b.dtb).
  * Low-RAM DMA arena at 0x06000000 is clear of EEPROM image (<0x05000000),
  * optional initramfs (0x08000000), and XNU RAM (0x40000000+). */
-inline constexpr uint64_t kVcMboxPhys  = 0x107c013880ULL;
+inline constexpr uint64_t kVcMboxPhys = 0x107c013880ULL;
 inline constexpr uint64_t kMboxDmaPhys = 0x06000000ULL;
 
-inline constexpr uint32_t kMboxRegRead   = 0x00u;
+inline constexpr uint32_t kMboxRegRead = 0x00u;
 inline constexpr uint32_t kMboxRegStatus = 0x18u;
-inline constexpr uint32_t kMboxRegWrite  = 0x20u;
-inline constexpr uint32_t kMboxFull      = 0x80000000u;
-inline constexpr uint32_t kMboxEmpty     = 0x40000000u;
-inline constexpr uint32_t kPropChannel   = 8u;
+inline constexpr uint32_t kMboxRegWrite = 0x20u;
+inline constexpr uint32_t kMboxFull = 0x80000000u;
+inline constexpr uint32_t kMboxEmpty = 0x40000000u;
+inline constexpr uint32_t kPropChannel = 8u;
 
 inline constexpr uint32_t kTagGetFirmwareRev = 0x00000001u;
-inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
+inline constexpr uint32_t kTagGetBoardRev = 0x00010002u;
 inline constexpr uint32_t kTagGetBoardMac = 0x00010003u;
 inline constexpr uint32_t kTagGetBoardSerial = 0x00010004u;
-inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
-inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
-inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
-inline constexpr uint32_t kTagGetMinClockRate  = 0x00030007u;
-inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
-inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
+inline constexpr uint32_t kTagGetClockRate = 0x00030002u;
+inline constexpr uint32_t kTagGetMaxClockRate = 0x00030004u;
+inline constexpr uint32_t kTagGetTemperature = 0x00030006u;
+inline constexpr uint32_t kTagGetMinClockRate = 0x00030007u;
+inline constexpr uint32_t kTagGetMaxTemp = 0x0003000au;
+inline constexpr uint32_t kTagGetThrottled = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
 inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
 inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
-inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
-inline constexpr uint32_t kTagSetClockRate     = 0x00038002u;
+inline constexpr uint32_t kTagSetClockState = 0x00038001u;
+inline constexpr uint32_t kTagSetClockRate = 0x00038002u;
 
 struct State {
     bool ready;
@@ -70,7 +71,8 @@ bool call_property(uint32_t *words, uint32_t count) noexcept {
     kpi_IOLockLock(g.lock);
 
     auto *dst = reinterpret_cast<volatile uint32_t *>(g.dma.raw());
-    for (uint32_t i = 0; i < count; ++i) dst[i] = words[i];
+    for (uint32_t i = 0; i < count; ++i)
+        dst[i] = words[i];
     __asm__ volatile("dsb sy" ::: "memory");
 
     bool ok = false;
@@ -104,7 +106,8 @@ bool call_property(uint32_t *words, uint32_t count) noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
 
     if (ok) {
-        for (uint32_t i = 0; i < count; ++i) words[i] = dst[i];
+        for (uint32_t i = 0; i < count; ++i)
+            words[i] = dst[i];
         ok = (words[0] == total_bytes) && (words[1] == 0x80000000u) && (words[2] == req_tag);
     } else if (!g_timeout_logged) {
         g_timeout_logged = true;
@@ -206,11 +209,12 @@ bool poll_throttle() noexcept {
 
 void thermal_watchdog_thread(void *) {
     constexpr uint32_t kHighMilliC = 82000u;
-    constexpr uint32_t kLowMilliC  = 72000u;
+    constexpr uint32_t kLowMilliC = 72000u;
     for (;;) {
         kpi_IOSleep(fanctl::kPollMs);
         const bool throttle_ok = poll_throttle();
         const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
+        nvme::poll_smart(now_ms);
         uint32_t temp = 0;
         const bool temp_ok = get_temperature(&temp);
         const uint32_t arm = arm_target_hz(), v3d = v3d_target_hz();
@@ -240,7 +244,7 @@ void thermal_watchdog_thread(void *) {
     }
 }
 
-}  // namespace
+} // namespace
 
 bool init() noexcept {
     if (g.ready) return true;
@@ -273,9 +277,8 @@ bool init() noexcept {
          temp / 1000u, (temp % 1000u) / 100u, max_temp / 1000u, (max_temp % 1000u) / 100u, g.throttle.raw,
          throttle_ok ? "" : " (read failed)");
     klog("[RAVYN-MBOX] CLOCKS ARM=%u/%u MHz (meas=%u) V3D=%u/%u MHz CORE=%u/%u MHz EMMC2=%u MHz\n",
-              arm_cur / 1000000u, g.arm_max_hz / 1000000u, arm_meas / 1000000u,
-              v3d_cur / 1000000u, g.v3d_max_hz / 1000000u,
-              core_cur / 1000000u, g.core_max_hz / 1000000u, emmc_cur / 1000000u);
+         arm_cur / 1000000u, g.arm_max_hz / 1000000u, arm_meas / 1000000u, v3d_cur / 1000000u,
+         g.v3d_max_hz / 1000000u, core_cur / 1000000u, g.core_max_hz / 1000000u, emmc_cur / 1000000u);
 
     uint32_t req_arm_mhz = 0, req_v3d_mhz = 0;
     kpi_PE_parse_boot_argn("pi5_arm_mhz", &req_arm_mhz, sizeof(req_arm_mhz));
@@ -291,7 +294,9 @@ bool init() noexcept {
     return true;
 }
 
-bool is_ready() noexcept { return g.ready; }
+bool is_ready() noexcept {
+    return g.ready;
+}
 uint32_t board_revision() noexcept {
     return g.board_rev;
 }
@@ -307,8 +312,7 @@ bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept {
     return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagSetClockState, req[2], 8u, req[3]);
 }
 
-bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
-                    uint32_t *actual_hz) noexcept {
+bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo, uint32_t *actual_hz) noexcept {
     uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
     if (!call_property(req, 9u) || !board::tag_reply(req[4], 8u, kTagSetClockRate, req[2], 12u, req[3]))
         return false;
@@ -328,21 +332,19 @@ bool get_temperature(uint32_t *out_millic) noexcept {
     return query_u32(kTagGetTemperature, 0u, out_millic);
 }
 
-bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
-                       FramebufferInfo &out, bool double_buffer) noexcept {
+bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth, FramebufferInfo &out,
+                       bool double_buffer) noexcept {
     if (!g.ready) return false;
     const uint32_t req_vh = double_buffer ? (height * 2u) : height;
     uint32_t req[36] = {
-        36u * 4u, 0u,
-        0x00048003u, 8u, 8u, width, height,    /* Set physical WH */
-        0x00048004u, 8u, 8u, width, req_vh,    /* Set virtual WH (2x height -> tear-free double buffer) */
-        0x00048009u, 8u, 8u, 0u, 0u,           /* Set virtual offset (0,0) */
-        0x00048005u, 4u, 4u, depth,            /* Set depth (32 bpp) */
-        0x00048006u, 4u, 4u, 0u,               /* Set pixel order (0 = BGR -> BGRA) */
-        0x00040001u, 8u, 4u, 4096u, 0u,        /* Allocate framebuffer (4K aligned) */
-        0x00040008u, 4u, 4u, 0u,               /* Get pitch */
-        0u, 0u
-    };
+        36u * 4u,    0u, 0x00048003u, 8u,    8u,     width, height, /* Set physical WH */
+        0x00048004u, 8u, 8u,          width, req_vh, /* Set virtual WH (2x height -> tear-free double buffer) */
+        0x00048009u, 8u, 8u,          0u,    0u,     /* Set virtual offset (0,0) */
+        0x00048005u, 4u, 4u,          depth,         /* Set depth (32 bpp) */
+        0x00048006u, 4u, 4u,          0u,            /* Set pixel order (0 = BGR -> BGRA) */
+        0x00040001u, 8u, 4u,          4096u, 0u,     /* Allocate framebuffer (4K aligned) */
+        0x00040008u, 4u, 4u,          0u,            /* Get pitch */
+        0u,          0u};
     /* RPi firmware wiki Mailbox-property-interface frame buffer tags: every reply echoes
      * tag and buffer size and sets the success bit with the documented payload length. */
     const bool ok = call_property(req, 36u) &&
@@ -360,9 +362,9 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
     const uint32_t bus_addr = req[28];
-    const uint32_t fb_size  = req[29];
-    const uint32_t pitch    = req[33];
-    const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
+    const uint32_t fb_size = req[29];
+    const uint32_t pitch = req[33];
+    const uint64_t pa = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
     if (pa == 0ULL || fb_size == 0u || pitch == 0u) {
         if (double_buffer) {
             return alloc_framebuffer(width, height, depth, out, false);
@@ -370,13 +372,13 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
 
-    out.phys_addr      = pa;
-    out.size           = fb_size;
-    out.width          = req[5] ? req[5] : width;
-    out.height         = req[6] ? req[6] : height;
+    out.phys_addr = pa;
+    out.size = fb_size;
+    out.width = req[5] ? req[5] : width;
+    out.height = req[6] ? req[6] : height;
     out.virtual_height = req[11] ? req[11] : out.height;
-    out.pitch          = pitch;
-    out.depth          = req[20] ? req[20] : depth;
+    out.pitch = pitch;
+    out.depth = req[20] ? req[20] : depth;
     return true;
 }
 
@@ -611,8 +613,8 @@ void query_telemetry(Telemetry &out) noexcept {
     query_no_id(kTagGetThrottled, &out.throttled);
 }
 
-void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
-                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
+void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
+                       uint32_t *actual_v3d_mhz) noexcept {
     uint32_t a_hz = 0, v_hz = 0;
     /* Commit a new target only if the firmware accepted the set; while the thermal
      * watchdog holds safe clocks, the applied rate stays capped until restore. */
@@ -650,7 +652,7 @@ void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
     if (actual_v3d_mhz) *actual_v3d_mhz = v_hz / 1000000u;
 }
 
-}  // namespace ravyn::mbox
+} // namespace ravyn::mbox
 
 namespace ravyn::fan {
 

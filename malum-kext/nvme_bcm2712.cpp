@@ -130,6 +130,7 @@ uint64_t *g_prov_vptr = nullptr;
 uint64_t *g_blk_vptr = nullptr;
 void *g_prov_inst = nullptr;
 void *g_blk_inst = nullptr;
+SmartRefreshPolicy g_smart_policy{};
 
 inline void trim_ascii(char *dst, const uint8_t *src, size_t len) noexcept {
     size_t end = len;
@@ -387,19 +388,30 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     smart_cmd.cdw10 = 0x02u | (127u << 16);
     if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
         const auto *sm = d.scratch_dma.as<const uint8_t>();
-        d.info.smart.valid = true;
-        d.info.smart.critical_warning = sm[0u];
-        d.info.smart.temperature_k = read_le16(sm + 1u);
-        d.info.smart.avail_spare = sm[3u];
-        d.info.smart.avail_spare_thresh = sm[4u];
-        d.info.smart.pct_used = sm[5u];
-        d.info.smart.data_units_read = read_le64(sm + 32u);
-        d.info.smart.data_units_written = read_le64(sm + 48u);
-        d.info.smart.power_cycles = read_le64(sm + 112u);
-        d.info.smart.power_on_hours = read_le64(sm + 128u);
-        d.info.smart.media_errors = read_le64(sm + 160u);
+        d.info.smart = decode_smart_log(sm);
+        uint8_t prev_warn = 0u;
+        if (g_smart_policy.warning_changed(d.info.smart.critical_warning, prev_warn)) {
+            klog("[PI5-NVME] SMART critical warning at init: 0x%02x (temp=%uC spare=%u%% used=%u%%)\n",
+                 d.info.smart.critical_warning, temperature_c(d.info.smart.temperature_k),
+                 d.info.smart.avail_spare, d.info.smart.pct_used);
+        }
     }
     return true;
+}
+
+void publish_smart_props(IOService *prov, const SmartHealth &s) noexcept {
+    if (!prov || !s.valid) return;
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTCriticalWarning", s.critical_warning, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTTemperatureC", temperature_c(s.temperature_k), 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTAvailableSpare", s.avail_spare, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTAvailableSpareThreshold", s.avail_spare_thresh, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTPercentUsed", s.pct_used, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTDataUnitsRead", s.data_units_read, 64u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTDataUnitsWritten", s.data_units_written, 64u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTPowerCycles", s.power_cycles, 64u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTPowerOnHours", s.power_on_hours, 64u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTUnsafeShutdowns", s.unsafe_shutdowns, 64u);
+    kpi_IORegistryEntry_setPropU64(prov, "SMARTMediaErrors", s.media_errors, 64u);
 }
 
 /* Explicit ARM64 cache maintenance on host block buffer before WRITE and after READ. */
@@ -811,10 +823,8 @@ bool register_nvme() noexcept {
     kpi_IORegistryEntry_setPropStr(prov, "Firmware Revision", drv->info.firmware);
     kpi_IORegistryEntry_setPropU64(prov, "PCIeLinkGen", drv->info.pcie_gen, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "HMBPreferredPages", drv->info.hmpre_pages, 32u);
-    kpi_IORegistryEntry_setPropU64(
-        prov, "SMARTTemperatureC",
-        drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u, 32u);
-    kpi_IORegistryEntry_setPropU64(prov, "SMARTPercentUsed", drv->info.smart.pct_used, 32u);
+    publish_smart_props(prov, drv->info.smart);
+    if (drv->info.smart.valid) g_smart_policy.mark_refreshed(static_cast<uint32_t>(now_usec() / 1000u));
 
     mem_zero(g_blk_inst, kBlkInstanceSize);
     set_vslot(g_blk_vptr, kpi::kSlotDtorD1, dtor_noop);
@@ -856,6 +866,37 @@ bool register_nvme() noexcept {
     kpi_IOService_start(blk, prov);
     kpi_IOService_registerService(blk, 0u);
     return true;
+}
+
+void poll_smart(uint32_t now_ms) noexcept {
+    if (!g_nvme || !g_nvme->online || !g_prov_inst) return;
+    if (!g_smart_policy.should_refresh(now_ms)) return;
+    g_smart_policy.mark_refreshed(now_ms);
+
+    NvmeSqe smart_cmd{};
+    smart_cmd.opc = kAdminGetLogPage;
+    smart_cmd.nsid = 0xFFFFFFFFu;
+    smart_cmd.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
+    smart_cmd.cdw10 = 0x02u | (127u << 16);
+
+    SmartHealth next{};
+    bool ok = false;
+    {
+        platform::ScopedIoLock guard(g_nvme->lock);
+        ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, 1000000ULL);
+        if (ok) {
+            next = decode_smart_log(g_nvme->scratch_dma.as<const uint8_t>());
+            g_nvme->info.smart = next;
+        }
+    }
+    if (!ok) return;
+    publish_smart_props(static_cast<IOService *>(g_prov_inst), next);
+    uint8_t prev_warn = 0u;
+    if (g_smart_policy.warning_changed(next.critical_warning, prev_warn)) {
+        klog("[PI5-NVME] SMART critical warning changed: 0x%02x -> 0x%02x (temp=%uC spare=%u%% used=%u%%)\n",
+             prev_warn, next.critical_warning, temperature_c(next.temperature_k), next.avail_spare,
+             next.pct_used);
+    }
 }
 
 } // namespace ravyn::nvme
