@@ -555,12 +555,18 @@ def find_slot_with_fallback(
     """Resolve a vtable slot from an abstract base class, falling back to a concrete subclass
     for pure-virtual entries (___cxa_pure_virtual)."""
     limit = min(len(base_slots), len(concrete_slots))
+    matches: list[tuple[int, str]] = []
     for idx in range(limit):
         val = concrete_slots[idx] if base_slots[idx] == pure_va else base_slots[idx]
         for name in addr2sym.get(val, ()):
             if substr in name:
-                return idx
-    raise RuntimeError(f"Could not find vtable slot matching {substr!r} (with concrete fallback)")
+                matches.append((idx, name))
+                break
+    if not matches:
+        raise RuntimeError(f"Could not find vtable slot matching {substr!r} (with concrete fallback)")
+    if len(matches) != 1:
+        raise RuntimeError(f"Ambiguous vtable slot match for {substr!r}: {matches}")
+    return matches[0][0]
 
 
 def find_slot_cross_checked(
@@ -1193,7 +1199,7 @@ def main() -> None:
         ("kSlotWifiCtlGetMeta", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getMetaClassEv")),
         ("kSlotWifiCtlWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "11getWorkLoopEv")),
         ("kSlotWifiCtlCreateWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "14createWorkLoopEv")),
-        ("kSlotWifiCtlMac", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18getHardwareAddressE")),
+        ("kSlotWifiCtlMac", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18getHardwareAddressEP17IOEthernetAddress")),
         ("kSlotWifiCtlProhibit", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "19isCommandProhibitedE")),
         ("kSlotWifiCtlCreateWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "15createWorkQueueEv")),
         ("kSlotWifiCtlWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getWorkQueueEv")),

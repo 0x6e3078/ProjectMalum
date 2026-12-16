@@ -808,8 +808,9 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     store_le32(info.bytes + kRegistrationActiveMedia, kWifiInactiveMedia);
     store_le32(info.bytes + kRegistrationCurrentMedia, kWifiAutoMedia);
     mem_copy(info.bytes + 0x108, station.address, sizeof(station.address));
-    kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, true);
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(1) ok\n");
+    const auto deferred = kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, true);
+    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(1) rc=0x%x\n", static_cast<uint32_t>(deferred));
+    if (deferred != kIOReturnSuccess) return false;
     const auto registered = kpi_IO80211InfraInterface_registerInfraEthernetInterface(
         registry.station, &info, queues, kQueueCount + 2,
         reinterpret_cast<ravyn::IOSkywalkPacketBufferPool *>(station.pool),
@@ -826,9 +827,11 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     kpi_IOLockUnlock(station.lock);
     if (!publish_mac80211_availability(true)) return false;
 
-    kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, false);
-    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(0) ok\n");
-    return true;
+    const auto resumed = kpi_IOSkywalkNetworkInterface_deferBSDAttach(registry.station, false);
+    klog("[RAVYN-WIFI-NATIVE] native Skywalk deferBSDAttach(0) rc=0x%x\n", static_cast<uint32_t>(resumed));
+    if (resumed == kIOReturnSuccess) return true;
+    (void)publish_mac80211_availability(false);
+    return false;
 }
 
 [[gnu::cold, clang::minsize]] bool publish_wifi_media() noexcept {

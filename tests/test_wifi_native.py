@@ -210,5 +210,44 @@ class TestWifiNative(unittest.TestCase):
         self.assertIn("malum_wifi=native", args.extra_args)
 
 
+    def test_kpi_wifi_ctl_mac_slot_resolution_is_unique(self) -> None:
+        sys.path.insert(0, str(KEXT))
+        import gen_vma2_kpi  # noqa: E402
+
+        pure_va = 0xFFFFFE0007000000
+        va_eth_mac = 0xFFFFFE0007001000
+        va_wifi_mac = 0xFFFFFE0007002000
+        base = [0] * 400
+        ref = [0] * 400
+        base[285] = ref[285] = va_eth_mac
+        base[362] = ref[362] = va_wifi_mac
+        addr2sym = {
+            va_eth_mac: ["__ZN20IOEthernetController18getHardwareAddressEPvPj"],
+            va_wifi_mac: ["__ZN17IO80211Controller18getHardwareAddressEP17IOEthernetAddress"],
+        }
+        # Broad substring matches both IOEthernetController (slot 285) and IO80211Controller (slot 362)
+        with self.assertRaises(RuntimeError):
+            gen_vma2_kpi.find_slot_with_fallback(base, ref, addr2sym, pure_va, "18getHardwareAddressE")
+        # Exact signature resolves uniquely to IO80211Controller::getHardwareAddress(IOEthernetAddress *)
+        slot = gen_vma2_kpi.find_slot_with_fallback(
+            base, ref, addr2sym, pure_va, "18getHardwareAddressEP17IOEthernetAddress"
+        )
+        self.assertEqual(slot, 362)
+
+        gen_src = (KEXT / "gen_vma2_kpi.py").read_text()
+        self.assertIn("18getHardwareAddressEP17IOEthernetAddress", gen_src)
+        self.assertNotIn('"18getHardwareAddressE"', gen_src)
+
+    def test_defer_bsd_attach_checks_ioreturn(self) -> None:
+        kpi_hdr = (KEXT / "vma2_kpi.hpp").read_text()
+        self.assertIn(
+            "ravyn::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);",
+            kpi_hdr,
+        )
+        reg_src = (KEXT / "wifi_native_registry.cpp").read_text()
+        self.assertIn("if (deferred != kIOReturnSuccess) return false;", reg_src)
+        self.assertIn("if (resumed == kIOReturnSuccess) return true;", reg_src)
+
+
 if __name__ == "__main__":
     unittest.main()
