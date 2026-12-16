@@ -154,4 +154,39 @@ inline constexpr bool bench_enabled(bool arg_present, int arg_val) noexcept {
     return !(arg_present && arg_val == 0);
 }
 
+/* bcm2712-rpi-5-b.dts (&sdio1): cd-gpios = <&gio_aon 5 GPIO_ACTIVE_LOW>;
+ * pinctrl emmc_aon_cd_pins on aon_gpio5 (gio_aon bank 0 @ 0x107d517c00). */
+inline constexpr uint32_t kCdPinBit = (1u << 5);
+
+inline constexpr bool cd_pin_present(uint32_t gio_aon_data) noexcept {
+    return (gio_aon_data & kCdPinBit) == 0u;
+}
+
+struct CardDetectDebounce {
+    enum class Transition : uint8_t { None, Removed, Inserted };
+    bool initialized{false};
+    bool present{false};
+    uint8_t streak{0u};
+
+    Transition sample(bool now_present) noexcept {
+        if (!initialized) {
+            initialized = true;
+            present = now_present;
+            streak = 0u;
+            return Transition::None;
+        }
+        if (now_present == present) {
+            streak = 0u;
+            return Transition::None;
+        }
+        ++streak;
+        if (streak >= 2u) {
+            present = now_present;
+            streak = 0u;
+            return present ? Transition::Inserted : Transition::Removed;
+        }
+        return Transition::None;
+    }
+};
+
 } // namespace ravyn::sd

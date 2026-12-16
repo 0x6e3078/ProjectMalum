@@ -98,6 +98,9 @@ class TestPi5Board(unittest.TestCase):
     def test_sd_cid_decode(self):
         self.run_case("sd_cid_decode")
 
+    def test_sd_card_detect(self):
+        self.run_case("sd_card_detect")
+
     def test_battery_unread(self):
         self.run_case("battery_unread")
 

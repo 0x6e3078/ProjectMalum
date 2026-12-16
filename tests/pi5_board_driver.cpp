@@ -421,6 +421,35 @@ static bool sd_cid_decode() {
     return true;
 }
 
+
+static bool sd_card_detect() {
+    using ravyn::sd::CardDetectDebounce;
+    using T = CardDetectDebounce::Transition;
+    /* Active-low gio_aon[5]: bit 5 clear => card present, bit 5 set => absent */
+    CHECK(ravyn::sd::cd_pin_present(0u));
+    CHECK(!ravyn::sd::cd_pin_present(1u << 5));
+    CHECK(ravyn::sd::cd_pin_present(0xFFFFFFDFu));
+
+    CardDetectDebounce cd{};
+    CHECK(cd.sample(true) == T::None);
+    CHECK(cd.initialized && cd.present);
+    /* Single-sample glitch must not flip state */
+    CHECK(cd.sample(false) == T::None);
+    CHECK(cd.present);
+    CHECK(cd.sample(true) == T::None);
+    CHECK(cd.present);
+    /* Two consecutive absent samples confirm removal */
+    CHECK(cd.sample(false) == T::None);
+    CHECK(cd.sample(false) == T::Removed);
+    CHECK(!cd.present);
+    CHECK(cd.sample(false) == T::None);
+    /* Two consecutive present samples confirm insertion */
+    CHECK(cd.sample(true) == T::None);
+    CHECK(cd.sample(true) == T::Inserted);
+    CHECK(cd.present);
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -446,6 +475,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;
+    if (!std::strcmp(argv[1], "sd_card_detect")) return sd_card_detect() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;

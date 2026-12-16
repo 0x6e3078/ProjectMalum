@@ -55,9 +55,10 @@ inline constexpr uint32_t kCfgCqCapability = kCfgBase + 0x04Cu;
 inline constexpr uint32_t kCfgMax50MhzMode = kCfgBase + 0x1ACu;
 
 /* BCM2712 Always-On GPIO (gio_aon @ 0x107d517c00)
- * bcm2712-rpi-5-b.dts:
+ * bcm2712-rpi-5-b.dts (&sdio1):
  *   pin 3: sd_io_1v8_reg (0 = 3.3V, 1 = 1.8V)
- *   pin 4: sd_vcc_reg    (0 = OFF,  1 = 3.3V ON) */
+ *   pin 4: sd_vcc_reg    (0 = OFF,  1 = 3.3V ON)
+ *   pin 5: cd-gpios = <&gio_aon 5 GPIO_ACTIVE_LOW> (0 = present, 1 = absent) */
 inline constexpr uint32_t kGioData = 0x04u;
 inline constexpr uint32_t kGioIoDir = 0x08u;
 inline constexpr uint32_t kPinIo1v8 = (1u << 3);
@@ -123,6 +124,10 @@ struct Controller {
     bool has_cmd23;
     bool read_only;
     bool online;
+    bool removable;
+    bool card_present;
+    bool card_changed;
+    IOService *svc;
     const char *mode_name;
     sd::CardIdentity ident;
 };
@@ -1052,6 +1057,11 @@ IOReturn blk_reportMaxValidBlock(void *, uint64_t *out) noexcept {
 }
 
 IOReturn blk_reportMediaState(void *, bool *media_present, bool *changed_state) noexcept {
+    if (g_ctl.removable) {
+        if (media_present) *media_present = __atomic_load_n(&g_ctl.card_present, __ATOMIC_RELAXED);
+        if (changed_state) *changed_state = __atomic_exchange_n(&g_ctl.card_changed, false, __ATOMIC_RELAXED);
+        return kIOReturnSuccess;
+    }
     if (media_present) *media_present = g_ctl.online;
     if (changed_state) *changed_state = false;
     return kIOReturnSuccess;
@@ -1059,7 +1069,7 @@ IOReturn blk_reportMediaState(void *, bool *media_present, bool *changed_state) 
 
 IOReturn blk_reportEjectability(void *, bool *out) noexcept {
     if (!out) return kIOReturnBadArgument;
-    *out = false;
+    *out = g_ctl.removable;
     return kIOReturnSuccess;
 }
 
@@ -1077,8 +1087,30 @@ IOReturn blk_reportPollRequirements(void *, bool *poll_req, bool *poll_exp) noex
 
 IOReturn blk_reportRemovability(void *, bool *out) noexcept {
     if (!out) return kIOReturnBadArgument;
-    *out = false;
+    *out = g_ctl.removable;
     return kIOReturnSuccess;
+}
+
+void card_detect_poll(void *) noexcept {
+    sd::CardDetectDebounce cd{};
+    cd.sample(__atomic_load_n(&g_ctl.card_present, __ATOMIC_RELAXED));
+    for (;;) {
+        kpi_IOSleep(250u);
+        if (!g_ctl.gio_aon.valid()) continue;
+        const bool present = sd::cd_pin_present(g_ctl.gio_aon.rd32(kGioData));
+        const auto tr = cd.sample(present);
+        if (tr == sd::CardDetectDebounce::Transition::Removed) {
+            __atomic_store_n(&g_ctl.card_present, false, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_ctl.card_changed, true, __ATOMIC_RELAXED);
+            if (g_ctl.svc) kpi_IORegistryEntry_setPropBool(g_ctl.svc, "CardPresent", false);
+            klog("[RAVYN-SDHCI] card removed (gio_aon[5]=1)\n");
+        } else if (tr == sd::CardDetectDebounce::Transition::Inserted) {
+            __atomic_store_n(&g_ctl.card_present, true, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_ctl.card_changed, true, __ATOMIC_RELAXED);
+            if (g_ctl.svc) kpi_IORegistryEntry_setPropBool(g_ctl.svc, "CardPresent", true);
+            klog("[RAVYN-SDHCI] card inserted (gio_aon[5]=0; hot re-init disabled)\n");
+        }
+    }
 }
 
 IOReturn blk_reportWriteProtection(void *, bool *out) noexcept {
@@ -1353,9 +1385,17 @@ bool register_service() noexcept {
         return false;
     }
 
+    int rem_arg = 0;
+    g_ctl.removable = kpi_PE_parse_boot_argn("malum_sd_removable", &rem_arg, sizeof(rem_arg)) && rem_arg == 1;
+    g_ctl.card_present =
+        g_ctl.gio_aon.valid() ? sd::cd_pin_present(g_ctl.gio_aon.rd32(kGioData)) : g_ctl.online;
+    g_ctl.card_changed = false;
+
     auto *svc = static_cast<IOService *>(g_instance);
+    g_ctl.svc = svc;
     kpi_IORegistryEntry_setName(svc, "RavynPi5SDHCI", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5SDHCI");
+    kpi_IORegistryEntry_setPropBool(svc, "CardPresent", g_ctl.card_present);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountRead", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountWrite", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkSectors, 64u);
@@ -1368,7 +1408,14 @@ bool register_service() noexcept {
     }
     kpi_IOService_start(svc, resources);
     kpi_IOService_registerService(svc, 0u);
-    klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice -> publishing disk0/APFS!\n");
+    if (g_ctl.removable && g_ctl.gio_aon.valid()) {
+        if (!kpi_IOCreateThread(card_detect_poll, nullptr)) {
+            klog("[RAVYN-SDHCI] warning: card-detect poll thread creation failed\n");
+        }
+    }
+    klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice (CardPresent=%d removable=%d) -> publishing "
+         "disk0/APFS!\n",
+         g_ctl.card_present ? 1 : 0, g_ctl.removable ? 1 : 0);
     return true;
 }
 
