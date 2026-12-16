@@ -23,6 +23,7 @@
 #include "status_bcm2712.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
+#include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
 /* -mstrict-align (build_malum_kext.py) makes clang call these for struct copies and initializers it
@@ -103,6 +104,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.rtc = ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
             stages.sd = ravyn::sdhci::register_service();
+            stages.led = ravyn::led::init();
             ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
             stages.nvme = ravyn::nvme::register_nvme();
             ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");

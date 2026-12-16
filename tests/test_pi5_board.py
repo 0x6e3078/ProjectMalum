@@ -52,3 +52,15 @@ class TestPi5Board(unittest.TestCase):
 
     def test_status_cache(self):
         self.run_case("status_cache")
+
+    def test_led_modes(self):
+        self.run_case("led_modes")
+
+    def test_led_mux(self):
+        self.run_case("led_mux")
+
+    def test_led_pulses(self):
+        self.run_case("led_pulses")
+
+    def test_led_wrap(self):
+        self.run_case("led_wrap")

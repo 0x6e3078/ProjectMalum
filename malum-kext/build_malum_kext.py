@@ -31,6 +31,7 @@ HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
 SOURCES = [
     "vc_mailbox.cpp",
     "status_bcm2712.cpp",
+    "led_bcm2712.cpp",
     "rtc_bcm2712.cpp",
     "sdhci_bcm2712.cpp",
     "pcie_bcm2712.cpp",

@@ -1,5 +1,6 @@
 /* One named IOService under IOResources. It needs no custom methods or user client. */
 #include "status_bcm2712.hpp"
+#include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::status {
@@ -50,6 +51,7 @@ bool publish(const Stages &s) noexcept {
     put("Mailbox", s.mailbox);
     put("RTC", s.rtc);
     put("SD", s.sd);
+    put("LED", s.led);
     put("NVMe", s.nvme);
     put("V3D", s.v3d);
     put("Accelerator", s.accelerator);
@@ -86,6 +88,8 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
     static Clock arm{{"ArmClockHz"}, {"ArmMeasuredHz"}, {"ArmTargetHz"}};
     static Clock v3d{{"V3dClockHz"}, {"V3dMeasuredHz"}, {"V3dTargetHz"}};
 
+    static Property pulses{"LedPulses"};
+    pulses.set(svc, led::pulses());
     if (temp_ok) temp.set(svc, millic);
     temp_valid.set(svc, temp_ok);
     if (fan.ready) {

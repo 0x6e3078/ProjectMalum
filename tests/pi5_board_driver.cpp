@@ -1,6 +1,7 @@
 // Run one board policy case per host unittest, with checks enabled under NDEBUG.
 #include "board_info.hpp"
 #include "fan_control.hpp"
+#include "led_bcm2712.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -96,6 +97,54 @@ static bool status_cache() {
     return true;
 }
 
+static bool led_modes() {
+    using led::Mode;
+    CHECK(led::mode(nullptr) == Mode::Activity);
+    CHECK(led::mode("activity") == Mode::Activity);
+    CHECK(led::mode("off") == Mode::Off);
+    CHECK(led::mode("steady") == Mode::Steady);
+    CHECK(led::mode("offx") == Mode::Invalid);
+    CHECK(led::mode("") == Mode::Invalid);
+    return true;
+}
+
+static bool led_mux() {
+    CHECK(led::is_pi5(0xd04170));
+    CHECK(led::is_pi5(0xc04171));
+    CHECK(!led::is_pi5(0));
+    CHECK(!led::is_pi5(0x504170));
+    CHECK(!led::is_pi5(0xd04181));
+    CHECK(led::mux_shift(0xd04170) == 4);
+    CHECK(led::mux_shift(0xd04171) == 0);
+    CHECK(led::level(0xdeadbeefu, false) == (0xdeadbeefu & ~(1u << 9)));
+    CHECK(led::level(0x18u, true) == 0x218u);
+    CHECK(led::level(0x218u, false) == 0x18u);
+    return true;
+}
+
+static bool led_pulses() {
+    led::Pulse p{};
+    CHECK(!p.step(0) && !p.dark && p.count == 0);
+    CHECK(p.step(17) && p.dark);
+    CHECK(p.step(17) && !p.dark && p.count == 1);
+    CHECK(!p.step(17) && p.count == 1);
+    CHECK(p.step(18) && p.dark);
+    CHECK(p.step(35) && !p.dark && p.count == 2);
+    CHECK(p.step(35) && p.dark);
+    CHECK(p.step(35) && !p.dark && p.count == 3);
+    return true;
+}
+
+static bool led_wrap() {
+    led::Pulse p{};
+    CHECK(p.step(0xffffffffu));
+    CHECK(p.step(0) && !p.dark);
+    CHECK(p.step(0) && p.dark);
+    CHECK(p.step(0) && !p.dark && p.count == 2);
+    CHECK(!p.step(0));
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -106,5 +155,9 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "fan_rpm")) return fan_rpm() ? 0 : 1;
     if (!std::strcmp(argv[1], "fan_stall_status")) return fan_stall_status() ? 0 : 1;
     if (!std::strcmp(argv[1], "status_cache")) return status_cache() ? 0 : 1;
+    if (!std::strcmp(argv[1], "led_modes")) return led_modes() ? 0 : 1;
+    if (!std::strcmp(argv[1], "led_mux")) return led_mux() ? 0 : 1;
+    if (!std::strcmp(argv[1], "led_pulses")) return led_pulses() ? 0 : 1;
+    if (!std::strcmp(argv[1], "led_wrap")) return led_wrap() ? 0 : 1;
     return 2;
 }
