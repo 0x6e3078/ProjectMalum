@@ -399,5 +399,43 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertIn("launchctl disable system/local.malum.time-mdns", self._log_lines())
 
 
+    def test_apply_kickstart_sip_rc150_is_non_fatal_and_continues_to_mdns(self) -> None:
+        _make_mock_id_root(self.bin_dir)
+        for tool in ("systemsetup", "networksetup", "sntp", "scutil", "dscacheutil", "killall"):
+            _make_recorder(self.bin_dir, tool, self.log_file)
+        _make_recorder(
+            self.bin_dir,
+            "ifconfig",
+            self.log_file,
+            "en0: flags=8863<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n"
+            "\tinet 10.0.2.55 netmask 0xffffff00 broadcast 0x0.0.0.0\n"
+            "\tstatus: active",
+        )
+        # Mock launchctl so kickstart -k fails with rc=150 (SIP), while enable succeeds.
+        lctl = self.bin_dir / "launchctl"
+        lctl.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "launchctl %s\n" "$*" >> "{self.log_file}"\n'
+            'if [ "${1:-}" = "kickstart" ]; then\n'
+            '  echo "Could not kickstart service: 150: Operation not permitted while SIP is engaged" >&2\n'
+            "  exit 150\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        lctl.chmod(0o755)
+
+        res = self._run("--apply", "--wait-timeout", "0", "--hostname", "Raspberry-Pi-5")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("rc=150", res.stderr)
+
+        logs = self._log_lines()
+        self.assertIn("launchctl kickstart -k system/com.apple.timed.custom", logs)
+        self.assertIn("killall -HUP timed", logs)
+        self.assertIn("scutil --set LocalHostName Raspberry-Pi-5", logs)
+        self.assertIn("launchctl kickstart -k system/com.apple.mDNSResponder.discovered", logs)
+        self.assertIn("dscacheutil -flushcache", logs)
+        self.assertIn("killall -HUP mDNSResponder", logs)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-c
   1. Dynamically locates the `timed` LaunchDaemon label in `/System/Library/LaunchDaemons` and enables it.
   2. Sets the NTP server (`systemsetup -setnetworktimeserver <server>`) and enables network time (`systemsetup -setusingnetworktime on`).
   3. Runs a one-shot `sntp -sS <server>` step so a battery-less board jumps immediately from the build floor to real UTC time (and XNU writes the corrected epoch back to the DA9091 PMIC RTC via `PESetGMTTimeOfDay` -> `RavynPi5RTC::rtc_setGMTTimeOfDay`).
-  4. Kickstarts `timed` to maintain continuous NTP discipline.
+  4. Kickstarts `timed` to maintain continuous NTP discipline (non-fatal under SIP `rc=150`, falling back to `killall -HUP timed` so mDNS setup still runs).
 
 ## 2. How mDNS / Bonjour (`.local`) Works over `en0`
 
@@ -20,7 +20,7 @@ This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-c
   2. Dynamically locates the `mDNSResponder` and `mDNSResponderHelper` LaunchDaemon labels in `/System/Library/LaunchDaemons` and enables them.
   3. Clears `NoMulticastAdvertisements` in `/Library/Preferences/com.apple.mDNSResponder.plist` if set to `true`.
   4. Configures `ComputerName`, `LocalHostName`, and `HostName` via `scutil` (using `--hostname <name>`, or `malum-pi5` only if `LocalHostName` is currently unset).
-  5. Kickstarts `mDNSResponder` so it binds `en0` and advertises `<LocalHostName>.local`.
+  5. Kickstarts `mDNSResponder` so it binds `en0` and advertises `<LocalHostName>.local` (non-fatal under SIP `rc=150`, falling back to `dscacheutil -flushcache` and `killall -HUP mDNSResponder`).
 
 ## 3. Usage
 

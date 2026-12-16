@@ -307,6 +307,37 @@ clear_mdns_no_multicast() {
     fi
 }
 
+kickstart_or_reload_daemon() {
+    local label="$1"
+    local proc_name="$2"
+    local rc=0
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        run_cmd launchctl kickstart -k "system/${label}"
+        return 0
+    fi
+
+    launchctl kickstart -k "system/${label}" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    fi
+
+    warn "launchctl kickstart -k system/${label} failed (rc=${rc}); using SIP-safe non-fatal reload for ${proc_name}"
+    if [ "$proc_name" = "mDNSResponder" ]; then
+        if command -v dscacheutil >/dev/null 2>&1; then
+            dscacheutil -flushcache 2>/dev/null || true
+        fi
+        if command -v killall >/dev/null 2>&1; then
+            killall -HUP mDNSResponder 2>/dev/null || true
+        fi
+    elif [ "$proc_name" = "timed" ]; then
+        if command -v killall >/dev/null 2>&1; then
+            killall -HUP timed 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
 configure_ntp() {
     local iface_online="$1"
     local labels=""
@@ -350,7 +381,7 @@ EOF
     if [ -n "$labels" ]; then
         while IFS= read -r label; do
             [ -n "$label" ] || continue
-            run_cmd launchctl kickstart -k "system/${label}"
+            kickstart_or_reload_daemon "$label" "timed"
         done <<EOF
 $labels
 EOF
@@ -411,7 +442,7 @@ EOF
     if [ -n "$labels" ]; then
         while IFS= read -r label; do
             [ -n "$label" ] || continue
-            run_cmd launchctl kickstart -k "system/${label}"
+            kickstart_or_reload_daemon "$label" "mDNSResponder"
         done <<EOF
 $labels
 EOF
