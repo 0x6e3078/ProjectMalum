@@ -17,6 +17,7 @@
 #include "eth_rp1_macb.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
+#include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
@@ -137,8 +138,14 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 stages.usb = ravyn::xhci::register_usb();
             }
 
-            ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
-            stages.wifi = ravyn::wifi::register_wifi();
+            if (ravyn::wifi_native::selected()) {
+                ravyn::klog(
+                    "[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
+                stages.wifi = ravyn::wifi_native::register_wifi();
+            } else {
+                ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+                stages.wifi = ravyn::wifi::register_wifi();
+            }
             if (ravyn::bt::enabled()) {
                 ravyn::klog("[RAVYN-PI5] Stage 7b: BCM2712 CYW43455 Bluetooth H4 UART (malum_bt=1)...\n");
                 stages.bluetooth = ravyn::bt::register_bluetooth();

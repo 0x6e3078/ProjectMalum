@@ -10,7 +10,10 @@ inline constexpr uint32_t kRadioStart = 0x42e00000u;
 inline constexpr uint32_t kBluetoothHcdPa = 0x42ef0000u;
 inline constexpr uint32_t kRadioEnd = 0x42f00000u;
 inline constexpr uint32_t kBluetoothHcdMaxBytes = kRadioEnd - kBluetoothHcdPa;
+inline constexpr uint32_t kBluetoothHcdBytes = 63806;
+inline constexpr uint32_t kBluetoothHcdCrc32 = 0x4e8b3271u;
 inline constexpr size_t kBluetoothHcdDescriptorBytes = 24;
+static_assert(kBluetoothHcdBytes <= kRadioEnd - kBluetoothHcdPa);
 
 struct BluetoothHcdDescriptor {
     uint32_t pa;
@@ -38,6 +41,13 @@ constexpr bool parse_bluetooth_hcd_descriptor(const uint8_t *bytes, size_t lengt
     if (reserved != 0u) return false;
     out = {pa, size, crc};
     return true;
+}
+
+constexpr bool valid_bluetooth_hcd_descriptor(const uint8_t *bytes, size_t length) noexcept {
+    // <u64 physical address, u64 size, u32 CRC32, u32 reserved>.
+    return bytes && length == kBluetoothHcdDescriptorBytes && load_le32(bytes) == kBluetoothHcdPa &&
+           !load_le32(bytes + 4) && load_le32(bytes + 8) == kBluetoothHcdBytes && !load_le32(bytes + 12) &&
+           load_le32(bytes + 16) == kBluetoothHcdCrc32 && !load_le32(bytes + 20);
 }
 
 template <typename WordReader>
