@@ -171,5 +171,74 @@ class TestRingLog(unittest.TestCase):
         self.assertEqual(dropped, 4)
 
 
+
+class TestPi5PowerController(unittest.TestCase):
+    def setUp(self):
+        self.fw, self.cfg, self.uasyncio, self._saved = _load_firmware_main()
+
+    def tearDown(self):
+        _restore_modules(self._saved)
+
+    def test_pulse_open_drain_and_clamp(self):
+        self.cfg.PWR_BTN_ACTIVE_HIGH_DRIVER = False
+        self.cfg.PWR_SENSE_ENABLED = True
+        ctl = self.fw.Pi5PowerController()
+        ctl._sense._value = 1
+        res = asyncio.run(ctl.pulse(10, "short"))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["duration_ms"], 50)  # clamped to min 50ms
+        self.assertEqual(res["pi_power_on"], True)
+        self.assertFalse(ctl.pressed)
+        self.assertEqual(ctl._btn.mode, FakePin.IN)
+        self.assertEqual(self.uasyncio.sleep_ms_calls, [50])
+
+        res_hi = asyncio.run(ctl.pulse(99999, "long"))
+        self.assertEqual(res_hi["duration_ms"], 10000)  # clamped to max 10000ms
+
+    def test_power_on_noop_when_already_on(self):
+        self.cfg.PWR_SENSE_ENABLED = True
+        ctl = self.fw.Pi5PowerController()
+        ctl._sense._value = 1
+        res = asyncio.run(ctl.power_on())
+        self.assertTrue(res["ok"])
+        self.assertTrue(res.get("noop"))
+        self.assertEqual(self.uasyncio.sleep_ms_calls, [])
+
+    def test_power_on_taps_when_off(self):
+        self.cfg.PWR_SENSE_ENABLED = True
+        ctl = self.fw.Pi5PowerController()
+        ctl._sense._value = 0
+        res = asyncio.run(ctl.power_on())
+        self.assertTrue(res["ok"])
+        self.assertNotIn("noop", res)
+        self.assertEqual(self.uasyncio.sleep_ms_calls, [self.cfg.PWR_TAP_MS, 300])
+
+    def test_power_cycle_and_active_high_driver(self):
+        self.cfg.PWR_BTN_ACTIVE_HIGH_DRIVER = True
+        self.cfg.PWR_SENSE_ENABLED = False
+        ctl = self.fw.Pi5PowerController()
+        self.assertIsNone(ctl.sense_power_on())
+        res = asyncio.run(ctl.power_cycle())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "power_cycle")
+        self.assertIsNone(res["pi_power_on"])
+        self.assertFalse(ctl.pressed)
+        self.assertEqual(ctl._btn.value(), 0)
+        self.assertEqual(
+            self.uasyncio.sleep_ms_calls,
+            [self.cfg.PWR_HARD_OFF_MS, self.cfg.PWR_CYCLE_GAP_MS, self.cfg.PWR_TAP_MS, 300],
+        )
+
+    def test_soft_and_hard_off(self):
+        self.cfg.PWR_SENSE_ENABLED = True
+        ctl = self.fw.Pi5PowerController()
+        ctl._sense._value = 0
+        res_soft = asyncio.run(ctl.power_soft_off())
+        self.assertEqual(res_soft["action"], "power_soft_off")
+        self.assertEqual(res_soft["duration_ms"], self.cfg.PWR_TAP_MS)
+        res_hard = asyncio.run(ctl.power_hard_off())
+        self.assertEqual(res_hard["action"], "power_hard_off")
+        self.assertEqual(res_hard["duration_ms"], self.cfg.PWR_HARD_OFF_MS)
+
 if __name__ == "__main__":
     unittest.main()

@@ -132,6 +132,7 @@ else
 fi
 
 echo "=== [5/8] Deterministic Python unit & mutation tests ==="
+python3 -m py_compile malum-bmc/firmware/*.py malum-bmc/host/*.py
 python3 -m unittest discover -s tests -v
 
 echo "=== [6/8] Freestanding AArch64 EL2 micro-hypervisor build (-Werror, zero RWX) ==="
