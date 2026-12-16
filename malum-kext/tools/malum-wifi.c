@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include "malum_wifi_cli.h"
 
 enum {
     kSelGetInfo = 0,
@@ -293,7 +294,13 @@ static int cmd_load(io_connect_t conn, const char *dir) {
     return cmd_status(conn);
 }
 
-static int cmd_scan(io_connect_t conn) {
+static int scan_entry_cmp(const void *a, const void *b) {
+    const struct ScanEntryOut *ea = (const struct ScanEntryOut *)a;
+    const struct ScanEntryOut *eb = (const struct ScanEntryOut *)b;
+    return malum_scan_rssi_cmp(ea->rssi_dbm, eb->rssi_dbm);
+}
+
+static int cmd_scan(io_connect_t conn, enum MalumScanFilter filter) {
     kern_return_t kr = IOConnectCallMethod(conn, kSelScanStart, NULL, 0, NULL, 0, NULL, NULL, NULL, NULL);
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "malum-wifi: ScanStart failed (0x%x)\n", kr);
@@ -316,32 +323,65 @@ static int cmd_scan(io_connect_t conn) {
         printf("Scan complete (status=%u)\n", info.scan_status);
     else
         printf("Scan still running after 20 s; partial results\n");
-    struct ScanEntryOut list[64];
-    size_t out_sz = sizeof(list);
+
+    uint32_t cap = malum_scan_buf_cap(info.scan_count, 64u);
+    struct ScanEntryOut *list = (struct ScanEntryOut *)calloc(cap, sizeof(struct ScanEntryOut));
+    if (!list) {
+        fprintf(stderr, "malum-wifi: out of memory allocating scan list\n");
+        return 1;
+    }
+    size_t out_sz = (size_t)cap * sizeof(struct ScanEntryOut);
     uint64_t sc_out[2] = {0, 0};
     uint32_t sc_cnt = 2;
     kr = IOConnectCallMethod(conn, kSelScanResults, NULL, 0, NULL, 0, sc_out, &sc_cnt, list, &out_sz);
     if (kr != KERN_SUCCESS) {
+        free(list);
         fprintf(stderr, "malum-wifi: ScanResults failed (0x%x)\n", kr);
         return 1;
     }
+    if (sc_out[0] > cap && cap < 4096u) {
+        uint32_t bigger = malum_scan_buf_cap((uint32_t)sc_out[0], cap);
+        struct ScanEntryOut *grown = (struct ScanEntryOut *)calloc(bigger, sizeof(struct ScanEntryOut));
+        if (grown) {
+            free(list);
+            list = grown;
+            cap = bigger;
+            out_sz = (size_t)cap * sizeof(struct ScanEntryOut);
+            sc_cnt = 2;
+            kr = IOConnectCallMethod(conn, kSelScanResults, NULL, 0, NULL, 0, sc_out, &sc_cnt, list, &out_sz);
+            if (kr != KERN_SUCCESS) {
+                free(list);
+                fprintf(stderr, "malum-wifi: ScanResults failed (0x%x)\n", kr);
+                return 1;
+            }
+        }
+    }
     uint32_t n = (uint32_t)(out_sz / sizeof(struct ScanEntryOut));
+    if (n > 1u) qsort(list, n, sizeof(struct ScanEntryOut), scan_entry_cmp);
     printf("%-19s  %3s  %5s  %-8s  %s\n", "BSSID", "CH", "RSSI", "SECURITY", "SSID");
+    uint32_t shown = 0;
     for (uint32_t i = 0; i < n; i++) {
         const struct ScanEntryOut *e = &list[i];
+        if (!malum_scan_entry_matches(e->security_flags, filter)) continue;
         const char *sec = (e->security_flags & 2u) ? "WPA2/3" : ((e->security_flags & 1u) ? "WEP" : "OPEN");
         printf("%02x:%02x:%02x:%02x:%02x:%02x  %3u  %4ddBm  %-8s  %s\n", e->bssid[0], e->bssid[1],
                e->bssid[2], e->bssid[3], e->bssid[4], e->bssid[5], e->channel, e->rssi_dbm, sec,
                e->ssid_len ? e->ssid : "<hidden>");
+        shown++;
     }
-    printf("Total networks discovered: %u\n", n);
+    if (filter == kScanFilterAll)
+        printf("Total networks discovered: %u\n", n);
+    else
+        printf("Networks shown: %u (of %u discovered)\n", shown, n);
+    free(list);
     return 0;
 }
 
 /* ---- WPA2-PSK (CCMP) host supplicant --------------------------------------------------------
  * The Pi's CYW43455 firmware has no in-dongle supplicant, so the 4-way handshake runs here, as
  * wpa_supplicant does on Linux: EAPOL frames come and go through BPF on en1, the derived keys are
- * installed with kSelSetKey. Group-key rekeying (EAPOL group handshake) is not handled yet. */
+ * installed with kSelSetKey. With --stay, stay_resident() handles GTK group rekeys, AP-initiated
+ * PTK rekeys, and link-loss rejoin. */
 
 /* RSN IE the kernel puts in the association request (wifi_bcm43455.cpp kRsnIePskCcmp). */
 static const uint8_t kRsnIe[22] = {0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00,
@@ -773,22 +813,34 @@ static void stay_resident(io_connect_t conn, const struct JoinReqIn *req, int bp
 }
 
 static int cmd_join(io_connect_t conn, const char *ssid, const char *psk, int stay) {
+    int rc = 1;
+    int bpf = -1;
+    char pskbuf[80];
+    uint8_t pmk[32] = {0};
+    uint8_t ptk[48] = {0};
     struct JoinReqIn req;
     memset(&req, 0, sizeof(req));
+    memset(pskbuf, 0, sizeof(pskbuf));
+
     req.ssid_len = (uint32_t)strlen(ssid);
     if (req.ssid_len == 0 || req.ssid_len > 32) {
         fprintf(stderr, "malum-wifi: invalid SSID length\n");
-        return 1;
+        goto out;
     }
     memcpy(req.ssid, ssid, req.ssid_len);
-    char pskbuf[80];
-    memset(pskbuf, 0, sizeof(pskbuf));
-    if (psk && psk[0] == '@') { /* @file: read the passphrase from a file (keeps it out of argv) */
+    if (psk && strcmp(psk, "-") == 0) { /* -: read passphrase from stdin (keeps it out of argv) */
+        if (!fgets(pskbuf, sizeof(pskbuf), stdin)) {
+            fprintf(stderr, "malum-wifi: cannot read passphrase from stdin\n");
+            goto out;
+        }
+        pskbuf[strcspn(pskbuf, "\r\n")] = '\0';
+        psk = pskbuf;
+    } else if (psk && psk[0] == '@') { /* @file: read passphrase from a file (keeps it out of argv) */
         FILE *fp = fopen(psk + 1, "r");
         if (!fp || !fgets(pskbuf, sizeof(pskbuf), fp)) {
             fprintf(stderr, "malum-wifi: cannot read passphrase file\n");
             if (fp) fclose(fp);
-            return 1;
+            goto out;
         }
         fclose(fp);
         pskbuf[strcspn(pskbuf, "\r\n")] = '\0';
@@ -798,7 +850,7 @@ static int cmd_join(io_connect_t conn, const char *ssid, const char *psk, int st
         size_t pl = strlen(psk);
         if (pl < 8 || pl > 63) {
             fprintf(stderr, "malum-wifi: WPA2 passphrase must be 8..63 chars\n");
-            return 1;
+            goto out;
         }
         req.psk_len = (uint32_t)pl; /* the kernel no longer uses it; kept for the ABI */
         req.security = 1;
@@ -808,37 +860,32 @@ static int cmd_join(io_connect_t conn, const char *ssid, const char *psk, int st
     struct WifiInfoOut info;
     size_t sz = sizeof(info);
     if (IOConnectCallMethod(conn, kSelGetInfo, NULL, 0, NULL, 0, NULL, NULL, &info, &sz) != KERN_SUCCESS)
-        return 1;
+        goto out;
     uint8_t spa[6];
     memcpy(spa, info.mac, 6);
 
-    int bpf = -1;
-    uint8_t pmk[32] = {0};
     (void)setpriority(PRIO_PROCESS, 0, -20);
     /* PMK before associating: message 1 arrives right after association and the AP gives up quickly */
     if (req.security && CCKeyDerivationPBKDF(kCCPBKDF2, psk, strlen(psk), (const uint8_t *)ssid, strlen(ssid),
                                              kCCPRFHmacAlgSHA1, 4096, pmk, sizeof(pmk)) != kCCSuccess) {
         fprintf(stderr, "wpa2: PBKDF2 failed\n");
-        return 1;
+        goto out;
     }
+    /* Passphrase is no longer needed once PMK is derived. */
+    malum_secure_zero(pskbuf, sizeof(pskbuf));
     if (req.security) {
         bpf = bpf_open_en1(); /* before associating: message 1 follows association immediately */
         if (bpf < 0) {
             fprintf(stderr, "malum-wifi: cannot open BPF on en1\n");
-            return 1;
+            goto out;
         }
     }
-    uint8_t ptk[48] = {0};
-    int rc = associate(conn, &req, bpf, pmk, spa, ptk);
+    rc = associate(conn, &req, bpf, pmk, spa, ptk);
     if (rc == 0 && stay) {
         printf("Connected to \"%s\"\n", ssid);
         cmd_status(conn);
         stay_resident(conn, &req, bpf, pmk, spa, ptk); /* does not return */
     }
-    if (bpf >= 0) close(bpf);
-    memset(pskbuf, 0, sizeof(pskbuf));
-    memset(pmk, 0, sizeof(pmk));
-    memset(ptk, 0, sizeof(ptk));
     if (rc == 0) {
         for (int i = 0; i < 40; i++) { /* LINK event */
             usleep(250000);
@@ -851,14 +898,25 @@ static int cmd_join(io_connect_t conn, const char *ssid, const char *psk, int st
         printf("Connected to \"%s\"\n", ssid);
     }
     cmd_status(conn);
+out:
+    if (bpf >= 0) close(bpf);
+    malum_secure_zero(pskbuf, sizeof(pskbuf));
+    malum_secure_zero(pmk, sizeof(pmk));
+    malum_secure_zero(ptk, sizeof(ptk));
     return rc;
+}
+
+static void print_usage(const char *prog) {
+    fprintf(
+        stderr,
+        "Usage: %s <status|load <fw_dir>|scan [--secure|--open]|join <ssid> [psk|@file|-] [--stay]|leave>\n",
+        prog);
 }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0); /* progress must reach a log file even if we hang */
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk|@file] [--stay]|leave>\n",
-                argv[0]);
+        print_usage(argv[0]);
         return 2;
     }
     io_connect_t conn = open_wifi_client();
@@ -870,17 +928,27 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[1], "load") == 0 && argc >= 3) {
         rc = cmd_load(conn, argv[2]);
     } else if (strcmp(argv[1], "scan") == 0) {
-        rc = cmd_scan(conn);
-    } else if (strcmp(argv[1], "join") == 0 && argc >= 3) {
-        const int stay = argc >= 5 && strcmp(argv[4], "--stay") == 0;
-        rc = cmd_join(conn, argv[2], argc >= 4 ? argv[3] : NULL, stay);
+        enum MalumScanFilter filter = kScanFilterAll;
+        if (malum_parse_scan_args(argc, argv, &filter) != 0) {
+            print_usage(argv[0]);
+            rc = 2;
+        } else {
+            rc = cmd_scan(conn, filter);
+        }
+    } else if (strcmp(argv[1], "join") == 0) {
+        struct MalumJoinArgs jargs;
+        if (malum_parse_join_args(argc, argv, &jargs) != 0) {
+            print_usage(argv[0]);
+            rc = 2;
+        } else {
+            rc = cmd_join(conn, jargs.ssid, jargs.psk_arg, jargs.stay);
+        }
     } else if (strcmp(argv[1], "leave") == 0) {
         rc = (IOConnectCallMethod(conn, kSelLeave, NULL, 0, NULL, 0, NULL, NULL, NULL, NULL) == KERN_SUCCESS)
                  ? 0
                  : 1;
     } else {
-        fprintf(stderr, "Usage: %s <status|load <fw_dir>|scan|join <ssid> [psk|@file] [--stay]|leave>\n",
-                argv[0]);
+        print_usage(argv[0]);
     }
     IOServiceClose(conn);
     return rc;
