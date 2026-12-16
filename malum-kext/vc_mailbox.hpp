@@ -90,11 +90,22 @@ bool set_virtual_offset(uint32_t x, uint32_t y) noexcept;
 bool wait_vsync() noexcept;
 bool blank_screen(bool blank) noexcept;
 uint32_t get_num_displays() noexcept;
+bool get_display_id(uint32_t index, uint32_t &id) noexcept;
+bool get_physical_wh(uint32_t *out_w, uint32_t *out_h) noexcept;
 bool set_display_num(uint32_t display_id) noexcept;
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept;
 /* Firmware display id the EDID came from via the per-display tag, or 0xffffffff (legacy tag / none). */
 uint32_t edid_display_id() noexcept;
 bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept;
+
+/* BCM2712 HDMI DDC (Broadcom STB BSC I2C at 0x107d508200 / 0x107d508280) presence & EDID reads.
+ * Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+enum class DdcProbe : uint8_t { kNoAnswer, kEdid, kNotEdid, kUnavailable };
+DdcProbe probe_ddc(uint32_t port, uint8_t out_head[32], uint32_t *out_st = nullptr) noexcept;
+bool read_ddc_edid(uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port = nullptr,
+                   uint32_t *out_attempts = nullptr) noexcept;
+bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[256], uint32_t *out_len,
+                           uint32_t *out_attempts = nullptr) noexcept;
 
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept;
 bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
