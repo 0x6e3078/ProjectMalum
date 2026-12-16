@@ -118,9 +118,7 @@ Host *g_host = nullptr;
 
 void apply_pinmux_and_power_on() noexcept {
     // Pi 5 board revision low nibble: 0 = C0 (0xd04170), >= 1 = D0 (0xd04171).
-    mbox::Telemetry tel{};
-    mbox::query_telemetry(tel);
-    const uint32_t rev = tel.board_rev;
+    const uint32_t rev = mbox::board_revision();
     const bool is_d0 = ((rev & 0xFu) >= 1u);
     const PinMuxDesc *table = is_d0 ? kPinsD0 : kPinsC0;
     const size_t count =

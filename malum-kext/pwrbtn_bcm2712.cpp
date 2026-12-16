@@ -106,9 +106,8 @@ void configure_pin() noexcept {
     MmioRegion pinctrl;
     if (pinctrl.map(kPinctrlPhys, 0x1000u)) {
         /* Board revision low nibble: 0 = C0, >= 1 = D0 (same test as sdio_bcm2712.cpp) */
-        mbox::Telemetry tel{};
-        mbox::query_telemetry(tel);
-        const PinRegs &r = ((tel.board_rev & 0xFu) >= 1u) ? kGpio20D0 : kGpio20C0;
+        const uint32_t rev = mbox::board_revision();
+        const PinRegs &r = ((rev & 0xFu) >= 1u) ? kGpio20D0 : kGpio20C0;
         const uint32_t mux_off = r.mux_reg * 4u, mux_sh = r.mux_field * 4u;
         pinctrl.wr32(mux_off, pinctrl.rd32(mux_off) & ~(0xFu << mux_sh));
         const uint32_t pad_off = r.pad_reg * 4u, pad_sh = r.pad_field * 2u;
