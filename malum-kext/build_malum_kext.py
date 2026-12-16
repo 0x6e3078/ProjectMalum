@@ -48,6 +48,10 @@ SOURCES = [
     "wifi_bcm43455.cpp",
     "pwrbtn_bcm2712.cpp",
     "apple_usb.cpp",
+    "rp1_bus.cpp",
+    "rp1_msi.cpp",
+    "serial_pl011.cpp",
+    "header_rp1.cpp",
     "malum_pi5_entry.cpp",
 ]
 

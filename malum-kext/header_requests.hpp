@@ -1,0 +1,33 @@
+#pragma once
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+#include "RP1IO.h"
+#include "header_pins.hpp"
+
+// Strictly check the fixed, inline ABI before any register access.
+namespace ravyn::header {
+enum class Interface : uint8_t { gpio, i2c, spi };
+constexpr bool accepts(Interface port, unsigned op) noexcept {
+    if (op == RP1Inventory) return true;
+    if (port == Interface::i2c) return op == RP1I2CTransfer;
+    if (port == Interface::spi) return op == RP1SPITransfer;
+    return op == RP1Watch || (op >= RP1Claim && op <= RP1Edges);
+}
+
+constexpr bool valid(unsigned op, const RP1Request &r) noexcept {
+    if (r.timeoutMs && (op != RP1Edges || r.timeoutMs > 1000)) return false;
+    if (r.version != RP1Version || r.writeCount > RP1MaxBytes || r.readCount > RP1MaxBytes) return false;
+    if (op == RP1I2CTransfer)
+        return r.target >= 8 && r.target < 0x78 && (r.writeCount || r.readCount) &&
+               !(r.mode | r.hz | r.direction | r.bias | r.level);
+    if (op == RP1SPITransfer)
+        return r.target <= 1 && r.mode < 4 && r.hz && r.readCount == r.writeCount && r.writeCount &&
+               !(r.direction | r.bias | r.level);
+    if (r.writeCount || r.readCount || r.hz || r.mode || r.target >= pinCount || r.direction > RP1Output ||
+        r.bias > RP1PullDown || r.level > 1)
+        return false;
+    if (op == RP1Watch) return !(r.direction | r.bias);
+    if (op == RP1Claim) return r.direction == RP1Output ? !r.bias : !r.level;
+    return op <= RP1Edges && !(r.direction | r.bias) && (op == RP1Write || !r.level) &&
+           (op != RP1Inventory || !r.target);
+}
+} // namespace ravyn::header

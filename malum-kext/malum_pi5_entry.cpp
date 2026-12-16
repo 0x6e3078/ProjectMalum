@@ -17,6 +17,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
+#include "header_rp1.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
@@ -132,6 +133,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.wifi = ravyn::wifi::register_wifi();
             ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
             stages.power_button = ravyn::pwrbtn::register_power_button();
+            ravyn::klog("[RAVYN-PI5] Stage 8b: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
+            stages.header = ravyn::header::start();
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);

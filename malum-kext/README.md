@@ -15,6 +15,7 @@
 | `sysinfo_pi5.cpp/.hpp` | **System Information & Board Detection** | Detects Pi 5, CM5 (eMMC/Lite), Pi 500, and Pi 500+ from firmware board revisions; publishes LPDDR4X MR5 vendor, SPI EEPROM bootloader version, product/SoC names, and Cortex-A76 cluster properties to `IODeviceTree` |
 | `firmware_fdt.hpp`, `fdt_cooling.hpp`, `fdt_console.hpp` | **Firmware FDT Reader & Topology** | Bounded freestanding FDT v17+ reader for the Pi firmware DTB handed over in `/chosen/firmware-fdt`, plus cooling fan and console route discovery |
 | `rtc_bcm2712.cpp/.hpp` | **Real-Time Clock (`IORTC`)** | Native macOS RTC backed by the DA9091 PMIC RTC through VideoCore mailbox tags: read/set epoch, alarm, and RTC battery voltage reporting |
+| `header_rp1.cpp/.hpp`, `rp1_bus.cpp/.hpp`, `rp1_msi.cpp`, `serial_pl011.cpp`, `RP1IO.h` | **40-Pin Header (GPIO, I²C1, SPI0, UART0..4)** | Opt-in (`malum_header=1`) RP1 40-pin header driver suite: GPIO bank 0 with BCM2712 MIP0 MSI-X edge interrupts, DesignWare I²C1 polling master, DW APB SSI SPI0 master, PL011 UART0..4 `IORS232SerialStreamSync` (`/dev/cu.rp1-uart*`), root-gated `RavynRP1IOClient` userclient (`RP1IO.h` + `malum-kext/tools/malum-header-io.c`), and firmware FDT target discovery |
 | `pwrbtn_bcm2712.cpp/.hpp` | **Power Button** | Polls the on-board/J2 power button (gio bank 0 pin 20, active-low, 50 ms debounce) and publishes it as a HID Consumer Control Power key (`0x0C/0x30`) so macOS treats it as a keyboard power key: holding it ~2 s shows the shut-down dialog, a short tap does nothing. The PMIC's long-press hard power-off doesn't use this pin |
 | `apple_usb.cpp/.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | **Apple USB stack (experimental, `--apple-usb`)** | Hands both RP1 xHCIs to Apple's own `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, INTx resolver + polled GIC pend, DWC3 host setup, RC_BAR4 DMA addressing, write-combine rings and non-coherent `IODMACommand` for data. Not yet run on hardware; see [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md) |
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | **KPI Linker Generator** | Automatically extracts 378 XNU KPIs and 195 IOKit vtable slot offsets (including AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily, and IO80211/IOSkywalk) directly from the user's `vma2` kernelcache |
@@ -44,6 +45,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_iomfb_old` | `0` | Set to `1` to use the older framebuffer user client. |
 | `malum_iomfb_blank` | `0` | Set to `1` to blank the display on a framebuffer power-off request. |
 | `malum_iomfb_linear` | `0` | Set to `1` to convert linear half-float pixels to sRGB on scanout. |
+| `malum_header` | `0` | Set to `1` to enable the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for interfaces enabled in the firmware FDT. |
 
 **RTC charging requires a compatible rechargeable cell.** Check the cell's rated charge voltage first.
 The firmware maximum can exceed it. Never charge a primary cell or use a lithium-ion cell.

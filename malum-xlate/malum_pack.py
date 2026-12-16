@@ -304,6 +304,20 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []
 
+    # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 6 edge-triggered GIC-400 SPIs
+    # starting at INTID 160 (SPI 128). Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
+    gic_phandle = dt.nodes["/device-tree/arm-io/gic"]["AAPL,phandle"].value
+    rp1_msi_path = "/device-tree/arm-io/rp1-msi"
+    dt.nodes[rp1_msi_path] = {
+        "name": Property("name", b"rp1-msi\x00"),
+        "compatible": Property("compatible", b"brcm,bcm2712-mip\x00"),
+        "reg": Property("reg", struct.pack("<QQ", 0x130000, 0xc0)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<12I", 160, 0, 161, 0, 162, 0, 163, 0, 164, 0, 165, 0)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(rp1_msi_path)
+    dt.children[rp1_msi_path] = []
+
     # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
     # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))

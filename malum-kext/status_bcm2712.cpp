@@ -62,6 +62,7 @@ bool publish(const Stages &s) noexcept {
     if (!s.apple_usb) put("USB", s.usb);
     put("WiFi", s.wifi);
     put("PowerButton", s.power_button);
+    put("Header", s.header);
     uint32_t fw;
     if (mbox::firmware_revision(fw)) put("FirmwareRevision", fw);
     if (mbox::board_revision()) put("BoardRevision", mbox::board_revision());

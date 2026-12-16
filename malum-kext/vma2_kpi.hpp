@@ -31,7 +31,11 @@ inline constexpr IOReturn kIOReturnNotReady    = static_cast<IOReturn>(0xe00002d
 inline constexpr IOReturn kIOReturnOffline     = static_cast<IOReturn>(0xe00002d9U);
 inline constexpr IOReturn kIOReturnNotOpen     = static_cast<IOReturn>(0xe00002cdU);
 inline constexpr IOReturn kIOReturnBusy        = static_cast<IOReturn>(0xe00002d5U);
-inline constexpr IOReturn kIOReturnNotFound    = static_cast<IOReturn>(0xe00002f0U);
+inline constexpr IOReturn kIOReturnNotFound = static_cast<IOReturn>(0xe00002f0U);
+inline constexpr IOReturn kIOReturnNoDevice = static_cast<IOReturn>(0xe00002c0U);
+inline constexpr IOReturn kIOReturnNotPrivileged = static_cast<IOReturn>(0xe00002c1U);
+inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
+inline constexpr IOReturn kIOReturnAborted = static_cast<IOReturn>(0xe00002ebU);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor flags (Darwin IOMemoryDescriptor.h):
  *   kIODirectionIn  = 0x1 (device -> host RAM, i.e. READ)
@@ -81,6 +85,9 @@ struct mbuf;
 inline constexpr uint32_t kThreadUnint = 0u;
 inline constexpr uint32_t kThreadInterruptible = 1u;
 inline constexpr uint32_t kThreadAbortsafe = 2u;
+inline constexpr int32_t kThreadWaiting = -1;
+inline constexpr int32_t kThreadAwakened = 0;
+inline constexpr int32_t kThreadTimedOut = 1;
 using ifnet_t = ifnet *;
 using mbuf_t = mbuf *;
 using errno_t = int;
@@ -139,6 +146,7 @@ struct OSMetaClass;
 struct OSDictionary;
 struct IORegistryPlane;
 struct IOService;
+using IOInterruptHandlerFn = void (*)(OSObject *, void *, IOService *, int);
 struct IOUserClient;
 struct IOMemoryDescriptor;
 struct IOMemoryMap;
