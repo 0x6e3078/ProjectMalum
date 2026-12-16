@@ -10,6 +10,14 @@ constexpr bool has_reply(uint32_t code, uint32_t bytes) noexcept {
     return (code & 0x80000000u) && (code & 0x7fffffffu) >= bytes;
 }
 
+/* Raspberry Pi firmware wiki, Mailbox property interface: replies echo the
+ * tag and value-buffer size; bit 31 marks the response length. Future firmware
+ * may return a longer value than requested (has_reply checks the minimum). */
+constexpr bool tag_reply(uint32_t code, uint32_t bytes, uint32_t tag, uint32_t echo_tag, uint32_t size,
+                         uint32_t echo_size) noexcept {
+    return has_reply(code, bytes) && echo_tag == tag && echo_size == size;
+}
+
 /* Pi 5 firmware 1793277666 returns zero in the first word of measured
  * ARM/V3D replies. Other id/value tags still have to echo their id. */
 constexpr bool id_reply(uint32_t code, uint32_t id, uint32_t echo, bool measured) noexcept {

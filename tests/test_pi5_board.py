@@ -35,6 +35,9 @@ class TestPi5Board(unittest.TestCase):
     def test_tag_reply(self):
         self.run_case("tag_reply")
 
+    def test_reply_validation(self):
+        self.run_case("reply_validation")
+
     def test_measured_reply(self):
         self.run_case("measured_reply")
 

@@ -58,9 +58,15 @@ struct State {
 };
 
 State g{};
+bool g_timeout_logged = false;
 
+/* Raspberry Pi firmware wiki, Mailbox property interface: the response overwrites
+ * the request, echoing buffer size, success code, tag and value-buffer size. A late
+ * reply to an earlier timed-out call is rejected by the header/tag checks below. */
 bool call_property(uint32_t *words, uint32_t count) noexcept {
     if (!g.ready || count < 4u || count > 256u) return false;
+    const uint32_t total_bytes = count * 4u;
+    const uint32_t req_tag = words[2];
     kpi_IOLockLock(g.lock);
 
     auto *dst = reinterpret_cast<volatile uint32_t *>(g.dma.raw());
@@ -75,6 +81,10 @@ bool call_property(uint32_t *words, uint32_t count) noexcept {
         }
     }
     if (!ok) {
+        if (!g_timeout_logged) {
+            g_timeout_logged = true;
+            klog("[RAVYN-MBOX] timeout waiting for mailbox full clear (tag=0x%08x)\n", req_tag);
+        }
         kpi_IOLockUnlock(g.lock);
         return false;
     }
@@ -95,7 +105,10 @@ bool call_property(uint32_t *words, uint32_t count) noexcept {
 
     if (ok) {
         for (uint32_t i = 0; i < count; ++i) words[i] = dst[i];
-        ok = (words[1] == 0x80000000u);
+        ok = (words[0] == total_bytes) && (words[1] == 0x80000000u) && (words[2] == req_tag);
+    } else if (!g_timeout_logged) {
+        g_timeout_logged = true;
+        klog("[RAVYN-MBOX] timeout waiting for property reply (tag=0x%08x)\n", req_tag);
     }
     kpi_IOLockUnlock(g.lock);
     return ok;
@@ -103,7 +116,7 @@ bool call_property(uint32_t *words, uint32_t count) noexcept {
 
 bool query_u32(uint32_t tag, uint32_t id, uint32_t *out) noexcept {
     uint32_t req[8] = {32u, 0u, tag, 8u, 4u, id, 0u, 0u};
-    if (!call_property(req, 8u) || req[2] != tag || req[3] != 8u ||
+    if (!call_property(req, 8u) || !board::tag_reply(req[4], 8u, tag, req[2], 8u, req[3]) ||
         !board::id_reply(req[4], id, req[5], tag == kTagGetClockMeasured))
         return false;
     if (out) *out = req[6];
@@ -112,7 +125,7 @@ bool query_u32(uint32_t tag, uint32_t id, uint32_t *out) noexcept {
 
 bool query_no_id(uint32_t tag, uint32_t *out) noexcept {
     uint32_t req[7] = {28u, 0u, tag, 4u, 0u, 0u, 0u};
-    if (!call_property(req, 7u) || req[2] != tag || !board::has_reply(req[4], 4u)) return false;
+    if (!call_property(req, 7u) || !board::tag_reply(req[4], 4u, tag, req[2], 4u, req[3])) return false;
     if (out) *out = req[5];
     return true;
 }
@@ -126,22 +139,53 @@ uint32_t clamp_mhz_to_hz(uint32_t mhz, uint32_t min_hz, uint32_t max_hz) noexcep
     return hz > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(hz);
 }
 
+uint32_t boot_target_hz(const char *name, uint32_t req_mhz, uint32_t min_hz, uint32_t max_hz) noexcept {
+    if (!req_mhz) return max_hz;
+    const uint32_t hz = clamp_mhz_to_hz(req_mhz, min_hz, max_hz);
+    if (static_cast<uint64_t>(req_mhz) * 1000000ull != hz)
+        klog("[RAVYN-MBOX] %s=%u MHz clamped to %u MHz (range %u..%u MHz)\n", name, req_mhz, hz / 1000000u,
+             min_hz / 1000000u, max_hz / 1000000u);
+    return hz;
+}
+
 constexpr uint32_t kThermalSafeArmHz = 2400000000u;
 constexpr uint32_t kThermalSafeV3dHz = 800000000u;
 
-void apply_target_clocks(bool log_result) noexcept {
+/* Applies the stored ARM/V3D targets. On failure the stored target becomes the clock
+ * firmware reports, so the fan overclock policy never trusts a target that did not apply. */
+bool apply_target_clocks(bool log_result) noexcept {
     /* Only adjust ARM and V3D clocks; never push BCM2712 CORE fabric clock. */
     const uint32_t arm = arm_target_hz(), v3d = v3d_target_hz();
     uint32_t arm_actual = 0;
-    if (arm != 0u) set_clock_rate(kClkArm, arm, 0u, &arm_actual);
-    if (v3d != 0u) set_clock_rate(kClkV3d, v3d, 0u, nullptr);
+    bool arm_ok = true, v3d_ok = true;
+    if (arm != 0u) {
+        arm_ok = set_clock_rate(kClkArm, arm, 0u, &arm_actual);
+        if (!arm_ok) {
+            uint32_t cur = 0;
+            const bool read = get_clock_rate(kClkArm, &cur);
+            __atomic_store_n(&g.arm_target_hz, read ? cur : 0u, __ATOMIC_RELAXED);
+            klog("[RAVYN-MBOX] ARM clock set to %u MHz failed; target now %u MHz%s\n", arm / 1000000u,
+                 read ? cur / 1000000u : 0u, read ? "" : " (unread)");
+        }
+    }
+    if (v3d != 0u) {
+        v3d_ok = set_clock_rate(kClkV3d, v3d, 0u, nullptr);
+        if (!v3d_ok) {
+            uint32_t cur = 0;
+            const bool read = get_clock_rate(kClkV3d, &cur);
+            __atomic_store_n(&g.v3d_target_hz, read ? cur : 0u, __ATOMIC_RELAXED);
+            klog("[RAVYN-MBOX] V3D clock set to %u MHz failed; target now %u MHz%s\n", v3d / 1000000u,
+                 read ? cur / 1000000u : 0u, read ? "" : " (unread)");
+        }
+    }
     udelay(2000u);
-    if (log_result && arm != 0u) {
+    if (log_result && arm_ok && arm != 0u) {
         uint32_t meas = 0;
         get_clock_measured(kClkArm, &meas);
         klog("[RAVYN-MBOX] ARM clock target=%u MHz -> actual=%u MHz (meas=%u MHz)\n", arm / 1000000u,
              arm_actual / 1000000u, meas / 1000000u);
     }
+    return arm_ok && v3d_ok;
 }
 
 /* Linux drivers/hwmon/raspberrypi-hwmon.c uses one in/out u32, not an
@@ -174,16 +218,22 @@ void thermal_watchdog_thread(void *) {
             __atomic_store_n(&g.thermal_throttled, true, __ATOMIC_RELAXED);
             const uint32_t safe_arm = (arm > kThermalSafeArmHz) ? kThermalSafeArmHz : arm;
             const uint32_t safe_v3d = (v3d > kThermalSafeV3dHz) ? kThermalSafeV3dHz : v3d;
-            if (safe_arm) set_clock_rate(kClkArm, safe_arm, 0u, nullptr);
-            if (safe_v3d) set_clock_rate(kClkV3d, safe_v3d, 0u, nullptr);
-            klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz)\n",
-                      temp / 1000u, (temp % 1000u) / 100u,
-                      safe_arm / 1000000u, safe_v3d / 1000000u);
+            const bool arm_ok = !safe_arm || set_clock_rate(kClkArm, safe_arm, 0u, nullptr);
+            const bool v3d_ok = !safe_v3d || set_clock_rate(kClkV3d, safe_v3d, 0u, nullptr);
+            if (arm_ok && v3d_ok)
+                klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clocks (%u/%u MHz)\n", temp / 1000u,
+                     (temp % 1000u) / 100u, safe_arm / 1000000u, safe_v3d / 1000000u);
+            else
+                klog("[RAVYN-THERMAL] die=%u.%u C >= 82.0 C -> safe clock set FAILED (arm=%s v3d=%s)\n",
+                     temp / 1000u, (temp % 1000u) / 100u, arm_ok ? "ok" : "failed", v3d_ok ? "ok" : "failed");
         } else if (temp_ok && g.thermal_throttled && temp <= kLowMilliC) {
             __atomic_store_n(&g.thermal_throttled, false, __ATOMIC_RELAXED);
-            apply_target_clocks(false);
-            klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> restored clocks (%u/%u MHz)\n", temp / 1000u,
-                 (temp % 1000u) / 100u, arm / 1000000u, v3d / 1000000u);
+            if (apply_target_clocks(false))
+                klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> restored clocks (%u/%u MHz)\n", temp / 1000u,
+                     (temp % 1000u) / 100u, arm / 1000000u, v3d / 1000000u);
+            else
+                klog("[RAVYN-THERMAL] die=%u.%u C <= 72.0 C -> clock restore FAILED\n", temp / 1000u,
+                     (temp % 1000u) / 100u);
         }
         const auto sample = fan::update(temp_ok, temp, now_ms, g.thermal_throttled);
         status::update(temp_ok, temp, throttle_ok, g.throttle, g.thermal_throttled, sample);
@@ -231,8 +281,8 @@ bool init() noexcept {
     kpi_PE_parse_boot_argn("pi5_arm_mhz", &req_arm_mhz, sizeof(req_arm_mhz));
     kpi_PE_parse_boot_argn("pi5_v3d_mhz", &req_v3d_mhz, sizeof(req_v3d_mhz));
 
-    g.arm_target_hz = req_arm_mhz ? clamp_mhz_to_hz(req_arm_mhz, g.arm_min_hz, g.arm_max_hz) : g.arm_max_hz;
-    g.v3d_target_hz = req_v3d_mhz ? clamp_mhz_to_hz(req_v3d_mhz, g.v3d_min_hz, g.v3d_max_hz) : g.v3d_max_hz;
+    g.arm_target_hz = boot_target_hz("pi5_arm_mhz", req_arm_mhz, g.arm_min_hz, g.arm_max_hz);
+    g.v3d_target_hz = boot_target_hz("pi5_v3d_mhz", req_v3d_mhz, g.v3d_min_hz, g.v3d_max_hz);
 
     apply_target_clocks(true);
     klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
@@ -249,15 +299,19 @@ bool firmware_revision(uint32_t &out) noexcept {
     return query_no_id(kTagGetFirmwareRev, &out);
 }
 
+/* RPi firmware wiki Mailbox-property-interface: SET_CLOCK_STATE (0x00038001) takes
+ * 8 bytes and replies 8; SET_CLOCK_RATE (0x00038002) takes 12 and replies 8
+ * (clock id, actual rate), also matched by Linux clk-raspberrypi.c. */
 bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept {
     uint32_t req[8] = {32u, 0u, kTagSetClockState, 8u, 8u, clk_id, state, 0u};
-    return call_property(req, 8u);
+    return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagSetClockState, req[2], 8u, req[3]);
 }
 
 bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
                     uint32_t *actual_hz) noexcept {
     uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
-    if (!call_property(req, 9u)) return false;
+    if (!call_property(req, 9u) || !board::tag_reply(req[4], 8u, kTagSetClockRate, req[2], 12u, req[3]))
+        return false;
     if (actual_hz) *actual_hz = req[6];
     return true;
 }
@@ -289,7 +343,17 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         0x00040008u, 4u, 4u, 0u,               /* Get pitch */
         0u, 0u
     };
-    if (!call_property(req, 36u)) {
+    /* RPi firmware wiki Mailbox-property-interface frame buffer tags: every reply echoes
+     * tag and buffer size and sets the success bit with the documented payload length. */
+    const bool ok = call_property(req, 36u) &&
+                    board::tag_reply(req[4], 8u, 0x00048003u, req[2], 8u, req[3]) &&
+                    board::tag_reply(req[9], 8u, 0x00048004u, req[7], 8u, req[8]) &&
+                    board::tag_reply(req[14], 8u, 0x00048009u, req[12], 8u, req[13]) &&
+                    board::tag_reply(req[19], 4u, 0x00048005u, req[17], 4u, req[18]) &&
+                    board::tag_reply(req[23], 4u, 0x00048006u, req[21], 4u, req[22]) &&
+                    board::tag_reply(req[27], 8u, 0x00040001u, req[25], 8u, req[26]) &&
+                    board::tag_reply(req[32], 4u, 0x00040008u, req[30], 4u, req[31]);
+    if (!ok) {
         if (double_buffer) {
             return alloc_framebuffer(width, height, depth, out, false);
         }
@@ -319,32 +383,40 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
 bool set_virtual_offset(uint32_t x, uint32_t y) noexcept {
     if (!g.ready) return false;
     uint32_t req[8] = {32u, 0u, 0x00048009u, 8u, 8u, x, y, 0u};
-    return call_property(req, 8u);
+    /* Wiki tag 0x00048009: 8-byte request and response. */
+    return call_property(req, 8u) && board::tag_reply(req[4], 8u, 0x00048009u, req[2], 8u, req[3]);
 }
 
 bool wait_vsync() noexcept {
     if (!g.ready) return false;
+    /* Linux include/soc/bcm2835/raspberrypi-firmware.h:
+     * RPI_FIRMWARE_FRAMEBUFFER_SET_VSYNC (0x0004800e), one u32 value. */
     uint32_t req[7] = {28u, 0u, 0x0004800eu, 4u, 4u, 0u, 0u};
-    return call_property(req, 7u);
+    return call_property(req, 7u) && board::tag_reply(req[4], 0u, 0x0004800eu, req[2], 4u, req[3]);
 }
 
 bool blank_screen(bool blank) noexcept {
     if (!g.ready) return false;
+    /* Wiki tag 0x00040002 (blank screen): 4-byte request and response. */
     uint32_t req[7] = {28u, 0u, 0x00040002u, 4u, 4u, blank ? 1u : 0u, 0u};
-    return call_property(req, 7u);
+    return call_property(req, 7u) && board::tag_reply(req[4], 4u, 0x00040002u, req[2], 4u, req[3]);
 }
 
 uint32_t get_num_displays() noexcept {
     if (!g.ready) return 1u;
+    /* Linux raspberrypi-firmware.h: FRAMEBUFFER_GET_NUM_DISPLAYS (0x00040013) and
+     * FRAMEBUFFER_SET_DISPLAY_NUM (0x00048013) carry one u32 value. */
     uint32_t req[7] = {28u, 0u, 0x00040013u, 4u, 0u, 0u, 0u};
-    if (!call_property(req, 7u) || req[5] == 0u) return 1u;
+    if (!call_property(req, 7u) || !board::tag_reply(req[4], 0u, 0x00040013u, req[2], 4u, req[3]) ||
+        req[5] == 0u)
+        return 1u;
     return req[5];
 }
 
 bool set_display_num(uint32_t display_id) noexcept {
     if (!g.ready) return false;
     uint32_t req[7] = {28u, 0u, 0x00048013u, 4u, 4u, display_id, 0u};
-    return call_property(req, 7u);
+    return call_property(req, 7u) && board::tag_reply(req[4], 0u, 0x00048013u, req[2], 4u, req[3]);
 }
 
 namespace {
@@ -384,8 +456,9 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     req[5] = block_num;
     req[6] = 0u;
     req[39] = 0u;
-    if (call_property(req, 40u) && req[6] == 0u &&
-        edid_header_ok(reinterpret_cast<const uint8_t *>(&req[7]))) {
+    /* Wiki tag 0x00030020: 4-byte request, 136-byte reply (block, status, 128 EDID). */
+    if (call_property(req, 40u) && board::tag_reply(req[4], 136u, 0x00030020u, req[2], 136u, req[3]) &&
+        req[6] == 0u && edid_header_ok(reinterpret_cast<const uint8_t *>(&req[7]))) {
         mem_copy(out_block, &req[7], 128u);
         return true;
     }
@@ -395,8 +468,10 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
     uint32_t ids[6] = {2u, 7u, 0u, 1u, 0u, 0u};
     uint32_t n_ids = 4u;
     for (uint32_t idx = 0u; idx < 2u; ++idx) {
+        /* Linux raspberrypi-firmware.h: FRAMEBUFFER_GET_DISPLAY_ID (0x00040016). */
         uint32_t q[7] = {28u, 0u, 0x00040016u, 4u, 4u, idx, 0u};
-        if (call_property(q, 7u) && q[5] != idx) ids[n_ids++] = q[5];
+        if (call_property(q, 7u) && board::tag_reply(q[4], 0u, 0x00040016u, q[2], 4u, q[3]) && q[5] != idx)
+            ids[n_ids++] = q[5];
     }
     for (uint32_t i = 0u; i < n_ids; ++i) {
         uint32_t r[40]{};
@@ -406,7 +481,9 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
         r[4] = 8u;
         r[5] = block_num;
         r[6] = ids[i];
-        if (call_property(r, 40u) && edid_block_ok(block_num, reinterpret_cast<const uint8_t *>(&r[7]))) {
+        /* Linux raspberrypi-firmware.h: GET_EDID_BLOCK_DISPLAY (0x00030023). */
+        if (call_property(r, 40u) && board::tag_reply(r[4], 0u, 0x00030023u, r[2], 136u, r[3]) &&
+            edid_block_ok(block_num, reinterpret_cast<const uint8_t *>(&r[7]))) {
             mem_copy(out_block, &r[7], 128u);
             g_edid_display_id = ids[i];
             return true;
@@ -485,20 +562,25 @@ bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept {
 
 bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept {
     if (!g.ready) return false;
+    /* GET_RTC_REG reports four bytes/zero echo on Pi 5 firmware (rtc_reply); accept any
+     * success length for SET_RTC_REG, but still require the echoed tag and size. */
     uint32_t req[8] = {32u, 0u, kTagSetRtcReg, 8u, 8u, reg_id, val, 0u};
-    return call_property(req, 8u) && ((req[4] & 0x80000000u) != 0u);
+    return call_property(req, 8u) && board::tag_reply(req[4], 0u, kTagSetRtcReg, req[2], 8u, req[3]);
 }
 
 bool get_board_serial(char (&out)[17]) noexcept {
+    /* Wiki tag 0x00010004: u64 serial, 8-byte reply in an 8-byte buffer. */
     uint32_t req[8] = {32u, 0u, kTagGetBoardSerial, 8u, 0u, 0u, 0u, 0u};
-    return call_property(req, 8u) && req[2] == kTagGetBoardSerial && board::has_reply(req[4], 8u) &&
+    return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagGetBoardSerial, req[2], 8u, req[3]) &&
            board::format_serial(req[5], req[6], out);
 }
 
 bool get_board_mac(uint8_t out_mac[6]) noexcept {
     if (!g.ready || !out_mac) return false;
+    /* Wiki tag 0x00010003: 6-byte MAC in an 8-byte value buffer. */
     uint32_t req[8] = {32u, 0u, kTagGetBoardMac, 8u, 0u, 0u, 0u, 0u};
-    if (!call_property(req, 8u) || (req[4] & 0x80000000u) == 0u) return false;
+    if (!call_property(req, 8u) || !board::tag_reply(req[4], 6u, kTagGetBoardMac, req[2], 8u, req[3]))
+        return false;
     const auto *b = reinterpret_cast<const uint8_t *>(&req[5]);
     uint8_t any = 0u;
     for (int i = 0; i < 6; ++i) {
@@ -532,23 +614,35 @@ void query_telemetry(Telemetry &out) noexcept {
 void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
                        uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
     uint32_t a_hz = 0, v_hz = 0;
-    /* The new target is remembered either way; while the thermal watchdog is holding the
-     * chip at safe clocks, the applied rate stays capped until it restores the targets. */
+    /* Commit a new target only if the firmware accepted the set; while the thermal
+     * watchdog holds safe clocks, the applied rate stays capped until restore. */
     if (arm_mhz > 0u) {
-        uint32_t req = clamp_mhz_to_hz(arm_mhz, g.arm_min_hz, g.arm_max_hz);
-        __atomic_store_n(&g.arm_target_hz, req, __ATOMIC_RELAXED);
+        const uint32_t target = clamp_mhz_to_hz(arm_mhz, g.arm_min_hz, g.arm_max_hz);
+        uint32_t req = target;
         if (__atomic_load_n(&g.thermal_throttled, __ATOMIC_RELAXED) && req > kThermalSafeArmHz)
             req = kThermalSafeArmHz;
-        set_clock_rate(kClkArm, req, 0u, &a_hz);
+        if (set_clock_rate(kClkArm, req, 0u, &a_hz))
+            __atomic_store_n(&g.arm_target_hz, target, __ATOMIC_RELAXED);
+        else {
+            klog("[RAVYN-MBOX] ARM clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
+                 arm_target_hz() / 1000000u);
+            (void)get_clock_rate(kClkArm, &a_hz);
+        }
     } else {
         get_clock_rate(kClkArm, &a_hz);
     }
     if (v3d_mhz > 0u) {
-        uint32_t req = clamp_mhz_to_hz(v3d_mhz, g.v3d_min_hz, g.v3d_max_hz);
-        __atomic_store_n(&g.v3d_target_hz, req, __ATOMIC_RELAXED);
+        const uint32_t target = clamp_mhz_to_hz(v3d_mhz, g.v3d_min_hz, g.v3d_max_hz);
+        uint32_t req = target;
         if (__atomic_load_n(&g.thermal_throttled, __ATOMIC_RELAXED) && req > kThermalSafeV3dHz)
             req = kThermalSafeV3dHz;
-        set_clock_rate(kClkV3d, req, 0u, &v_hz);
+        if (set_clock_rate(kClkV3d, req, 0u, &v_hz))
+            __atomic_store_n(&g.v3d_target_hz, target, __ATOMIC_RELAXED);
+        else {
+            klog("[RAVYN-MBOX] V3D clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
+                 v3d_target_hz() / 1000000u);
+            (void)get_clock_rate(kClkV3d, &v_hz);
+        }
     } else {
         get_clock_rate(kClkV3d, &v_hz);
     }

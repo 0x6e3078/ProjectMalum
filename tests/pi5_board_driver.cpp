@@ -36,6 +36,19 @@ static bool tag_reply() {
     return true;
 }
 
+static bool reply_validation() {
+    constexpr uint32_t kTag = 0x00038002u;
+    CHECK(board::tag_reply(0x80000008u, 8u, kTag, kTag, 12u, 12u));
+    CHECK(board::tag_reply(0x8000000cu, 8u, kTag, kTag, 12u, 12u)); /* future longer format */
+    CHECK(!board::tag_reply(0x80000008u, 8u, kTag, kTag + 1u, 12u, 12u));
+    CHECK(!board::tag_reply(0x80000008u, 8u, kTag, kTag, 12u, 8u));
+    CHECK(!board::tag_reply(0x80000008u, 8u, kTag, kTag, 12u, 16u));
+    CHECK(!board::tag_reply(0x80000004u, 8u, kTag, kTag, 12u, 12u));
+    CHECK(!board::tag_reply(8u, 0u, kTag, kTag, 12u, 12u));
+    CHECK(board::tag_reply(0x80000004u, 0u, kTag, kTag, 12u, 12u)); /* success bit only */
+    return true;
+}
+
 static bool measured_reply() {
     CHECK(board::id_reply(0x80000008u, 3, 0, true));
     CHECK(board::id_reply(0x80000008u, 5, 0, true));
@@ -284,6 +297,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
     if (!std::strcmp(argv[1], "tag_reply")) return tag_reply() ? 0 : 1;
+    if (!std::strcmp(argv[1], "reply_validation")) return reply_validation() ? 0 : 1;
     if (!std::strcmp(argv[1], "measured_reply")) return measured_reply() ? 0 : 1;
     if (!std::strcmp(argv[1], "throttle_transitions")) return throttle_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "throttle_history")) return throttle_history() ? 0 : 1;
