@@ -7,6 +7,7 @@
  */
 
 #include "nvme_bcm2712.hpp"
+#include "nvme_smart_uc.hpp"
 #include "malum_platform.hpp"
 #include "pcie_bcm2712.hpp"
 #include "led_bcm2712.hpp"
@@ -116,6 +117,9 @@ struct NvmeDriver {
     platform::UncachedDmaRegion scratch_dma;
     platform::UncachedDmaRegion prp_list_dma;
     ControllerInfo info;
+    uint8_t controller_id[smart::kIdentifySize];
+    uint8_t namespace_id[smart::kIdentifySize];
+    smart::HealthLog health;
     uint64_t read_ops;
     uint64_t write_ops;
     uint64_t trim_ops;
@@ -351,7 +355,8 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     id_ctrl.cdw10 = 1u;
     if (!submit_sync_cmd(d, d.admin_q, id_ctrl, 2000000ULL)) return false;
 
-    const auto *ctrl = d.scratch_dma.as<const uint8_t>();
+    smart::snapshot(d.controller_id, d.scratch_dma.as<const volatile uint8_t>());
+    const auto *ctrl = d.controller_id;
     trim_ascii(d.info.serial, ctrl + 4u, 20u);
     trim_ascii(d.info.model, ctrl + 24u, 40u);
     trim_ascii(d.info.firmware, ctrl + 64u, 8u);
@@ -373,7 +378,8 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     id_ns.cdw10 = 0u;
     if (!submit_sync_cmd(d, d.admin_q, id_ns, 2000000ULL)) return false;
 
-    const auto *ns = d.scratch_dma.as<const uint8_t>();
+    smart::snapshot(d.namespace_id, d.scratch_dma.as<const volatile uint8_t>());
+    const auto *ns = d.namespace_id;
     d.info.total_blocks = read_le64(ns + 0u);
     const uint8_t flbas = ns[26u] & 0x0Fu;
     const uint32_t lbaf = read_le32(ns + 128u + static_cast<size_t>(flbas) * 4u);
@@ -387,8 +393,11 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
     if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
-        const auto *sm = d.scratch_dma.as<const uint8_t>();
-        d.info.smart = decode_smart_log(sm);
+        platform::dsb_ld();
+        smart::snapshot(d.health.bytes, d.scratch_dma.as<const volatile uint8_t>());
+        d.health.available = true;
+        d.health.next_us = now_usec() + smart::kRefreshIntervalUs;
+        d.info.smart = decode_smart_log(d.health.bytes);
         uint8_t prev_warn = 0u;
         if (g_smart_policy.warning_changed(d.info.smart.critical_warning, prev_warn)) {
             klog("[PI5-NVME] SMART critical warning at init: 0x%02x (temp=%uC spare=%u%% used=%u%%)\n",
@@ -397,6 +406,26 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
         }
     }
     return true;
+}
+
+bool sample_health_locked(NvmeDriver &d, uint64_t timeout_us, bool &refreshed_out) noexcept {
+    refreshed_out = false;
+    if (d.needs_reset) return false;
+    const uint64_t now = now_usec();
+    const bool will_refresh = (now >= d.health.next_us);
+    const bool ok = d.health.sample(
+        now, d.info.smart, [&]() noexcept -> const volatile uint8_t * {
+            NvmeSqe smart_cmd{};
+            smart_cmd.opc = kAdminGetLogPage;
+            smart_cmd.nsid = 0xFFFFFFFFu;
+            smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+            smart_cmd.cdw10 = 0x02u | (127u << 16);
+            if (!submit_admin_cmd_locked(d, smart_cmd, timeout_us)) return nullptr;
+            platform::dsb_ld();
+            return d.scratch_dma.as<const volatile uint8_t>();
+        });
+    refreshed_out = ok && will_refresh;
+    return ok;
 }
 
 void publish_smart_props(IOService *prov, const SmartHealth &s) noexcept {
@@ -814,6 +843,9 @@ bool register_nvme() noexcept {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
         return false;
     }
+    if (drv->info.smart.valid) {
+        (void)smart::init_metaclass();
+    }
     if (mod) kpi_OSMetaClass_postModLoad(mod);
 
     g_prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
@@ -872,6 +904,41 @@ bool register_nvme() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_blk_meta.as_meta());
     if (!kpi_IOBlockStorageDevice_init(blk, nullptr)) return false; /* see usb_storage_rp1.cpp */
     kpi_IORegistryEntry_setName(blk, "RavynPi5NVMe", nullptr);
+    if (drv->info.smart.valid) {
+        const smart::Backend backend{
+            drv,
+            [](void *ctx, bool is_ns) noexcept -> const uint8_t * {
+                auto *d = static_cast<NvmeDriver *>(ctx);
+                if (!d) return nullptr;
+                platform::ScopedIoLock guard(d->lock);
+                if (!d->online) return nullptr;
+                return is_ns ? d->namespace_id : d->controller_id;
+            },
+            [](void *ctx, uint8_t *out_buf, uint32_t copy_size,
+               SmartHealth *summary_out) noexcept -> int32_t {
+                auto *d = static_cast<NvmeDriver *>(ctx);
+                if (!d) return kIOReturnOffline;
+                bool refreshed = false;
+                SmartHealth summary{};
+                {
+                    platform::ScopedIoLock guard(d->lock);
+                    if (!d->online) return kIOReturnOffline;
+                    if (!sample_health_locked(*d, 500000ULL, refreshed)) return kIOReturnIOError;
+                    summary = d->info.smart;
+                    if (out_buf && copy_size > 0u) {
+                        const uint32_t n = copy_size > smart::kHealthSize ? smart::kHealthSize : copy_size;
+                        mem_copy(out_buf, d->health.bytes, n);
+                    }
+                }
+                if (summary_out) *summary_out = summary;
+                if (refreshed && g_prov_inst) {
+                    publish_smart_props(static_cast<IOService *>(g_prov_inst), summary);
+                }
+                return kIOReturnSuccess;
+            },
+        };
+        (void)smart::publish(blk, g_blk_vptr, backend);
+    }
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(prov, resources)) return false;
@@ -899,7 +966,11 @@ void poll_smart(uint32_t now_ms) noexcept {
         platform::ScopedIoLock guard(g_nvme->lock);
         ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, 1000000ULL);
         if (ok) {
-            next = decode_smart_log(g_nvme->scratch_dma.as<const uint8_t>());
+            platform::dsb_ld();
+            smart::snapshot(g_nvme->health.bytes, g_nvme->scratch_dma.as<const volatile uint8_t>());
+            g_nvme->health.available = true;
+            g_nvme->health.next_us = now_usec() + smart::kRefreshIntervalUs;
+            next = decode_smart_log(g_nvme->health.bytes);
             g_nvme->info.smart = next;
         }
     }
