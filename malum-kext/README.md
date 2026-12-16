@@ -15,7 +15,7 @@
 | `rtc_bcm2712.cpp/.hpp` | **Real-Time Clock (`IORTC`)** | Native macOS RTC backed by the DA9091 PMIC RTC through VideoCore mailbox tags: read/set epoch, alarm, and RTC battery voltage reporting |
 | `pwrbtn_bcm2712.cpp/.hpp` | **Power Button** | Polls the on-board/J2 power button (gio bank 0 pin 20, active-low, 50 ms debounce) and publishes it as a HID Consumer Control Power key (`0x0C/0x30`) so macOS treats it as a keyboard power key: holding it ~2 s shows the shut-down dialog, a short tap does nothing. The PMIC's long-press hard power-off doesn't use this pin |
 | `apple_usb.cpp/.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | **Apple USB stack (experimental, `--apple-usb`)** | Hands both RP1 xHCIs to Apple's own `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, INTx resolver + polled GIC pend, DWC3 host setup, RC_BAR4 DMA addressing, write-combine rings and non-coherent `IODMACommand` for data. Not yet run on hardware; see [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md) |
-| `gen_vma2_kpi.py` / `vma2_kpi.hpp` | **KPI Linker Generator** | Automatically extracts 88 XNU KPIs and 53 IOKit vtable slot offsets directly from the user's `vma2` kernelcache |
+| `gen_vma2_kpi.py` / `vma2_kpi.hpp` | **KPI Linker Generator** | Automatically extracts 378 XNU KPIs and 195 IOKit vtable slot offsets (including AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily, and IO80211/IOSkywalk) directly from the user's `vma2` kernelcache |
 | `build_malum_kext.py` | **Builder & Injector** | Compiles, links (`ld.lld`), verifies RX/RW bounds, and patches the single `bsd_init` entry hook |
 
 ## Pi 5 boot arguments

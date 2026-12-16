@@ -45,8 +45,42 @@ inline constexpr size_t kHostPageSize = 16384u;  /* Apple ARM64 16 KiB pages */
 
 /* Opaque Darwin / IOKit / BSD Networking types */
 struct IOLock;
+struct IOSimpleLock;
+struct IORecursiveLock;
+struct IOWorkLoop;
+struct IOEventSource;
+struct IOTimerEventSource;
+struct IOHIDEvent;
+struct IORegistryEntry;
+struct IOReporter;
+struct IOStateReporter;
+struct IOReportChannelList;
+struct IOAudioDevice;
+struct IOAudioEngine;
+struct IOAudioStream;
+struct IOAudioEngineUserClient;
+struct _IOAudioSampleRate;
+struct _IOAudioStreamFormat;
+struct IONetworkMedium;
+struct IO80211SkywalkInterface;
+struct IO80211CommandGate;
+struct IO80211ControllerMonitor;
+struct IOSkywalkPacketQueue;
+struct IOSkywalkPacketBufferPool;
+struct IOSkywalkPacket;
+struct IOSkywalkPacketBuffer;
+struct IOSkywalkMemorySegment;
+struct CCPipe;
+struct CCLogStream;
+struct CCDataStream;
+struct CCFaultReporter;
+struct IO80211FaultReporter;
 struct ifnet;
 struct mbuf;
+
+inline constexpr uint32_t kThreadUnint = 0u;
+inline constexpr uint32_t kThreadInterruptible = 1u;
+inline constexpr uint32_t kThreadAbortsafe = 2u;
 using ifnet_t = ifnet *;
 using mbuf_t = mbuf *;
 using errno_t = int;
@@ -174,14 +208,40 @@ ravyn::IOLock *kpi_IOLockAlloc(void);
 void kpi_IOLockLock(ravyn::IOLock *lock);
 void kpi_IOLockUnlock(ravyn::IOLock *lock);
 void kpi_IOLockFree(ravyn::IOLock *lock);
+int kpi_IOLockSleep(ravyn::IOLock *lock, void *event, uint32_t interType);
+int kpi_IOLockSleepDeadline(ravyn::IOLock *lock, void *event, uint64_t deadline, uint32_t interType);
+void kpi_IOLockWakeup(ravyn::IOLock *lock, void *event, bool oneThread);
+ravyn::IOSimpleLock *kpi_IOSimpleLockAlloc(void);
+void kpi_IOSimpleLockFree(ravyn::IOSimpleLock *lock);
+void kpi_IOSimpleLockLock(ravyn::IOSimpleLock *lock);
+void kpi_IOSimpleLockUnlock(ravyn::IOSimpleLock *lock);
+void kpi_IORecursiveLockLock(ravyn::IORecursiveLock *lock);
+void kpi_IORecursiveLockUnlock(ravyn::IORecursiveLock *lock);
+bool kpi_ml_set_interrupts_enabled(bool enable);
+int kpi_assert_wait_deadline(void *event, uint32_t interruptible, uint64_t deadline);
+int kpi_thread_block(void (*continuation)(void *, int));
+int kpi_thread_wakeup_prim(void *event, bool one_thread, int result);
+ravyn::IOReturn kpi_IOService_registerInterrupt(ravyn::IOService *self, int source, ravyn::OSObject *target,
+                                                void (*handler)(ravyn::OSObject *, void *, ravyn::IOService *,
+                                                                int),
+                                                void *refCon);
+ravyn::IOReturn kpi_IOService_enableInterrupt(ravyn::IOService *self, int source);
+ravyn::IOReturn kpi_IOService_disableInterrupt(ravyn::IOService *self, int source);
+ravyn::IOReturn kpi_IOService_unregisterInterrupt(ravyn::IOService *self, int source);
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
+uint64_t kpi_mach_absolute_time(void);
 void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
+void kpi_IOExitThread(void);
 void *kpi_current_thread(void);
 int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_info, uint32_t count);
 void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
+int kpi_processor_info(void *processor, int flavor, void *host, int *info, uint32_t *count);
+void *kpi_cpu_to_processor(int cpu);
+int kpi_ml_get_cpu_count(void);
+extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
@@ -191,6 +251,9 @@ int kpi_OSMetaClass_postModLoad(void *loadHandle);
 void kpi_OSMetaClass_ctor(ravyn::OSMetaClass *self, const char *className,
                           const ravyn::OSMetaClass *superClass, unsigned int classSize);
 void kpi_OSMetaClass_instanceConstructed(const ravyn::OSMetaClass *self);
+uint32_t kpi_OSMetaClass_getClassSize(const ravyn::OSMetaClass *self);
+const ravyn::OSObject *kpi_OSMetaClassBase_metaCast(const ravyn::OSObject *self, const char *className);
+ravyn::OSObject *kpi_OSCollectionIterator_getNextObject(void *iterator);
 void kpi_OSObject_retain(const ravyn::OSObject *self);
 void kpi_OSObject_release(const ravyn::OSObject *self);
 ravyn::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
@@ -216,6 +279,7 @@ ravyn::IOService *kpi_IOService_getResourceService(void);
 ravyn::IOService *kpi_IOService_getPlatform(void);
 ravyn::OSDictionary *kpi_IOService_serviceMatching(const char *name, ravyn::OSDictionary *table);
 ravyn::IOService *kpi_IOService_copyMatchingService(ravyn::OSDictionary *matching);
+void *kpi_IOService_getMatchingServices(ravyn::OSDictionary *matching);
 ravyn::IOReturn kpi_IOPlatformExpert_getConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo);
 ravyn::IOReturn kpi_IOPlatformExpert_setConsoleInfo(ravyn::IOService *platform, PE_Video *displayInfo,
                                                     unsigned int op);
@@ -225,19 +289,55 @@ ravyn::IOService *kpi_IOService_alloc(const ravyn::OSMetaClass *mc);
 void kpi_IOService_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOService_init(ravyn::IOService *self, ravyn::OSDictionary *props);
 bool kpi_IOService_attach(ravyn::IOService *self, ravyn::IOService *provider);
+void kpi_IOService_detach(ravyn::IOService *self, ravyn::IOService *provider);
 bool kpi_IOService_start(ravyn::IOService *self, ravyn::IOService *provider);
 void kpi_IOService_registerService(ravyn::IOService *self, ravyn::IOOptionBits options);
 void kpi_IOService_publishResource(const char *key, ravyn::OSObject *value);
+ravyn::IOStateReporter *kpi_IOStateReporter_with(ravyn::IOService *driver, uint16_t categories, int nstates,
+                                                 uint64_t unit);
+ravyn::IOReturn kpi_IOStateReporter_setChannelState(ravyn::IOStateReporter *self, uint64_t channel_id,
+                                                    uint64_t new_state_id);
+ravyn::IOReturn kpi_IOReporter_addChannel(ravyn::IOReporter *self, uint64_t channel_id,
+                                          const char *channel_name);
+ravyn::IOReturn kpi_IOReporter_configureReport(ravyn::IOReporter *self, ravyn::IOReportChannelList *channels,
+                                               uint32_t action, void *result, void *destination);
+ravyn::IOReturn kpi_IOReporter_updateReport(ravyn::IOReporter *self, ravyn::IOReportChannelList *channels,
+                                            uint32_t action, void *result, void *destination);
+ravyn::IOReturn kpi_IOReportLegend_addReporterLegend(ravyn::IOService *reportingService,
+                                                     ravyn::IOReporter *reporter, const char *groupName,
+                                                     const char *subGroupName);
 void kpi_IORTC_ctor(ravyn::IOService *self, const ravyn::OSMetaClass *mc);
 bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
 void kpi_clock_initialize_calendar(void);
-bool kpi_IOService_terminate(ravyn::IOService *self, ravyn::IOOptionBits options);
+ravyn::IORegistryEntry *kpi_IORegistryEntry_alloc(const ravyn::OSMetaClass *mc);
+bool kpi_IORegistryEntry_init(void *self, ravyn::OSDictionary *props);
 void kpi_IORegistryEntry_setName(void *self, const char *name, const ravyn::IORegistryPlane *plane);
 bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val);
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t val, unsigned int bits);
 bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool val);
 bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, ravyn::OSObject *val);
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self);
+ravyn::IORegistryEntry *kpi_IORegistryEntry_getRegistryRoot(void);
+const ravyn::IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *name);
+const ravyn::IORegistryPlane *kpi_IORegistryEntry_makePlane(const char *name);
+bool kpi_IORegistryEntry_attachToParent(void *self, ravyn::IORegistryEntry *parent,
+                                        const ravyn::IORegistryPlane *plane);
+void kpi_IORegistryEntry_detachFromParent(void *self, ravyn::IORegistryEntry *parent,
+                                          const ravyn::IORegistryPlane *plane);
+ravyn::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self,
+                                                            const ravyn::IORegistryPlane *plane);
+bool kpi_IORegistryEntry_isParent(const void *self, ravyn::IORegistryEntry *parent,
+                                  const ravyn::IORegistryPlane *plane, bool onlyParent);
+ravyn::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *key);
+ravyn::IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const ravyn::IORegistryPlane *plane,
+                                                     char *residualPath, int *residualLength,
+                                                     ravyn::IORegistryEntry *fromEntry);
+extern const ravyn::OSMetaClass kpi_gMetaClass_IORegistryEntry;
+extern const ravyn::IORegistryPlane *const kpi_gIODTPlane;
+extern const ravyn::IORegistryPlane *const kpi_gIOServicePlane;
+ravyn::OSDictionary *kpi_IOBSDNameMatching(const char *name, ravyn::OSDictionary *table);
+ravyn::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(char *path);
+int kpi_uuid_parse(const char *in, uint8_t *uu);
 
 /* IOBlockStorageDevice */
 void kpi_IOBlockStorageDevice_ctor(void *self, const ravyn::OSMetaClass *mc);
@@ -246,6 +346,14 @@ bool kpi_IOBlockStorageDevice_init(void *self, ravyn::OSDictionary *props);
 /* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
 void kpi_IOUserClient_ctor(void *self, const ravyn::OSMetaClass *mc);
 ravyn::IOReturn kpi_IOUserClient_clientHasPrivilege(void *securityToken, const char *privilegeName);
+ravyn::OSObject *kpi_IOUserClient_copyClientEntitlement(ravyn::task_t task, const char *entitlement);
+void kpi_IOUserClient_setAsyncReference64(uint64_t *asyncRef, void *wakePort, uint64_t callback,
+                                          uint64_t refcon, ravyn::task_t task);
+void kpi_ipc_port_release_send(void *port);
+int kpi_copyout(const void *kaddr, uint64_t uaddr, size_t nbytes);
+uint32_t kpi_kauth_getuid(void);
+void *kpi_kauth_cred_get(void);
+uint32_t kpi_kauth_cred_getuid(void *cred);
 bool kpi_IOUserClient_initWithTask4(void *self, ravyn::task_t task, void *securityID,
                                     uint32_t type, ravyn::OSDictionary *properties);
 void kpi_IOAccelerator_ctor(void *self, const ravyn::OSMetaClass *mc);
@@ -263,16 +371,22 @@ ravyn::IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *referenc
                                                               uint32_t options);
 ravyn::OSObject *kpi_IOAVVideoTimingElement_withData(const void *timing_data, uint32_t standard_type,
                                                      uint32_t timing_standard);
+void kpi_IOAVVideoTimingElement_setIsPreferred(ravyn::OSObject *elem, bool preferred);
+void kpi_IOAVVideoTimingElement_setColorElements(ravyn::OSObject *elem, ravyn::OSObject *array);
 ravyn::OSObject *kpi_IOAVVideoColorElement_withCapabilities(uint32_t standard_type, uint32_t depth,
                                                             uint32_t pixel_encoding, uint32_t dynamic_range,
                                                             uint32_t eotf, uint32_t colorimetry, bool dsc,
                                                             const ravyn::OSDictionary *a,
                                                             const ravyn::OSDictionary *b,
                                                             const ravyn::OSDictionary *c, const void *set);
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOAVVideoTimingElement;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOAVVideoColorElement;
 ravyn::OSObject *kpi_OSArray_withCapacity(unsigned int capacity);
 bool kpi_OSArray_setObject(ravyn::OSObject *array, const ravyn::OSObject *object);
 ravyn::OSObject *kpi_OSDictionary_withCapacity(unsigned int capacity);
 bool kpi_OSDictionary_setObject(ravyn::OSObject *dict, const char *key, const ravyn::OSObject *object);
+ravyn::OSObject *kpi_OSDictionary_getObject(const ravyn::OSObject *dict, const char *key);
+ravyn::OSObject *kpi_OSBoolean_withBoolean(bool value);
 /* XNU declares these as `OSBoolean * const &`: the symbol holds the address of the singleton pointer. */
 extern ravyn::OSObject *const *const kpi_kOSBooleanTrue;
 extern ravyn::OSObject *const *const kpi_kOSBooleanFalse;
@@ -334,6 +448,8 @@ ravyn::addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(ravyn::IOMemory
 /* BSD Networking KPI (ifnet, ether, mbuf, bpf) */
 ravyn::errno_t kpi_ifnet_allocate(const ravyn::ifnet_init_params *init, ravyn::ifnet_t *interface);
 ravyn::errno_t kpi_ifnet_attach(ravyn::ifnet_t interface, const ravyn::sockaddr_dl *ll_addr);
+ravyn::errno_t kpi_ifnet_release(ravyn::ifnet_t interface);
+ravyn::errno_t kpi_ifnet_event(ravyn::ifnet_t interface, void *ev_msg);
 ravyn::errno_t kpi_ifnet_input_extended(ravyn::ifnet_t interface, ravyn::mbuf_t first_packet,
                                         ravyn::mbuf_t last_packet,
                                         const ravyn::ifnet_stat_increment_param *stats);
@@ -390,6 +506,187 @@ bool kpi_IOHIDDevice_start(void *self, ravyn::IOService *provider);
 ravyn::IOReturn kpi_IOHIDDevice_handleReport(void *self, ravyn::IOMemoryDescriptor *report,
                                              uint32_t report_type, uint32_t options);
 
+/* AppleSMC & IOHIDEventService (thermal sensors, power button, IOWorkLoop) */
+extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSMC;
+extern const uint64_t kpi_vtable_AppleSMC[];
+extern const uint64_t kpi_vtable_IOHIDEventService[];
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDEventService;
+void kpi_IOHIDEventService_ctor(void *self, const ravyn::OSMetaClass *meta);
+bool kpi_IOHIDEventService_init(void *self, ravyn::OSDictionary *dict);
+bool kpi_IOHIDEventService_start(void *self, ravyn::IOService *provider);
+bool kpi_IOHIDEventService_handleStart(void *self, ravyn::IOService *provider);
+void kpi_IOHIDEventService_dispatchEvent(void *self, ravyn::IOHIDEvent *event, uint32_t options);
+ravyn::IOHIDEvent *kpi_IOHIDEvent_keyboardEvent(uint64_t timestamp, uint32_t usagePage, uint32_t usage,
+                                                bool down, uint32_t options);
+ravyn::IOHIDEvent *kpi_IOHIDEvent_temperatureEvent(uint64_t timestamp, int32_t level_fixed16_16,
+                                                   uint32_t options);
+int32_t kpi_IOHIDEvent_getIntegerValue(ravyn::IOHIDEvent *event, uint32_t field, uint32_t options);
+ravyn::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
+
+/* Serial (IORS232SerialStreamSync) & sysctl/proc helpers */
+int kpi_sysctl_handle_int(void *oidp, void *arg1, int arg2, void *req);
+void kpi_proc_selfname(char *buf, int size);
+bool kpi_PE_get_default(const char *property_name, void *property_ptr, unsigned int max_property);
+void kpi_IORS232SerialStreamSync_ctor(void *self, const ravyn::OSMetaClass *meta);
+extern const uint64_t kpi_vtable_IORS232SerialStreamSync[];
+extern const ravyn::OSMetaClass kpi_gMetaClass_IORS232SerialStreamSync;
+
+/* IOAudioFamily & IOTimerEventSource */
+extern const uint64_t kpi_vtable_IOAudioDevice[];
+extern const uint64_t kpi_vtable_IOAudioEngine[];
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioDevice;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioEngine;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOAudioStream;
+void kpi_IOAudioDevice_ctor(void *self, const ravyn::OSMetaClass *meta);
+void kpi_IOAudioDevice_dtor(void *self);
+bool kpi_IOAudioDevice_start(void *self, ravyn::IOService *provider);
+bool kpi_IOAudioDevice_init(void *self, ravyn::OSDictionary *props);
+bool kpi_IOAudioDevice_initHardware(void *self, ravyn::IOService *provider);
+uint32_t kpi_IOAudioDevice_getPowerState(void *self);
+uint32_t kpi_IOAudioDevice_getPendingPowerState(void *self);
+void kpi_IOAudioDevice_setDeviceName(void *self, const char *name);
+void kpi_IOAudioDevice_setManufacturerName(void *self, const char *name);
+void kpi_IOAudioDevice_setDeviceModelName(void *self, const char *name);
+void kpi_IOAudioDevice_setDeviceTransportType(void *self, uint32_t transportType);
+ravyn::IOReturn kpi_IOAudioDevice_activateAudioEngine(void *self, ravyn::IOAudioEngine *engine);
+ravyn::IOTimerEventSource *kpi_IOTimerEventSource_create(uint32_t options, ravyn::OSObject *owner,
+                                                         void (*action)(ravyn::OSObject *,
+                                                                        ravyn::IOTimerEventSource *));
+ravyn::IOReturn kpi_IOTimerEventSource_setTimeoutMS(ravyn::IOTimerEventSource *timer, uint32_t ms);
+void kpi_IOTimerEventSource_cancelTimeout(ravyn::IOTimerEventSource *timer);
+ravyn::IOReturn kpi_IOWorkLoop_addEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
+ravyn::IOReturn kpi_IOWorkLoop_removeEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
+void kpi_IOAudioEngine_ctor(void *self, const ravyn::OSMetaClass *meta);
+void kpi_IOAudioEngine_dtor(void *self);
+void kpi_IOAudioEngine_free(void *self);
+bool kpi_IOAudioEngine_init(void *self, ravyn::OSDictionary *props);
+bool kpi_IOAudioEngine_initHardware(void *self, ravyn::IOService *provider);
+uint32_t kpi_IOAudioEngine_getState(void *self);
+ravyn::IOWorkLoop *kpi_IOAudioEngine_getWorkLoop(const void *self);
+void kpi_IOAudioEngine_stop(void *self, ravyn::IOService *provider);
+ravyn::IOReturn kpi_IOAudioEngine_startAudioEngine(void *self);
+ravyn::IOReturn kpi_IOAudioEngine_stopAudioEngine(void *self);
+void kpi_IOAudioEngine_incrementActiveUserClients(void *self);
+void kpi_IOAudioEngine_decrementActiveUserClients(void *self);
+ravyn::IOReturn kpi_IOAudioEngine_startClient(void *self, ravyn::IOAudioEngineUserClient *client);
+void kpi_IOAudioEngine_setSampleRate(void *self, const ravyn::_IOAudioSampleRate *rate);
+ravyn::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, ravyn::IOAudioStream *stream);
+void kpi_IOAudioEngine_setDescription(void *self, const char *description);
+void kpi_IOAudioEngine_setSampleOffset(void *self, uint32_t numSamples);
+void kpi_IOAudioEngine_setNumSampleFramesPerBuffer(void *self, uint32_t numFrames);
+void kpi_IOAudioEngine_takeTimeStamp(void *self, bool incrementLoopCount, uint64_t *timestamp);
+ravyn::IOReturn kpi_IOAudioEngine_eraseOutputSamples(void *self, const void *mixBuf, void *sampleBuf,
+                                                     uint32_t firstSampleFrame, uint32_t numSampleFrames,
+                                                     const ravyn::_IOAudioStreamFormat *format,
+                                                     ravyn::IOAudioStream *stream);
+ravyn::IOAudioStream *kpi_IOAudioStream_alloc(const ravyn::OSMetaClass *meta);
+bool kpi_IOAudioStream_initWithAudioEngine(ravyn::IOAudioStream *self, ravyn::IOAudioEngine *engine,
+                                           uint32_t direction, uint32_t startingChannelID, const char *desc,
+                                           ravyn::OSDictionary *props);
+void kpi_IOAudioStream_setSampleBuffer(ravyn::IOAudioStream *self, void *buffer, uint32_t size);
+void kpi_IOAudioStream_addAvailableFormat(ravyn::IOAudioStream *self,
+                                          const ravyn::_IOAudioStreamFormat *format,
+                                          const ravyn::_IOAudioSampleRate *minRate,
+                                          const ravyn::_IOAudioSampleRate *maxRate, const void *driverExt,
+                                          uint32_t driverExtSize);
+ravyn::IOReturn kpi_IOAudioStream_setFormat(ravyn::IOAudioStream *self,
+                                            const ravyn::_IOAudioStreamFormat *format, bool callDriver);
+
+/* IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi) */
+void kpi_IO80211Controller_ctor(void *self, const ravyn::OSMetaClass *meta);
+void *kpi_IO80211Controller_alloc(size_t size);
+bool kpi_IO80211Controller_init(void *self, ravyn::OSDictionary *props);
+bool kpi_IO80211Controller_start(void *self, ravyn::IOService *provider);
+void kpi_IO80211Controller_stop(void *self, ravyn::IOService *provider);
+bool kpi_IONetworkController_publishMediumDictionary(void *self, const ravyn::OSDictionary *dict);
+bool kpi_IONetworkController_setSelectedMedium(void *self, const ravyn::IONetworkMedium *medium);
+ravyn::IONetworkMedium *kpi_IONetworkMedium_medium(uint32_t type, uint64_t speed, uint32_t flags,
+                                                   uint32_t index, const char *name);
+bool kpi_IONetworkMedium_addMedium(ravyn::OSDictionary *dict, const ravyn::IONetworkMedium *medium);
+ravyn::IOReturn kpi_IO80211Controller_postMessage(void *self, ravyn::IO80211SkywalkInterface *iface,
+                                                  uint32_t msg, void *data, size_t dataLen, bool sync);
+ravyn::IOReturn kpi_IO80211Controller_postMessageSync(void *self, ravyn::IO80211SkywalkInterface *iface,
+                                                      uint32_t msg, void *data, size_t dataLen, bool sync);
+ravyn::IO80211ControllerMonitor *kpi_IO80211Controller_getControllerMonitor(void *self);
+bool kpi_IO80211ControllerMonitor_getDriverAvailable(ravyn::IO80211ControllerMonitor *mon);
+ravyn::IO80211CommandGate *kpi_IO80211Controller_getCommandGate(const void *self);
+ravyn::IOReturn kpi_IO80211CommandGate_runAction(ravyn::IO80211CommandGate *gate,
+                                                 ravyn::IOReturn (*action)(ravyn::OSObject *, void *, void *,
+                                                                           void *, void *),
+                                                 void *arg0, void *arg1, void *arg2, void *arg3);
+bool kpi_IO80211Controller_attachInterface(void *self, ravyn::OSObject *iface, ravyn::IOService *provider);
+void kpi_IO80211Controller_detachInterface(void *self, ravyn::OSObject *iface, bool sync);
+extern const ravyn::OSMetaClass kpi_gMetaClass_IO80211Controller;
+extern const uint64_t kpi_vtable_IO80211Controller[];
+void kpi_IO80211InfraProtocol_ctor(void *self, const ravyn::OSMetaClass *meta);
+void *kpi_IO80211InfraProtocol_alloc(size_t size);
+bool kpi_IO80211InfraInterface_init(void *self);
+bool kpi_IO80211SkywalkInterface_init(void *self, ravyn::IOService *provider, const void *etherAddr);
+bool kpi_IO80211InfraInterface_start(void *self, ravyn::IOService *provider);
+void kpi_IO80211InfraInterface_stop(void *self, ravyn::IOService *provider);
+void kpi_IO80211SkywalkInterface_setInterfaceRole(void *self, uint32_t role);
+ravyn::IOReturn kpi_IO80211InfraInterface_registerInfraEthernetInterface(
+    void *self, void *regInfo, ravyn::IOSkywalkPacketQueue **queues, uint32_t numQueues,
+    ravyn::IOSkywalkPacketBufferPool *txPool, ravyn::IOSkywalkPacketBufferPool *rxPool);
+extern const ravyn::OSMetaClass kpi_gMetaClass_IO80211InfraProtocol;
+extern const uint64_t kpi_vtable_IO80211InfraProtocol[];
+void *kpi_IO80211WorkQueue_workQueue(void);
+ravyn::CCPipe *kpi_CCPipe_withOwnerNameCapacity(ravyn::IOService *owner, const char *name, const char *dir,
+                                                const void *options);
+bool kpi_CCLogPipe_start(ravyn::CCPipe *pipe, ravyn::IOService *provider);
+bool kpi_CCDataPipe_start(ravyn::CCPipe *pipe, ravyn::IOService *provider);
+ravyn::CCLogStream *kpi_CCLogStream_withPipeAndName(ravyn::CCPipe *pipe, const char *name,
+                                                    const void *options);
+ravyn::CCDataStream *kpi_CCDataStream_withPipeAndName(ravyn::CCPipe *pipe, const char *name,
+                                                      const void *options);
+ravyn::CCFaultReporter *kpi_CCFaultReporter_withStreamWorkloop(ravyn::CCDataStream *stream,
+                                                               ravyn::IOWorkLoop *wl);
+ravyn::IO80211FaultReporter *kpi_IO80211FaultReporter_allocWithParams(ravyn::CCFaultReporter *reporter);
+bool kpi_IOSkywalkEthernetInterface_initRegistrationInfo(void *self, void *regInfo, uint32_t version,
+                                                         size_t size);
+void kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
+ravyn::IOSkywalkPacketBufferPool *kpi_IOSkywalkPacketBufferPool_withName(const char *name,
+                                                                         ravyn::OSObject *owner,
+                                                                         uint32_t flags,
+                                                                         const void *poolOptions);
+ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkRxCompletionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+                                                                     uint32_t capacity, uint32_t queueId,
+                                                                     ravyn::OSObject *target, void *action,
+                                                                     void *refCon, uint32_t flags);
+ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkTxCompletionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+                                                                     uint32_t capacity, uint32_t queueId,
+                                                                     ravyn::OSObject *target, void *action,
+                                                                     void *refCon, uint32_t flags);
+ravyn::IOSkywalkPacketQueue *kpi_IOSkywalkTxSubmissionQueue_withPool(ravyn::IOSkywalkPacketBufferPool *pool,
+                                                                     uint32_t capacity, uint32_t queueId,
+                                                                     ravyn::OSObject *target, void *action,
+                                                                     void *refCon, uint32_t flags);
+ravyn::IOReturn kpi_SkywalkPool_allocatePacket(ravyn::IOSkywalkPacketBufferPool *pool,
+                                               ravyn::IOSkywalkPacket **pkt, uint32_t options);
+void kpi_SkywalkPool_deallocatePacket(ravyn::IOSkywalkPacketBufferPool *pool, ravyn::IOSkywalkPacket *pkt);
+ravyn::IOReturn kpi_SkywalkPacket_prepare(ravyn::IOSkywalkPacket *pkt, ravyn::IOSkywalkPacketQueue *queue,
+                                          uint64_t flags, uint32_t options);
+uint32_t kpi_SkywalkPacket_getPacketBuffers(const ravyn::IOSkywalkPacket *pkt,
+                                            ravyn::IOSkywalkPacketBuffer **bufs, uint32_t maxBufs);
+uint32_t kpi_SkywalkPacket_getPacketBufferCount(const ravyn::IOSkywalkPacket *pkt);
+ravyn::IOReturn kpi_SkywalkPacket_setDataOffsetAndLength(ravyn::IOSkywalkPacket *pkt, uint16_t offset,
+                                                         uint32_t length);
+ravyn::IOReturn kpi_SkywalkNetworkPacket_setLinkHeaderLength(ravyn::IOSkywalkPacket *pkt, uint8_t len);
+uint32_t kpi_SkywalkBuffer_getBufferSize(const ravyn::IOSkywalkPacketBuffer *buf);
+uint32_t kpi_SkywalkBuffer_getDataLength(const ravyn::IOSkywalkPacketBuffer *buf);
+uint32_t kpi_SkywalkBuffer_getDataOffset(const ravyn::IOSkywalkPacketBuffer *buf);
+ravyn::IOSkywalkMemorySegment *kpi_SkywalkBuffer_getMemorySegment(const ravyn::IOSkywalkPacketBuffer *buf);
+uint64_t kpi_SkywalkBuffer_getMemorySegmentOffset(const ravyn::IOSkywalkPacketBuffer *buf);
+uintptr_t kpi_SkywalkMemorySegment_getVirtualAddress(const ravyn::IOSkywalkMemorySegment *seg);
+uint32_t kpi_SkywalkRxQueue_enqueuePackets(ravyn::IOSkywalkPacketQueue *queue,
+                                           ravyn::IOSkywalkPacket *const *pkts, uint32_t count,
+                                           uint32_t flags);
+uint32_t kpi_SkywalkTxQueue_enqueuePackets(ravyn::IOSkywalkPacketQueue *queue,
+                                           ravyn::IOSkywalkPacket *const *pkts, uint32_t count,
+                                           uint32_t flags);
+uint32_t kpi_SkywalkTxQueue_completePackets(ravyn::IOSkywalkPacketQueue *queue, ravyn::IOSkywalkPacket **pkts,
+                                            uint32_t count);
+
 /* Base vtable symbols & gMetaClass singletons */
 extern const uint64_t kpi_vtable_OSMetaClass[];
 extern const uint64_t kpi_vtable_IOService[];
@@ -413,6 +710,12 @@ extern const ravyn::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IOHIDDevice;
 extern const ravyn::OSMetaClass kpi_gMetaClass_IORTC;
+extern const ravyn::OSMetaClass kpi_gMetaClass_AppleARMIODevice;
+extern const ravyn::OSMetaClass kpi_gMetaClass_AppleUSBHostController;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOUSBHostDevice;
+extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSDXC;
+extern const ravyn::OSMetaClass kpi_gMetaClass_AppleSDXCSlot;
+extern const ravyn::OSMetaClass kpi_gMetaClass_IOPCIDevice;
 
 }  // extern "C"
 
