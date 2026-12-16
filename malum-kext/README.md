@@ -14,6 +14,8 @@
 | `vc_mailbox.cpp/.hpp` | **VideoCore Property Mailbox + Fan** | Firmware clock control (`V3D`, `ARM` frequency), `gencmd` queries, power domains, die temperature telemetry, framebuffer allocation, and a 1 s thermal watchdog that drives the Pi 5 fan (RP1 PWM1 channel 3 on GPIO45, 50 MHz crystal clock, step curve with hysteresis) |
 | `sysinfo_pi5.cpp/.hpp` | **System Information & Board Detection** | Detects Pi 5, CM5 (eMMC/Lite), Pi 500, and Pi 500+ from firmware board revisions; publishes LPDDR4X MR5 vendor, SPI EEPROM bootloader version, product/SoC names, and Cortex-A76 cluster properties to `IODeviceTree` |
 | `firmware_fdt.hpp`, `fdt_cooling.hpp`, `fdt_console.hpp` | **Firmware FDT Reader & Topology** | Bounded freestanding FDT v17+ reader for the Pi firmware DTB handed over in `/chosen/firmware-fdt`, plus cooling fan and console route discovery |
+| `boot_device.cpp/.hpp`, `partition_map.hpp`, `storage_props.hpp`, `storage_media.hpp`, `block_io.hpp` | **Deterministic Root Selection** | Reads `/chosen/bootargs` (`root=PARTUUID=`) and `/chosen/bootloader` (`boot-mode`) from the firmware FDT to install `/chosen/root-matching`, defer non-startup SD/NVMe/USB disks until after `IOFindBSDRoot`, and publish `/chosen/boot-uuid` |
+| `usb_storage_rp1.cpp/.hpp`, `usb_attachment.hpp`, `usb_bulk_storage.hpp` | **RP1 USB Mass Storage** | Lock-free hot-unplug lifecycle (`Attachment`), BOT 1.0 framing/retry/reset recovery, USB 2.0 120 KiB / SuperSpeed 256 KiB chunk capping, and USB SSD startup-disk support |
 | `rtc_bcm2712.cpp/.hpp` | **Real-Time Clock (`IORTC`)** | Native macOS RTC backed by the DA9091 PMIC RTC through VideoCore mailbox tags: read/set epoch, alarm, and RTC battery voltage reporting |
 | `pwrbtn_bcm2712.cpp/.hpp` | **Power Button** | Polls the on-board/J2 power button (gio bank 0 pin 20, active-low, 50 ms debounce) and publishes it as a HID Consumer Control Power key (`0x0C/0x30`) so macOS treats it as a keyboard power key: holding it ~2 s shows the shut-down dialog, a short tap does nothing. The PMIC's long-press hard power-off doesn't use this pin |
 | `apple_usb.cpp/.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | **Apple USB stack (experimental, `--apple-usb`)** | Hands both RP1 xHCIs to Apple's own `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, INTx resolver + polled GIC pend, DWC3 host setup, RC_BAR4 DMA addressing, write-combine rings and non-coherent `IODMACommand` for data. Not yet run on hardware; see [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md) |
@@ -27,6 +29,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | Argument | Default | Effect |
 |---|---|---|
 | `ravyn_pi5` | `0` | Set to `1` to run the Pi hardware stages before root discovery. |
+| `malum_bootdev` | `1` | Set to `0` to disable firmware-FDT `root=PARTUUID` matching and pre-root non-startup disk deferral. |
 | `pi5_arm_mhz` | `0` | ARM target in MHz. Zero selects the firmware maximum. Positive values are clamped to firmware limits. |
 | `pi5_v3d_mhz` | `0` | V3D target in MHz, with the same limits and zero convention as ARM. |
 | `malum_fan` | Clock dependent | `pios` through 2400 MHz ARM, `frosty` above it. Explicit modes are `pios`, `quiet`, `frosty` and `max`. |

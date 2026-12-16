@@ -4,6 +4,7 @@
 namespace ravyn::sdhci {
 
 bool register_service() noexcept;
+void root_device_resolved() noexcept;
 bool is_online() noexcept;
 
-}  // namespace ravyn::sdhci
+} // namespace ravyn::sdhci

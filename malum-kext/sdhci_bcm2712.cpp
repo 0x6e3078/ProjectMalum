@@ -12,8 +12,11 @@
  */
 
 #include "sdhci_bcm2712.hpp"
-#include "sd_cid.hpp"
+#include "boot_device.hpp"
 #include "led_bcm2712.hpp"
+#include "partition_map.hpp"
+#include "sd_cid.hpp"
+#include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::sdhci {
@@ -127,6 +130,8 @@ struct Controller {
     bool removable;
     bool card_present;
     bool card_changed;
+    bool is_root_card;
+    bool publish_deferred;
     IOService *svc;
     const char *mode_name;
     sd::CardIdentity ident;
@@ -1329,11 +1334,13 @@ bool register_service() noexcept {
         repair_primary_gpt_from_backup();
     }
 
-    if (transfer(0ULL, 6u, true, g_ctl.bounce)) {
+    storage::gpt::Partitions disk{};
+    if (transfer(0ULL, 34u, true, g_ctl.bounce)) {
         const uint16_t mbr_sig = *reinterpret_cast<const uint16_t *>(g_ctl.bounce + 510);
         const uint64_t gpt_sig = *reinterpret_cast<const uint64_t *>(g_ctl.bounce + 512);
         klog("[RAVYN-SDHCI] LBA0 MBR=0x%04x LBA1 GPT=0x%016llx\n", mbr_sig,
              static_cast<unsigned long long>(gpt_sig));
+        disk = storage::gpt::prefix(g_ctl.bounce, 34u, bootdev::entry_is_recorded_root);
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -1385,8 +1392,15 @@ bool register_service() noexcept {
         return false;
     }
 
+    const bool publish_now =
+        bootdev::publish_before_root(bootdev::Transport::Sd, disk.hasApfs, disk.hasRoot, "microSD");
+    g_ctl.is_root_card = publish_now;
+    g_ctl.publish_deferred = !publish_now;
+
     int rem_arg = 0;
-    g_ctl.removable = kpi_PE_parse_boot_argn("malum_sd_removable", &rem_arg, sizeof(rem_arg)) && rem_arg == 1;
+    g_ctl.removable =
+        (kpi_PE_parse_boot_argn("malum_sd_removable", &rem_arg, sizeof(rem_arg)) && rem_arg == 1) ||
+        !g_ctl.is_root_card;
     g_ctl.card_present =
         g_ctl.gio_aon.valid() ? sd::cd_pin_present(g_ctl.gio_aon.rd32(kGioData)) : g_ctl.online;
     g_ctl.card_changed = false;
@@ -1400,6 +1414,9 @@ bool register_service() noexcept {
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountWrite", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkSectors, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountWrite", kMaxChunkSectors, 64u);
+    storage_props::publish(svc,
+                           {nullptr, blk_getProductString(svc), blk_getRevisionString(svc), nullptr,
+                            "Solid State", "Secure Digital", g_ctl.is_root_card ? "Internal" : "External"});
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) {
@@ -1407,16 +1424,28 @@ bool register_service() noexcept {
         return false;
     }
     kpi_IOService_start(svc, resources);
-    kpi_IOService_registerService(svc, 0u);
+    if (g_ctl.publish_deferred) {
+        klog("[RAVYN-SDHCI] card is not the startup disk -> deferring registration until after root\n");
+    } else {
+        kpi_IOService_registerService(svc, 0u);
+        klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice (CardPresent=%d removable=%d) -> "
+             "publishing disk0/APFS!\n",
+             g_ctl.card_present ? 1 : 0, g_ctl.removable ? 1 : 0);
+    }
     if (g_ctl.removable && g_ctl.gio_aon.valid()) {
         if (!kpi_IOCreateThread(card_detect_poll, nullptr)) {
             klog("[RAVYN-SDHCI] warning: card-detect poll thread creation failed\n");
         }
     }
-    klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice (CardPresent=%d removable=%d) -> publishing "
-         "disk0/APFS!\n",
-         g_ctl.card_present ? 1 : 0, g_ctl.removable ? 1 : 0);
     return true;
+}
+
+void root_device_resolved() noexcept {
+    if (g_ctl.online && g_ctl.publish_deferred && g_ctl.svc) {
+        g_ctl.publish_deferred = false;
+        klog("[RAVYN-SDHCI] root device resolved -> registering deferred microSD now\n");
+        kpi_IOService_registerService(g_ctl.svc, 0u);
+    }
 }
 
 bool is_online() noexcept {

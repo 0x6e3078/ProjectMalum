@@ -11,6 +11,7 @@
  */
 
 #include "apple_usb.hpp"
+#include "boot_device.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "wifi_bcm43455.hpp"
@@ -22,6 +23,7 @@
 #include "sdhci_bcm2712.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
+#include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
 #include "led_bcm2712.hpp"
@@ -90,11 +92,14 @@ static void publish_board_serial() noexcept {
 extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                               uint32_t *flags) {
     static bool s_initialized = false;
+    static bool s_pi5_active = false;
     if (!s_initialized) {
         s_initialized = true;
         int is_pi5 = 0;
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
+            s_pi5_active = true;
             ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
+            ravyn::bootdev::init();
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
             ravyn::status::Stages stages{};
             stages.mailbox = ravyn::mbox::init();
@@ -139,5 +144,15 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
     }
-    return kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    if (s_pi5_active) {
+        if (rootName && rootNameSize) {
+            const uint64_t root_id = ravyn::bootdev::root_resolved(rootName);
+            if (status == 0) ravyn::bootdev::publish_boot_uuid(root_id);
+        }
+        ravyn::usb_stor::root_device_resolved();
+        ravyn::sdhci::root_device_resolved();
+        ravyn::nvme::root_device_resolved();
+    }
+    return status;
 }

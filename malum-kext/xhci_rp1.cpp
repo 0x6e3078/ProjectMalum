@@ -24,58 +24,58 @@ namespace ravyn::xhci {
 
 namespace {
 
-inline constexpr uint64_t kRp1DmaHiMask   = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
+inline constexpr uint64_t kRp1DmaHiMask = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
 inline constexpr uint32_t kNumControllers = 2u;
-inline constexpr uint32_t kMaxSlotsPerHc  = 16u;
+inline constexpr uint32_t kMaxSlotsPerHc = 16u;
 inline constexpr uint32_t kMaxHidDevs = 16u;
-inline constexpr uint32_t kRingTrbs       = 64u;
-inline constexpr uint32_t kHidInstanceSz  = 0x400u;
-inline constexpr uint32_t kHidStateOff    = 0x380u;
+inline constexpr uint32_t kRingTrbs = 64u;
+inline constexpr uint32_t kHidInstanceSz = 0x400u;
+inline constexpr uint32_t kHidStateOff = 0x380u;
 
 /* Synopsys DWC3 global registers (relative to controller base) */
-inline constexpr uint32_t kDwc3Gsbuscfg0  = 0xC100u;
-inline constexpr uint32_t kDwc3Gsbuscfg1  = 0xC104u;
-inline constexpr uint32_t kDwc3Gctl       = 0xC110u;
-inline constexpr uint32_t kDwc3Gsnpsid    = 0xC120u;
+inline constexpr uint32_t kDwc3Gsbuscfg0 = 0xC100u;
+inline constexpr uint32_t kDwc3Gsbuscfg1 = 0xC104u;
+inline constexpr uint32_t kDwc3Gctl = 0xC110u;
+inline constexpr uint32_t kDwc3Gsnpsid = 0xC120u;
 
 /* xHCI Capability registers */
-inline constexpr uint32_t kCapLength      = 0x00u;
-inline constexpr uint32_t kCapHcsParams1  = 0x04u;
-inline constexpr uint32_t kCapHcsParams2  = 0x08u;
-inline constexpr uint32_t kCapHccParams1  = 0x10u;
-inline constexpr uint32_t kCapDboff       = 0x14u;
-inline constexpr uint32_t kCapRtsoff      = 0x18u;
+inline constexpr uint32_t kCapLength = 0x00u;
+inline constexpr uint32_t kCapHcsParams1 = 0x04u;
+inline constexpr uint32_t kCapHcsParams2 = 0x08u;
+inline constexpr uint32_t kCapHccParams1 = 0x10u;
+inline constexpr uint32_t kCapDboff = 0x14u;
+inline constexpr uint32_t kCapRtsoff = 0x18u;
 
 /* xHCI Operational registers (relative to op_base) */
-inline constexpr uint32_t kOpUsbCmd       = 0x00u;
-inline constexpr uint32_t kOpUsbSts       = 0x04u;
-inline constexpr uint32_t kOpCrcrLo       = 0x18u;
-inline constexpr uint32_t kOpCrcrHi       = 0x1Cu;
-inline constexpr uint32_t kOpDcbaapLo     = 0x30u;
-inline constexpr uint32_t kOpDcbaapHi     = 0x34u;
-inline constexpr uint32_t kOpConfig       = 0x38u;
-inline constexpr uint32_t kOpPortScBase   = 0x400u;
+inline constexpr uint32_t kOpUsbCmd = 0x00u;
+inline constexpr uint32_t kOpUsbSts = 0x04u;
+inline constexpr uint32_t kOpCrcrLo = 0x18u;
+inline constexpr uint32_t kOpCrcrHi = 0x1Cu;
+inline constexpr uint32_t kOpDcbaapLo = 0x30u;
+inline constexpr uint32_t kOpDcbaapHi = 0x34u;
+inline constexpr uint32_t kOpConfig = 0x38u;
+inline constexpr uint32_t kOpPortScBase = 0x400u;
 
 /* xHCI Interrupter 0 registers (relative to rt_base + 0x20) */
-inline constexpr uint32_t kIrIman         = 0x00u;
-inline constexpr uint32_t kIrImod         = 0x04u;
-inline constexpr uint32_t kIrErstSz       = 0x08u;
-inline constexpr uint32_t kIrErstBaLo     = 0x10u;
-inline constexpr uint32_t kIrErstBaHi     = 0x14u;
-inline constexpr uint32_t kIrErdpLo       = 0x18u;
-inline constexpr uint32_t kIrErdpHi       = 0x1Cu;
+inline constexpr uint32_t kIrIman = 0x00u;
+inline constexpr uint32_t kIrImod = 0x04u;
+inline constexpr uint32_t kIrErstSz = 0x08u;
+inline constexpr uint32_t kIrErstBaLo = 0x10u;
+inline constexpr uint32_t kIrErstBaHi = 0x14u;
+inline constexpr uint32_t kIrErdpLo = 0x18u;
+inline constexpr uint32_t kIrErdpHi = 0x1Cu;
 
 /* xHCI TRB types */
-inline constexpr uint32_t kTrbNormal      = 1u;
-inline constexpr uint32_t kTrbSetup       = 2u;
-inline constexpr uint32_t kTrbData        = 3u;
-inline constexpr uint32_t kTrbStatus      = 4u;
-inline constexpr uint32_t kTrbLink        = 6u;
-inline constexpr uint32_t kTrbEnableSlot  = 9u;
-inline constexpr uint32_t kTrbAddrDev     = 11u;
-inline constexpr uint32_t kTrbConfigEp    = 12u;
-inline constexpr uint32_t kTrbXferEvt     = 32u;
-inline constexpr uint32_t kTrbCmdCompEvt  = 33u;
+inline constexpr uint32_t kTrbNormal = 1u;
+inline constexpr uint32_t kTrbSetup = 2u;
+inline constexpr uint32_t kTrbData = 3u;
+inline constexpr uint32_t kTrbStatus = 4u;
+inline constexpr uint32_t kTrbLink = 6u;
+inline constexpr uint32_t kTrbEnableSlot = 9u;
+inline constexpr uint32_t kTrbAddrDev = 11u;
+inline constexpr uint32_t kTrbConfigEp = 12u;
+inline constexpr uint32_t kTrbXferEvt = 32u;
+inline constexpr uint32_t kTrbCmdCompEvt = 33u;
 
 struct alignas(16) Trb {
     volatile uint32_t p0;
@@ -178,6 +178,7 @@ struct BulkTransportCtx {
     bool active;
     uint8_t hc_idx;
     uint8_t slot_id;
+    uint8_t if_num;
     uint8_t in_dci;
     uint8_t out_dci;
     uint8_t in_ep_addr;
@@ -303,14 +304,19 @@ bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
 /* =========================================================================
  * Native macOS IOHIDDevice Subclass (`RavynUSBHIDDevice`)
  * ========================================================================= */
-const OSMetaClass *usb_prov_getMetaClass(const void *) noexcept { return g_usb->prov_meta.as_meta(); }
-const OSMetaClass *usb_hid_getMetaClass(const void *) noexcept { return g_usb->hid_meta.as_meta(); }
-OSObject *alloc_null(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *usb_prov_getMetaClass(const void *) noexcept {
+    return g_usb->prov_meta.as_meta();
+}
+const OSMetaClass *usb_hid_getMetaClass(const void *) noexcept {
+    return g_usb->hid_meta.as_meta();
+}
+OSObject *alloc_null(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void dtor_noop(void *) noexcept {}
 
 inline HidDeviceCtx *hid_ctx_of(const void *self) noexcept {
-    return *reinterpret_cast<HidDeviceCtx *const *>(
-        static_cast<const uint8_t *>(self) + kHidStateOff);
+    return *reinterpret_cast<HidDeviceCtx *const *>(static_cast<const uint8_t *>(self) + kHidStateOff);
 }
 
 OSObject *hid_newTransportString(const void *) noexcept {
@@ -401,7 +407,8 @@ bool ensure_hid_classes() noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok1 = g_usb->prov_meta.init("RavynRP1USBHost", &kpi_gMetaClass_IOService, 0x180u, alloc_null);
-    const bool ok2 = g_usb->hid_meta.init("RavynUSBHIDDevice", &kpi_gMetaClass_IOHIDDevice, kHidInstanceSz, alloc_null);
+    const bool ok2 =
+        g_usb->hid_meta.init("RavynUSBHIDDevice", &kpi_gMetaClass_IOHIDDevice, kHidInstanceSz, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok1 || !ok2) return false;
 
@@ -472,8 +479,8 @@ bool publish_iohid_device(HidDeviceCtx &ctx) noexcept {
     kpi_IOService_registerService(svc, 0u);
     ctx.iohid_obj = obj;
     klog("[RAVYN-USB] Published native IOHIDDevice (%s vid=0x%04x pid=0x%04x repDesc=%uB) -> WindowServer!\n",
-         ctx.proto == 2u ? "Mouse" : (ctx.proto == 1u ? "Keyboard" : "HID"),
-         ctx.vid, ctx.pid, ctx.report_desc_len);
+         ctx.proto == 2u ? "Mouse" : (ctx.proto == 1u ? "Keyboard" : "HID"), ctx.vid, ctx.pid,
+         ctx.report_desc_len);
     return true;
 }
 
@@ -683,9 +690,8 @@ void reset_halted_ep_locked(XhciController &hc, uint8_t slot_id, uint8_t dci, ui
 
 uint32_t g_last_ctrl_cc = 0u;
 
-bool usb_control_xfer(XhciController &hc, uint8_t slot_id,
-                      uint8_t bmReq, uint8_t bReq, uint16_t wVal, uint16_t wIdx,
-                      uint16_t wLen, uint8_t *out_data, uint32_t *out_got) noexcept {
+bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_t bReq, uint16_t wVal,
+                      uint16_t wIdx, uint16_t wLen, uint8_t *out_data, uint32_t *out_got) noexcept {
     auto *ring = reinterpret_cast<Trb *>(hc.ep0_ring[slot_id].nc_va);
     const uint64_t ring_dma = to_rp1_dma(hc.ep0_ring[slot_id].pa);
     const uint32_t setup_lo = static_cast<uint32_t>(bmReq) | (static_cast<uint32_t>(bReq) << 8) |
@@ -694,8 +700,8 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id,
     const bool dir_in = ((bmReq & 0x80u) != 0u);
     const uint32_t trt = (wLen == 0u) ? 0u : (dir_in ? 3u : 2u);
 
-    ring_push(ring, ring_dma, hc.ep0_enq[slot_id], hc.ep0_pcs[slot_id],
-              setup_lo, setup_hi, 8u, (kTrbSetup << 10) | (1u << 6) /* IDT */ | (trt << 16));
+    ring_push(ring, ring_dma, hc.ep0_enq[slot_id], hc.ep0_pcs[slot_id], setup_lo, setup_hi, 8u,
+              (kTrbSetup << 10) | (1u << 6) /* IDT */ | (trt << 16));
 
     if (wLen > 0u) {
         const uint64_t buf_dma = to_rp1_dma(hc.ctrl_buf.pa);
@@ -704,14 +710,13 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id,
             __asm__ volatile("dsb st" ::: "memory");
         }
         ring_push(ring, ring_dma, hc.ep0_enq[slot_id], hc.ep0_pcs[slot_id],
-                  static_cast<uint32_t>(buf_dma & 0xFFFFFFFFULL),
-                  static_cast<uint32_t>(buf_dma >> 32),
-                  wLen, (kTrbData << 10) | (dir_in ? (1u << 16) : 0u));
+                  static_cast<uint32_t>(buf_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(buf_dma >> 32), wLen,
+                  (kTrbData << 10) | (dir_in ? (1u << 16) : 0u));
     }
 
     const uint32_t status_dir = (wLen > 0u && dir_in) ? 0u : (1u << 16);
-    ring_push(ring, ring_dma, hc.ep0_enq[slot_id], hc.ep0_pcs[slot_id],
-              0u, 0u, 0u, (kTrbStatus << 10) | (1u << 5) /* IOC */ | status_dir);
+    ring_push(ring, ring_dma, hc.ep0_enq[slot_id], hc.ep0_pcs[slot_id], 0u, 0u, 0u,
+              (kTrbStatus << 10) | (1u << 5) /* IOC */ | status_dir);
     ring_db(hc, slot_id, 1u); /* EP0 DCI = 1 */
 
     Trb ev{};
@@ -744,9 +749,8 @@ void arm_hid_intr_in(XhciController &hc, HidDeviceCtx &h) noexcept {
     const uint64_t buf_dma = to_rp1_dma(h.report_buf.pa);
     const uint32_t xfer_len = (h.ep_mps >= 4u && h.ep_mps <= 64u) ? h.ep_mps : 8u;
     ring_push(ring, to_rp1_dma(h.ep_ring.pa), h.tr_enq, h.tr_pcs,
-              static_cast<uint32_t>(buf_dma & 0xFFFFFFFFULL),
-              static_cast<uint32_t>(buf_dma >> 32),
-              xfer_len, (kTrbNormal << 10) | (1u << 5) /* IOC */ | (1u << 2) /* ISP */);
+              static_cast<uint32_t>(buf_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(buf_dma >> 32), xfer_len,
+              (kTrbNormal << 10) | (1u << 5) /* IOC */ | (1u << 2) /* ISP */);
     ring_db(hc, h.slot_id, h.ep_dci);
 }
 
@@ -771,13 +775,22 @@ bool resync_bulk_ep_locked(XhciController &hc, BulkTransportCtx &b, bool dir_in)
     return was_halted;
 }
 
-bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_t *got_out) noexcept {
-    auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
-    if (!b || !b->active || !g_usb || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
-    XhciController &hc = g_usb->hc[b->hc_idx];
+/* The address of a bulk context survives removal and can move to another controller.
+ * Consult the owning Attachment under hc.lock before touching the transport context. */
+BulkTransportCtx *connected_transport(const usb_stor::BulkDeviceConfig &port) noexcept {
+    if (!port.connected()) return nullptr;
+    auto *b = static_cast<BulkTransportCtx *>(port.transport_ctx);
+    return b && b->active && b->hc_idx == port.hc_idx && b->slot_id == port.slot_id ? b : nullptr;
+}
+
+bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *buf, uint32_t len,
+                    uint32_t *got_out) noexcept {
+    if (!g_usb || port.hc_idx >= kNumControllers) return false;
+    XhciController &hc = g_usb->hc[port.hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
-    if (!b->active || !b->xfer_buf.va) return false;
+    auto *b = connected_transport(port);
+    if (!b || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
 
     DmaPage &ring_pg = dir_in ? b->in_ring : b->out_ring;
     uint32_t &enq = dir_in ? b->in_enq : b->out_enq;
@@ -893,16 +906,45 @@ bool xhci_bulk_xfer(void *raw_ctx, bool dir_in, void *buf, uint32_t len, uint32_
     return true;
 }
 
-bool xhci_recover_bulk_stall(void *raw_ctx, bool dir_in) noexcept {
-    auto *b = static_cast<BulkTransportCtx *>(raw_ctx);
-    if (!b || !b->active || !g_usb) return false;
-    XhciController &hc = g_usb->hc[b->hc_idx];
+bool xhci_recover_bulk_stall(const usb_stor::BulkDeviceConfig &port, bool dir_in) noexcept {
+    if (!g_usb || port.hc_idx >= kNumControllers) return false;
+    XhciController &hc = g_usb->hc[port.hc_idx];
+    if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
-    if (!b->active) return false;
+    auto *b = connected_transport(port);
+    if (!b) return false;
     const uint8_t ep_addr = dir_in ? b->in_ep_addr : b->out_ep_addr;
     if (!resync_bulk_ep_locked(hc, *b, dir_in)) return true; /* not halted: nothing to clear */
     /* CLEAR_FEATURE(ENDPOINT_HALT) */
     return usb_control_xfer(hc, b->slot_id, 0x02u, 0x01u, 0u, ep_addr, 0u, nullptr, nullptr);
+}
+
+/* BOT Reset Recovery (USB MSC BOT 1.0 §5.3.4): resync both bulk rings, issue class-specific
+ * Bulk-Only Mass Storage Reset, and CLEAR_FEATURE(ENDPOINT_HALT) only on halted endpoints. */
+bool xhci_bot_reset_recovery(const usb_stor::BulkDeviceConfig &port) noexcept {
+    if (!g_usb || port.hc_idx >= kNumControllers) return false;
+    XhciController &hc = g_usb->hc[port.hc_idx];
+    if (!hc.online) return false;
+    platform::ScopedIoLock guard(hc.lock);
+    auto *b = connected_transport(port);
+    if (!b) return false;
+
+    const bool in_halted = resync_bulk_ep_locked(hc, *b, true);
+    const bool out_halted = resync_bulk_ep_locked(hc, *b, false);
+    const bool reset_ok = usb_control_xfer(hc, b->slot_id, 0x21u, 0xFFu, 0u, b->if_num, 0u, nullptr, nullptr);
+    bool in_clear_ok = true;
+    bool out_clear_ok = true;
+    if (reset_ok) {
+        if (in_halted) {
+            in_clear_ok =
+                usb_control_xfer(hc, b->slot_id, 0x02u, 0x01u, 0u, b->in_ep_addr, 0u, nullptr, nullptr);
+        }
+        if (out_halted) {
+            out_clear_ok =
+                usb_control_xfer(hc, b->slot_id, 0x02u, 0x01u, 0u, b->out_ep_addr, 0u, nullptr, nullptr);
+        }
+    }
+    return reset_ok && in_clear_ok && out_clear_ok;
 }
 
 void enumerate_device_locked(XhciController &hc, uint32_t root_port_idx, uint32_t speed, uint32_t route_str,
@@ -1092,24 +1134,23 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     /* 2. Build Input Context & Address Device */
     mem_zero(hc.in_ctx.nc_va, 512u);
     const uint32_t cs = hc.ctx_size;
-    auto *icc  = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
+    auto *icc = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
     auto *slot = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 1u * cs);
-    auto *ep0  = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 2u * cs);
-    icc[1]  = 0x03u; /* Add Slot + EP0 */
+    auto *ep0 = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 2u * cs);
+    icc[1] = 0x03u; /* Add Slot + EP0 */
     slot[0] = (1u << 27) /* Context Entries=1 */ | (speed << 20) | (route_str & 0xFFFFFu);
     slot[1] = ((port_idx + 1u) << 16); /* Root Hub Port Number */
     slot[2] = tt_word; /* USB 2.0 HS hub Transaction Translator for an LS/FS device behind a hub */
     const uint64_t ep0_dma = to_rp1_dma(hc.ep0_ring[slot_id].pa);
-    ep0[1]  = (3u << 1) /* CErr=3 */ | (4u << 3) /* Control EP */ | (ep0_mps << 16);
-    ep0[2]  = static_cast<uint32_t>(ep0_dma & 0xFFFFFFFFULL) | 1u /* DCS */;
-    ep0[3]  = static_cast<uint32_t>(ep0_dma >> 32);
-    ep0[4]  = 8u; /* Average TRB length */
+    ep0[1] = (3u << 1) /* CErr=3 */ | (4u << 3) /* Control EP */ | (ep0_mps << 16);
+    ep0[2] = static_cast<uint32_t>(ep0_dma & 0xFFFFFFFFULL) | 1u /* DCS */;
+    ep0[3] = static_cast<uint32_t>(ep0_dma >> 32);
+    ep0[4] = 8u; /* Average TRB length */
     __asm__ volatile("dsb st" ::: "memory");
 
     const uint64_t in_dma = to_rp1_dma(hc.in_ctx.pa);
-    if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL),
-                    static_cast<uint32_t>(in_dma >> 32), 0u,
-                    (kTrbAddrDev << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
+    if (!submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32),
+                    0u, (kTrbAddrDev << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
         klog("[RAVYN-USB] xHCI%u port %u speed=%u: Address Device failed cc=%u\n", hc.idx, port_idx + 1u,
              speed, (comp.status >> 24) & 0xFFu);
         return;
@@ -1147,8 +1188,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     }
     const uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
     const uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
-    klog("[RAVYN-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n",
-         hc.idx, port_idx + 1u, speed, slot_id, vid, pid, dev_desc[4]);
+    klog("[RAVYN-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n", hc.idx, port_idx + 1u,
+         speed, slot_id, vid, pid, dev_desc[4]);
 
     /* 4. GET_DESCRIPTOR (Configuration) */
     uint8_t cfg[1024];
@@ -1191,6 +1232,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     uint8_t msc_in_burst = 0u, msc_out_burst = 0u;
     uint8_t last_msc_dir = 0u; /* 1=IN, 2=OUT (for following SuperSpeed Endpoint Companion 0x30) */
     uint8_t msc_proto = 0u;
+    uint8_t msc_if_num = 0u;
     while (pos + 2u <= got) {
         const uint8_t dlen = cfg[pos];
         const uint8_t dtype = cfg[pos + 1u];
@@ -1205,7 +1247,10 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             in_hid_if = (if_cls == usb::kClassHid);
             in_msc_if = (if_cls == usb::kClassMassStorage && if_sub == usb::kMscSubScsi &&
                          cur_proto == usb::kMscProtoBbb && msc_in_ep == 0u);
-            if (in_msc_if) msc_proto = cur_proto;
+            if (in_msc_if) {
+                msc_proto = cur_proto;
+                msc_if_num = cur_if_num;
+            }
             if (if_cls == usb::kClassHub && dev_desc[4] != usb::kClassHub) {
                 configure_and_scan_hub_locked(hc, slot_id, port_idx, speed, route_str);
             }
@@ -1221,7 +1266,10 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 /* Allocate HidDeviceCtx slot */
                 HidDeviceCtx *h = nullptr;
                 for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
-                    if (!g_usb->hid[i].active) { h = &g_usb->hid[i]; break; }
+                    if (!g_usb->hid[i].active) {
+                        h = &g_usb->hid[i];
+                        break;
+                    }
                 }
                 if (!h) break;
                 mem_zero(h, sizeof(*h));
@@ -1239,17 +1287,20 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
 
                 /* SET_IDLE(0) & fetch real USB HID Report Descriptor */
                 (void)usb_control_xfer(hc, slot_id, 0x21u, 0x0Au, 0u, cur_if_num, 0u, nullptr, nullptr);
-                uint16_t want_rep = (cur_rep_len > sizeof(h->report_desc)) ? sizeof(h->report_desc) : cur_rep_len;
+                uint16_t want_rep =
+                    (cur_rep_len > sizeof(h->report_desc)) ? sizeof(h->report_desc) : cur_rep_len;
                 uint32_t rep_got = 0u;
-                if (usb_control_xfer(hc, slot_id, 0x81u, 6u, 0x2200u, cur_if_num, want_rep, h->report_desc, &rep_got) &&
+                if (usb_control_xfer(hc, slot_id, 0x81u, 6u, 0x2200u, cur_if_num, want_rep, h->report_desc,
+                                     &rep_got) &&
                     rep_got >= 16u) {
                     h->report_desc_len = static_cast<uint16_t>(rep_got);
                     if (alloc_dma_page(h->ep_ring) && alloc_dma_page(h->report_buf)) {
                         /* Configure Interrupt-IN endpoint in xHCI */
                         mem_zero(hc.in_ctx.nc_va, 1024u);
-                        auto *c_icc  = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
+                        auto *c_icc = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
                         auto *c_slot = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 1u * cs);
-                        auto *c_ep   = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + h->ep_dci) * cs);
+                        auto *c_ep =
+                            reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + h->ep_dci) * cs);
                         c_icc[1] = 1u | (1u << h->ep_dci);
                         c_slot[0] =
                             (static_cast<uint32_t>(h->ep_dci) << 27) | (speed << 20) | (route_str & 0xFFFFFu);
@@ -1266,7 +1317,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                         }
                         const uint64_t tr_dma = to_rp1_dma(h->ep_ring.pa);
                         c_ep[0] = (xhci_ival << 16);
-                        c_ep[1] = (3u << 1) | (7u << 3) /* Interrupt IN */ | (static_cast<uint32_t>(h->ep_mps) << 16);
+                        c_ep[1] = (3u << 1) | (7u << 3) /* Interrupt IN */ |
+                                  (static_cast<uint32_t>(h->ep_mps) << 16);
                         c_ep[2] = static_cast<uint32_t>(tr_dma & 0xFFFFFFFFULL) | 1u;
                         c_ep[3] = static_cast<uint32_t>(tr_dma >> 32);
                         c_ep[4] = static_cast<uint32_t>(h->ep_mps) | (static_cast<uint32_t>(h->ep_mps) << 16);
@@ -1332,6 +1384,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             alloc_dma_buffer(b->xfer_buf, kMaxBulkXferBytes)) {
             b->hc_idx = hc.idx;
             b->slot_id = slot_id;
+            b->if_num = msc_if_num;
             b->in_ep_addr = msc_in_ep;
             b->out_ep_addr = msc_out_ep;
             b->in_dci = static_cast<uint8_t>(((msc_in_ep & 0x0Fu) * 2u) + 1u);
@@ -1372,9 +1425,11 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                            (kTrbConfigEp << 10) | (static_cast<uint32_t>(slot_id) << 24), comp)) {
                 b->active = true;
                 usb_stor::BulkDeviceConfig scfg{};
+                scfg.host = g_usb->usb_provider;
                 scfg.transport_ctx = b;
                 scfg.bulk_xfer = xhci_bulk_xfer;
                 scfg.recover_stall = xhci_recover_bulk_stall;
+                scfg.reset_recovery = xhci_bot_reset_recovery;
                 scfg.vid = vid;
                 scfg.pid = pid;
                 scfg.max_xfer_bytes = b->xfer_buf.size;
@@ -1456,8 +1511,8 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     const uint32_t caplen = cap0 & 0xFFu;
     const uint32_t hciv = (cap0 >> 16) & 0xFFFFu;
     if (caplen < 0x20u || caplen > 0x80u || hciv == 0xFFFFu || hciv == 0u) {
-        klog("[RAVYN-USB] xHCI%u @ 0x%llx not responsive (cap0=0x%08x)\n",
-             idx, static_cast<unsigned long long>(phys), cap0);
+        klog("[RAVYN-USB] xHCI%u @ 0x%llx not responsive (cap0=0x%08x)\n", idx,
+             static_cast<unsigned long long>(phys), cap0);
         return false;
     }
 
@@ -1485,18 +1540,17 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
 
     /* Halt & Reset xHCI cleanly */
     op_wr32(hc, kOpUsbCmd, op_rd32(hc, kOpUsbCmd) & ~1u);
-    for (uint32_t i = 0; i < 200u && (op_rd32(hc, kOpUsbSts) & 1u) == 0u; ++i) udelay(100u);
+    for (uint32_t i = 0; i < 200u && (op_rd32(hc, kOpUsbSts) & 1u) == 0u; ++i)
+        udelay(100u);
     op_wr32(hc, kOpUsbCmd, 1u << 1 /* HCRST */);
     for (uint32_t i = 0; i < 500u; ++i) {
-        if ((op_rd32(hc, kOpUsbCmd) & (1u << 1)) == 0u &&
-            (op_rd32(hc, kOpUsbSts) & (1u << 11)) == 0u) break;
+        if ((op_rd32(hc, kOpUsbCmd) & (1u << 1)) == 0u && (op_rd32(hc, kOpUsbSts) & (1u << 11)) == 0u) break;
         udelay(1000u);
     }
 
     /* Allocate uncached DMA rings & device tables */
-    if (!alloc_dma_page(hc.dcbaa) || !alloc_dma_page(hc.cmd_ring) ||
-        !alloc_dma_page(hc.evt_ring) || !alloc_dma_page(hc.erst) ||
-        !alloc_dma_page(hc.in_ctx) || !alloc_dma_page(hc.ctrl_buf)) {
+    if (!alloc_dma_page(hc.dcbaa) || !alloc_dma_page(hc.cmd_ring) || !alloc_dma_page(hc.evt_ring) ||
+        !alloc_dma_page(hc.erst) || !alloc_dma_page(hc.in_ctx) || !alloc_dma_page(hc.ctrl_buf)) {
         return false;
     }
 
@@ -1545,7 +1599,8 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
 
     /* Start xHCI host controller & power on all root-hub ports */
     op_wr32(hc, kOpUsbCmd, 1u /* RS */ | (1u << 2) /* INTE */);
-    for (uint32_t i = 0; i < 100u && (op_rd32(hc, kOpUsbSts) & 1u) != 0u; ++i) udelay(100u);
+    for (uint32_t i = 0; i < 100u && (op_rd32(hc, kOpUsbSts) & 1u) != 0u; ++i)
+        udelay(100u);
 
     uint32_t conn_mask = 0u;
     for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p) {
@@ -1557,13 +1612,14 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     }
 
     hc.online = ((op_rd32(hc, kOpUsbSts) & 1u) == 0u);
-    klog("[RAVYN-USB] xHCI%u ONLINE! @ 0x%llx DWC3=0x%08x xHCI=0x%04x ports=%u slots=%u ctx=%uB sp=%u conn=0x%x\n",
-         idx, static_cast<unsigned long long>(phys), snpsid, hciv, hc.max_ports, hc.max_slots,
-         hc.ctx_size, max_sp, conn_mask);
+    klog("[RAVYN-USB] xHCI%u ONLINE! @ 0x%llx DWC3=0x%08x xHCI=0x%04x ports=%u slots=%u ctx=%uB sp=%u "
+         "conn=0x%x\n",
+         idx, static_cast<unsigned long long>(phys), snpsid, hciv, hc.max_ports, hc.max_slots, hc.ctx_size,
+         max_sp, conn_mask);
     return hc.online;
 }
 
-}  // namespace
+} // namespace
 
 bool register_usb() noexcept {
     if (g_usb) return true;
@@ -1583,4 +1639,4 @@ bool register_usb() noexcept {
     return true;
 }
 
-}  // namespace ravyn::xhci
+} // namespace ravyn::xhci
