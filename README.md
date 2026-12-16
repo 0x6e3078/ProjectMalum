@@ -193,7 +193,7 @@ built for, the build deliberately weakens or removes these protections:
 - **Pointer authentication is gone.** Cortex-A76 has no FEAT_PAuth, so `PAC*`/`AUT*` become `NOP`
   and `RETAA`/`BRAA`/`BLRAA` become plain `RET`/`BR`/`BLR`. Pointer integrity checks do not exist.
 - **corecrypto's FIPS `__TEXT_EXEC` self-test is bypassed**, and FairPlayIOKit's start is stubbed.
-- **SIP is off** (`csr-active-config` 0x1fff), **sealed-system root-hash authentication is off**, the
+- **SIP is off** (`csr_active_config` `0x1ff7`, keeping bit 3 `CSR_ALLOW_KERNEL_DEBUGGER` off; configurable via `inject_el1_shim.py --csr-config` — see [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md)), **sealed-system root-hash authentication is off**, the
   **sealed-snapshot check is skipped**, and the `cs_validate_page` taint result is ignored.
 - **AMFI stays on**; extra binaries run only if their CDHash is added to the boot trust cache.
 - The GPU user client shares one GPU address space across all clients, so nested

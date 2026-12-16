@@ -43,6 +43,9 @@ Requires Python 3.10+. Run from the repository root.
    python3 malum-xlate/inject_el1_shim.py    # vma2_arm64.img -> vma2_arm64_e.img
    ```
 
+   Pass `--csr-config <mask|preset|flags>` (default `0x1ff7`, presets `baseline`/`minimal`/`strict`) to
+   override `csr_active_config` on fresh injection or `--reinject` (see `docs/SIP-MINIMAL.md`).
+
 3. Build and inject the Pi 5 driver suite (needs `clang`, `ld.lld` and `llvm-objcopy`;
    on Raspberry Pi OS: `sudo apt install clang lld llvm`):
 

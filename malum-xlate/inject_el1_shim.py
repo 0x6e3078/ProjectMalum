@@ -44,6 +44,54 @@ IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0A7E38, 0xD0005EA8  # sleh_irq
 INIT_DIST_VA = 0xFFFFFE0007FB06CC  # AppleARMGICv2::initSharedInterface + 4
 INIT_CPU_VA = 0xFFFFFE0007FB0730  # AppleARMGICv2::initBankedInterface + 4
 
+# XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26B131
+CSR_ACTIVE_CONFIG_VA = 0xFFFFFE000794A3F8
+CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A84A814
+CSR_BOOTSTRAP_ZERO_ORIG = 0xB903FA9F  # str wzr, [x20, #0x3f8]
+NOP_INSN = 0xD503201F
+
+CSR_ALLOW_UNTRUSTED_KEXTS = 1 << 0              # 0x0001
+CSR_ALLOW_UNRESTRICTED_FS = 1 << 1              # 0x0002
+CSR_ALLOW_TASK_FOR_PID = 1 << 2                 # 0x0004
+CSR_ALLOW_KERNEL_DEBUGGER = 1 << 3              # 0x0008 (hangs boot with debug=0x14e)
+CSR_ALLOW_APPLE_INTERNAL = 1 << 4               # 0x0010
+CSR_ALLOW_UNRESTRICTED_DTRACE = 1 << 5          # 0x0020
+CSR_ALLOW_UNRESTRICTED_NVRAM = 1 << 6           # 0x0040
+CSR_ALLOW_DEVICE_CONFIGURATION = 1 << 7         # 0x0080
+CSR_ALLOW_ANY_RECOVERY_OS = 1 << 8              # 0x0100
+CSR_ALLOW_UNAPPROVED_KEXTS = 1 << 9             # 0x0200
+CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE = 1 << 10  # 0x0400
+CSR_ALLOW_UNAUTHENTICATED_ROOT = 1 << 11        # 0x0800
+CSR_ALLOW_RESEARCH_GUESTS = 1 << 12             # 0x1000
+
+CSR_BITS: dict[str, int] = {
+    "untrusted_kexts": CSR_ALLOW_UNTRUSTED_KEXTS,
+    "unrestricted_fs": CSR_ALLOW_UNRESTRICTED_FS,
+    "task_for_pid": CSR_ALLOW_TASK_FOR_PID,
+    "kernel_debugger": CSR_ALLOW_KERNEL_DEBUGGER,
+    "apple_internal": CSR_ALLOW_APPLE_INTERNAL,
+    "unrestricted_dtrace": CSR_ALLOW_UNRESTRICTED_DTRACE,
+    "unrestricted_nvram": CSR_ALLOW_UNRESTRICTED_NVRAM,
+    "device_configuration": CSR_ALLOW_DEVICE_CONFIGURATION,
+    "any_recovery_os": CSR_ALLOW_ANY_RECOVERY_OS,
+    "unapproved_kexts": CSR_ALLOW_UNAPPROVED_KEXTS,
+    "executable_policy_override": CSR_ALLOW_EXECUTABLE_POLICY_OVERRIDE,
+    "unauthenticated_root": CSR_ALLOW_UNAUTHENTICATED_ROOT,
+    "research_guests": CSR_ALLOW_RESEARCH_GUESTS,
+}
+
+CSR_FORBIDDEN_MASK = CSR_ALLOW_KERNEL_DEBUGGER
+CSR_BASELINE = 0x1FF7  # All 13 bits except CSR_ALLOW_KERNEL_DEBUGGER (0x8)
+CSR_MINIMAL_CANDIDATE = CSR_ALLOW_UNRESTRICTED_FS | CSR_ALLOW_UNAUTHENTICATED_ROOT  # 0x0802
+CSR_STRICT = 0x0000
+CSR_PRESETS: dict[str, int] = {
+    "baseline": CSR_BASELINE,
+    "default": CSR_BASELINE,
+    "minimal": CSR_MINIMAL_CANDIDATE,
+    "strict": CSR_STRICT,
+    "enforced": CSR_STRICT,
+}
+
 
 def off(va: int) -> int:
     return va - VIRT_BASE
@@ -346,7 +394,94 @@ def assemble_hw_crypt(work: Path) -> bytes:
     return bytes(code) + b"\x1f\x20\x03\xd5" * ((HW_CRYPT_SIZE - len(code)) // 4)
 
 
-def one_time_patches(kc: bytearray, halt_va: int, hw_crypt: bytes) -> None:
+def parse_csr_config(spec: str, *, allow_kernel_debugger: bool = False) -> int:
+    """Parse a CSR value from a preset name, integer literal, or flag list."""
+    raw = spec.strip()
+    if not raw:
+        raise ValueError("empty CSR configuration")
+
+    low = raw.lower()
+    if low in CSR_PRESETS:
+        val = CSR_PRESETS[low]
+    else:
+        try:
+            val = int(raw, 0)
+        except ValueError:
+            val = 0
+            tokens = [tok.strip().lower() for tok in raw.replace("|", ",").replace("+", ",").split(",")]
+            if not tokens or any(not tok for tok in tokens):
+                raise ValueError(f"invalid CSR configuration: {spec!r}")
+            for tok in tokens:
+                norm = tok.replace("-", "_")
+                if norm.startswith("csr_allow_"):
+                    norm = norm[len("csr_allow_"):]
+                if norm in CSR_BITS:
+                    val |= CSR_BITS[norm]
+                elif norm in CSR_PRESETS:
+                    val |= CSR_PRESETS[norm]
+                else:
+                    try:
+                        val |= int(tok, 0)
+                    except ValueError as exc:
+                        known = ", ".join(sorted(CSR_PRESETS)) + " | " + ", ".join(CSR_BITS)
+                        raise ValueError(f"unknown CSR flag {tok!r} (expected hex/int or: {known})") from exc
+
+    if not (0 <= val <= 0xFFFFFFFF):
+        raise ValueError(f"CSR value out of 32-bit range: {val:#x}")
+    if (val & CSR_FORBIDDEN_MASK) and not allow_kernel_debugger:
+        raise ValueError(
+            f"CSR value {val:#x} sets CSR_ALLOW_KERNEL_DEBUGGER ({CSR_ALLOW_KERNEL_DEBUGGER:#x}), "
+            "which causes debug=0x14e to hang boot (pass --allow-kernel-debugger to override)"
+        )
+    return val
+
+
+def format_csr_flags(value: int) -> str:
+    """Format a csr_active_config bitmask as human-readable flag names."""
+    if value == 0:
+        return "none (SIP fully enforced)"
+    names = [name for name, mask in CSR_BITS.items() if value & mask]
+    known_mask = 0
+    for mask in CSR_BITS.values():
+        known_mask |= mask
+    unknown = value & ~known_mask
+    if unknown:
+        names.append(f"unknown:{unknown:#x}")
+    return ",".join(names)
+
+
+def read_csr_config(kc: bytes | bytearray) -> int:
+    """Read the patched csr_active_config global from a vma2 kernelcache."""
+    return struct.unpack_from("<I", kc, off(CSR_ACTIVE_CONFIG_VA))[0]
+
+
+def patch_csr_config(kc: bytearray, csr_config: int, *, reinject: bool = False) -> None:
+    """Set csr_active_config and ensure csr_bootstrap does not zero it."""
+    if not (0 <= csr_config <= 0xFFFFFFFF):
+        raise ValueError(f"CSR value out of 32-bit range: {csr_config:#x}")
+    got = rd32(kc, CSR_BOOTSTRAP_ZERO_VA)
+    if reinject:
+        if got != NOP_INSN:
+            raise RuntimeError(
+                f"unexpected instruction at csr_bootstrap {CSR_BOOTSTRAP_ZERO_VA:#x}: "
+                f"{got:#010x} != {NOP_INSN:#010x} (expected prior NOP patch)"
+            )
+    else:
+        if got != CSR_BOOTSTRAP_ZERO_ORIG:
+            raise RuntimeError(
+                f"unexpected instruction at csr_bootstrap {CSR_BOOTSTRAP_ZERO_VA:#x}: "
+                f"{got:#010x} != {CSR_BOOTSTRAP_ZERO_ORIG:#010x}"
+            )
+        wr32(kc, CSR_BOOTSTRAP_ZERO_VA, NOP_INSN)
+    struct.pack_into("<I", kc, off(CSR_ACTIVE_CONFIG_VA), csr_config)
+
+
+def one_time_patches(
+    kc: bytearray,
+    halt_va: int,
+    hw_crypt: bytes,
+    csr_config: int = CSR_BASELINE,
+) -> None:
     """Boot patches applied once to a fresh kernelcache (not shim relocation)."""
     def patch(va: int, expect: int, new_words: tuple[int, ...]) -> None:
         got = rd32(kc, va)
@@ -361,12 +496,11 @@ def one_time_patches(kc: bytearray, halt_va: int, hw_crypt: bytes) -> None:
     patch(0xFFFFFE0008AACA64, 0x36F80468, (0xD503201F,))
     # IOPCIDevice::extendedFindPCICapability: always walk the real capability list
     patch(0xFFFFFE000952D1B8, 0xB40002C9, (0x14000016,))
-    # SECURITY: SIP off except the kernel debugger bit (csr_active_config = 0x1ff7; with 0x8 the debug=0x14e
-    # boot-arg takes effect and boot hangs), sealed-root hash authentication off, and the
-    # mandatory sealed root snapshot lookup skipped. These remove integrity guarantees of a stock boot.
-    struct.pack_into("<I", kc, off(0xFFFFFE000794A3F8), 0x1FF7)
-    # csr_bootstrap zeroes csr_active_config before reading /chosen/asmb/lp-sip0 (absent here); keep 0x1ff7
-    patch(0xFFFFFE000A84A814, 0xB903FA9F, (0xD503201F,))
+    # SECURITY: SIP configuration (default csr_active_config = 0x1ff7; bit 3 / 0x8 stays off because
+    # debug=0x14e otherwise hangs boot), sealed-root hash authentication off, and the mandatory sealed
+    # root snapshot lookup skipped. csr_bootstrap zeroes csr_active_config before reading
+    # /chosen/asmb/lp-sip0 (absent here), so patch_csr_config NOPs that store as well.
+    patch_csr_config(kc, csr_config, reinject=False)
     patch(0xFFFFFE0009BCC3EC, 0xD503237F, (0x52800000, 0xD65F03C0))
     patch(0xFFFFFE0009BD431C, 0x360016C0, (0xD503201F,))
     # __darwin_trap_ignition_get_blob: return ENOENT instead of waiting forever for an AVP/SEP blob
@@ -402,7 +536,7 @@ def one_time_patches(kc: bytearray, halt_va: int, hw_crypt: bytes) -> None:
     patch(halt_va, 0xD503237F, HALT_PSCI)  # pacibsp
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     work_default = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kc-in", type=Path, default=work_default / "vma2_arm64.img")
@@ -410,7 +544,35 @@ def main() -> None:
     ap.add_argument("--work-dir", type=Path, default=work_default)
     ap.add_argument("--reinject", action="store_true",
                     help="replace the shim in a kernelcache that already has one injected")
-    args = ap.parse_args()
+    ap.add_argument(
+        "--csr-config",
+        default=None,
+        help=(
+            "csr_active_config bitmask (hex/int), preset (baseline=0x1ff7, minimal=0x802, strict=0x0), "
+            "or comma-separated CSR_ALLOW_* flag names. Defaults to 0x1ff7 on fresh inject; on --reinject "
+            "updates csr_active_config only when explicitly passed."
+        ),
+    )
+    ap.add_argument(
+        "--allow-kernel-debugger",
+        action="store_true",
+        help="permit CSR_ALLOW_KERNEL_DEBUGGER (0x8), which is rejected by default because debug=0x14e hangs boot",
+    )
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+
+    csr_override: int | None = None
+    if args.csr_config is not None:
+        try:
+            csr_override = parse_csr_config(
+                args.csr_config, allow_kernel_debugger=args.allow_kernel_debugger
+            )
+        except ValueError as exc:
+            ap.error(str(exc))
 
     shim, syms = compile_shim(args.work_dir)
     kc = bytearray(args.kc_in.read_bytes())
@@ -420,17 +582,26 @@ def main() -> None:
         install(kc, shim, syms)
         halt_va, halt_patched = ensure_halt_psci(kc, allow_already_patched=True)
         print(f"[EL1-SHIM] halt_all_cpus @ {halt_va:#x}: {'patched' if halt_patched else 'already patched'} (PSCI)")
+        if csr_override is not None:
+            patch_csr_config(kc, csr_override, reinject=True)
+        active_csr = read_csr_config(kc)
     else:
+        active_csr = CSR_BASELINE if csr_override is None else csr_override
         check_fresh(kc)
         install(kc, shim, syms)
-        one_time_patches(kc, find_function_by_strings(bytes(kc), HALT_STRINGS),
-                         assemble_hw_crypt(args.work_dir))
+        one_time_patches(
+            kc,
+            find_function_by_strings(bytes(kc), HALT_STRINGS),
+            assemble_hw_crypt(args.work_dir),
+            csr_config=active_csr,
+        )
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)
     os.replace(tmp, args.kc_out)
     tramp = (SHIM_VA + len(shim) + 63) & ~63
     print(f"[EL1-SHIM] {len(shim)} B @ {SHIM_VA:#x}, trampolines @ {tramp:#x}, "
+          f"csr={active_csr:#x} ({format_csr_flags(active_csr)}), "
           f"{'reinjected' if args.reinject else 'injected'} -> {args.kc_out}")
 
 
