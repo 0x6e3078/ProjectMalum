@@ -8,7 +8,7 @@
 |---|---|---|
 | `v3d71_hw.cpp/.hpp` | **Broadcom VideoCore VII (`V3D 7.1.7`)** | Full `PM_GRAFX_2712` + `V3D_SMS` power-on/reset, 4 GiB flat 1-level GPU MMU (`4 KiB` PTEs, coalescing free-list VA allocator, `2,048` BOs), persistent `2 MiB` OOM tile overflow pool, **CLE** (`CT0` binning + `CT1` rendering), **TFU** (`3.17–3.43 GB/s` hardware 2D blit), **CSD** (`16-QPU`, `246.4 GFLOPS` FP32 @ 1.0 GHz, `295.5` @ 1.2 GHz), zero-copy `IOSurface` MMU import, single-syscall `SUBMIT_CL_BATCH` (up to 32 pre-sync + 4 post-sync BOs) |
 | `malum_v3d_service.cpp/.hpp` | **IOKit GPU UserClient** | Exposes `IOAccelV3DUserClient` selectors `0..11` (`GET_INFO`, `CREATE_BO`, `FREE_BO`, `SUBMIT_TFU`, `SUBMIT_CL`, `SUBMIT_CSD`, `CACHE_SYNC`, `IMPORT_IOSURFACE`, `GET_FB_INFO`, `GET_FB_GPU_VA`, `SUBMIT_CL_BATCH`) with `kIOMapCopybackCache` (`0x300`) ARM64 SIMD-safe BO mappings |
-| `display_bcm2712.cpp/.hpp` | **HDMI Framebuffer Display** | VideoCore Mailbox HDMI negotiation (`1920×1080×32` primary, `1024×768×32` fallback) + zero-copy GPU VA framebuffer export for hardware TFU scanout |
+| `display_bcm2712.cpp/.hpp`, `iomfb_pi5.cpp/.hpp`, `display_hotplug.hpp`, `display_scanout.hpp`, `display_modes.hpp` | **HDMI Framebuffer Display** | VideoCore Mailbox HDMI negotiation (`1920×1080×32` primary, `1024×768×32` fallback), optional virtual 1080p headless desktop, DDC0/DDC1 hot-plug monitoring, overflow-safe/scaled cursor composition, and multi-mode HiDPI `DisplayAttributes`/`TimingElements` (firmware mailbox modes only; no GPL KMS) |
 | `hdmi_audio_bcm2712.cpp/.hpp`, `hdmi_audio_format.hpp`, `hdmi_audio_iokit.cpp` | **BCM2712 HDMI Audio (`IOAudioFamily`)** | Native HDMI0/HDMI1 MAI audio + DMA40 channel 10 ring + Audio InfoFrames + `IOAudioDevice`/`IOAudioEngine` (`RavynBCM2712HDMIAudio`) for CoreAudio stereo LPCM output, gated behind `malum_hdmi_audio=1` |
 | `sdhci_bcm2712.cpp/.hpp` | **BCM2712 SDHCI / eMMC2** | Native `IOBlockStorageDevice` subclass driving the Pi 5 microSDXC APFS root volume (`Macintosh HD` + `Data` volume group + System Cryptex) |
 | `nvme_bcm2712.cpp/.hpp`, `nvme_smart.hpp`, `nvme_smart_uc.cpp/.hpp` | **NVMe 1.4+ Storage & SMART UserClient** | Native PCIe1 NVMe `IOBlockStorageDevice`, 64-bit PRP DMA, TRIM/DSM, CSTS.CFS reset recovery, periodic SMART IORegistry telemetry, and `NVMeSMARTLib.plugin` `IOUserClient` (client type 12, selectors 0/1/5/18 with `copyout` validation) |
@@ -65,6 +65,10 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_iomfb_linear` | `0` | Set to `1` to convert linear half-float pixels to sRGB on scanout. |
 | `malum_header` | `0` | Set to `1` to enable the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | Set to `1` to enable the BCM2712 HDMI audio `IOAudioFamily` stereo output driver (`RavynBCM2712HDMIAudio`). |
+| `malum_hotplug` | `0` | Set to `1` to enable BCM2712 DDC0/DDC1 HDMI hot-plug monitoring and runtime firmware-mailbox framebuffer reconfiguration (`2` forces connected at boot for diagnostics while still polling). |
+| `malum_virtual_display` | `0` | Set to `1` to allocate a virtual `1920×1080×32` RAM desktop framebuffer when no HDMI monitor is attached at boot (clock-paced 60 Hz vsync). |
+| `malum_hidpi` | `0` | Set to `1` to publish full EDID/standard multi-mode `TimingElements` and `IOMFBScalingLimits` (`MinScaleFraction=2`) for 2x HiDPI/Retina scaled modes. |
+| `pi5_res` | Unset | Optional `WxH` override (e.g. `1920x1080`, `1280x720`) for the requested VideoCore firmware framebuffer resolution. |
 
 **RTC charging requires a compatible rechargeable cell.** Check the cell's rated charge voltage first.
 The firmware maximum can exceed it. Never charge a primary cell or use a lithium-ion cell.

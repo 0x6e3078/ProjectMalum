@@ -31,10 +31,18 @@ struct Scanout {
     const char *manufacturer; /* EDID PNP id, e.g. "SHP" */
     const char *product_name; /* EDID monitor name, may be empty */
     const uint8_t *edid;      /* 128-byte EDID base block, or null */
+    bool hidpi_modes;         /* malum_hidpi=1: publish multi-mode TimingElements & 2x HiDPI scaling */
+    bool connected_at_boot;   /* false when malum_hotplug=1 and headless at boot */
+    bool virtual_display;     /* true for virtual 1080p RAM desktop (clock-paced vsync) */
 };
 
 /* Create and attach the framebuffer service under `provider`, then start it on its own thread (start waits for
  * IOSurfaceRoot). Returns the service, or null if it could not be created. */
 IOService *start(IOService *provider, const Scanout &scanout) noexcept;
+
+/* Hot-plug support: switch active scanout buffer/EDID, republish DisplayAttributes/TimingElements,
+ * and notify WindowServer via IOMobileFramebufferLegacy::hotPlug_notify. */
+void reconfigure(const Scanout &scanout, bool connected) noexcept;
+void set_connected(bool connected) noexcept;
 
 } // namespace ravyn::display::iomfb

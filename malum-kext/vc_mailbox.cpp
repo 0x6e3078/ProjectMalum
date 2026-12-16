@@ -479,6 +479,25 @@ uint32_t get_num_displays() noexcept {
     return req[5];
 }
 
+bool get_display_id(uint32_t index, uint32_t &id) noexcept {
+    if (!g.ready) return false;
+    uint32_t req[7] = {28u, 0u, 0x00040016u, 4u, 4u, index, 0u};
+    if (!call_property(req, 7u) || !board::tag_reply(req[4], 0u, 0x00040016u, req[2], 4u, req[3]))
+        return false;
+    id = req[5];
+    return true;
+}
+
+bool get_physical_wh(uint32_t *out_w, uint32_t *out_h) noexcept {
+    if (!g.ready || !out_w || !out_h) return false;
+    uint32_t req[8] = {32u, 0u, 0x00040003u, 8u, 0u, 0u, 0u, 0u};
+    if (!call_property(req, 8u) || !board::tag_reply(req[4], 8u, 0x00040003u, req[2], 8u, req[3]))
+        return false;
+    *out_w = req[5];
+    *out_h = req[6];
+    return (*out_w > 0u && *out_h > 0u);
+}
+
 bool set_display_num(uint32_t display_id) noexcept {
     if (!g.ready) return false;
     uint32_t req[7] = {28u, 0u, 0x00048013u, 4u, 4u, display_id, 0u};
@@ -614,6 +633,186 @@ bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept 
             : 60000u;
     out.valid = true;
     return true;
+}
+
+/* ---- BCM2712 HDMI DDC I2C (ported from Pectin, 60541f9, by Cosmo; used with permission) ---- */
+namespace {
+
+inline constexpr uint64_t kBcm2712DdcPhys[2] = {0x107d508200ULL, 0x107d508280ULL};
+inline constexpr uint32_t kBscRegChipAddr = 0x00u;
+inline constexpr uint32_t kBscRegDataIn0 = 0x04u;
+inline constexpr uint32_t kBscRegCnt = 0x24u;
+inline constexpr uint32_t kBscRegCtl = 0x28u;
+inline constexpr uint32_t kBscRegIicEn = 0x2cu;
+inline constexpr uint32_t kBscRegDataOut0 = 0x30u;
+inline constexpr uint32_t kBscRegCtlHi = 0x50u;
+
+inline constexpr uint32_t kBscCtlDtfWr = 0x00u;
+inline constexpr uint32_t kBscCtlDtfRd = 0x01u;
+inline constexpr uint32_t kBscCtl93k = 0x80u;
+inline constexpr uint32_t kBscCtlHiData4B = 0x40u;
+inline constexpr uint32_t kBscIicEnable = 0x01u;
+inline constexpr uint32_t kBscIicIntrp = 0x02u;
+inline constexpr uint32_t kBscIicNoAck = 0x04u;
+inline constexpr uint32_t kBscIicRestart = 0x40u;
+
+MmioRegion g_ddc[2]{};
+
+bool ddc_region(uint32_t port, MmioRegion &out) noexcept {
+    if (port >= 2u) return false;
+    if (!g_ddc[port].valid() && !g_ddc[port].map(kBcm2712DdcPhys[port], 0x58u)) return false;
+    out = g_ddc[port];
+    return true;
+}
+
+bool bsc_wait_intrp(const MmioRegion &bsc, uint32_t *out_st) noexcept {
+    const uint64_t t0 = now_usec();
+    uint32_t st = 0u;
+    while (now_usec() - t0 < 30000ULL) {
+        st = bsc.rd32(kBscRegIicEn);
+        if ((st & kBscIicIntrp) != 0u) break;
+        udelay(20u);
+    }
+    if (out_st) *out_st = st;
+    return (st & kBscIicIntrp) != 0u && (st & kBscIicNoAck) == 0u;
+}
+
+bool bsc_ddc_read_32(const MmioRegion &bsc, uint8_t reg_off, uint8_t out[32], uint32_t clk_bits,
+                     uint32_t *out_st) noexcept {
+    bsc.wr32(kBscRegIicEn, 0u);
+    bsc.wr32(kBscRegCtlHi, kBscCtlHiData4B);
+
+    bsc.wr32(kBscRegChipAddr, 0x50u << 1);
+    bsc.wr32(kBscRegDataIn0, static_cast<uint32_t>(reg_off));
+    bsc.wr32(kBscRegCnt, 1u);
+    bsc.wr32(kBscRegCtl, clk_bits | kBscCtlDtfWr);
+    bsc.wr32(kBscRegIicEn, kBscIicRestart | kBscIicEnable);
+    if (!bsc_wait_intrp(bsc, out_st)) {
+        bsc.wr32(kBscRegIicEn, 0u);
+        return false;
+    }
+    bsc.wr32(kBscRegIicEn, kBscIicRestart);
+
+    bsc.wr32(kBscRegChipAddr, (0x50u << 1) | 1u);
+    bsc.wr32(kBscRegCnt, 32u);
+    bsc.wr32(kBscRegCtl, clk_bits | kBscCtlDtfRd);
+    bsc.wr32(kBscRegIicEn, kBscIicEnable);
+    if (!bsc_wait_intrp(bsc, out_st)) {
+        bsc.wr32(kBscRegIicEn, 0u);
+        return false;
+    }
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        const uint32_t w = bsc.rd32(kBscRegDataOut0 + i * 4u);
+        out[i * 4u + 0u] = static_cast<uint8_t>(w & 0xFFu);
+        out[i * 4u + 1u] = static_cast<uint8_t>((w >> 8) & 0xFFu);
+        out[i * 4u + 2u] = static_cast<uint8_t>((w >> 16) & 0xFFu);
+        out[i * 4u + 3u] = static_cast<uint8_t>((w >> 24) & 0xFFu);
+    }
+    bsc.wr32(kBscRegIicEn, 0u);
+    return true;
+}
+
+bool bsc_ddc_read_block(const MmioRegion &bsc, uint32_t base_off, uint8_t block[128], uint32_t clk_bits,
+                        uint32_t *out_st) noexcept {
+    for (uint32_t off = 0u; off < 128u; off += 32u) {
+        if (!bsc_ddc_read_32(bsc, static_cast<uint8_t>(base_off + off), block + off, clk_bits, out_st)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool read_ddc_edid_mask(uint32_t port_mask, uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port,
+                        uint32_t *out_attempts) noexcept {
+    if (!out_edid || !out_len) return false;
+    *out_len = 0u;
+    if (out_attempts) *out_attempts = 0u;
+    mem_zero(out_edid, 256u);
+
+    constexpr uint32_t kDdcMaxAttempts = 3u;
+    constexpr uint32_t kDdcRetryDelayMs = 150u;
+    constexpr uint64_t kDdcTotalBudgetUs = 500000ULL;
+
+    MmioRegion bsc[2]{};
+    bool any_mapped = false;
+    for (uint32_t port = 0u; port < 2u; ++port) {
+        if ((port_mask & (1u << port)) != 0u && ddc_region(port, bsc[port])) any_mapped = true;
+    }
+    if (!any_mapped) return false;
+
+    const uint64_t start_us = now_usec();
+    for (uint32_t attempt = 1u; attempt <= kDdcMaxAttempts; ++attempt) {
+        if (out_attempts) *out_attempts = attempt;
+        for (uint32_t port = 0u; port < 2u; ++port) {
+            if (!bsc[port].valid()) continue;
+            const uint32_t init_ctl = bsc[port].rd32(kBscRegCtl);
+            const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
+            uint32_t last_st = 0u;
+            const bool rd_ok = bsc_ddc_read_block(bsc[port], 0u, out_edid, clk_bits, &last_st);
+            if (!rd_ok || !edid_header_ok(out_edid)) {
+                bsc[port].wr32(kBscRegIicEn, 0u);
+                mem_zero(out_edid, 128u);
+                continue;
+            }
+            uint32_t len = 128u;
+            if (out_edid[126] >= 1u) {
+                for (uint32_t ext_try = 0u; ext_try < 2u; ++ext_try) {
+                    uint32_t st1 = 0u;
+                    if (bsc_ddc_read_block(bsc[port], 128u, out_edid + 128u, clk_bits, &st1) &&
+                        edid_sum_ok(out_edid + 128u)) {
+                        len = 256u;
+                        break;
+                    }
+                    bsc[port].wr32(kBscRegIicEn, 0u);
+                    mem_zero(out_edid + 128u, 128u);
+                    if (ext_try == 0u) kpi_IOSleep(10u);
+                }
+            }
+            *out_len = len;
+            if (out_port) *out_port = port;
+            return true;
+        }
+        if (attempt < kDdcMaxAttempts) {
+            const uint64_t elapsed_us = now_usec() - start_us;
+            if (elapsed_us >= kDdcTotalBudgetUs) break;
+            const uint32_t rem_ms = static_cast<uint32_t>((kDdcTotalBudgetUs - elapsed_us) / 1000ULL);
+            if (rem_ms < 20u) break;
+            kpi_IOSleep((rem_ms < kDdcRetryDelayMs) ? rem_ms : kDdcRetryDelayMs);
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+DdcProbe probe_ddc(uint32_t port, uint8_t out_head[32], uint32_t *out_st) noexcept {
+    if (out_st) *out_st = 0u;
+    if (!out_head) return DdcProbe::kUnavailable;
+    mem_zero(out_head, 32u);
+    MmioRegion bsc{};
+    if (!ddc_region(port, bsc)) return DdcProbe::kUnavailable;
+    const uint32_t init_ctl = bsc.rd32(kBscRegCtl);
+    const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
+    if (!bsc_ddc_read_32(bsc, 0u, out_head, clk_bits, out_st)) {
+        bsc.wr32(kBscRegIicEn, 0u);
+        return DdcProbe::kNoAnswer;
+    }
+    static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        if (out_head[i] != kHeader[i]) return DdcProbe::kNotEdid;
+    }
+    return DdcProbe::kEdid;
+}
+
+bool read_ddc_edid(uint8_t out_edid[256], uint32_t *out_len, uint32_t *out_port,
+                   uint32_t *out_attempts) noexcept {
+    return read_ddc_edid_mask(3u, out_edid, out_len, out_port, out_attempts);
+}
+
+bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[256], uint32_t *out_len,
+                           uint32_t *out_attempts) noexcept {
+    if (port >= 2u) return false;
+    return read_ddc_edid_mask(1u << port, out_edid, out_len, nullptr, out_attempts);
 }
 
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept {

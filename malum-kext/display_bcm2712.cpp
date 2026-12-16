@@ -12,6 +12,7 @@
 
 #include "display_bcm2712.hpp"
 #include "hdmi_audio_bcm2712.hpp"
+#include "display_hotplug.hpp"
 #include "eth_rp1_macb.hpp"
 #include "link_state.hpp"
 #include "iomfb_pi5.hpp"
@@ -35,9 +36,15 @@ IOService *g_boot_fb = nullptr;
 FramebufferDesc g_fb{};
 IOMemoryDescriptor *g_fb_md = nullptr;
 IOMemoryMap *g_fb_map = nullptr;
+IOMemoryDescriptor *g_fb_md_retired = nullptr;
+IOMemoryMap *g_fb_map_retired = nullptr;
 uint8_t *g_fb_pixels = nullptr;
 IOLock *g_fb_lock = nullptr;
 bool g_fb_double_buffered = false;
+bool g_fb_is_firmware = false;
+bool g_fb_is_virtual = false;
+bool g_hidpi_enabled = false;
+bool g_native_iomfb = false;
 uint32_t g_fb_back_idx = 0u;
 uint32_t g_fb_frame_bytes = 0u;
 uint64_t g_vsync_flips = 0ULL;
@@ -47,6 +54,9 @@ uint32_t g_display_count = 1u;
 uint8_t g_edid_block0[128]{};
 bool g_has_edid = false;
 mbox::EdidMode g_edid_mode{};
+uint64_t g_digital_out_state = 1u;
+IOLock *g_notify_lock = nullptr;
+hotplug::NotifyTable<void> g_notify{};
 
 /* IOMobileFramebuffer + UserClient state */
 CustomMetaClass g_mfb_meta{};
@@ -302,6 +312,48 @@ bool mfb_uc_initWithTask4(void *self, task_t task, void *security, uint32_t type
     return st->lock != nullptr;
 }
 
+void notify_drop_client(const void *uc) noexcept {
+    if (!g_notify_lock) return;
+    void *drop[hotplug::kNotifyTypes]{};
+    uint32_t n = 0u;
+    kpi_IOLockLock(g_notify_lock);
+    g_notify.remove(uc, [&](void *p) {
+        if (n < hotplug::kNotifyTypes) drop[n++] = p;
+    });
+    kpi_IOLockUnlock(g_notify_lock);
+    for (uint32_t i = 0u; i < n; ++i)
+        kpi_ipc_port_release_send(drop[i]);
+}
+
+IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, uint32_t) noexcept {
+    if (!g_notify_lock) return kIOReturnNotReady;
+    void *old = nullptr;
+    kpi_IOLockLock(g_notify_lock);
+    const int32_t rc = g_notify.register_port(self, type, port, [&](void *p) { old = p; });
+    kpi_IOLockUnlock(g_notify_lock);
+    if (old) kpi_ipc_port_release_send(old);
+    return static_cast<IOReturn>(rc);
+}
+
+void send_legacy_hotplug(uint64_t state) noexcept {
+    if (!g_notify_lock) return;
+    uint64_t refs[hotplug::kMaxNotifyClients][8]{};
+    uint32_t count = 0u;
+    kpi_IOLockLock(g_notify_lock);
+    (void)g_notify.for_each_hotplug([&](hotplug::NotifyClient<void> &e) {
+        if (count < hotplug::kMaxNotifyClients) {
+            for (uint32_t i = 0u; i < 8u; ++i)
+                refs[count][i] = e.hotplug_ref[i];
+            ++count;
+        }
+    });
+    kpi_IOLockUnlock(g_notify_lock);
+    uint64_t a[2] = {static_cast<uint32_t>(state), state >> 32};
+    for (uint32_t i = 0u; i < count; ++i) {
+        (void)kpi_IOUserClient_sendAsyncResult64WithOptions(refs[i], kIOReturnSuccess, a, 2u, 0u);
+    }
+}
+
 IOReturn mfb_uc_clientClose(void *self) noexcept {
     auto *st = uc_state(self);
     if (st->lock) {
@@ -316,6 +368,7 @@ IOReturn mfb_uc_clientClose(void *self) noexcept {
         }
         kpi_IOLockUnlock(st->lock);
     }
+    notify_drop_client(self);
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
@@ -550,6 +603,22 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
         if (selector == 52u) st->swapping = false;
         ret = kIOReturnSuccess;
         break;
+    case 72u: { /* SetNotify (IOMobileFramebuffer hot-plug callout) */
+        if (!args->scalarInput || args->scalarInputCount < 3u || !g_notify_lock) {
+            ret = kIOReturnBadArgument;
+        } else {
+            const uint64_t cb = args->scalarInput[0];
+            const uint64_t refcon = args->scalarInput[1];
+            const uint32_t ntype = static_cast<uint32_t>(args->scalarInput[2]);
+            kpi_IOLockLock(g_notify_lock);
+            ret = static_cast<IOReturn>(g_notify.set_notify(
+                self, cb, refcon, ntype, [&](void *port, uint64_t c, uint64_t r, uint64_t out[8]) {
+                    kpi_IOUserClient_setAsyncReference64(out, port, c, r, st->owner);
+                }));
+            kpi_IOLockUnlock(g_notify_lock);
+        }
+        break;
+    }
     case 14u: /* SetFlags */
     case 15u: /* SetDebugFlags */
     case 57u: /* GetColorRemapMode */
@@ -718,7 +787,31 @@ void fb_flip(uint32_t index) noexcept {
     (void)mbox::set_virtual_offset(0u, index * g_fb.height);
 }
 
-void register_mobile_framebuffer(IOService *prov) noexcept {
+iomfb::Scanout build_iomfb_scanout(bool connected_at_boot) noexcept {
+    iomfb::Scanout so{};
+    so.pixels = g_fb_pixels;
+    so.width = g_fb.width;
+    so.height = g_fb.height;
+    so.stride = g_fb.stride;
+    so.frame_bytes = g_fb_frame_bytes ? g_fb_frame_bytes : g_fb.stride * g_fb.height;
+    so.double_buffered = g_fb_double_buffered;
+    so.flip = fb_flip;
+    so.lock = g_fb_lock;
+    so.refresh_mhz = (g_has_edid && g_edid_mode.width == g_fb.width && g_edid_mode.height == g_fb.height)
+                         ? g_edid_mode.refresh_mhz
+                         : 60000u;
+    so.width_cm = g_has_edid ? g_edid_mode.width_cm : 0u;
+    so.height_cm = g_has_edid ? g_edid_mode.height_cm : 0u;
+    so.manufacturer = g_has_edid ? g_edid_mode.manufacturer : "";
+    so.product_name = g_has_edid ? g_edid_mode.monitor_name : "";
+    so.edid = g_has_edid ? g_edid_block0 : nullptr;
+    so.hidpi_modes = g_hidpi_enabled;
+    so.connected_at_boot = connected_at_boot;
+    so.virtual_display = g_fb_is_virtual;
+    return so;
+}
+
+void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexcept {
     if (g_mfb_instance || !prov || !g_fb_md) return;
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
     const bool has_mfb =
@@ -729,37 +822,27 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     if (!has_mfb) return;
 
     g_fb_lock = kpi_IOLockAlloc();
-    /* kIOMapWriteCombineCache: Normal non-cacheable. The default for physical memory outside the kernel's RAM is
-     * Device-nGnRE, where every store goes out uncached and an unaligned 8-byte store faults. */
-    constexpr uint32_t kIOMapWriteCombineCache = 0x400u;
-    g_fb_map = kpi_IOMemoryDescriptor_map(g_fb_md, kIOMapWriteCombineCache);
-    if (g_fb_map) {
-        g_fb_pixels = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(g_fb_map));
+    g_notify_lock = kpi_IOLockAlloc();
+    if (!g_fb_pixels) {
+        /* kIOMapWriteCombineCache: Normal non-cacheable. The default for physical memory outside the kernel's RAM
+         * is Device-nGnRE, where every store goes out uncached and an unaligned 8-byte store faults. */
+        constexpr uint32_t kIOMapWriteCombineCache = 0x400u;
+        g_fb_map = kpi_IOMemoryDescriptor_map(g_fb_md, kIOMapWriteCombineCache);
+        if (g_fb_map) {
+            g_fb_pixels = reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(g_fb_map));
+        }
     }
 
     /* Native path: Apple's IOMobileFramebufferLegacy drives WindowServer; iomfb_pi5 supplies the scanout. */
     uint32_t use_old = 0u;
     (void)kpi_PE_parse_boot_argn("malum_iomfb_old", &use_old, sizeof(use_old));
     if (use_old == 0u && g_fb_pixels) {
-        iomfb::Scanout so{};
-        so.pixels = g_fb_pixels;
-        so.width = g_fb.width;
-        so.height = g_fb.height;
-        so.stride = g_fb.stride;
-        so.frame_bytes = g_fb_frame_bytes ? g_fb_frame_bytes : g_fb.stride * g_fb.height;
-        so.double_buffered = g_fb_double_buffered;
-        so.flip = fb_flip;
-        so.lock = g_fb_lock;
-        so.refresh_mhz = (g_has_edid && g_edid_mode.width == g_fb.width && g_edid_mode.height == g_fb.height)
-                             ? g_edid_mode.refresh_mhz
-                             : 60000u;
-        so.width_cm = g_has_edid ? g_edid_mode.width_cm : 0u;
-        so.height_cm = g_has_edid ? g_edid_mode.height_cm : 0u;
-        so.manufacturer = g_has_edid ? g_edid_mode.manufacturer : "";
-        so.product_name = g_has_edid ? g_edid_mode.monitor_name : "";
-        so.edid = g_has_edid ? g_edid_block0 : nullptr;
+        const iomfb::Scanout so = build_iomfb_scanout(connected_at_boot);
         g_mfb_instance = iomfb::start(prov, so);
-        if (g_mfb_instance) return;
+        if (g_mfb_instance) {
+            g_native_iomfb = true;
+            return;
+        }
         klog("[RAVYN-IOMFB] native framebuffer could not be created; using the user-client path\n");
     }
 
@@ -784,6 +867,7 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     set_vslot(g_mfb_uc_vptr, kpi::kSlotUCInitWithTask4, mfb_uc_initWithTask4);
     set_vslot(g_mfb_uc_vptr, kpi::kSlotUCClientClose, mfb_uc_clientClose);
     set_vslot(g_mfb_uc_vptr, kpi::kSlotUCExternalMethod, mfb_uc_externalMethod);
+    set_vslot(g_mfb_uc_vptr, kpi::kSlotUCRegisterNotificationPort, mfb_uc_registerNotificationPort);
 
     mem_zero(g_mfb_instance, kMfbInstanceSize);
     set_vslot(g_mfb_vptr, kpi::kSlotDtorD1, dtor_noop);
@@ -841,6 +925,278 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
          g_fb.width, g_fb.height, reinterpret_cast<unsigned long long>(g_fb_pixels), g_mfb_display_id);
 }
 
+/* ---- Firmware-mailbox HDMI hot-plug monitor (ported from Pectin, 60541f9, by Cosmo) ----
+ * Default OFF; enabled via malum_hotplug=1 (or 2 to force connected at boot).
+ * Uses BCM2712 BSC DDC0/DDC1 presence probes and VideoCore mailbox framebuffer allocation only
+ * (never GPL KMS). */
+hotplug::Monitor g_hp_mon{};
+uint32_t g_hp_port = 0u;
+bool g_hp_boot_port_known = false;
+bool g_hp_edid_from_ddc = false;
+uint32_t g_hp_quiet_logs = 0u;
+
+bool parse_boot_res_arg(uint32_t &out_w, uint32_t &out_h) noexcept {
+    char buf[32]{};
+    if (!kpi_PE_parse_boot_argn("pi5_res", buf, static_cast<int>(sizeof(buf) - 1u))) return false;
+    return hotplug::parse_resolution_arg(buf, out_w, out_h);
+}
+
+bool hp_probe(hotplug::EdidId &id, uint32_t &port, uint32_t st_out[2]) noexcept {
+    const bool first_edid_on_known_port =
+        g_hp_boot_port_known && !g_hp_mon.ddc_seen && g_hp_mon.state == hotplug::State::kConnected;
+    const uint32_t port_count = first_edid_on_known_port ? 1u : 2u;
+    for (uint32_t k = 0u; k < port_count; ++k) {
+        const uint32_t p = (g_hp_port + k) & 1u;
+        uint8_t head[32]{};
+        uint32_t st = 0u;
+        const mbox::DdcProbe r = mbox::probe_ddc(p, head, &st);
+        st_out[p] = st;
+        if (r == mbox::DdcProbe::kEdid) {
+            id = hotplug::edid_id_from(head, p);
+            port = p;
+            return true;
+        }
+    }
+    id = hotplug::EdidId{};
+    return false;
+}
+
+void hp_set_connection(uint64_t state) noexcept {
+    __atomic_store_n(&g_digital_out_state, state, __ATOMIC_RELEASE);
+    if (g_native_iomfb) {
+        iomfb::set_connected(state != 0u);
+    } else {
+        send_legacy_hotplug(state);
+    }
+}
+
+bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
+    IOMemoryDescriptor *md =
+        kpi_IOMemoryDescriptor_withPhysicalAddress(fbi.phys_addr, fbi.size, kIODirectionInOut);
+    constexpr uint32_t kIOMapWriteCombineCache = 0x400u;
+    IOMemoryMap *map = md ? kpi_IOMemoryDescriptor_map(md, kIOMapWriteCombineCache) : nullptr;
+    uint8_t *pixels = map ? reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map)) : nullptr;
+    if (!md || !map || !pixels || !g_fb_lock) {
+        if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+        if (md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(md));
+        return false;
+    }
+    const uint32_t frame = fbi.pitch * fbi.height;
+    kpi_IOLockLock(g_fb_lock);
+    IOMemoryDescriptor *free_md = g_fb_md_retired;
+    IOMemoryMap *free_map = g_fb_map_retired;
+    g_fb_md_retired = g_fb_md;
+    g_fb_map_retired = g_fb_map;
+    g_fb = {fbi.phys_addr, fbi.width, fbi.height, fbi.pitch, fbi.size};
+    g_fb_md = md;
+    g_fb_map = map;
+    g_fb_pixels = pixels;
+    g_fb_frame_bytes = frame;
+    g_fb_double_buffered = (fbi.virtual_height >= fbi.height * 2u) && (fbi.size >= frame * 2u);
+    g_fb_back_idx = g_fb_double_buffered ? 1u : 0u;
+    g_fb_is_firmware = true;
+    g_fb_is_virtual = false;
+    kpi_IOLockUnlock(g_fb_lock);
+    if (free_map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(free_map));
+    if (free_md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(free_md));
+
+    if (g_prov_instance) {
+        auto *prov = static_cast<IOService *>(g_prov_instance);
+        kpi_IORegistryEntry_setPropU64(prov, "width", fbi.width, 32u);
+        kpi_IORegistryEntry_setPropU64(prov, "height", fbi.height, 32u);
+        kpi_IORegistryEntry_setPropU64(prov, "stride", fbi.pitch, 32u);
+    }
+    return true;
+}
+
+bool hp_bring_up(const mbox::EdidMode &mode, mbox::FramebufferInfo &fbi) noexcept {
+    uint32_t boot_w = 0u, boot_h = 0u;
+    (void)parse_boot_res_arg(boot_w, boot_h);
+    hotplug::Mode cand[4]{};
+    const uint32_t n = hotplug::scanout_candidates(boot_w, boot_h, mode.width, mode.height, cand);
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (mbox::alloc_framebuffer(cand[i].w, cand[i].h, 32u, fbi, true) && fbi.width == cand[i].w &&
+            fbi.height == cand[i].h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum class ConnectKind : uint8_t { kFresh, kSwap, kFirstEdid };
+
+bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexcept {
+    uint8_t raw[256]{};
+    uint32_t len = 0u;
+    mbox::EdidMode mode{};
+    if (!mbox::read_ddc_edid_on_port(port, raw, &len) || !mbox::parse_edid_preferred_mode(raw, mode)) {
+        klog("[RAVYN-HOTPLUG] DDC%u EDID read failed; monitor not driven yet\n", port);
+        out_id = hotplug::EdidId{};
+        return false;
+    }
+    out_id = hotplug::edid_id_from(raw, port);
+    g_hp_port = port;
+    g_hp_edid_from_ddc = true;
+
+    uint32_t boot_w = 0u, boot_h = 0u;
+    (void)parse_boot_res_arg(boot_w, boot_h);
+    hotplug::Mode cand[4]{};
+    const uint32_t n = hotplug::scanout_candidates(boot_w, boot_h, mode.width, mode.height, cand);
+    const bool realloc = (kind != ConnectKind::kFirstEdid) && n > 0u &&
+                         hotplug::needs_new_scanout(g_fb_is_firmware, g_fb.width, g_fb.height, cand[0]);
+
+    if (kind == ConnectKind::kSwap && __atomic_load_n(&g_digital_out_state, __ATOMIC_ACQUIRE) != 0u) {
+        hp_set_connection(0u);
+        kpi_IOSleep(1000u);
+    }
+    if (realloc) {
+        (void)mbox::blank_screen(false);
+        mbox::FramebufferInfo fbi{};
+        if (!hp_bring_up(mode, fbi) || !hp_switch_fb(fbi)) return false;
+    }
+
+    if (g_fb_lock) kpi_IOLockLock(g_fb_lock);
+    bool new_edid = !g_has_edid;
+    for (uint32_t i = 0u; !new_edid && i < 128u; ++i)
+        new_edid = (raw[i] != g_edid_block0[i]);
+    mem_copy(g_edid_block0, raw, 128u);
+    g_edid_mode = mode;
+    g_has_edid = true;
+    if (g_fb_lock) kpi_IOLockUnlock(g_fb_lock);
+
+    const bool rebuild = new_edid || realloc;
+    const bool was_connected = __atomic_load_n(&g_digital_out_state, __ATOMIC_ACQUIRE) != 0u;
+    __atomic_store_n(&g_digital_out_state, 1u, __ATOMIC_RELEASE);
+    if (g_native_iomfb) {
+        if (rebuild) {
+            iomfb::reconfigure(build_iomfb_scanout(true), true);
+        } else if (!was_connected) {
+            iomfb::set_connected(true);
+        }
+    } else if (rebuild || !was_connected) {
+        if (g_mfb_instance) {
+            auto *mfb = static_cast<IOService *>(g_mfb_instance);
+            *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(g_mfb_instance) + 0x1bf0u) = g_fb.width;
+            *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(g_mfb_instance) + 0x1bf4u) = g_fb.height;
+            kpi_IORegistryEntry_setPropU64(mfb, "DisplayWidth", g_fb.width, 32u);
+            kpi_IORegistryEntry_setPropU64(mfb, "DisplayHeight", g_fb.height, 32u);
+        }
+        send_legacy_hotplug(1u);
+    }
+    klog("[RAVYN-HOTPLUG] display %ux%u ready on DDC%u (%s)\n", g_fb.width, g_fb.height, port,
+         realloc ? "new firmware framebuffer" : "framebuffer kept");
+    return true;
+}
+
+void hp_thread(void *) noexcept {
+    klog("[RAVYN-HOTPLUG] monitor watch started (state=%u ddc=%u)\n", static_cast<uint32_t>(g_hp_mon.state),
+         g_hp_mon.ddc_seen ? 1u : 0u);
+    for (;;) {
+        const uint32_t interval = g_hp_mon.poll_interval_ms();
+        kpi_IOSleep(interval);
+        hotplug::EdidId seen{};
+        uint32_t port = g_hp_port;
+        uint32_t st[2]{};
+        const bool answered = hp_probe(seen, port, st);
+        const hotplug::Event ev = g_hp_mon.on_probe(answered, seen, interval);
+        if (ev == hotplug::Event::kNone) continue;
+        if (ev != hotplug::Event::kRetry || g_hp_quiet_logs < 6u) {
+            klog("[RAVYN-HOTPLUG] event %s (DDC%u)\n", hotplug::event_name(ev), port);
+        }
+        hotplug::EdidId id{};
+        switch (ev) {
+        case hotplug::Event::kConnect:
+        case hotplug::Event::kRetry:
+            g_hp_port = port;
+            if (hp_connect(ConnectKind::kFresh, port, id)) {
+                g_hp_mon.connected(id);
+                g_hp_quiet_logs = 0u;
+            } else {
+                g_hp_mon.scanout_failed(id.valid ? id : seen);
+                if (g_hp_quiet_logs < 6u) ++g_hp_quiet_logs;
+            }
+            break;
+        case hotplug::Event::kChanged: {
+            g_hp_port = port;
+            const ConnectKind kind =
+                (!g_has_edid || !g_hp_edid_from_ddc) ? ConnectKind::kFirstEdid : ConnectKind::kSwap;
+            if (hp_connect(kind, port, id)) {
+                g_hp_mon.connected(id);
+            } else if (kind == ConnectKind::kSwap) {
+                if (__atomic_load_n(&g_digital_out_state, __ATOMIC_ACQUIRE) != 0u) hp_set_connection(0u);
+                g_hp_mon.scanout_failed(id.valid ? id : seen);
+            } else {
+                g_hp_mon.connected(id.valid ? id : seen);
+            }
+            break;
+        }
+        case hotplug::Event::kDisconnect:
+            klog("[RAVYN-HOTPLUG] monitor removed (DDC silent); reporting disconnected\n");
+            hp_set_connection(0u);
+            break;
+        case hotplug::Event::kNone:
+            break;
+        }
+    }
+}
+
+void start_hotplug_monitor(uint32_t hotplug_mode, bool edid_from_ddc, uint32_t ddc_port,
+                           bool firmware_port_known) noexcept {
+    if (hotplug_mode == 0u) return;
+    g_hp_edid_from_ddc = edid_from_ddc;
+    g_hp_port = ddc_port;
+    g_hp_boot_port_known = firmware_port_known;
+    const hotplug::EdidId boot_id =
+        (g_has_edid && edid_from_ddc) ? hotplug::edid_id_from(g_edid_block0, ddc_port) : hotplug::EdidId{};
+    g_hp_mon.boot(g_fb_is_firmware, g_has_edid && edid_from_ddc, boot_id);
+    if (!mbox::is_ready() || !kpi_IOCreateThread(hp_thread, nullptr)) {
+        klog("[RAVYN-HOTPLUG] monitor watch thread not started (mailbox ready=%u)\n",
+             mbox::is_ready() ? 1u : 0u);
+    }
+}
+
+bool alloc_virtual_1080p_fb(PE_Video &vid) noexcept {
+    constexpr uint32_t kVirtW = 1920u;
+    constexpr uint32_t kVirtH = 1080u;
+    constexpr uint32_t kVirtStride = kVirtW * 4u;
+    constexpr uint32_t kVirtSize = kVirtStride * kVirtH;
+    IOBufferMemoryDescriptor *bmd =
+        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kVirtSize, kHostPageSize);
+    if (!bmd) return false;
+    auto *md = reinterpret_cast<IOMemoryDescriptor *>(bmd);
+    if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+        return false;
+    }
+    void *va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd);
+    IOByteCount seg_len = 0u;
+    const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, 0u, &seg_len, 0u);
+    if (!va || pa == 0ULL) {
+        (void)kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+        return false;
+    }
+    mem_zero(va, kVirtSize);
+    g_fb_md = md;
+    g_fb_pixels = static_cast<uint8_t *>(va);
+    g_fb_frame_bytes = kVirtSize;
+    g_fb_double_buffered = false;
+    g_fb_back_idx = 0u;
+    g_fb_is_firmware = false;
+    g_fb_is_virtual = true;
+    mem_zero(&vid, sizeof(vid));
+    vid.v_baseAddr = static_cast<unsigned long>(pa);
+    vid.v_rowBytes = static_cast<unsigned long>(kVirtStride);
+    vid.v_width = static_cast<unsigned long>(kVirtW);
+    vid.v_height = static_cast<unsigned long>(kVirtH);
+    vid.v_depth = 32ul;
+    vid.v_display = 1ul;
+    vid.v_length = static_cast<unsigned long>(kVirtSize);
+    klog("[RAVYN-DISP] Virtual 1080p headless desktop FB allocated: pa=0x%llx va=0x%llx 1920x1080x32\n",
+         static_cast<unsigned long long>(pa), reinterpret_cast<unsigned long long>(va));
+    return true;
+}
+
 } // namespace
 
 bool register_display() noexcept {
@@ -882,13 +1238,46 @@ bool register_display() noexcept {
         return false;
     }
 
+    uint32_t hidpi_arg = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_hidpi", &hidpi_arg, sizeof(hidpi_arg));
+    g_hidpi_enabled = (hidpi_arg != 0u);
+    uint32_t virt_arg = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_virtual_display", &virt_arg, sizeof(virt_arg));
+    uint32_t hotplug_mode = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_hotplug", &hotplug_mode, sizeof(hotplug_mode));
+
+    uint32_t fw_display_id = 0u;
+    const int fw_port =
+        mbox::get_display_id(0u, fw_display_id) ? hotplug::hdmi_port_for_display_id(fw_display_id) : -1;
+    const bool fw_port_known = (fw_port >= 0);
+    uint32_t ddc_port = fw_port_known ? static_cast<uint32_t>(fw_port) : 0u;
+    bool edid_from_ddc = false;
+    if (hotplug_mode != 0u && !g_has_edid) {
+        uint8_t ddc_raw[256]{};
+        uint32_t ddc_len = 0u;
+        const bool ddc_ok = fw_port_known ? mbox::read_ddc_edid_on_port(ddc_port, ddc_raw, &ddc_len)
+                                          : mbox::read_ddc_edid(ddc_raw, &ddc_len, &ddc_port);
+        if (ddc_ok && mbox::parse_edid_preferred_mode(ddc_raw, g_edid_mode)) {
+            mem_copy(g_edid_block0, ddc_raw, 128u);
+            g_has_edid = true;
+            edid_from_ddc = true;
+            klog("[PI5-DISP] EDID from DDC%u (%uB): mfg=%s name='%s' native=%ux%u@%u.%03uHz\n", ddc_port,
+                 ddc_len, g_edid_mode.manufacturer,
+                 g_edid_mode.monitor_name[0] ? g_edid_mode.monitor_name : "HDMI", g_edid_mode.width,
+                 g_edid_mode.height, g_edid_mode.refresh_mhz / 1000u, g_edid_mode.refresh_mhz % 1000u);
+        }
+    }
+
     PE_Video vid{};
     const IOReturn kr = kpi_IOPlatformExpert_getConsoleInfo(platform, &vid);
     mbox::FramebufferInfo fbi{};
-    // The monitor's native mode when its EDID is known (no scaling), else 1080p, else 1024x768.
+    uint32_t boot_w = 0u, boot_h = 0u;
+    const bool has_boot_res = parse_boot_res_arg(boot_w, boot_h);
+    // Resolution order: pi5_res=WxH > monitor native EDID > 1080p > 1024x768.
     const bool native_ok = g_has_edid && g_edid_mode.width >= 640u && g_edid_mode.width <= 2560u &&
                            g_edid_mode.height >= 480u && g_edid_mode.height <= 1600u;
-    if ((native_ok && mbox::alloc_framebuffer(g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
+    if ((has_boot_res && mbox::alloc_framebuffer(boot_w, boot_h, 32u, fbi, true)) ||
+        (native_ok && mbox::alloc_framebuffer(g_edid_mode.width, g_edid_mode.height, 32u, fbi, true)) ||
         mbox::alloc_framebuffer(1920u, 1080u, 32u, fbi, true) ||
         mbox::alloc_framebuffer(1024u, 768u, 32u, fbi, true)) {
         mem_zero(&vid, sizeof(vid));
@@ -903,14 +1292,20 @@ bool register_display() noexcept {
         g_fb_frame_bytes = fbi.pitch * fbi.height;
         g_fb_double_buffered = (fbi.virtual_height >= fbi.height * 2u) && (fbi.size >= g_fb_frame_bytes * 2u);
         g_fb_back_idx = g_fb_double_buffered ? 1u : 0u;
+        g_fb_is_firmware = true;
+        g_fb_is_virtual = false;
         klog("[RAVYN-DISP] VideoCore HDMI FB allocated: pa=0x%llx %ux%u (vh=%u dbl=%u) stride=%u bpp=%u "
              "sz=%u\n",
              static_cast<unsigned long long>(fbi.phys_addr), fbi.width, fbi.height, fbi.virtual_height,
              g_fb_double_buffered ? 1u : 0u, fbi.pitch, fbi.depth, fbi.size);
+    } else if (virt_arg != 0u && alloc_virtual_1080p_fb(vid)) {
+        kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, 1u);
     } else if (kr == kIOReturnSuccess && vid.v_baseAddr != 0ul && vid.v_width != 0ul && vid.v_height != 0ul) {
         g_fb_frame_bytes = static_cast<uint32_t>(vid.v_rowBytes * vid.v_height);
         g_fb_double_buffered = false;
         g_fb_back_idx = 0u;
+        g_fb_is_firmware = false;
+        g_fb_is_virtual = false;
         klog("[RAVYN-DISP] Headless fallback FB active: pa=0x%lx %lux%lu stride=%lu depth=%lu\n",
              vid.v_baseAddr, vid.v_width, vid.v_height, vid.v_rowBytes, vid.v_depth);
     } else {
@@ -958,10 +1353,16 @@ bool register_display() noexcept {
     g_fb.height = static_cast<uint32_t>(vid.v_height);
     g_fb.stride = static_cast<uint32_t>(vid.v_rowBytes);
     g_fb.size = static_cast<uint32_t>(vid.v_length ? vid.v_length : (vid.v_rowBytes * vid.v_height));
-    g_fb_md = kpi_IOMemoryDescriptor_withPhysicalAddress(g_fb.phys_addr, g_fb.size, kIODirectionInOut);
+    if (!g_fb_md) {
+        g_fb_md = kpi_IOMemoryDescriptor_withPhysicalAddress(g_fb.phys_addr, g_fb.size, kIODirectionInOut);
+    }
+
+    const bool connected_boot = g_fb_is_virtual || hotplug::connected_at_boot(g_fb_is_firmware, hotplug_mode);
+    __atomic_store_n(&g_digital_out_state, connected_boot ? 1u : 0u, __ATOMIC_RELEASE);
 
     /* Register IOMobileFramebuffer (WindowServer / SkyLight / QuartzCore scanout) */
-    register_mobile_framebuffer(prov);
+    register_mobile_framebuffer(prov, connected_boot);
+    start_hotplug_monitor(hotplug_mode, edid_from_ddc, ddc_port, fw_port_known);
 
     /* Also attach Apple's built-in IOBootFramebuffer */
     IOService *fb = kpi_IOBootFramebuffer_alloc(&kpi_gMetaClass_IOBootFramebuffer);
