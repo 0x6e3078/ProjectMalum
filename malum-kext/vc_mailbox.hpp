@@ -19,9 +19,9 @@ Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttle
 namespace ravyn::mbox {
 
 /* Clock IDs defined by Raspberry Pi firmware Property Mailbox protocol */
-inline constexpr uint32_t kClkArm   = 3u;
-inline constexpr uint32_t kClkCore  = 4u;
-inline constexpr uint32_t kClkV3d   = 5u;
+inline constexpr uint32_t kClkArm = 3u;
+inline constexpr uint32_t kClkCore = 4u;
+inline constexpr uint32_t kClkV3d = 5u;
 inline constexpr uint32_t kClkEmmc2 = 12u;
 
 /* Raspberry Pi 5 DA9091 PMIC RTC register IDs (drivers/rtc/rtc-rpi.c) */
@@ -95,11 +95,13 @@ bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept;
 /* GET_BOARD_MAC_ADDRESS (0x00010003): the board's base (Ethernet) MAC from OTP. */
 bool get_board_mac(uint8_t out_mac[6]) noexcept;
 bool get_board_serial(char (&out)[17]) noexcept;
+/* GET_GENCMD_RESULT (0x00030080): run a VideoCore vcgencmd command over the property channel. */
+bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status = nullptr) noexcept;
 
 uint32_t v3d_target_hz() noexcept;
 uint32_t arm_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;
-void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
-                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept;
+void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
+                       uint32_t *actual_v3d_mhz) noexcept;
 
-}  // namespace ravyn::mbox
+} // namespace ravyn::mbox

@@ -113,10 +113,22 @@ class DeviceTree:
 
     def serialize(self) -> bytes:
         out = bytearray()
-        self._emit(self.root, out)
+        self._emit(self.root, out, None)
         return bytes(out)
 
-    def _emit(self, path: str, out: bytearray) -> None:
+    def serialize_indexed(self) -> tuple[bytes, dict[str, tuple[int, int]]]:
+        """Return the serialized tree and each property's (byte_offset, unpadded_size)."""
+        out = bytearray()
+        locations: dict[str, tuple[int, int]] = {}
+        self._emit(self.root, out, locations)
+        return bytes(out), locations
+
+    def _emit(
+        self,
+        path: str,
+        out: bytearray,
+        locations: dict[str, tuple[int, int]] | None,
+    ) -> None:
         props = self.nodes[path]
         kids = self.children.get(path, [])
         out += struct.pack("<2I", len(props), len(kids))
@@ -128,9 +140,11 @@ class DeviceTree:
                 raise ValueError(f"property {p.name!r} too large")
             out += name.ljust(PROP_NAME_LEN, b"\0")
             out += struct.pack("<I", len(p.value) | (PLACEHOLDER if p.placeholder else 0))
+            if locations is not None:
+                locations[f"{path}/{p.name}"] = (len(out), len(p.value))
             out += p.value + bytes(-len(p.value) & 3)
         for kid in kids:
-            self._emit(kid, out)
+            self._emit(kid, out, locations)
 
 
 def _fmt(p: Property) -> str:

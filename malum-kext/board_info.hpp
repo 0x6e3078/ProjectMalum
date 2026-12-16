@@ -4,6 +4,22 @@
 
 namespace ravyn::board {
 
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
+ * The BCM2712 D0 pin controller has fewer registers (0x20 bytes vs 0x30 on C0). Use the
+ * model and PCB revision fields of the firmware board revision, independent of RAM size. */
+constexpr bool is_bcm2712_d0(uint32_t revision) noexcept {
+    switch ((revision >> 4) & 255u) {
+    case 0x17u:
+        return (revision & 15u) != 0u; // Pi 5 rev 1.1 and later
+    case 0x18u:                        // CM5
+    case 0x19u:                        // Pi 500 / Pi 500+
+    case 0x1au:
+        return true; // CM5 Lite
+    default:
+        return false;
+    }
+}
+
 /* Raspberry Pi firmware wiki, Mailbox property interface. Unknown tags can be
  * ignored even on a successful call. Later formats may return a longer length. */
 constexpr bool has_reply(uint32_t code, uint32_t bytes) noexcept {

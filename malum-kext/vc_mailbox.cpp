@@ -36,6 +36,8 @@ inline constexpr uint32_t kTagGetMinClockRate = 0x00030007u;
 inline constexpr uint32_t kTagGetMaxTemp = 0x0003000au;
 inline constexpr uint32_t kTagGetThrottled = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
+inline constexpr uint32_t kTagGetGencmdResult = 0x00030080u;
+inline constexpr uint32_t kGencmdMaxString = 1024u;
 inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
 inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
 inline constexpr uint32_t kTagSetClockState = 0x00038001u;
@@ -65,7 +67,7 @@ bool g_timeout_logged = false;
  * the request, echoing buffer size, success code, tag and value-buffer size. A late
  * reply to an earlier timed-out call is rejected by the header/tag checks below. */
 bool call_property(uint32_t *words, uint32_t count) noexcept {
-    if (!g.ready || count < 4u || count > 256u) return false;
+    if (!g.ready || count < 4u || count > 272u) return false;
     const uint32_t total_bytes = count * 4u;
     const uint32_t req_tag = words[2];
     kpi_IOLockLock(g.lock);
@@ -575,6 +577,36 @@ bool get_board_serial(char (&out)[17]) noexcept {
     uint32_t req[8] = {32u, 0u, kTagGetBoardSerial, 8u, 0u, 0u, 0u, 0u};
     return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagGetBoardSerial, req[2], 8u, req[3]) &&
            board::format_serial(req[5], req[6], out);
+}
+
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status) noexcept {
+    if (out && out_len) out[0] = '\0';
+    if (!g.ready || !cmd || !out || out_len < 2u) return false;
+    uint32_t len = 0;
+    while (cmd[len])
+        ++len;
+    if (len + 1u >= kGencmdMaxString) return false;
+
+    /* Layout used by vcgencmd: {size, code, tag, buf_len, req_len, status, string[1024], end}. */
+    constexpr uint32_t kWords = 6u + kGencmdMaxString / 4u + 1u;
+    static_assert(kWords * 4u <= 0x1000u, "gencmd request must fit the 4 KiB DMA arena");
+    uint32_t req[kWords];
+    mem_zero(req, sizeof(req));
+    req[0] = kWords * 4u;
+    req[2] = kTagGetGencmdResult;
+    req[3] = kGencmdMaxString;
+    auto *str = reinterpret_cast<char *>(&req[6]);
+    for (uint32_t i = 0; i < len; ++i)
+        str[i] = cmd[i];
+    if (!call_property(req, kWords)) return false;
+    if ((req[4] & 0x80000000u) == 0u) return false;
+    if (out_status) *out_status = req[5];
+    uint32_t i = 0;
+    for (; i + 1u < out_len && i < kGencmdMaxString && str[i]; ++i)
+        out[i] = str[i];
+    out[i] = '\0';
+    return true;
 }
 
 bool get_board_mac(uint8_t out_mac[6]) noexcept {

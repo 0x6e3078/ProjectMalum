@@ -21,6 +21,7 @@
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "status_bcm2712.hpp"
+#include "sysinfo_pi5.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
 #include "led_bcm2712.hpp"
@@ -46,31 +47,29 @@ extern "C" void *memset(void *dst, int c, size_t n) {
 /* Darwin ARM64 variadic ABI trampoline:
  *   x0 = fmt, x1 = const uint64_t *args, x2 = count
  * Places args[0..count-1] sequentially at [sp + 0..], 16-byte aligned, then calls kpi_IOLog. */
-__asm__(
-    ".text\n"
-    ".balign 4\n"
-    ".global ravyn_darwin_iolog_tramp\n"
-    "ravyn_darwin_iolog_tramp:\n"
-    "  stp x29, x30, [sp, #-16]!\n"
-    "  mov x29, sp\n"
-    "  cbz x2, 2f\n"
-    "  lsl x3, x2, #3\n"
-    "  add x3, x3, #15\n"
-    "  and x3, x3, #~15\n"
-    "  sub sp, sp, x3\n"
-    "  mov x4, #0\n"
-    "1:\n"
-    "  ldr x5, [x1, x4, lsl #3]\n"
-    "  str x5, [sp, x4, lsl #3]\n"
-    "  add x4, x4, #1\n"
-    "  cmp x4, x2\n"
-    "  b.lo 1b\n"
-    "2:\n"
-    "  bl kpi_IOLog\n"
-    "  mov sp, x29\n"
-    "  ldp x29, x30, [sp], #16\n"
-    "  ret\n"
-);
+__asm__(".text\n"
+        ".balign 4\n"
+        ".global ravyn_darwin_iolog_tramp\n"
+        "ravyn_darwin_iolog_tramp:\n"
+        "  stp x29, x30, [sp, #-16]!\n"
+        "  mov x29, sp\n"
+        "  cbz x2, 2f\n"
+        "  lsl x3, x2, #3\n"
+        "  add x3, x3, #15\n"
+        "  and x3, x3, #~15\n"
+        "  sub sp, sp, x3\n"
+        "  mov x4, #0\n"
+        "1:\n"
+        "  ldr x5, [x1, x4, lsl #3]\n"
+        "  str x5, [sp, x4, lsl #3]\n"
+        "  add x4, x4, #1\n"
+        "  cmp x4, x2\n"
+        "  b.lo 1b\n"
+        "2:\n"
+        "  bl kpi_IOLog\n"
+        "  mov sp, x29\n"
+        "  ldp x29, x30, [sp], #16\n"
+        "  ret\n");
 
 /* The platform device already exists at bsd_init. Replace only the public
  * OSString. The device tree and the platform UUID keep their original values. */
@@ -88,8 +87,8 @@ static void publish_board_serial() noexcept {
     ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
 }
 
-extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize,
-                                              uint32_t *rootDev, uint32_t *flags) {
+extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
+                                              uint32_t *flags) {
     static bool s_initialized = false;
     if (!s_initialized) {
         s_initialized = true;
@@ -99,7 +98,10 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
             ravyn::status::Stages stages{};
             stages.mailbox = ravyn::mbox::init();
-            if (stages.mailbox) publish_board_serial();
+            if (stages.mailbox) {
+                publish_board_serial();
+                ravyn::sysinfo::publish();
+            }
             ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
             stages.rtc = ravyn::rtc::register_rtc();
             ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");

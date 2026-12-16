@@ -13,9 +13,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "board_info.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::platform {
+
+using board::is_bcm2712_d0;
 
 using phys_addr_t = uint64_t;
 using dma_addr_t = uint64_t;

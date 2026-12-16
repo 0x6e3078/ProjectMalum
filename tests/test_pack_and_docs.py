@@ -78,5 +78,22 @@ class TestMalumPackCli(unittest.TestCase):
         self.assertEqual(args.extra_args, "ravyn_pi5=1 malum_sd_bench=0")
 
 
+class TestPlatformProfilesAndPacker(unittest.TestCase):
+    def test_config_profiles_exist(self):
+        for name in ("cm5-nvme.txt", "pi5-usb.txt"):
+            p = REPO_ROOT / "config" / name
+            self.assertTrue(p.is_file(), f"missing config profile: {p}")
+            text = p.read_text(encoding="utf-8")
+            self.assertIn("kernel=kernel_2712.img", text)
+            self.assertIn("arm_64bit=1", text)
+
+    def test_packer_reserves_firmware_fdt_and_dram_type(self):
+        src = PACK_PATH.read_text(encoding="utf-8")
+        self.assertIn('"dram-type"', src)
+        self.assertIn('"firmware-fdt"', src)
+        self.assertIn("serialize_indexed()", src)
+        self.assertIn("mov     x17, x0", src)
+
+
 if __name__ == "__main__":
     unittest.main()

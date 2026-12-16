@@ -215,6 +215,10 @@ If you'd like to support the project, consider [sponsoring its development](http
 
 ---
 
+## Acknowledgments
+
+- **Cosmo** ([Pectin](https://github.com/Cosmo/pectin), used with permission): BCM2712 C0/D0 stepping guards, bounded firmware FDT reader and cooling/console topology discovery, CM5 and Pi 500+ board detection, LPDDR4X/bootloader System Information reporting, Stage-1 firmware FDT handover, and board `config/` profiles.
+
 ## License
 
 See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

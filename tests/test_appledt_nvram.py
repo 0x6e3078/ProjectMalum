@@ -60,6 +60,16 @@ class TestDeviceTree(unittest.TestCase):
         self.assertEqual(again.get("/device-tree/arm-io/uart0", "reg"), b"\1\2\3")
         self.assertEqual(len(again.children["/device-tree/arm-io"]), 2)
 
+    def test_serialize_indexed_matches_serialize(self) -> None:
+        dt = appledt.DeviceTree(sample_dt())
+        dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
+        out, offs = dt.serialize_indexed()
+        self.assertEqual(out, dt.serialize())
+        off, length = offs["/device-tree/chosen/firmware-fdt"]
+        self.assertEqual(off % 4, 0)
+        self.assertEqual(length, 16)
+        self.assertEqual(out[off : off + length], bytes(16))
+
     def test_set_on_missing_node_fails(self) -> None:
         with self.assertRaises(KeyError):
             appledt.DeviceTree(sample_dt()).set("/device-tree/nope", "x", b"")

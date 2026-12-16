@@ -35,6 +35,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
+    ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
     ("kpi_current_thread", "_current_thread"),
     ("kpi_thread_policy_set", "_thread_policy_set"),
     ("kpi_nanoseconds_to_absolutetime", "_nanoseconds_to_absolutetime"),
@@ -73,6 +74,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
     ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),
     ("kpi_IORegistryEntry_setPropObj", "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject"),
+    ("kpi_IORegistryEntry_copyProperty", "__ZNK15IORegistryEntry12copyPropertyEPKc"),
+    ("kpi_IORegistryEntry_getPlane", "__ZN15IORegistryEntry8getPlaneEPKc"),
+    ("kpi_IORegistryEntry_fromPath", "__ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_"),
     ("kpi_IORegistryEntry_getRegistryEntryID", "__ZN15IORegistryEntry18getRegistryEntryIDEv"),
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),

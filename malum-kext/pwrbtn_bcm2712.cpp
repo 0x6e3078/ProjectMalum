@@ -8,6 +8,7 @@
  */
 
 #include "pwrbtn_bcm2712.hpp"
+#include "board_info.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
@@ -103,11 +104,12 @@ IOReturn hid_newReportDescriptor(const void *, IOMemoryDescriptor **out_desc) no
 }
 
 void configure_pin() noexcept {
+    const uint32_t rev = mbox::board_revision();
+    const bool is_d0 = board::is_bcm2712_d0(rev);
     MmioRegion pinctrl;
-    if (pinctrl.map(kPinctrlPhys, 0x1000u)) {
-        /* Board revision low nibble: 0 = C0, >= 1 = D0 (same test as sdio_bcm2712.cpp) */
-        const uint32_t rev = mbox::board_revision();
-        const PinRegs &r = ((rev & 0xFu) >= 1u) ? kGpio20D0 : kGpio20C0;
+    /* D0 pinctrl@7d504100 is 0x20 bytes; reading C0 pad_reg=8 (+0x20) on D0 causes an AXI SError. */
+    if (pinctrl.map(kPinctrlPhys, is_d0 ? 0x20u : 0x30u)) {
+        const PinRegs &r = is_d0 ? kGpio20D0 : kGpio20C0;
         const uint32_t mux_off = r.mux_reg * 4u, mux_sh = r.mux_field * 4u;
         pinctrl.wr32(mux_off, pinctrl.rd32(mux_off) & ~(0xFu << mux_sh));
         const uint32_t pad_off = r.pad_reg * 4u, pad_sh = r.pad_field * 2u;

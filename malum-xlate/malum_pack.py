@@ -222,6 +222,8 @@ def main():
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
     dt.put_u64("/device-tree/chosen", "dram-size", managed_mem)
+    # System Information > Memory reads /chosen "dram-type". Every BCM2712 Pi 5 ships LPDDR4X.
+    dt.put("/device-tree/chosen", "dram-type", b"LPDDR4X\x00")
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
     dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
@@ -302,7 +304,13 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []
 
-    dt_blob = dt.serialize()
+    # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
+    # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
+    dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
+    dt_blob, dt_offs = dt.serialize_indexed()
+    off_fdt, fdt_len = dt_offs["/device-tree/chosen/firmware-fdt"]
+    if off_fdt % 4 or fdt_len != 16 or dt_blob[off_fdt : off_fdt + fdt_len] != bytes(16):
+        raise ValueError("Invalid /chosen/firmware-fdt reservation in DeviceTree")
     (WORK / "vma2_pi5.dt").write_bytes(dt_blob)
 
     # 3. Build macOS 27 boot_args (4 KiB)
@@ -355,6 +363,7 @@ _start:
     .word   0
 
 real_start:
+    mov     x17, x0                     /* save Pi firmware FDT pointer (Linux arm64 boot ABI) */
     msr     daifset, #0xf
     ldr     x20, ={hex(uart_pa)}
     adr     x0, msg_banner
@@ -383,6 +392,44 @@ real_start:
     ldr     x1, ={hex(DT_PA)}
     ldr     x2, ={hex(align64(len(dt_blob)))}
     bl      copy64
+
+    /* Record firmware FDT <pa, totalsize> into /chosen/firmware-fdt if valid and below EL2_PA.
+     * MMU is off: aligned 32-bit accesses only. */
+    ldr     x9, ={hex(DT_PA)}
+    ldr     x1, ={hex(off_fdt)}
+    add     x9, x9, x1
+    cbz     x17, fdt_none
+    tst     x17, #7
+    b.ne    fdt_none
+    ldr     x2, ={hex(EL2_PA)}
+    cmp     x17, x2
+    b.hs    fdt_none
+    ldr     w3, [x17, #0]
+    ldr     w4, =0xedfe0dd0             /* 0xd00dfeed big-endian */
+    cmp     w3, w4
+    b.ne    fdt_none
+    ldr     w5, [x17, #4]
+    rev     w5, w5                      /* totalsize */
+    cmp     w5, #0x28
+    b.lo    fdt_none
+    mov     w6, #0x100000
+    cmp     w5, w6
+    b.hi    fdt_none
+    add     x6, x17, w5, uxtw
+    cmp     x6, x2
+    b.hi    fdt_none
+    str     w17, [x9, #0]
+    lsr     x7, x17, #32
+    str     w7, [x9, #4]
+    str     w5, [x9, #8]
+    str     wzr, [x9, #12]
+    adr     x0, msg_fdt_ok
+    bl      puts
+    b       fdt_done
+fdt_none:
+    adr     x0, msg_fdt_none
+    bl      puts
+fdt_done:
 
     /* Copy boot_args -> {hex(BA_PA)} */
     adr     x10, _start
@@ -555,6 +602,8 @@ mbox_req:
 msg_banner:  .asciz "\\r\\n[PI5-SILICON-M27] Stage-1 Relocator Online on BCM2712!\\r\\n"
 msg_copy_kc: .asciz "[PI5-SILICON-M27] Relocating Apple macOS 27.2.1 (26B131) vma2 (81.67 MB) -> 0x43004000...\\r\\n"
 msg_copy_rd: .asciz "[PI5-SILICON-M27] Relocating APFS Restore RAMDisk (358 MiB) -> 0x48400000...\\r\\n"
+msg_fdt_ok:  .asciz "[PI5-SILICON-M27] Firmware FDT recorded in /chosen/firmware-fdt\\r\\n"
+msg_fdt_none: .asciz "[PI5-SILICON-M27] No firmware FDT in x0 (leaving /chosen/firmware-fdt empty)\\r\\n"
 msg_fb_ok:   .asciz "[PI5-SILICON-M27] VideoCore HDMI 1024x768x32 Framebuffer Active!\\r\\n"
 msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2 Stub @ 0x40080000...\\r\\n"
 """
