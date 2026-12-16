@@ -7,6 +7,7 @@
 #include "vma2_kpi.hpp"
 #include "eth_rp1_macb.hpp"
 #include "fan_control.hpp"
+#include "pmic_rails.hpp"
 
 namespace ravyn::mbox {
 
@@ -58,6 +59,11 @@ struct State {
     uint32_t core_max_hz;
     bool thermal_throttled;
     board::Throttle throttle; /* boot, then owned by the watchdog */
+    uint32_t last_temp_millic;
+    uint32_t pmic_period_s;
+    uint64_t pmic_uv;
+    uint64_t pmic_ua;
+    bool pmic_ok;
 };
 
 State g{};
@@ -212,13 +218,39 @@ bool poll_throttle() noexcept {
 void thermal_watchdog_thread(void *) {
     constexpr uint32_t kHighMilliC = 82000u;
     constexpr uint32_t kLowMilliC = 72000u;
+    char *pmic_buf =
+        g.pmic_period_s != 0u ? static_cast<char *>(kpi_IOMallocData(kGencmdMaxString)) : nullptr;
+    uint32_t pmic_countdown = 1u;
+    bool pmic_have_buf = false;
+    bool pmic_published = false;
     for (;;) {
         kpi_IOSleep(fanctl::kPollMs);
         const bool throttle_ok = poll_throttle();
         const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
         nvme::poll_smart(now_ms);
+        if (pmic_buf && g.pmic_period_s != 0u) {
+            if (--pmic_countdown == 0u) {
+                pmic_countdown = g.pmic_period_s;
+                uint32_t pmic_status = 0u;
+                const bool ok =
+                    gencmd("pmic_read_adc", pmic_buf, kGencmdMaxString, &pmic_status) && pmic_status == 0u;
+                const char *text = ok ? pmic_buf : nullptr;
+                const auto core = pmic::read(text, "VDD_CORE");
+                if (core.paired()) {
+                    __atomic_store_n(&g.pmic_uv, core.uv, __ATOMIC_RELAXED);
+                    __atomic_store_n(&g.pmic_ua, core.ua, __ATOMIC_RELAXED);
+                }
+                __atomic_store_n(&g.pmic_ok, core.paired(), __ATOMIC_RELEASE);
+                pmic_have_buf = ok;
+                pmic_published = status::update_pmic(text);
+            } else if (pmic_have_buf && !pmic_published) {
+                pmic_published = status::update_pmic(pmic_buf);
+            }
+        }
         uint32_t temp = 0;
         const bool temp_ok = get_temperature(&temp);
+        if (temp_ok && temp > 0u && temp < 125000u)
+            __atomic_store_n(&g.last_temp_millic, temp, __ATOMIC_RELEASE);
         const uint32_t arm = arm_target_hz(), v3d = v3d_target_hz();
         if (temp_ok && !g.thermal_throttled && temp >= kHighMilliC) {
             __atomic_store_n(&g.thermal_throttled, true, __ATOMIC_RELAXED);
@@ -288,6 +320,11 @@ bool init() noexcept {
 
     g.arm_target_hz = boot_target_hz("pi5_arm_mhz", req_arm_mhz, g.arm_min_hz, g.arm_max_hz);
     g.v3d_target_hz = boot_target_hz("pi5_v3d_mhz", req_v3d_mhz, g.v3d_min_hz, g.v3d_max_hz);
+
+    uint32_t pmic_s = 30u;
+    kpi_PE_parse_boot_argn("malum_pmic_s", &pmic_s, sizeof(pmic_s));
+    if (pmic_s != 0u && pmic_s < 5u) pmic_s = 5u;
+    g.pmic_period_s = pmic_s;
 
     apply_target_clocks(true);
     klog("[RAVYN-MBOX] Starting thermal watchdog thread...\n");
@@ -631,6 +668,21 @@ uint32_t arm_target_hz() noexcept {
     return __atomic_load_n(&g.arm_target_hz, __ATOMIC_RELAXED);
 }
 
+bool latest_temperature_millic(uint32_t *out_millic) noexcept {
+    if (!out_millic) return false;
+    const uint32_t mc = __atomic_load_n(&g.last_temp_millic, __ATOMIC_ACQUIRE);
+    if (mc == 0u || mc >= 125000u) return false;
+    *out_millic = mc;
+    return true;
+}
+
+bool latest_pmic(uint64_t *out_uv, uint64_t *out_ua) noexcept {
+    if (!__atomic_load_n(&g.pmic_ok, __ATOMIC_ACQUIRE)) return false;
+    if (out_uv) *out_uv = __atomic_load_n(&g.pmic_uv, __ATOMIC_RELAXED);
+    if (out_ua) *out_ua = __atomic_load_n(&g.pmic_ua, __ATOMIC_RELAXED);
+    return true;
+}
+
 void query_telemetry(Telemetry &out) noexcept {
     mem_zero(&out, sizeof(out));
     out.board_rev = g.board_rev;
@@ -727,6 +779,9 @@ fanctl::Controller g_ctl;
 bool g_oc = false;
 uint32_t g_flags = 0;
 bool g_throttled = false;
+uint32_t g_last_duty = 0u;
+uint32_t g_last_rpm = 0u;
+bool g_last_measured = false;
 
 bool overclocked() noexcept {
     return mbox::arm_target_hz() > fanctl::kOverclockArmHz;
@@ -830,7 +885,25 @@ Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttle
     }
     g_flags = out.flags;
     g_throttled = throttled;
-    return {true, out.duty, fanctl::tach_rpm(tach), fanctl::stalled(out.flags)};
+    const uint32_t rpm = fanctl::tach_rpm(tach);
+    __atomic_store_n(&g_last_duty, out.duty, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_rpm, rpm, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_last_measured, tach != 0xFFFFFFFFu, __ATOMIC_RELEASE);
+    return {true, out.duty, rpm, fanctl::stalled(out.flags)};
+}
+
+void query_telemetry(Telemetry &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    (void)mbox::latest_temperature_millic(&out.temp_millic);
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return;
+    out.active = true;
+    out.automatic = true;
+    out.measured = __atomic_load_n(&g_last_measured, __ATOMIC_ACQUIRE);
+    out.duty = __atomic_load_n(&g_last_duty, __ATOMIC_RELAXED);
+    out.tach_rpm = out.measured ? __atomic_load_n(&g_last_rpm, __ATOMIC_RELAXED) : 0u;
+    out.controllable = false;
+    out.manual = false;
+    out.requested_rpm = 0u;
 }
 
 } // namespace ravyn::fan

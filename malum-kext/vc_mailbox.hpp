@@ -12,8 +12,20 @@ struct Sample {
     uint32_t duty, rpm;
     bool stalled;
 };
+struct Telemetry {
+    uint32_t temp_millic;
+    uint32_t duty;
+    uint32_t tach_rpm;
+    uint32_t requested_rpm;
+    bool active;
+    bool automatic;
+    bool measured;
+    bool controllable;
+    bool manual;
+};
 /* Called by the thermal watchdog every fanctl::kPollMs; temp_ok is false when the read failed. */
 Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept;
+void query_telemetry(Telemetry &out) noexcept;
 } // namespace ravyn::fan
 
 namespace ravyn::mbox {
@@ -90,6 +102,8 @@ bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
 bool get_clock_rate(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_clock_measured(uint32_t clk_id, uint32_t *out_hz) noexcept;
 bool get_temperature(uint32_t *out_millic) noexcept;
+bool latest_temperature_millic(uint32_t *out_millic) noexcept;
+bool latest_pmic(uint64_t *out_uv, uint64_t *out_ua) noexcept;
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept;
 bool set_rtc_reg(uint32_t reg_id, uint32_t val) noexcept;
 /* GET_BOARD_MAC_ADDRESS (0x00010003): the board's base (Ethernet) MAC from OTP. */
