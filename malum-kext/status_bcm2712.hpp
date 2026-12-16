@@ -7,11 +7,12 @@ namespace ravyn::status {
 
 struct Stages {
     bool mailbox, rtc, sd, led, nvme, v3d, accelerator, display, ethernet, fan, apple_usb, usb, wifi,
-        power_button;
+        power_button, smc;
 };
 
 bool publish(const Stages &stages) noexcept;
 void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Throttle &throttle, bool thermal,
             const fan::Sample &fan) noexcept;
+bool update_pmic(const char *pmic_text) noexcept;
 
 } // namespace ravyn::status

@@ -37,5 +37,6 @@ bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;
 void poll_smart(uint32_t now_ms) noexcept;
+bool read_temperature_millic(uint32_t *out_millic) noexcept;
 
 } // namespace ravyn::nvme

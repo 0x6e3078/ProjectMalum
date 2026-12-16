@@ -684,6 +684,20 @@ void query_info(ControllerInfo &out) noexcept {
     mem_copy(&out, &g_nvme->info, sizeof(out));
 }
 
+bool read_temperature_millic(uint32_t *out_millic) noexcept {
+    if (!out_millic || !g_nvme || !g_nvme->online) return false;
+    SmartHealth s{};
+    {
+        platform::ScopedIoLock guard(g_nvme->lock);
+        s = g_nvme->info.smart;
+    }
+    if (!s.valid || s.temperature_k <= 273u) return false;
+    const uint32_t mc = temperature_c(s.temperature_k) * 1000u;
+    if (mc == 0u || mc >= 125000u) return false;
+    *out_millic = mc;
+    return true;
+}
+
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     if (!g_nvme || !g_nvme->online || !g_nvme->info.supports_trim || block_count == 0u) return false;
     if (start_lba >= g_nvme->info.total_blocks || block_count > (g_nvme->info.total_blocks - start_lba)) {

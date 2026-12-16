@@ -20,6 +20,7 @@
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
+#include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
 #include "v3d71_hw.hpp"
@@ -132,6 +133,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.wifi = ravyn::wifi::register_wifi();
             ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
             stages.power_button = ravyn::pwrbtn::register_power_button();
+            ravyn::klog("[RAVYN-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
+            stages.smc = ravyn::smc::start();
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
                 ravyn::udelay(300000u);
