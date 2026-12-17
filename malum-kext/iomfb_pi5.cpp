@@ -363,7 +363,9 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
     const uint32_t stride = g_out.stride;
     const uint32_t n = r.x1 - r.x0;
     const Mapped *l0 = g_l0;
-    const Cursor &c = g_cur;
+    /* A copy, not a reference: every band must see the same cursor (callers hold g_out.lock, which is also
+     * held while program_swap updates g_cur and the surface caches, so the mapping stays valid). */
+    const Cursor c = g_cur;
     const bool cur_on = c.visible && c.m && !c.screen.empty();
     const bool l0_scaled = l0 && (l0->width != g_out.width || l0->height != g_out.height) &&
                            g_out.width > 0u && g_out.height > 0u;
@@ -372,6 +374,7 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
         const uint32_t y1 = umin(r.y1, y0 + kBand);
         /* Our mapping of the surface is cacheable while WindowServer (and the GPU) write it through their own
          * mappings: drop any stale lines of this band before reading it. */
+        bool need_dsb = false;
         if (l0) {
             if (l0_scaled) {
                 const uint32_t sy0 =
@@ -384,15 +387,23 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
                 if (sy0 < sy1) {
                     clean_nodsb(l0->va + static_cast<size_t>(sy0) * l0->stride,
                                 static_cast<size_t>(sy1 - sy0) * l0->stride);
-                    dsb();
+                    need_dsb = true;
                 }
             } else if (y0 < l0->height) {
                 const uint32_t ly1 = umin(y1, l0->height);
                 clean_nodsb(l0->va + static_cast<size_t>(y0) * l0->stride,
                             static_cast<size_t>(ly1 - y0) * l0->stride);
-                dsb();
+                need_dsb = true;
             }
         }
+        if (cur_on && y0 < c.screen.y1 && y1 > c.screen.y0) {
+            const uint32_t cy0 = umax(y0, c.screen.y0);
+            const uint32_t cy1 = umin(y1, c.screen.y1);
+            clean_nodsb(c.m->va + static_cast<size_t>(c.src_y + (cy0 - c.screen.y0)) * c.m->stride,
+                        static_cast<size_t>(cy1 - cy0) * c.m->stride);
+            need_dsb = true;
+        }
+        if (need_dsb) dsb();
         for (uint32_t y = y0; y < y1; ++y) {
             auto *row = reinterpret_cast<uint32_t *>(fb + static_cast<size_t>(y) * stride);
             uint32_t *out = row + r.x0;
@@ -656,6 +667,9 @@ void program_swap(void *self, void *req) noexcept {
     const uint8_t updates = at<uint8_t>(req, off::kLayerUpdates);
     bool full = false;
     bool cursor = false;
+    /* Layer 0 / cursor state and the surface caches (whose slots get() may evict) change only under the lock
+     * compose() runs under: a cursor update racing a compose left it reading a cleared g_cur.m. */
+    if (g_out.lock) kpi_IOLockLock(g_out.lock);
     if (updates & 1u) {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
@@ -675,7 +689,6 @@ void program_swap(void *self, void *req) noexcept {
     }
     ++g_swaps;
 
-    if (g_out.lock) kpi_IOLockLock(g_out.lock);
     const uint64_t t0 = now_usec();
     if (!g_out.double_buffered) wait_frame();
     const uint64_t t1 = now_usec();
