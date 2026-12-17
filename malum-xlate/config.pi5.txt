@@ -35,5 +35,6 @@ v3d_freq=1000
 over_voltage_delta=15000
 force_turbo=1
 
+armstub=malum-24mhz.bin
 kernel=kernel_2712.img
 kernel_address=0x80000

@@ -12,6 +12,33 @@ import build_armstub as stub  # noqa: E402
 
 
 class ArmstubTests(unittest.TestCase):
+    def test_boot_profiles_and_tftp_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            boot = Path(directory)
+            work = boot / "work"
+            work.mkdir()
+            blob = bytearray(0x2000)
+            struct.pack_into("<I", blob, 0, 0x14000400)
+            struct.pack_into("<I", blob, 0xf0, 0x5afe570b)
+            (work / stub.STUB).write_bytes(blob)
+            (boot / stub.STUB).write_bytes(blob)
+            required = stub.notices()
+            for name in ("tf-a.txt", "tf-a-runtime.txt"):
+                self.assertIn((stub.PLATFORM / name).read_bytes(), required)
+            (boot / stub.NOTICES).write_bytes(required)
+            for profile in ("config/pi5-usb.txt", "config/cm5-nvme.txt", "malum-xlate/config.pi5.txt",
+                            "malum-xlate/tryboot.txt"):
+                with self.subTest(profile=profile):
+                    (boot / "config.txt").write_bytes((stub.PROJECT / profile).read_bytes())
+                    stub.verify_boot_files(boot, work)
+            for name in ("config.txt", stub.NOTICES, stub.STUB):
+                path = boot / name
+                before = path.read_bytes()
+                path.write_bytes(b"stale")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    stub.verify_boot_files(boot, work)
+                path.write_bytes(before)
+
     def test_bad_archive_preserves_existing_output(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

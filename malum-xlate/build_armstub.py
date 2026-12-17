@@ -34,6 +34,20 @@ def notices() -> bytes:
     return b"\n\n".join(path.read_bytes() for path in files)
 
 
+def verify_boot_files(directory: Path, work: Path) -> None:
+    """Require the staged armstub and its notices before replacing a TFTP kernel."""
+    config = (directory / "config.txt").read_text().splitlines()
+    settings = [line.strip() for line in config if line.strip().startswith("armstub=")]
+    if settings != [f"armstub={STUB}"]:
+        raise ValueError(f"Expected a single armstub={STUB} in {directory / 'config.txt'}")
+    firmware = (work / STUB).read_bytes()
+    validate_stub(firmware)
+    if (directory / STUB).read_bytes() != firmware:
+        raise ValueError(f"Expected the matching {STUB} at {directory}")
+    if (directory / NOTICES).read_bytes() != notices():
+        raise ValueError(f"Expected current {NOTICES} at {directory}")
+
+
 def build(archive: Path, output: Path) -> None:
     with archive.open("rb") as stream:
         data = stream.read(16 * 1024 * 1024 + 1)

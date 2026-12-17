@@ -17,6 +17,7 @@ from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree, Property
+from build_armstub import NOTICES, STUB, verify_boot_files
 from nvram import NVRAMBootSpec, empty_bank
 
 SRC   = Path(__file__).resolve().parent
@@ -120,7 +121,7 @@ def set_pi5_timebase(dt: DeviceTree) -> None:
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
-    ap.add_argument("--deploy-tftp", action="store_true", help="Backup Big Sur & deploy to pi5-tftp/kernel_2712.img")
+    ap.add_argument("--deploy-tftp", action="store_true", help="Deploy kernel to MALUM_TFTP_DIR with matching 24 MHz firmware already staged")
     ap.add_argument("--with-ramdisk", action="store_true", help="Stage 358 MiB APFS ramdisk via initramfs @ 0x10000000")
     ap.add_argument("--el2-ramdisk-check", action="store_true",
                     help="EL2 verifies the staged ramdisk copy at boot (diagnostic; off by default)")
@@ -146,6 +147,9 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
+    if args.deploy_tftp:
+        tftp = Path(os.environ.get("MALUM_TFTP_DIR", "build/tftp"))
+        verify_boot_files(tftp, WORK)
 
     uart_pa = CONSOLE_UART_PA[args.console]
     mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
@@ -795,9 +799,9 @@ msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2
         out[wifi_off:wifi_off + len(wifi_payload)] = wifi_payload
     args.out.write_bytes(out)
     print(f"[PI5-M27] Packed {args.out} ({len(out) / (1024*1024):.2f} MiB) | MEM={mem_size >> 30} GiB | RD={rd_sz >> 20} MiB")
+    print(f"[PI5-M27] Boot requires armstub={STUB} in config.txt. Install {STUB} and {NOTICES} at the boot root.")
 
     if args.deploy_tftp:
-        tftp = Path(os.environ.get("MALUM_TFTP_DIR", "build/tftp"))
         bak = tftp / "kernel_2712.bigsur.img"
         if not bak.exists() and (tftp / "kernel_2712.img").exists():
             shutil.copy2(tftp / "kernel_2712.img", bak)

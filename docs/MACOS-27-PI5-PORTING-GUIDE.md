@@ -1,5 +1,9 @@
 # Porting Apple macOS 27.2.1 (Golden Gate / Build `26B131`) to Raspberry Pi 5 & General ARM64 Devices
 
+> [!NOTE]
+> The 54 MHz measurements below describe earlier boots with stock firmware.
+> For the current Pi 5 kernel, build and install the [24 MHz armstub](../malum-xlate/README.md#pi-5-system-counter).
+
 > **Status: Active Work in Progress (WIP — Boot 56, `RavynV3DMetal v32`)**
 >
 > - **FULL LIVE MACOS 27.2.1 GOLDEN GATE (`26B131`) AQUA GRAPHICAL DESKTOP ON PHYSICAL 4-CORE RASPBERRY PI 5 (`BCM2712`, 8 GB, `HCR_EL2.VM = 0` — Boot 56, `RavynV3DMetal v32`):** Stock Apple **macOS 27.2.1 (`26B131`)** (`Darwin Kernel Version 27.2.0 / RELEASE_ARM64_VMAPPLE`) verified booting **LIVE ON BARE-METAL BCM2712 SILICON** all the way to the **genuine, unscrambled 16:9 Aqua desktop** (`WindowServer` 125–131 MB RSS, `Finder` 84 MB, `ControlCenter` 85 MB, `SystemUIServer` 74 MB, `MenuBarAgent` 61 MB, `Dock` 43 MB + `com.apple.dock.extra` 71 MB, `WallpaperAgent` 55–93 MB + `WallpaperImageExtension` 20 MB, `WindowManager` 36 MB, `NotificationCenter`, `loginwindow` 62 MB) with **ZERO crashes** (`/tmp/ravyn_crash.log` absent), **ZERO unimplemented Metal stubs OS-wide** (`/tmp/ravyn_stubs.log` absent), **Stage-2 virtualization OFF (`HCR_EL2.VM = 0`, ZERO microKVM)**, genuine **4K (`3840×2160`) Golden Gate sunset wallpaper** rendered natively by `WallpaperAgent` + `WallpaperImageExtension`, crisp transparent Menu Bar (` Finder File Edit View Go Window Help ... Search ControlCenter Clock`), crisp Finder volume icons with real Plane-1 anti-aliased shadows, properly positioned NotificationCenter cards below the Menu Bar, and **all 20 pixel-perfect Dock icons + Trash** inside a real frosted Liquid Glass pill blurring the live wallpaper ([`docs/assets/pi5-macos27-desktop.png`](docs/assets/pi5-macos27-desktop.png), `1,326,097` bytes lossless 16:9 `1280×720` PNG).

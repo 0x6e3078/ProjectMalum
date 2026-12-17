@@ -1,5 +1,6 @@
 # Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
 [all]
+armstub=malum-24mhz.bin
 kernel=kernel_2712.img
 kernel_address=0x80000
 arm_64bit=1

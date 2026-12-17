@@ -1,5 +1,6 @@
 # Project Malum: the bootloader reads this instead of config.txt after `sudo reboot '0 tryboot'`.
-# Stock clocks, unlike config.pi5.txt.
+# Stock CPU and GPU clocks. The armstub is at the boot partition root.
+armstub=malum-24mhz.bin
 os_prefix=malum/
 kernel=kernel_2712.img
 kernel_address=0x80000

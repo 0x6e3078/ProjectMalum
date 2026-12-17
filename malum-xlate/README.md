@@ -10,7 +10,8 @@
 | `malum_el1_shim.c` | Bare-metal EL1/EL2 boot trampoline, Apple `boot_args` constructor, BCM2712 GIC-400 + PL011 UART + generic timer handoff, and TrustCache v2 staging |
 | `inject_el1_shim.py` | Injects the EL1 shim and platform patches cleanly into the translated kernelcache |
 | `malum_el2.S` / `malum_el2.c` | Minimal EL2 → EL1 drop stub (`HCR_EL2.VM = 0` — strictly disables Stage-2 translation!) |
-| `malum_pack.py` | Packs the DeviceTree (`DT`), TrustCache v2 (`18,870` entries), and translated `vma2` Mach-O into a single Pi 5 netboot/SD `kernel_2712.img`; names the machine "Raspberry Pi 5" with chip "Broadcom BCM2712" in About This Mac (`hw.model` stays `VirtualMac2,1`) |
+| `malum_pack.py` | Packs the Apple DeviceTree, TrustCache and translated `vma2` Mach-O into the Pi 5 kernel image. Requires the matching 24 MHz armstub at boot. |
+| `build_armstub.py` | Builds the Pi 5 EL3 firmware and its notices from pinned TF-A sources |
 | `malum_audit.py` | Verifies zero untranslated Apple-proprietary encodings, valid branch fixups, and TrustCache sorting |
 | `extract_ipsw.py` | Extracts the `vma2` kernelcache, DeviceTree and TrustCaches (optionally OS/Cryptex images) from a local IPSW into the default `build/` paths the other tools read |
 | `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and empty CHRP NVRAM bank builder used by `malum_pack.py` (`python3 malum-xlate/appledt.py DT.bin` dumps a DeviceTree) |
@@ -64,6 +65,49 @@ Requires Python 3.10+. Run from the repository root.
    Verify both printed CDHashes match the Metal build. The single-module
    `--trustcache` path does not process `--extra-bins`. For the NVMe examples
    below, append `,"$binary"` to the existing list when using this plug-in.
+
+5. Build the matching [24 MHz firmware](#pi-5-system-counter) before booting.
+
+## Pi 5 system counter
+
+This experimental BCM2712 build targets macOS 27.2.1 (26B131), little-endian
+ARM64 with 16 KiB XNU pages. It matches the 24 MHz timebase assumed by some
+macOS deadline calculations. CPU, GPU and HDMI clock settings are independent.
+
+On Linux use Python 3.10+, GNU tar, patch, Make, GCC and binutils with the
+`aarch64-linux-gnu-` prefix. Tested with GCC 14.2 and Make 4.4.1.
+The builder checks the SHA-256 of the TF-A v2.16.0 archive before extraction.
+
+```bash
+mkdir -p build/downloads
+curl -fL https://codeload.github.com/ARM-software/arm-trusted-firmware/tar.gz/87cc230066271910096e025cf07376dba6c361d8 \
+  -o build/downloads/tf-a-2.16.0.tar.gz
+python3 malum-xlate/build_armstub.py build/downloads/tf-a-2.16.0.tar.gz
+python3 -m unittest discover -s tests -p test_armstub.py -v
+```
+
+For a dedicated boot partition, back up the existing kernel and configuration.
+Copy `build/work/kernel_2712_macos27.img` as `kernel_2712.img` and place
+`build/work/malum-24mhz.bin` and `build/work/malum-24mhz-notices.txt` alongside it.
+Set [`armstub=malum-24mhz.bin`](https://www.raspberrypi.com/documentation/computers/config_txt.html#armstub)
+in the active `config.txt`. For TFTP, stage the firmware, notices and config
+at the root of `MALUM_TFTP_DIR` before using `--deploy-tftp`.
+Keep the kernel and firmware together when upgrading or rolling back. To
+return to a stock-counter build restore its kernel and original config.
+
+TF-A runs at EL3 before the kernel. It programs the local prescaler to
+`round(2^31 × 24 / 54)` and measures counter ticks against the independent
+1 MHz system timer over 10 ms. An error of 0.5% or more, a stalled timer
+or an excessive sampling delay stops boot. PSCI sets `CNTFRQ_EL0` on each
+core. EL2 checks the rate before entering XNU, which gets a 32-bit root
+frequency and two 64-bit timer properties per CPU. Stock 54 MHz firmware
+will stop at this check.
+
+For a board test capture J14 at 115200 8N1 with `--console debug`.
+Look for `Malum: verified counter 24000000 Hz` and
+`CNTFRQ=0x00000000016e3600`. Confirm all four cores start and compare a
+timed sleep against an external clock. Host tests cannot establish the
+physical rate, desktop responsiveness or successful boot.
 
 ## Preserving the userspace corecrypto self-test on 26B131
 
@@ -120,10 +164,15 @@ Raspberry Pi OS stays the default. After `sudo reboot '0 tryboot'` the bootloade
    the header, pack with `--console debug` and plug the Debug Probe's 3-pin JST cable into the J14 debug
    UART instead (it needs `BOOT_UART=1` in the bootloader config; check with `rpi-eeprom-config`).
 
-2. Install the image and `tryboot.txt`:
+2. Install the image, the board DTBs and `tryboot.txt`. The
+   [`os_prefix`](https://www.raspberrypi.com/documentation/computers/config_txt.html#os_prefix)
+   directory needs the kernel and board DTB. The armstub stays at the root
+   under its Malum-specific name, selected only by `tryboot.txt`.
 
    ```bash
    sudo mkdir -p /boot/firmware/malum
+   sudo cp /boot/firmware/bcm2712*rpi-5-b.dtb /boot/firmware/malum/
+   sudo cp build/work/malum-24mhz.bin build/work/malum-24mhz-notices.txt /boot/firmware/
    sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
    sudo cp malum-xlate/tryboot.txt /boot/firmware/tryboot.txt
    ```
@@ -179,6 +228,7 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   `/usr/libexec`. `newfs_apfs` can't create the xART volume with its role (role 256 needs that entitlement),
   so the volume is created role-less and the role is set once on the Pi (below).
 
+Install the matching firmware and tryboot files as described above before the first NVMe boot.
 The xART role needs the Pi's kernel, so the first boot is a single-user pass. On the Pi, pack with `-s` and
 both tools' CDHashes:
 
