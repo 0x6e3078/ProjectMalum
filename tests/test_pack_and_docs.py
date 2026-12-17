@@ -2,6 +2,7 @@
 
 import importlib.util
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,8 @@ PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
 
 
 def _load_malum_pack():
+    if str(PACK_PATH.parent) not in sys.path:
+        sys.path.insert(0, str(PACK_PATH.parent))
     spec = importlib.util.spec_from_file_location("malum_pack_cli", PACK_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

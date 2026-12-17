@@ -181,8 +181,18 @@ struct UncachedDmaRegion {
     size_t size_bytes = 0u;
 
     bool alloc(size_t bytes, size_t alignment = 4096u) noexcept {
+        return allocate(bytes, alignment, 16u * 1024u * 1024u);
+    }
+
+    // One 4096 x 2160 BGRA plane. Keep other DMA clients at 16 MiB.
+    bool alloc_scanout(size_t bytes, size_t alignment) noexcept {
+        return allocate(bytes, alignment, 4096u * 2160u * 4u);
+    }
+
+  private:
+    bool allocate(size_t bytes, size_t alignment, size_t limit) noexcept {
         release();
-        if (bytes == 0u || bytes > (16u * 1024u * 1024u)) return false;
+        if (bytes == 0u || bytes > limit) return false;
         const size_t aligned_sz = (bytes + 4095u) & ~static_cast<size_t>(4095u);
         auto *buf = kpi_IOBufferMemoryDescriptor_withOptions(
             kIODirectionInOut | 0x00000010u /* kIOMemoryPhysicallyContiguous */, aligned_sz, alignment);
@@ -218,6 +228,7 @@ struct UncachedDmaRegion {
         return true;
     }
 
+  public:
     void release() noexcept {
         if (desc) {
             auto *md = reinterpret_cast<IOMemoryDescriptor *>(desc);
