@@ -1,0 +1,468 @@
+Metal rendering on the Mesa 26.3.2 V3D compiler
+
+Keep render-target reads together, respecting the target's channel count,
+and preserve conditional copies. The compiler now
+tracks packed half reads and lowers undefined values outside the loop.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2739,6 +2739,136 @@
+         }
+ }
+
++/* TLB reads of one render target (all its samples): the raw words, then
++ * the unpack into c->color_reads. The first read always carries its
++ * configuration (ldtlbu) rather than relying on the implicit one.
++ */
++struct tlb_rt_read {
++        int rt, num_components, num_samples;
++        bool is_32b, swap_rb;
++        struct qreg w[V3D_MAX_SAMPLES * 4];
++};
++
++static void
++vir_tlb_read_raw(struct v3d_compile *c, int rt, struct tlb_rt_read *t)
++{
++        enum pipe_format rt_format = c->fs_key->color_fmt[rt].format;
++        int num_components = util_format_get_nr_components(rt_format);
++
++        const bool swap_rb = c->fs_key->swap_color_rb & (1 << rt);
++        if (swap_rb)
++                num_components = MAX2(num_components, 3);
++
++        nir_variable *var = c->output_color_var[rt];
++        enum glsl_base_type type = var ? glsl_get_base_type(var->type) : GLSL_TYPE_FLOAT;
++
++        bool is_int_format = type == GLSL_TYPE_INT ||
++                             type == GLSL_TYPE_UINT;
++
++        bool is_32b_tlb_format = is_int_format ||
++                                 (c->fs_key->f32_color_rb & (1 << rt));
++
++        int num_samples = c->fs_key->msaa ? V3D_MAX_SAMPLES : 1;
++
++        uint32_t conf = 0xffffff00;
++        conf |= c->fs_key->msaa ? TLB_SAMPLE_MODE_PER_SAMPLE :
++                                  TLB_SAMPLE_MODE_PER_PIXEL;
++        conf |= (7 - rt) << TLB_RENDER_TARGET_SHIFT;
++
++        if (is_32b_tlb_format) {
++                /* The 7.1 tile buffer shares the 32-bit type for floats and integers. */
++                conf |= TLB_TYPE_F32_COLOR;
++
++                conf |= ((num_components - 1) <<
++                         TLB_VEC_SIZE_MINUS_1_SHIFT);
++        } else {
++                conf |= TLB_TYPE_F16_COLOR;
++                conf |= TLB_F16_SWAP_HI_LO;
++
++                if (num_components >= 3)
++                        conf |= TLB_VEC_SIZE_4_F16;
++                else
++                        conf |= TLB_VEC_SIZE_2_F16;
++        }
++
++        t->rt = rt;
++        t->num_components = num_components;
++        t->num_samples = num_samples;
++        t->is_32b = is_32b_tlb_format;
++        t->swap_rb = swap_rb;
++        const int words = is_32b_tlb_format ? num_components :
++                          (num_components > 2 ? 2 : 1);
++        for (int i = 0; i < num_samples; i++) {
++                for (int k = 0; k < words; k++) {
++                        t->w[i * 4 + k] = (i == 0 && k == 0) ?
++                                vir_TLBU_COLOR_READ(c, conf) :
++                                vir_TLB_COLOR_READ(c);
++                }
++        }
++}
++
++static void
++vir_tlb_read_unpack(struct v3d_compile *c, const struct tlb_rt_read *t)
++{
++        for (int i = 0; i < t->num_samples; i++) {
++                struct qreg r, g, b, a;
++                const struct qreg *w = &t->w[i * 4];
++                if (t->is_32b) {
++                        r = w[0];
++                        if (t->num_components >= 2)
++                                g = w[1];
++                        if (t->num_components >= 3)
++                                b = w[2];
++                        if (t->num_components >= 4)
++                                a = w[3];
++                } else {
++                        r = vir_FMOV(c, w[0]);
++                        vir_set_unpack(c->defs[r.index], 0,
++                                       V3D_QPU_UNPACK_L);
++                        g = vir_FMOV(c, w[0]);
++                        vir_set_unpack(c->defs[g.index], 0,
++                                       V3D_QPU_UNPACK_H);
++                        if (t->num_components > 2) {
++                                b = vir_FMOV(c, w[1]);
++                                vir_set_unpack(c->defs[b.index], 0,
++                                               V3D_QPU_UNPACK_L);
++                                a = vir_FMOV(c, w[1]);
++                                vir_set_unpack(c->defs[a.index], 0,
++                                               V3D_QPU_UNPACK_H);
++                        }
++                }
++
++                struct qreg *color_reads =
++                        &c->color_reads[(t->rt * V3D_MAX_SAMPLES + i) * 4];
++
++                color_reads[0] = t->swap_rb ? b : r;
++                if (t->num_components >= 2)
++                        color_reads[1] = g;
++                if (t->num_components >= 3)
++                        color_reads[2] = t->swap_rb ? r : b;
++                if (t->num_components >= 4)
++                        color_reads[3] = a;
++        }
++}
++
++/* Read every render target in 'mask' not read yet: all TLB reads back to
++ * back, then the unpacking.
++ */
++static void
++vir_emit_tlb_reads(struct v3d_compile *c, uint32_t mask)
++{
++        struct tlb_rt_read reads[V3D_MAX_DRAW_BUFFERS];
++        int n = 0;
++        for (int rt = 0; rt < V3D_MAX_DRAW_BUFFERS; rt++) {
++                if (!(mask & (1u << rt)) ||
++                    c->color_reads[(rt * V3D_MAX_SAMPLES) * 4].file != QFILE_NULL)
++                        continue;
++                vir_tlb_read_raw(c, rt, &reads[n++]);
++        }
++        for (int i = 0; i < n; i++)
++                vir_tlb_read_unpack(c, &reads[i]);
++}
++
+ static void
+ vir_emit_tlb_color_read(struct v3d_compile *c, nir_intrinsic_instr *instr)
+ {
+@@ -2751,8 +2881,12 @@
+         assert(sample_index < V3D_MAX_SAMPLES);
+
+         int component = nir_intrinsic_component(instr);
+-        int load_components = instr->def.num_components;
+-        assert(component + load_components <= 4);
++        const int count = instr->def.num_components;
++        assert(component + count <= 4);
++        const enum pipe_format format = c->fs_key->color_fmt[rt].format;
++        int channels = util_format_get_nr_components(format);
++        if (c->fs_key->swap_color_rb & (1 << rt))
++                channels = MAX2(channels, 3);
+
+         /* We need to emit our TLB reads after we have acquired the scoreboard
+          * lock, or the GPU will hang. Usually, we do our scoreboard locking on
+@@ -2765,99 +2899,38 @@
+          * this point needs to emit additional thread switches, then we will
+          * switch the strategy to locking the scoreboard on the first thread
+          * switch instead -- see vir_emit_thrsw().
+-         */
+-        if (!c->emitted_tlb_load) {
++         *
++         * All the render targets the shader reads are read here, back to
++         * back: TLB reads that a thread switch separates can interleave with
++         * the TLB reads of the QPU's other threads.
++         */
++        if (component < channels && !c->emitted_tlb_load) {
+                 if (!c->last_thrsw_at_top_level)
+                         vir_emit_thrsw(c);
+
+                 c->emitted_tlb_load = true;
+-        }
++                vir_emit_tlb_reads(c, c->tlb_read_rt_mask | (1u << rt));
++        }
++        if (component < channels)
++                vir_emit_tlb_reads(c, 1u << rt);
+
+         struct qreg *color_reads_for_sample =
+                 &c->color_reads[(rt * V3D_MAX_SAMPLES + sample_index) * 4];
+
+-        if (color_reads_for_sample[component].file == QFILE_NULL) {
+-                /* Load and cache all components requested by this instruction.
+-                 */
+-                int num_components = component + load_components;
+-
+-                const bool swap_rb = c->fs_key->swap_color_rb & (1 << rt);
+-                if (swap_rb)
+-                        num_components = MAX2(num_components, 3);
+-
+-                int num_samples = c->fs_key->msaa ? V3D_MAX_SAMPLES : 1;
+-
+-                uint32_t conf = 0xffffff00;
+-                conf |= c->fs_key->msaa ? TLB_SAMPLE_MODE_PER_SAMPLE :
+-                                          TLB_SAMPLE_MODE_PER_PIXEL;
+-                conf |= (7 - rt) << TLB_RENDER_TARGET_SHIFT;
+-
+-                if (c->fs_key->f32_color_rb & (1 << rt)) {
+-                        conf |= TLB_TYPE_F32_COLOR;
+-                        conf |= ((num_components - 1) <<
+-                                 TLB_VEC_SIZE_MINUS_1_SHIFT);
++        /* A vector read may straddle the last stored channel. Missing
++         * channels have defaults and consume no tile-buffer words.
++         */
++        for (int i = 0; i < count; i++) {
++                int lane = component + i;
++                struct qreg value;
++                if (lane < channels) {
++                        value = color_reads_for_sample[lane];
++                        assert(value.file != QFILE_NULL);
+                 } else {
+-                        conf |= TLB_TYPE_F16_COLOR;
+-                        conf |= TLB_F16_SWAP_HI_LO;
+-
+-                        if (num_components >= 3)
+-                                conf |= TLB_VEC_SIZE_4_F16;
+-                        else
+-                                conf |= TLB_VEC_SIZE_2_F16;
+-                }
+-
+-
+-                for (int i = 0; i < num_samples; i++) {
+-                        struct qreg r, g, b, a;
+-                        if (c->fs_key->f32_color_rb & (1 << rt)) {
+-                                r = conf != 0xffffffff && i == 0?
+-                                        vir_TLBU_COLOR_READ(c, conf) :
+-                                        vir_TLB_COLOR_READ(c);
+-                                if (num_components >= 2)
+-                                        g = vir_TLB_COLOR_READ(c);
+-                                if (num_components >= 3)
+-                                        b = vir_TLB_COLOR_READ(c);
+-                                if (num_components >= 4)
+-                                        a = vir_TLB_COLOR_READ(c);
+-                        } else {
+-                                struct qreg rg = conf != 0xffffffff && i == 0 ?
+-                                        vir_TLBU_COLOR_READ(c, conf) :
+-                                        vir_TLB_COLOR_READ(c);
+-                                r = vir_FMOV(c, rg);
+-                                vir_set_unpack(c->defs[r.index], 0,
+-                                               V3D_QPU_UNPACK_L);
+-                                g = vir_FMOV(c, rg);
+-                                vir_set_unpack(c->defs[g.index], 0,
+-                                               V3D_QPU_UNPACK_H);
+-
+-                                if (num_components > 2) {
+-                                    struct qreg ba = vir_TLB_COLOR_READ(c);
+-                                    b = vir_FMOV(c, ba);
+-                                    vir_set_unpack(c->defs[b.index], 0,
+-                                                   V3D_QPU_UNPACK_L);
+-                                    a = vir_FMOV(c, ba);
+-                                    vir_set_unpack(c->defs[a.index], 0,
+-                                                   V3D_QPU_UNPACK_H);
+-                                }
+-                        }
+-
+-                        struct qreg *color_reads =
+-                                &c->color_reads[(rt * V3D_MAX_SAMPLES + i) * 4];
+-
+-                        color_reads[0] = swap_rb ? b : r;
+-                        if (num_components >= 2)
+-                                color_reads[1] = g;
+-                        if (num_components >= 3)
+-                                color_reads[2] = swap_rb ? r : b;
+-                        if (num_components >= 4)
+-                                color_reads[3] = a;
+-                }
+-        }
+-
+-        for (int i = 0; i < load_components; i++) {
+-                assert(color_reads_for_sample[component + i].file != QFILE_NULL);
+-                ntq_store_def(c, &instr->def, i,
+-                              vir_MOV(c, color_reads_for_sample[component + i]));
++                        uint32_t one = util_format_is_pure_integer(format) ? 1 : fui(1.0f);
++                        value = vir_uniform_ui(c, lane == 3 ? one : 0);
++                }
++                ntq_store_def(c, &instr->def, i, vir_MOV(c, value));
+         }
+ }
+
+@@ -5139,6 +5212,22 @@
+                 break;
+         case MESA_SHADER_FRAGMENT:
+                 ntq_setup_fs_inputs(c);
++                c->tlb_read_rt_mask = 0;
++                nir_foreach_function_impl(impl, c->s) {
++                        nir_foreach_block(block, impl) {
++                                nir_foreach_instr(instr, block) {
++                                        if (instr->type != nir_instr_type_intrinsic)
++                                                continue;
++                                        nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++                                        if (in->intrinsic != nir_intrinsic_load_tlb_color_brcm ||
++                                            !nir_src_is_const(in->src[0]))
++                                                continue;
++                                        const unsigned rt = nir_src_as_uint(in->src[0]);
++                                        if (rt < V3D_MAX_DRAW_BUFFERS)
++                                                c->tlb_read_rt_mask |= 1u << rt;
++                                }
++                        }
++                }
+                 break;
+         case MESA_SHADER_COMPUTE:
+                 break;
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -915,6 +915,8 @@
+         bool last_thrsw_at_top_level;
+
+         bool emitted_tlb_load;
++        /* render targets the fragment shader reads (load_tlb_color_brcm) */
++        uint32_t tlb_read_rt_mask;
+         bool lock_scoreboard_on_first_thrsw;
+
+         enum v3d_compilation_result compilation_result;
+--- a/src/broadcom/compiler/vir_live_variables.c
++++ b/src/broadcom/compiler/vir_live_variables.c
+@@ -358,7 +358,11 @@
+ {
+         bool cont = false;
+
+-        vir_for_each_block_rev(block, c) {
++        /* A forward problem: visit blocks in program order so a definition
++         * travels down a whole chain of blocks in one pass (reverse order
++         * moves it one block per pass; the fixed point is the same).
++         */
++        vir_for_each_block(block, c) {
+                 /* Propagate defin/defout down the successors to produce the
+                  * union of blocks with a reachable (partial) definition of
+                  * the var.
+--- a/src/broadcom/compiler/vir_opt_copy_propagate.c
++++ b/src/broadcom/compiler/vir_opt_copy_propagate.c
+@@ -232,50 +232,74 @@
+         return progress;
+ }
+
++/* The temps with an available MOV in the current block: kills only need to
++ * look at these, not at every temp of the program (large shaders).
++ */
++struct mov_set {
++        struct qinst **movs;
++        uint32_t *active;
++        uint32_t count;
++};
++
+ static void
+-apply_kills(struct v3d_compile *c, struct qinst **movs, struct qinst *inst)
++apply_kills(struct v3d_compile *c, struct mov_set *ms, struct qinst *inst)
+ {
+         if (inst->dst.file != QFILE_TEMP)
+                 return;
+
+-        for (int i = 0; i < c->num_temps; i++) {
++        struct qinst **movs = ms->movs;
++        uint32_t n = 0;
++        for (uint32_t k = 0; k < ms->count; k++) {
++                const uint32_t i = ms->active[k];
+                 if (movs[i] &&
+                     (movs[i]->dst.index == inst->dst.index ||
+                      (movs[i]->src[0].file == QFILE_TEMP &&
+                       movs[i]->src[0].index == inst->dst.index))) {
+                         movs[i] = NULL;
+                 }
+-        }
++                if (movs[i])
++                        ms->active[n++] = i;
++        }
++        ms->count = n;
+ }
+
+ bool
+ vir_opt_copy_propagate(struct v3d_compile *c)
+ {
+         bool progress = false;
+-        struct qinst **movs;
+-
+-        movs = ralloc_array(c, struct qinst *, c->num_temps);
+-        if (!movs)
+-                return false;
++        struct mov_set ms;
++
++        ms.movs = rzalloc_array(c, struct qinst *, c->num_temps);
++        ms.active = ralloc_array(c, uint32_t, c->num_temps);
++        ms.count = 0;
++        if (!ms.movs || !ms.active)
++                return false;
++        struct qinst **movs = ms.movs;
+
+         vir_for_each_block(block, c) {
+                 /* The MOVs array tracks only available movs within the
+                  * block.
+                  */
+-                memset(movs, 0, sizeof(struct qinst *) * c->num_temps);
++                for (uint32_t k = 0; k < ms.count; k++)
++                        movs[ms.active[k]] = NULL;
++                ms.count = 0;
+
+                 c->cur_block = block;
+                 vir_for_each_inst(inst, block) {
+
+                         progress = try_copy_prop(c, inst, movs) || progress;
+
+-                        apply_kills(c, movs, inst);
+-
+-                        if (is_copy_mov(c->devinfo, inst))
++                        apply_kills(c, &ms, inst);
++
++                        if (is_copy_mov(c->devinfo, inst)) {
++                                if (!movs[inst->dst.index])
++                                        ms.active[ms.count++] = inst->dst.index;
+                                 movs[inst->dst.index] = inst;
+-                }
+-        }
+-
++                        }
++                }
++        }
++
++        ralloc_free(ms.active);
+         ralloc_free(movs);
+
+         return progress;
+--- a/src/broadcom/compiler/vir_register_allocate.c
++++ b/src/broadcom/compiler/vir_register_allocate.c
+@@ -291,6 +291,20 @@
+         for (unsigned i = 0; i < c->num_temps; i++)
+                 spill_costs[i] = 0.0;
+
++        /* The fragment shader's TLB reads are emitted back to back: a spill
++         * or fill between them would put a thread switch there, and the
++         * QPU's other threads could then interleave their own TLB accesses
++         * with this thread's read sequence. Find the last TLB read.
++         */
++        struct qinst *last_tlb_read = NULL;
++        vir_for_each_block(block, c) {
++                vir_for_each_inst(inst, block) {
++                        if (inst->qpu.sig.ldtlb || inst->qpu.sig.ldtlbu)
++                                last_tlb_read = inst;
++                }
++        }
++        bool in_tlb_reads = false;
++
+         /* XXX: Scale the cost up when inside of a loop. */
+         vir_for_each_block(block, c) {
+                 vir_for_each_inst(inst, block) {
+@@ -308,12 +322,18 @@
+                                 }
+                         }
+
++                        if (inst->qpu.sig.ldtlb || inst->qpu.sig.ldtlbu)
++                                in_tlb_reads = inst != last_tlb_read;
++
+                         /* We can't insert new thread switches after
+-                         * starting output writes.
++                         * starting output writes, nor between TLB reads.
+                          */
+                         bool no_spilling =
+                                 (c->threads > 1 && started_last_seg) ||
+-                                (c->max_tmu_spills == 0);
++                                (c->max_tmu_spills == 0) ||
++                                in_tlb_reads ||
++                                ((inst->qpu.sig.ldtlb || inst->qpu.sig.ldtlbu) &&
++                                 inst != last_tlb_read);
+
+                         /* Discourage spilling of TMU operations */
+                         for (int i = 0; i < vir_get_nsrc(inst); i++) {

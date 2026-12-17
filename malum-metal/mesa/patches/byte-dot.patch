@@ -1,0 +1,36 @@
+Fold aligned integer byte reductions after loop unrolling in Mesa 26.3.2.
+
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2287,4 +2287,6 @@
+ }
+
++#include "pectin_packed_dot.h"
++
+ void
+ v3d_optimize_nir(struct v3d_compile *c, struct nir_shader *s)
+@@ -2422,4 +2424,10 @@
+         nir_opt_uub_options uub_options = {.opt_imul = true};
+         NIR_PASS(progress, s, nir_opt_uub, &uub_options);
++        if (c && c->devinfo->ver == 71 && s->options->has_udot_4x8 &&
++            s->options->has_sdot_4x8 && s->options->has_sudot_4x8 &&
++            nir_shader_alu_pass(s, pectin_fold_byte_dot, nir_metadata_control_flow, NULL)) {
++                NIR_PASS(_, s, nir_opt_copy_prop);
++                NIR_PASS(_, s, nir_opt_dce);
++        }
+
+         nir_move_options sink_opts =
+--- a/src/broadcom/compiler/qpu_schedule.c
++++ b/src/broadcom/compiler/qpu_schedule.c
+@@ -452,5 +452,10 @@
+                  * of the 8-bit dot product inputs.
+                  */
+-                add_read_dep(state, state->last_nn_mode, n);
++                /* A new SETNNMODE takes effect on its own instruction.
++                 * Keep both edges strict. An ordinary WAR edge could
++                 * co-issue the next mode with this dot product.
++                 * Do not advance the mode writer on a read.
++                 */
++                add_dep(state, state->last_nn_mode, n, true);
+                 break;
+         default:

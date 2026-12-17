@@ -1,0 +1,684 @@
+Bound register allocation work on large V3D shaders in Mesa 26.3.2
+
+Walk live bitsets and overlapping intervals. Keep sparse neighbor lists
+when the optional adjacency matrix would exceed 4 MiB. On V3D 7.x,
+estimate the cost of fitting the live values into the available registers
+and plan unavoidable spills before coloring heavily loaded programs.
+Use Mesa's spill restrictions, emitters and final register assignment.
+
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -594,6 +594,11 @@
+         uint32_t alloc_count;
+ };
+
++/* Twice the two-thread register budget. Use the same threshold for
++ * strategy probes and planning spills before graph construction.
++ */
++#define V3D_PROBE_HEAVY_PRESSURE (2 * 64)
++
+ struct v3d_compile {
+         const struct v3d_device_info *devinfo;
+         nir_shader *s;
+@@ -807,6 +812,10 @@
+          * max_pressure, then returns WITHOUT register allocation.
+          */
+         bool probe_only;
++
++        /* Two-thread probe and allocation see the same unmodified VIR. */
++        uint32_t *probe_order;
++        int probe_spills;
+         /* Pre-RA thrsw state, stashed by v3d_nir_to_vir() for
+          * v3d_nir_to_vir_finish().
+          */
+@@ -1227,6 +1236,7 @@
+ void v3d_vir_to_qpu(struct v3d_compile *c, struct qpu_reg *temp_registers);
+ uint32_t v3d_qpu_schedule_instructions(struct v3d_compile *c);
+ void qpu_validate(struct v3d_compile *c);
++float v3d_estimate_spills(struct v3d_compile *c);
+ struct qpu_reg *v3d_register_allocate(struct v3d_compile *c);
+ uint32_t vir_get_max_temps(struct v3d_compile *c);
+ void v3d_nir_to_vir_finish(struct v3d_compile *c);
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -2318,22 +2318,30 @@
+                   c->variant_id, c->compile_strategy_idx);
+ }
+
+-/* A 2-thread compile has an allocation budget of ~64 registers and the
+- * pre-spill pressure (max simultaneously-live temps) is an accurate
+- * predictor: shaders at/under the budget allocate with little or no spilling,
+- * while shaders far above it spill on every 2-thread strategy. The latter are
+- * routed to the pressure-probe (one spill loop instead of one per strategy);
+- * the rest take the normal ladder, which is cheap for them and stops at the
+- * first 0-spill compile. The cutoff is set well above the budget so only
+- * heavily-spilling shaders, where the probe actually pays off, are diverted.
+- */
+-#define V3D_PROBE_HEAVY_PRESSURE (2 * 64)
+-
+ /* In the heavy path, besides the lowest-pressure strategy we also finish any
+  * whose pressure is within this margin of it: a small tie in pre-spill pressure
+  * does not reliably predict which strategy spills least.
+  */
+ #define V3D_PROBE_PRESSURE_MARGIN 8
++
++static bool
++in_pressure_band(const struct v3d_compile *p, uint32_t min_pressure)
++{
++        /* The fallback scheduler optimises its own NIR-level
++         * pressure estimate, which diverges from the pre-spill
++         * pressure measured on the VIR, so its probe runs high
++         * for comparable spilling; give it a wider, relative
++         * band (up to 2x the minimum) rather than the small
++         * fixed margin the other strategies use. Measured over
++         * fossilize captures, shader-db and CTS, every fallback
++         * win was below 1.6x the minimum probed pressure, while
++         * from ~2.4x on it always lost with the most expensive
++         * spill loop of all strategies (up to ~50x slower).
++         */
++        if (p->compile_strategy_idx == ARRAY_SIZE(strategies) - 1)
++                return p->max_pressure <= 2 * min_pressure;
++        return p->max_pressure <= min_pressure + V3D_PROBE_PRESSURE_MARGIN;
++}
+
+ static struct v3d_compile *
+ probe_strategy(const struct v3d_compiler *compiler, struct v3d_key *key,
+@@ -2501,27 +2509,30 @@
+                       cmp_candidate_pressure);
+
+                 uint32_t min_pressure = candidates[0]->max_pressure;
++                /* On V3D 7.x, finish the lowest estimated cost first to
++                 * establish a tight spill limit for the other candidates.
++                 * The pressure bands and actual spill counts still decide
++                 * eligibility and the winner.
++                 */
++                if (!compiler->devinfo->has_accumulators) {
++                        float best = v3d_estimate_spills(candidates[0]);
++                        for (int i = 1; i < num_candidates; i++) {
++                                if (!in_pressure_band(candidates[i], min_pressure))
++                                        continue;
++                                float cost = v3d_estimate_spills(candidates[i]);
++                                if (cost < best) {
++                                        best = cost;
++                                        struct v3d_compile *tmp = candidates[0];
++                                        candidates[0] = candidates[i];
++                                        candidates[i] = tmp;
++                                }
++                        }
++                }
+                 bool finished[ARRAY_SIZE(strategies)] = { false };
+                 for (int rank = 0; rank < num_candidates; rank++) {
+                         struct v3d_compile *p = candidates[rank];
+-                        /* The fallback scheduler optimises its own NIR-level
+-                         * pressure estimate, which diverges from the pre-spill
+-                         * pressure measured on the VIR, so its probe runs high
+-                         * for comparable spilling; give it a wider, relative
+-                         * band (up to 2x the minimum) rather than the small
+-                         * fixed margin the other strategies use. Measured over
+-                         * fossilize captures, shader-db and CTS, every fallback
+-                         * win was below 1.6x the minimum probed pressure, while
+-                         * from ~2.4x on it always lost with the most expensive
+-                         * spill loop of all strategies (up to ~50x slower).
+-                         */
+-                        if (p->compile_strategy_idx == nstrat - 1) {
+-                                if (p->max_pressure > 2 * min_pressure)
+-                                        continue;
+-                        } else if (p->max_pressure >
+-                                   min_pressure + V3D_PROBE_PRESSURE_MARGIN) {
++                        if (!in_pressure_band(p, min_pressure))
+                                 continue;
+-                        }
+                         /* A candidate that spills more than the best result
+                          * so far can never be selected, so cap its spill
+                          * budget at that count: register allocation aborts
+--- a/src/broadcom/compiler/vir_live_variables.c
++++ b/src/broadcom/compiler/vir_live_variables.c
+@@ -392,28 +392,21 @@
+ vir_compute_start_end(struct v3d_compile *c, int num_vars)
+ {
+         vir_for_each_block(block, c) {
+-                for (int i = 0; i < num_vars; i++) {
+-                        /* We should've computed valid ranges for any temps used by
+-                         * the program by the time we get here. If a temp doesn't
+-                         *  have a valid range it means  it is not used at all.
+-                         */
+-                        if (c->temp_end[i] == -1)
+-                                continue;
+-
+-                        if (BITSET_TEST(block->live_in, i) &&
+-                            BITSET_TEST(block->defin, i)) {
+-                                c->temp_start[i] = MIN2(c->temp_start[i],
+-                                                        block->start_ip);
+-                                c->temp_end[i] = MAX2(c->temp_end[i],
+-                                                      block->start_ip);
+-                        }
+-
+-                        if (BITSET_TEST(block->live_out, i) &&
+-                            BITSET_TEST(block->defout, i)) {
+-                                c->temp_start[i] = MIN2(c->temp_start[i],
+-                                                        block->end_ip);
+-                                c->temp_end[i] = MAX2(c->temp_end[i],
+-                                                      block->end_ip);
++                /* At a block boundary only live values with a reaching
++                 * definition can extend an existing interval. Walk the
++                 * live bits rather than scanning every temporary.
++                 */
++                int i;
++                BITSET_FOREACH_SET(i, block->live_in, num_vars) {
++                        if (c->temp_end[i] != -1 && BITSET_TEST(block->defin, i)) {
++                                c->temp_start[i] = MIN2(c->temp_start[i], block->start_ip);
++                                c->temp_end[i] = MAX2(c->temp_end[i], block->start_ip);
++                        }
++                }
++                BITSET_FOREACH_SET(i, block->live_out, num_vars) {
++                        if (c->temp_end[i] != -1 && BITSET_TEST(block->defout, i)) {
++                                c->temp_start[i] = MIN2(c->temp_start[i], block->end_ip);
++                                c->temp_end[i] = MAX2(c->temp_end[i], block->end_ip);
+                         }
+                 }
+         }
+--- a/src/broadcom/compiler/vir_register_allocate.c
++++ b/src/broadcom/compiler/vir_register_allocate.c
+@@ -21,7 +21,9 @@
+  * IN THE SOFTWARE.
+  */
+
++#include <float.h>
+ #include "util/ralloc.h"
++#include "util/u_qsort.h"
+ #include "util/register_allocate.h"
+ #include "common/v3d_device_info.h"
+ #include "v3d_compiler.h"
+@@ -264,26 +266,11 @@
+    return SPILL_TYPE_TMU;
+ }
+
+-static int
+-v3d_choose_spill_node(struct v3d_compile *c, bool reuse_costs)
+-{
+-        assert(c->num_temps > 1);
+-
+-        /* When spilling a batch of victims between allocations the graph
+-         * still holds the spill costs computed for the batch's first victim:
+-         * v3d_spill_reg() zeroes the cost of each spilled node and the temps
+-         * added by the spill itself never get a cost, so they are never
+-         * picked. Reuse those costs instead of walking every instruction
+-         * again for each victim in the batch. Victim ranking still uses each
+-         * node's current interference adjacency in addition to its cached
+-         * spill cost.
+-         */
+-        if (reuse_costs)
+-                return ra_get_best_spill_node(c->g);
+-
++static void
++collect_spill_costs(struct v3d_compile *c, float *spill_costs)
++{
+         const float tmu_scale = 10;
+         float block_scale = 1.0;
+-        float spill_costs[c->num_temps];
+         bool in_tmu_operation = false;
+         bool rtop_hazard = false;
+         bool started_last_seg = false;
+@@ -403,6 +390,27 @@
+          * before the last thread section. See vir_emit_last_thrsw.
+          */
+         assert(started_last_seg);
++}
++
++static int
++v3d_choose_spill_node(struct v3d_compile *c, bool reuse_costs)
++{
++        assert(c->num_temps > 1);
++
++        /* When spilling a batch of victims between allocations the graph
++         * still holds the spill costs computed for the batch's first victim:
++         * v3d_spill_reg() zeroes the cost of each spilled node and the temps
++         * added by the spill itself never get a cost, so they are never
++         * picked. Reuse those costs instead of walking every instruction
++         * again for each victim in the batch. Victim ranking still uses each
++         * node's current interference adjacency in addition to its cached
++         * spill cost.
++         */
++        if (reuse_costs)
++                return ra_get_best_spill_node(c->g);
++
++        float spill_costs[c->num_temps];
++        collect_spill_costs(c, spill_costs);
+
+         for (unsigned i = 0; i < c->num_temps; i++) {
+                 if (BITSET_TEST(c->spillable, i)) {
+@@ -778,11 +786,38 @@
+         }
+ }
+
++/* A value can first be used inside an active TMU request. Start there
++ * at the setup instruction, so any fill still precedes that request.
++ * Store links into the original stream. Rematerialized definitions have
++ * no temporary sources and cannot be another value's first reference.
++ */
++struct spill_range {
++        struct qblock *block;
++        struct qinst *first;
++        struct qinst *last;
++};
++
++static void
++note_spill_reference(struct spill_range *ranges, struct qreg reg,
++                     struct qblock *block, struct qinst *start,
++                     struct qinst *inst)
++{
++        if (reg.file != QFILE_TEMP)
++                return;
++        struct spill_range *range = &ranges[reg.index];
++        if (!range->first) {
++                range->block = block;
++                range->first = start;
++        }
++        range->last = inst;
++}
++
+ static void
+ v3d_spill_reg(struct v3d_compile *c,
+               int *acc_nodes,
+               int *implicit_rf_nodes,
+               int spill_temp,
++              const struct spill_range *range,
+               bool defer_graph_update,
+               uint32_t num_temps_before_spills)
+ {
+@@ -838,10 +873,20 @@
+         c->disable_ldunif_opt = true;
+
+         struct qinst *start_of_tmu_sequence = NULL;
++        bool done = false;
+         struct qinst *postponed_spill = NULL;
+         struct qreg postponed_spill_temp = { 0 };
+-        vir_for_each_block(block, c) {
+-                vir_for_each_inst_safe(inst, block) {
++        struct list_head *first_block = range ? &range->block->link : c->blocks.next;
++        list_for_each_entry_from(struct qblock, block, first_block, &c->blocks, link) {
++                struct list_head *start = range && block == range->block
++                        ? &range->first->link : block->instructions.next;
++                list_for_each_entry_from_safe(struct qinst, inst, start,
++                                              &block->instructions, link) {
++                        /* Earlier victims only insert new temporaries. Once the
++                         * original value's last reference has been rewritten,
++                         * finish any deferred TMU write before leaving the walk.
++                         */
++                        done |= range && inst == range->last;
+                         int32_t ip = inst->ip;
+
+                         /* Track when we're in between a TMU setup and the final
+@@ -1003,7 +1048,11 @@
+                                         }
+                                 }
+                         }
+-                }
++                        if (done && !postponed_spill)
++                                break;
++                }
++                if (done && !postponed_spill)
++                        break;
+         }
+
+         /* Make sure c->last_thrsw is the actual last thrsw, not just one we
+@@ -1022,11 +1071,9 @@
+         ra_reset_node_interference(c->g, spill_node);
+         BITSET_CLEAR(c->spillable, spill_temp);
+
+-        /* Rebuild program ips */
+-        int32_t ip = 0;
+-        vir_for_each_inst_inorder(inst, c)
+-                inst->ip = ip++;
+-
++        /* The interval update also rebuilds instruction positions.
++         * V3D 7.x has no accumulator liveness to update between victims.
++         */
+         if (!defer_graph_update) {
+                 v3d_update_spill_graph(c, c->spill_start_num_temps,
+                                        spill_type == SPILL_TYPE_TMU,
+@@ -1559,6 +1606,210 @@
+         }
+ }
+
++/* Group the live intervals by first use. Equal starts are ordered by
++ * temporary number for reproducible spill choices.
++ */
++static int
++by_start(const void *lhs, const void *rhs, void *data)
++{
++        const int32_t *starts = data;
++        uint32_t i = *(const uint32_t *)lhs;
++        uint32_t j = *(const uint32_t *)rhs;
++        if (starts[i] == starts[j])
++                return (i > j) - (i < j);
++        return (starts[i] > starts[j]) - (starts[i] < starts[j]);
++}
++
++static uint32_t
++sort_intervals(struct v3d_compile *c, uint32_t *order)
++{
++        uint32_t live = 0;
++        for (int i = 0; i < c->num_temps; i++) {
++                if (c->temp_start[i] <= c->temp_end[i])
++                        order[live++] = i;
++        }
++        util_qsort_r(order, live, sizeof(*order), by_start, c->temp_start);
++        return live;
++}
++
++/* Once an interval ends, no later start can interfere with it. Keep
++ * the exact overlap check for temporaries with no lifetime past the
++ * defining instruction.
++ */
++static void
++add_live_edges(struct v3d_compile *c)
++{
++        uint32_t *order = ralloc_array(NULL, uint32_t, c->num_temps);
++        uint32_t live = sort_intervals(c, order);
++        uint32_t count = 0;
++        for (uint32_t k = 0; k < live; k++) {
++                uint32_t t = order[k];
++                uint32_t keep = 0;
++                for (uint32_t i = 0; i < count; i++) {
++                        uint32_t a = order[i];
++                        if (c->temp_end[a] <= c->temp_start[t])
++                                continue;
++                        order[keep++] = a;
++                        if (interferes(c->temp_start[a], c->temp_end[a],
++                                       c->temp_start[t], c->temp_end[t]))
++                                ra_add_node_interference(c->g, temp_to_node(c, a),
++                                                         temp_to_node(c, t));
++                }
++                /* The consumed prefix has room for the entire active set. */
++                order[keep] = t;
++                count = keep + 1;
++        }
++        ralloc_free(order);
++}
++
++/* A clique of live temporaries cannot be colored with fewer physical
++ * registers. On 7.x, plan the necessary spills before constructing the
++ * graph. A new spill can itself need registers, so the normal allocator
++ * still decides when the program actually fits.
++ */
++static int
++choose_spills(struct v3d_compile *c, uint32_t *order, uint32_t capacity,
++              float *total_cost)
++{
++        assert(capacity <= PHYS_COUNT);
++        uint32_t live = sort_intervals(c, order);
++        uint32_t active[PHYS_COUNT + 1], count = 0, spills = 0;
++        float *costs = NULL;
++        for (uint32_t k = 0; k < live; k++) {
++                uint32_t t = order[k];
++                int start = c->temp_start[t];
++                if (start == c->temp_end[t])
++                        continue;
++                uint32_t keep = 0;
++                for (uint32_t i = 0; i < count; i++) {
++                        if (c->temp_end[active[i]] > start)
++                                active[keep++] = active[i];
++                }
++                active[keep] = t;
++                count = keep + 1;
++                if (count <= capacity)
++                        continue;
++
++                if (!costs) {
++                        costs = ralloc_array(NULL, float, c->num_temps);
++                        collect_spill_costs(c, costs);
++                }
++                /* Use remaining overlap per unit of Mesa's spill cost.
++                 * The cost walk also excludes unsafe TMU and TLB regions.
++                 * Never select a temporary added by an earlier spill.
++                 */
++                int victim = -1;
++                float best = 0.0f;
++                for (unsigned i = 0; i < count; i++) {
++                        uint32_t a = active[i];
++                        if (!BITSET_TEST(c->spillable, a) || costs[a] <= 0)
++                                continue;
++                        const float benefit = (c->temp_end[a] - start) / costs[a];
++                        if (benefit > best) {
++                                victim = i;
++                                best = benefit;
++                        }
++                }
++                /* Without a legal victim, the current strategy cannot
++                 * fit this clique within its register budget.
++                 */
++                if (victim < 0) {
++                        ralloc_free(costs);
++                        return -1;
++                }
++                *total_cost += costs[active[victim]];
++                /* Reuse the consumed prefix of the sorted array. */
++                order[spills++] = active[victim];
++                active[victim] = active[--count];
++        }
++
++        ralloc_free(costs);
++        return spills;
++}
++
++/* Rank the two-thread probes by the cost of the transfers needed to
++ * fit in the physical register file, before rewriting any program.
++ */
++float
++v3d_estimate_spills(struct v3d_compile *c)
++{
++        uint32_t *order = ralloc_array(c, uint32_t, c->num_temps);
++        float cost = 0;
++        int n = choose_spills(c, order, PHYS_COUNT, &cost);
++        if (n > 0 && c->threads == 2 && c->max_tmu_spills > 0) {
++                c->probe_order = order;
++                c->probe_spills = n;
++        } else {
++                ralloc_free(order);
++        }
++        return n < 0 ? FLT_MAX : cost;
++}
++
++static bool
++plan_pressure_spills(struct v3d_compile *c, int *acc_nodes, int *implicit_rf_nodes)
++{
++        /* A zero cap can disallow TMU spills after ranking. Positive
++         * limits affect emission only. Consume a probe at most once.
++         */
++        uint32_t *order = c->probe_order;
++        int spills = c->probe_spills;
++        c->probe_order = NULL;
++        if (!order || c->threads != 2 || !c->max_tmu_spills) {
++                ralloc_free(order);
++                order = ralloc_array(NULL, uint32_t, c->num_temps);
++                float cost = 0;
++                spills = choose_spills(c, order, PHYS_COUNT >> c->thread_index, &cost);
++        }
++        if (spills < 0) {
++                ralloc_free(order);
++                return false;
++        }
++        /* Every candidate refers to the original instruction stream.
++         * Use the existing spill emitter, then rebuild liveness once.
++         * The caller assigns classes and edges to the rewritten stream.
++         */
++        if (spills) {
++                int ip = 0;
++                uint32_t original_temps = c->num_temps;
++                struct spill_range *ranges = rzalloc_array(order, struct spill_range,
++                                                           original_temps);
++                struct qblock *setup_block = NULL;
++                struct qinst *setup = NULL;
++                vir_for_each_block(block, c) {
++                        vir_for_each_inst(inst, block) {
++                                inst->ip = ip++;
++                                if (is_end_of_tmu_sequence(c->devinfo, inst, block))
++                                        setup = NULL;
++                                if (!setup && qinst_writes_tmu(c->devinfo, inst)) {
++                                        setup = inst;
++                                        setup_block = block;
++                                }
++                                struct qblock *first_block = setup ? setup_block : block;
++                                struct qinst *start = setup ? setup : inst;
++                                for (int j = 0; j < vir_get_nsrc(inst); j++)
++                                        note_spill_reference(ranges, inst->src[j],
++                                                             first_block, start, inst);
++                                note_spill_reference(ranges, inst->dst, first_block,
++                                                     start, inst);
++                        }
++                }
++                for (int i = 0; i < spills; i++) {
++                        v3d_spill_reg(c, acc_nodes, implicit_rf_nodes,
++                                      order[i], &ranges[order[i]], true, original_temps);
++                        if (c->spills + c->fills > c->max_tmu_spills) {
++                                ralloc_free(order);
++                                return false;
++                        }
++                }
++                vir_update_live_intervals_after_spill(c, original_temps);
++                for (int i = 0; i < c->num_temps; i++)
++                        c->nodes.info[temp_to_node(c, i)].priority =
++                                c->temp_end[i] - c->temp_start[i];
++        }
++        ralloc_free(order);
++        return true;
++}
++
+ /**
+  * Returns a mapping from QFILE_TEMP indices to struct qpu_regs.
+  *
+@@ -1643,6 +1894,13 @@
+                 }
+         }
+
++        struct qpu_reg *temp_registers = NULL;
++        if (!c->devinfo->has_accumulators &&
++            c->num_temps > V3D_PROBE_HEAVY_PRESSURE &&
++            vir_get_max_temps(c) > V3D_PROBE_HEAVY_PRESSURE &&
++            !plan_pressure_spills(c, acc_nodes, implicit_rf_nodes))
++                goto spill_fail;
++
+         /* Walk the instructions adding register class restrictions and
+          * interferences.
+          */
+@@ -1691,23 +1949,11 @@
+                                   choose_reg_class_for_temp(c, i));
+         }
+
+-        /* Add register interferences based on liveness data */
+         for (uint32_t i = 0; i < c->num_temps; i++) {
+-                /* And while we are here, let's also flag nodes for
+-                 * unused temps.
+-                 */
+                 if (c->temp_start[i] > c->temp_end[i])
+                         c->nodes.info[temp_to_node(c, i)].unused = true;
+-
+-                for (uint32_t j = i + 1; j < c->num_temps; j++) {
+-                        if (interferes(c->temp_start[i], c->temp_end[i],
+-                                       c->temp_start[j], c->temp_end[j])) {
+-                                ra_add_node_interference(c->g,
+-                                                         temp_to_node(c, i),
+-                                                         temp_to_node(c, j));
+-                        }
+-                }
+-        }
++        }
++        add_live_edges(c);
+
+         /* Debug option to force a bit of TMU spilling, for running
+          * across conformance tests to make sure that spilling works.
+@@ -1716,7 +1962,6 @@
+         if (force_register_spills > 0)
+                 c->max_tmu_spills = UINT32_MAX;
+
+-        struct qpu_reg *temp_registers = NULL;
+         while (true) {
+                 if (c->spill_size <
+                     V3D_CHANNELS * sizeof(uint32_t) * force_register_spills) {
+@@ -1724,7 +1969,7 @@
+                         uint32_t temp = node_to_temp(c, node);
+                         if (node != -1) {
+                                 v3d_spill_reg(c, acc_nodes, implicit_rf_nodes,
+-                                              temp, false,
++                                              temp, NULL, false,
+                                               num_temps_before_spills);
+                                 continue;
+                         }
+@@ -1806,7 +2051,7 @@
+                         }
+
+                         spill_base_edges_dirty |= spill_type == SPILL_TYPE_TMU;
+-                        v3d_spill_reg(c, acc_nodes, implicit_rf_nodes, temp,
++                        v3d_spill_reg(c, acc_nodes, implicit_rf_nodes, temp, NULL,
+                                       defer_graph_update,
+                                       num_temps_before_spills);
+                         assert(!BITSET_TEST(c->spillable, temp));
+--- a/src/util/register_allocate.c
++++ b/src/util/register_allocate.c
+@@ -519,6 +519,22 @@
+ static bool
+ ra_test_adjacency_bit(struct ra_graph *g, unsigned n1, unsigned n2)
+ {
++   /* The neighbor lists contain the same edges even after a resize.
++    * Search the shorter one, particularly for fixed registers.
++    */
++   if (!g->adjacency) {
++      if (g->nodes[n1].adjacency.size > g->nodes[n2].adjacency.size) {
++         unsigned tmp = n1;
++         n1 = n2;
++         n2 = tmp;
++      }
++      const struct ra_list *adj = &g->nodes[n1].adjacency;
++      for (unsigned i = 0; i < adj->size; i++) {
++         if (adj->elems[i] == n2)
++            return true;
++      }
++      return false;
++   }
+    uint64_t index = ra_get_adjacency_bit_index(n1, n2);
+    return BITSET_TEST(g->adjacency, index);
+ }
+@@ -526,14 +542,18 @@
+ static void
+ ra_set_adjacency_bit(struct ra_graph *g, unsigned n1, unsigned n2)
+ {
+-   unsigned index = ra_get_adjacency_bit_index(n1, n2);
++   if (!g->adjacency)
++      return;
++   uint64_t index = ra_get_adjacency_bit_index(n1, n2);
+    BITSET_SET(g->adjacency, index);
+ }
+
+ static void
+ ra_clear_adjacency_bit(struct ra_graph *g, unsigned n1, unsigned n2)
+ {
+-   unsigned index = ra_get_adjacency_bit_index(n1, n2);
++   if (!g->adjacency)
++      return;
++   uint64_t index = ra_get_adjacency_bit_index(n1, n2);
+    BITSET_CLEAR(g->adjacency, index);
+ }
+
+@@ -587,9 +607,18 @@
+    alloc = align(alloc, BITSET_WORDBITS);
+    g->nodes = rerzalloc(g, g->nodes, struct ra_node, g->alloc, alloc);
+    g->nodes_extra = rerzalloc(g, g->nodes_extra, struct ra_node_extra, g->alloc, alloc);
+-   g->adjacency = rerzalloc(g, g->adjacency, BITSET_WORD,
+-                            BITSET_WORDS(ra_get_num_adjacency_bits(g->alloc)),
+-                            BITSET_WORDS(ra_get_num_adjacency_bits(alloc)));
++   /* The triangular bitset is only a lookup accelerator. Cap it at
++    * 4 MiB per graph. Doubling a graph for its first spill otherwise
++    * quadruples the matrix, even for sparse interference.
++    */
++   if (ra_get_num_adjacency_bits(alloc) > 4u * 1024 * 1024 * 8) {
++      ralloc_free(g->adjacency);
++      g->adjacency = NULL;
++   } else {
++      g->adjacency = rerzalloc(g, g->adjacency, BITSET_WORD,
++                               BITSET_WORDS(ra_get_num_adjacency_bits(g->alloc)),
++                               BITSET_WORDS(ra_get_num_adjacency_bits(alloc)));
++   }
+
+    /* Initialize new nodes. */
+    for (unsigned i = g->alloc; i < alloc; i++) {
