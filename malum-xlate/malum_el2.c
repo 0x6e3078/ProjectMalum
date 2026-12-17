@@ -157,7 +157,6 @@ static void el2_handle_wfx(TrapFrame *tf, uint32_t iss) {
     const int is_wfe = ((iss & 1u) != 0u);
     const int is_idle_wfe = ((tf->spsr & 0xFu) != 0u) && ((tf->spsr & 0x80u) != 0u);
     uint64_t freq = read_cntfrq();
-    if (freq == 0ULL) freq = 54000000ULL;
     uint64_t start = read_cntpct();
     /* 0 us for EL0/IRQ-enabled WFE locks, 5 us for EL1 IRQ-masked WFE, 2 ms for WFI */
     uint64_t limit = !is_wfe ? (freq / 500ULL) : (is_idle_wfe ? (freq / 200000ULL) : 0ULL);
@@ -184,6 +183,17 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
     uint64_t hcr = HCR_RW | HCR_TIDCP | HCR_TSC;
 #ifdef TARGET_PI5
+    /* Each PSCI CPU_ON must inherit the same counter rate as the packed Apple DeviceTree. */
+    uint64_t hz = read_cntfrq();
+    if (hz != 24000000ULL) {
+        uart_puts("[EL2] Expected 24 MHz from malum-24mhz.bin, CPU=");
+        uart_hex(cpu_id);
+        uart_puts(" CNTFRQ=");
+        uart_hex(hz);
+        uart_puts("\n");
+        for (;;)
+            __asm__ volatile("wfe");
+    }
     /* Trap WFI & WFE so machine_idle() WFE relays GIC-400 IRQs, while el2_handle_wfx()
      * fast-paths EL0/IRQ-enabled WFE (0 us) and caps EL1 IRQ-masked WFE to 5 us! */
     hcr |= HCR_TWI | HCR_TWE; /* HCR_EL2.VM remains 0 ALWAYS */
@@ -199,8 +209,7 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("msr vpidr_el2, %0" :: "r"(midr));
     __asm__ volatile("msr vmpidr_el2, %0" :: "r"(0x80000000ULL | cpu_id));
 #ifdef TARGET_PI5
-    /* Enable this core's banked GIC-400 Distributor PPI 27 (vtimer) + SGIs 0..15 & CPU interface
-     * so ALL 4 Cortex-A76 cores receive live 54 MHz timer IRQs and IPIs immediately! */
+    /* Enable this core's banked GIC-400 PPI 27 (virtual timer), SGIs 0..15 and CPU interface. */
     volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
     volatile uint32_t *gicc = (volatile uint32_t *)GICC_BASE;
     gicd[0x080 / 4] = 0xffffffffu;   /* GICD_IGROUPR0 = Group 1 (NS) */

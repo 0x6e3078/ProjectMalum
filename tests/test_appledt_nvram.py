@@ -36,6 +36,29 @@ def sample_dt() -> bytes:
 
 
 class TestDeviceTree(unittest.TestCase):
+    def test_pi5_timebase(self):
+        from malum_pack import set_pi5_timebase
+
+        cpus = [node([prop("name", f"cpu{i}\0".encode()), prop("clock-frequency", struct.pack("<Q", 2700000000)),
+                      prop("fixed-frequency", struct.pack("<Q", 54000000))]) for i in range(4)]
+        root = [prop("name", b"device-tree\0"), prop("clock-frequency", struct.pack("<I", 54000000))]
+        for count in (3, 4):
+            dt = appledt.DeviceTree(node(root, [node([prop("name", b"cpus\0")], cpus[:count])]))
+            if count == 3:
+                before = dt.serialize()
+                with self.assertRaises(ValueError):
+                    set_pi5_timebase(dt)
+                self.assertEqual(dt.serialize(), before)
+                continue
+            set_pi5_timebase(dt)
+            tree = appledt.DeviceTree(dt.serialize())
+            self.assertEqual(tree.get("/device-tree", "clock-frequency"), struct.pack("<I", 24000000))
+            for i in range(4):
+                path = f"/device-tree/cpus/cpu{i}"
+                self.assertEqual(tree.get(path, "clock-frequency"), struct.pack("<Q", 2700000000))
+                for name in ("timebase-frequency", "fixed-frequency"):
+                    self.assertEqual(tree.get(path, name), struct.pack("<Q", 24000000))
+
     def test_v3d_device_tree(self):
         from malum_pack import add_v3d_node
 

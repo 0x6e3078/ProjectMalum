@@ -8,7 +8,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
   - 0x42FE4000 : PHYS_BASE & External TrustCache (23.3 KiB, < segLOWEST!)
   - 0x43004000 : vma2_arm64_e.img (81.67 MB static arm64e->v8.2 + 3.2 KiB EL1 (e)/GICv2 shim)
-  - 0x48200000 : vma2_pi5.dt (Apple DeviceTree patched for BCM2712 GIC-400 + RP1 PL011 + 54 MHz)
+  - 0x48200000 : vma2_pi5.dt (Apple DeviceTree patched for BCM2712 GIC-400 + PL011 + 24 MHz)
   - 0x48280000 : vma2_boot_args.bin (populated with real HDMI framebuffer from VC Mailbox!)
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
 """
@@ -104,6 +104,17 @@ def add_v3d_node(dt: DeviceTree) -> None:
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(v3d_path)
     dt.children[v3d_path] = []
+
+
+def set_pi5_timebase(dt: DeviceTree) -> None:
+    # The paired EL3 armstub measures the rate. EL2 checks CNTFRQ on each core.
+    cpus = [f"/device-tree/cpus/cpu{i}" for i in range(4)]
+    if not all(cpu in dt.nodes for cpu in cpus):
+        raise ValueError("Missing Pi 5 CPU node in the vma2 DeviceTree")
+    dt.set_u32("/device-tree", "clock-frequency", 24_000_000)
+    for cpu in cpus:
+        dt.put_u64(cpu, "timebase-frequency", 24_000_000)
+        dt.put_u64(cpu, "fixed-frequency", 24_000_000)
 
 
 def build_parser():
@@ -280,8 +291,7 @@ def main():
     rd_sz = RD_IMG.stat().st_size if args.with_ramdisk else 0
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3fffff) & ~0x3fffff
 
-    PI5_FREQ = 54000000  # BCM2712 54 MHz ARM Generic Timer crystal!
-    dt.set_u32("/device-tree", "clock-frequency", PI5_FREQ)
+    set_pi5_timebase(dt)
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
     dt.put_u64("/device-tree/chosen", "dram-size", managed_mem)
@@ -328,9 +338,7 @@ def main():
                 dt.children["/device-tree/cpus"].remove(p_cpu)
     for i in range(4):
         p_cpu = f"/device-tree/cpus/cpu{i}"
-        dt.set(p_cpu, "timebase-frequency", struct.pack("<Q", PI5_FREQ))
         dt.set(p_cpu, "clock-frequency", struct.pack("<Q", 2700000000))
-        dt.set(p_cpu, "fixed-frequency", struct.pack("<Q", PI5_FREQ))
         dt.set(p_cpu, "state", b"running\x00" if i == 0 else b"waiting\x00")
 
     # BCM2712 + RP1 high-MMIO /arm-io window: 0x10_0000_0000 .. 0x1f_ffff_ffff
