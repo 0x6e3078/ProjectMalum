@@ -123,6 +123,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.v3d = ravyn::v3d::init();
             if (stages.v3d) stages.accelerator = ravyn::v3d_svc::register_service();
             ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
+            ravyn::eth::register_timesync_ethernet_stub();
             stages.display = ravyn::display::register_display();
 
             ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");

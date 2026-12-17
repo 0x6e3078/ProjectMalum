@@ -43,7 +43,9 @@ SOURCES = [
     "v3d71_hw.cpp",
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
-    "iomfb_pi5.cpp",
+    "hdmi_kms_bcm2712.cpp",
+    "display_edid.cpp",
+    "eth_registry.cpp",
     "eth_rp1_macb.cpp",
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
@@ -140,6 +142,10 @@ def main() -> None:
         "--target=aarch64-none-elf",
         "-std=c++20",
         "-ffreestanding",
+        "-nostdinc++",
+        # XNU reserves x18 and may clobber it across an interrupt.
+        "-ffixed-x18",
+        "-fno-unroll-loops",
         "-nostdlib",
         "-O2",
         "-ffunction-sections",
@@ -163,7 +169,17 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
+    # Match pectin's size policy for discovery and setup in the fixed 444 KiB region.
+    compact_sources = {
+        "header_rp1.cpp", "rp1_bus.cpp", "rp1_msi.cpp", "serial_pl011.cpp",
+        "boot_device.cpp", "sysinfo_pi5.cpp", "bluetooth_cyw43455.cpp",
+        "vc_mailbox.cpp", "eth_registry.cpp", "display_edid.cpp", "hdmi_kms_bcm2712.cpp",
+        "hdmi_audio_bcm2712.cpp", "hdmi_audio_iokit.cpp",
+    }
     size_opt_sources = {
+        "v3d71_hw.cpp",
+        "malum_v3d_service.cpp",
+        "display_bcm2712.cpp",
         "wifi_sdio_bcm2712.cpp",
         "wifi_sdio_dat1.cpp",
         "cyw43455_firmware.cpp",
@@ -176,7 +192,8 @@ def main() -> None:
     }
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        opt = ["-Os"] if src_name in size_opt_sources else []
+        name = Path(src_name).name
+        opt = ["-Oz"] if name in compact_sources else ["-Os"] if name in size_opt_sources else []
         subprocess.run([*cflags, *opt, "-c", str(here / src_name), "-o", str(obj)], check=True)
         objs.append(obj)
 
@@ -253,10 +270,8 @@ SECTIONS {{
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]
     vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
 
-    assert 0 < len(rx_bytes) <= KEXT_RX_MAX and rx_span <= KEXT_RX_MAX, (
-        f"RX overflow: {rx_span:#x} > {KEXT_RX_MAX:#x}"
-    )
-    assert rw_span <= KEXT_RW_MAX, f"RW overflow: {rw_span:#x} > {KEXT_RW_MAX:#x}"
+    if not (0 < len(rx_bytes) <= rx_span <= KEXT_RX_MAX and len(rw_bytes) <= rw_span <= KEXT_RW_MAX):
+        raise SystemExit(f"Kext does not fit: RX {rx_span:#x}/{KEXT_RX_MAX:#x}, RW {rw_span:#x}/{KEXT_RW_MAX:#x}")
 
     print(
         f"[PI5-KEXT] Built clean C++20 suite: RX={len(rx_bytes)}B @ {KEXT_RX_VA:#x} | "

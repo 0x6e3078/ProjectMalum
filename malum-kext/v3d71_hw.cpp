@@ -1,8 +1,16 @@
-/* Clean-room Broadcom VideoCore VII (V3D 7.1.7) hardware driver implementation. */
+/* Broadcom VideoCore VII (V3D 7.1.7) hardware driver implementation. */
 
 #include "v3d71_hw.hpp"
+#include "malum_v3d_service.hpp"
+#include "v3d_diagnostics.hpp"
+#include "v3d_display_mapping.hpp"
+#include "v3d_conversion.hpp"
+#include "v3d_address_index.hpp"
+#include "v3d_recovery.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
+
+#include "display_bcm2712.hpp"
 
 namespace ravyn::v3d {
 
@@ -25,15 +33,6 @@ inline constexpr uint32_t kPmPassword  = 0x5a000000u;
 inline constexpr uint32_t kPmGrafx2712 = 0x304u;
 inline constexpr uint32_t kPmV3dRstn   = (1u << 6);
 
-/* V3D 7.1 SMS */
-inline constexpr uint32_t kSmsReeCs          = 0x000u;
-inline constexpr uint32_t kSmsTeeCs          = 0x400u;
-inline constexpr uint32_t kSmsClearPowerOff  = (1u << 29);
-inline constexpr uint32_t kSmsStateMask      = 0xfu;
-inline constexpr uint32_t kSmsIdle           = 0x0u;
-inline constexpr uint32_t kSmsIsolatingReset = 0xau;
-inline constexpr uint32_t kSmsResetting      = 0xbu;
-
 /* V3D 7.1 HUB registers */
 inline constexpr uint32_t kHubIdent0    = 0x00008u;
 inline constexpr uint32_t kHubIdent1    = 0x0000cu;
@@ -41,12 +40,23 @@ inline constexpr uint32_t kHubIdent2    = 0x00010u;
 inline constexpr uint32_t kHubIdent3    = 0x00014u;
 inline constexpr uint32_t kHubIntSts    = 0x00050u;
 inline constexpr uint32_t kHubIntClr    = 0x00058u;
+inline constexpr uint32_t kHubIntMskSet = 0x00060u;
 inline constexpr uint32_t kHubIntMskClr = 0x00064u;
 inline constexpr uint32_t kHubIntTfuC   = (1u << 1);
 inline constexpr uint32_t kHubIntMmuCap = (1u << 3);
 inline constexpr uint32_t kHubIntMmuPti = (1u << 4);
 inline constexpr uint32_t kHubIntMmuWrv = (1u << 5);
 inline constexpr uint32_t kHubIntMmuErr = kHubIntMmuWrv | kHubIntMmuPti | kHubIntMmuCap;
+inline constexpr uint32_t kHubIrqMask = kHubIntTfuC | kHubIntMmuErr;
+
+/* BCM2712 V3D 7.1 GIC-400 SPIs (bcm2712-rpi-5-b.dtb + Linux drivers/gpu/drm/v3d/v3d_irq.c):
+ *   source 0: HUB   (TFU + MMU) = GIC_SPI 250 -> GIC INTID 282
+ *   source 1: CORE0 (CL + CSD)  = GIC_SPI 249 -> GIC INTID 281 */
+inline constexpr uint32_t kV3dHubIntId = 282u;
+inline constexpr uint32_t kV3dCore0IntId = 281u;
+inline constexpr uint32_t kDefaultIrqFastSpinUs = 200u;
+inline constexpr uint32_t kDefaultQueueSpinUs = 60u;
+inline constexpr uint32_t kDefaultWaitSpinUs = 50u;
 
 /* V3D 7.1 TFU registers (HUB offsets) */
 inline constexpr uint32_t kTfuCs      = 0x00700u;
@@ -86,9 +96,6 @@ inline constexpr uint32_t kMmuIllegalEnable  = (1u << 31);
 inline constexpr uint32_t kMmuVioAddr        = 0x01234u;
 inline constexpr uint32_t kMmuDebugInfo      = 0x01238u;
 
-inline constexpr uint32_t kPteWriteable = (1u << 29);
-inline constexpr uint32_t kPteValid     = (1u << 28);
-
 /* V3D 7.1 CORE0 registers */
 inline constexpr uint32_t kCtlIdent0    = 0x00000u;
 inline constexpr uint32_t kCtlIdent1    = 0x00004u;
@@ -99,15 +106,19 @@ inline constexpr uint32_t kCtlL2tFlSta  = 0x00034u;
 inline constexpr uint32_t kCtlL2tFlEnd  = 0x00038u;
 inline constexpr uint32_t kCtlIntSts    = 0x00050u;
 inline constexpr uint32_t kCtlIntClr    = 0x00058u;
+inline constexpr uint32_t kCtlIntMskSet = 0x00060u;
 inline constexpr uint32_t kCtlIntMskClr = 0x00064u;
 inline constexpr uint32_t kIntFrDone    = (1u << 0);
 inline constexpr uint32_t kIntFlDone    = (1u << 1);
 inline constexpr uint32_t kIntOutOMem   = (1u << 2);
 inline constexpr uint32_t kIntCsdDoneV7 = (1u << 6);
+inline constexpr uint32_t kCoreIrqMask = kIntFrDone | kIntFlDone | kIntOutOMem | kIntCsdDoneV7;
 
 /* V3D 7.1 CLE registers (CORE0 offsets) */
 inline constexpr uint32_t kCleCt0Cs  = 0x00100u;
 inline constexpr uint32_t kCleCt1Cs  = 0x00104u;
+inline constexpr uint32_t kCleCt0Ea = 0x00108u;
+inline constexpr uint32_t kCleCt0Ca = 0x00110u;
 inline constexpr uint32_t kCleCt0Qts = 0x0015cu;
 inline constexpr uint32_t kCleCt0Qba = 0x00160u;
 inline constexpr uint32_t kCleCt1Qba = 0x00164u;
@@ -115,16 +126,20 @@ inline constexpr uint32_t kCleCt0Qea = 0x00168u;
 inline constexpr uint32_t kCleCt1Qea = 0x0016cu;
 inline constexpr uint32_t kCleCt0Qma = 0x00170u;
 inline constexpr uint32_t kCleCt0Qms = 0x00174u;
-inline constexpr uint32_t kPtbBpoa   = 0x00300u;
-inline constexpr uint32_t kPtbBpos   = 0x00304u;
+inline constexpr uint32_t kPtbBpca = 0x00300u;
+inline constexpr uint32_t kPtbBpcs = 0x00304u;
+inline constexpr uint32_t kPtbBpoa = 0x00308u;
+inline constexpr uint32_t kPtbBpos = 0x0030cu;
 
 /* V3D 7.1 CSD registers (CORE0 offsets) */
 inline constexpr uint32_t kCsdStatus     = 0x00900u;
 inline constexpr uint32_t kCsdQueuedCfg0 = 0x00930u;
 inline constexpr uint32_t kCsdQueuedCfg7 = 0x0094cu;
 
-inline constexpr uint32_t kMaxBos = 2048u;
+inline constexpr uint32_t kMaxBos = 8192u;
 inline constexpr uint32_t kMaxFreeSpans = 512u;
+inline constexpr size_t kMaxBoBytes =
+    1024u * 1024u * 1024u; /* one buffer (Geekbench's Feature Matching: 547 MB) */
 
 enum BoKind : uint8_t {
     kBoKindAlloc = 0,
@@ -132,16 +147,17 @@ enum BoKind : uint8_t {
     kBoKindPhys = 2,
 };
 
-struct VaSpan {
-    uint32_t start_page;
-    uint32_t page_count;
-};
+using BufferPages = PageArena<kV3dPtEntries, kMaxFreeSpans>;
+using BufferIndex = AddressIndex<BufferPages, kMaxBos>;
+static_assert(BufferIndex::extent == kV3dPtEntries * PageTable::unit);
 
 struct BoEntry {
     bool used;
     uint8_t kind;
     bool prepared;
-    uint8_t pad_;
+    uint8_t pins;              /* uAPI v2: queued/running jobs that reference this BO */
+    bool cpu_mapped;           /* D4: true if CPU has mapped this BO (IOSurface or IOConnectMapMemory) */
+    bool tile_scratch_cleaned; /* D4: true after initial pre-sync of pure qma/qts binner scratch BO */
     uint32_t handle;
     uint32_t gpu_va;
     uint32_t num_pages_4k;
@@ -153,11 +169,40 @@ struct BoEntry {
     IOMemoryMap *iomap;
     void *kvaddr;
     uintptr_t owner; /* opaque user-client id; kKernelOwner for driver-internal BOs */
+    IOSurface *scanout_source;
+    uint32_t scanout_pitch;
+};
+
+struct IrqState {
+    bool enabled;             /* both HUB (282) and CORE0 (281) IRQs registered and active */
+    bool relay_armed;         /* EL2 SPI relay HVC accepted for INTIDs 281 & 282 */
+    uint32_t fast_spin_us;    /* bounded masked-IRQ spin before sleeping (default 200 us) */
+    IOService *nub;           /* retained /arm-io/v3d AppleARMIODevice */
+    IOSimpleLock *lock;       /* spinlock synchronizing ISR & waiter (always taken with IRQs masked) */
+    uint32_t pending_hub;     /* latched HUB INT_STS bits */
+    uint32_t pending_core;    /* latched CORE0 INT_STS bits */
+    uint32_t wait_hub_mask;   /* HUB bits current waiter is blocked on */
+    uint32_t wait_core_mask;  /* CORE0 bits current waiter is blocked on */
+    uint32_t armed_hub_mask;  /* HUB bits ISR is currently allowed to consume */
+    uint32_t armed_core_mask; /* CORE0 bits ISR is currently allowed to consume */
+    bool waiting;             /* true while waiter is armed on wait_event */
+    uint32_t wait_event;      /* XNU wait_event_t address */
+    uint64_t hub_irqs;
+    uint64_t core_irqs;
+    uint64_t wakes;
+    uint64_t fast_hits;
+    uint64_t irq_waits;
+    uint64_t timeouts;
 };
 
 struct State {
     bool online;
-    IOLock *lock;
+    Recovery recovery;
+    TileReserve tiles;
+    uintptr_t direct_owner; /* client whose direct (v1) job is running, 0 if none (lock) */
+    MappingChanges mappings;
+    IOLock *lock;    /* protects BO table, VA allocator, pins (never held across HW execution) */
+    IOLock *hw_lock; /* serializes ALL V3D hardware registers (lock order: hw_lock > lock) */
     MmioRegion pm;
     MmioRegion sms;
     MmioRegion hub;
@@ -171,53 +216,60 @@ struct State {
     uint32_t mmu_debug;
     uint32_t ver, iprev, ncores, nslc, qups, total_qpus, va_width, pa_width;
 
-    uint32_t next_va_page;
+    BufferPages pages;
+    BufferIndex *addresses;
     uint32_t next_handle;
     BoEntry *bos;
-    VaSpan *free_spans;
-    uint32_t free_span_count;
+    int16_t *handle_hint;   /* direct-mapped (handle & (kMaxBos-1)) -> slot hint */
+    uint32_t bo_active_end; /* exclusive upper bound of used slots in bos[] */
     IOSurfaceRoot *surface_root;
-    uint32_t oom_bo_handle;
-    uint32_t oom_bo_va;
-    uint32_t oom_bo_size;
-    uint32_t fb_bo_handle;
-    uint32_t fb_bo_va;
-    uint64_t fb_bo_phys;
-    size_t   fb_bo_size;
+    DisplayMapping primary, secondary;
+    /* Scanout telemetry: TFU jobs whose output is the HDMI framebuffer BO, i.e. the
+     * WindowServer present path (Metal commit -> TFU -> FB). */
+    uint64_t fb_presents;
+    uint64_t fb_last_present_us;
+    uint32_t fb_last_ios;
 
     uint64_t tfu_jobs, cl_jobs, csd_jobs;
     uint32_t self_test_pass, self_test_mbps;
     uint32_t csd_self_test_pass, csd_gflops_x10;
+    IrqState irq;
+    bool d4_opt_enabled;
+    bool pipe_enabled;
+    uint32_t qspin_us;
+    uint32_t wspin_us;
+    uint64_t pipe_hits;
+    uint64_t d4_skipped_syncs;
+    uint64_t d4_skipped_bytes;
+    uint64_t busy_cl_us;
+    uint64_t busy_csd_us;
+    uint64_t busy_tfu_us;
+    uint64_t bo_alloc_bytes;
 };
 
 State g{};
 
-bool wait_hub_clear(uint32_t reg, uint32_t mask, uint32_t timeout_us) noexcept {
-    for (uint32_t i = 0; i < timeout_us; ++i) {
-        if ((g.hub.rd32(reg) & mask) == 0u) return true;
-        udelay(1u);
-    }
-    return false;
-}
-
-bool wait_core_clear(uint32_t reg, uint32_t mask, uint32_t timeout_us) noexcept {
-    for (uint32_t i = 0; i < timeout_us; ++i) {
-        if ((g.core0.rd32(reg) & mask) == 0u) return true;
-        udelay(1u);
-    }
-    return false;
+// Sample time before status so a descheduled thread still observes completion.
+bool await_clear(MmioRegion &bank, uint32_t reg, uint32_t mask) noexcept {
+    const auto start = now_usec();
+    do {
+        const auto elapsed = now_usec() - start;
+        if (!(bank.rd32(reg) & mask)) return true;
+        if (elapsed >= 50000u) return false;
+        __asm__ volatile("yield" ::: "memory");
+    } while (true);
 }
 
 bool mmu_flush_all() noexcept {
     g.hub.wr32(kMmucControl, kMmucFlush | kMmucEnable);
-    if (!wait_hub_clear(kMmucControl, kMmucFlushing, 50000u)) {
-        klog("[RAVYN-V3D] MMUC flush timeout (ctrl=0x%08x)\n", g.hub.rd32(kMmucControl));
+    if (!await_clear(g.hub, kMmucControl, kMmucFlushing)) {
+        klog("[malum:gpu] MMUC flush timeout (ctrl=0x%08x)\n", g.hub.rd32(kMmucControl));
         return false;
     }
     const uint32_t ctl = g.hub.rd32(kMmuCtl);
     g.hub.wr32(kMmuCtl, ctl | kMmuCtlTlbClear);
-    if (!wait_hub_clear(kMmuCtl, kMmuCtlTlbClearing, 50000u)) {
-        klog("[RAVYN-V3D] MMU TLB clear timeout (ctl=0x%08x)\n", g.hub.rd32(kMmuCtl));
+    if (!await_clear(g.hub, kMmuCtl, kMmuCtlTlbClearing)) {
+        klog("[malum:gpu] MMU TLB clear timeout (ctl=0x%08x)\n", g.hub.rd32(kMmuCtl));
         return false;
     }
     return true;
@@ -228,11 +280,316 @@ void invalidate_gpu_caches() noexcept {
     g.core0.wr32(kCtlSlcaCtl, (0xfu << 24) | (0xfu << 16) | (0xfu << 8) | 0xfu);
 }
 
-void clean_gpu_caches() noexcept {
-    g.core0.wr32(kCtlL2tcaCtl, (1u << 8));
-    wait_core_clear(kCtlL2tcaCtl, (1u << 8), 50000u);
-    g.core0.wr32(kCtlL2tcaCtl, (1u << 0) | (2u << 1));
-    wait_core_clear(kCtlL2tcaCtl, (1u << 0), 50000u);
+bool clean_gpu_caches() noexcept {
+    return finish_writes([](uint32_t command, uint32_t busy) {
+        g.core0.wr32(kCtlL2tcaCtl, command);
+        if (await_clear(g.core0, kCtlL2tcaCtl, busy)) return true;
+        klog("[malum:gpu] cache command 0x%x timed out\n", command);
+        return false;
+    });
+}
+
+inline int64_t el2_spi_relay_set(uint32_t intid, bool enable) noexcept {
+    register uint64_t x0 __asm__("x0") = 0x77770008ULL;
+    register uint64_t x1 __asm__("x1") = intid;
+    register uint64_t x2 __asm__("x2") = enable ? 1ULL : 0ULL;
+    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+    return static_cast<int64_t>(x0);
+}
+
+inline uint64_t make_deadline_us(uint64_t timeout_us) noexcept {
+    uint64_t now = 0, delta = 0;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(timeout_us * 1000ULL, &delta);
+    return now + delta;
+}
+
+void v3d_hub_isr(OSObject *, void *, IOService *, int) noexcept {
+    if (!g.irq.lock) return;
+    kpi_IOSimpleLockLock(g.irq.lock);
+    const uint32_t armed = g.irq.armed_hub_mask;
+    const uint32_t sts = armed ? (g.hub.rd32(kHubIntSts) & armed) : 0u;
+    bool wake = false;
+    if (sts != 0u) {
+        g.hub.wr32(kHubIntClr, sts);
+        g.irq.hub_irqs++;
+        g.irq.pending_hub |= sts;
+        if (g.irq.waiting && (g.irq.pending_hub & g.irq.wait_hub_mask) != 0u) {
+            g.irq.waiting = false;
+            g.core0.wr32(kCtlIntMskSet, kCoreIrqMask);
+            g.hub.wr32(kHubIntMskSet, kHubIrqMask);
+            g.irq.wakes++;
+            wake = true;
+        }
+    }
+    kpi_IOSimpleLockUnlock(g.irq.lock);
+    if (wake) {
+        (void)kpi_thread_wakeup_prim(&g.irq.wait_event, /*oneThread=*/true, kThreadAwakened);
+    }
+}
+
+void v3d_core_isr(OSObject *, void *, IOService *, int) noexcept {
+    if (!g.irq.lock) return;
+    kpi_IOSimpleLockLock(g.irq.lock);
+    const uint32_t armed = g.irq.armed_core_mask;
+    const uint32_t sts = armed ? (g.core0.rd32(kCtlIntSts) & armed) : 0u;
+    bool wake = false;
+    if (sts != 0u) {
+        g.core0.wr32(kCtlIntClr, sts);
+        g.irq.core_irqs++;
+        g.irq.pending_core |= sts;
+        if (g.irq.waiting && (g.irq.pending_core & g.irq.wait_core_mask) != 0u) {
+            g.irq.waiting = false;
+            g.core0.wr32(kCtlIntMskSet, kCoreIrqMask);
+            g.hub.wr32(kHubIntMskSet, kHubIrqMask);
+            g.irq.wakes++;
+            wake = true;
+        }
+    }
+    kpi_IOSimpleLockUnlock(g.irq.lock);
+    if (wake) {
+        (void)kpi_thread_wakeup_prim(&g.irq.wait_event, /*oneThread=*/true, kThreadAwakened);
+    }
+}
+
+/* Keep V3D interrupt lines masked by default; wait_v3d_events unmasks them only if a job
+ * outlasts the bounded fast-spin window and needs to sleep. */
+void apply_v3d_irq_masks() noexcept {
+    if (g.irq.enabled && g.irq.lock) {
+        const bool prev = kpi_ml_set_interrupts_enabled(false);
+        kpi_IOSimpleLockLock(g.irq.lock);
+        g.hub.wr32(kHubIntMskSet, 0xffffffffu);
+        g.core0.wr32(kCtlIntMskSet, 0xffffffffu);
+        g.hub.wr32(kHubIntClr, 0xffffffffu);
+        g.core0.wr32(kCtlIntClr, 0xffffffffu);
+        g.irq.pending_hub = 0u;
+        g.irq.pending_core = 0u;
+        g.irq.wait_hub_mask = 0u;
+        g.irq.wait_core_mask = 0u;
+        g.irq.armed_hub_mask = 0u;
+        g.irq.armed_core_mask = 0u;
+        g.irq.waiting = false;
+        kpi_IOSimpleLockUnlock(g.irq.lock);
+        kpi_ml_set_interrupts_enabled(prev);
+    } else {
+        g.hub.wr32(kHubIntMskSet, 0xffffffffu);
+        g.core0.wr32(kCtlIntMskSet, 0xffffffffu);
+        g.hub.wr32(kHubIntClr, 0xffffffffu);
+        g.core0.wr32(kCtlIntClr, 0xffffffffu);
+    }
+}
+
+void clear_irq_state(uint32_t core_mask, uint32_t hub_mask) noexcept {
+    /* V3D IRQs are masked and armed_*_mask == 0 whenever we are outside wait_v3d_events sleep,
+     * and g.hw_lock serializes all HW register writes, so no ISR can race here. */
+    if (core_mask) {
+        g.core0.wr32(kCtlIntClr, core_mask);
+        g.irq.pending_core &= ~core_mask;
+    }
+    if (hub_mask) {
+        g.hub.wr32(kHubIntClr, hub_mask);
+        g.irq.pending_hub &= ~hub_mask;
+    }
+}
+
+/* Wait for any bit in core_mask (CORE0) or hub_mask (HUB).
+ * With hardware IRQs registered: keeps V3D IRQs masked during a bounded tight spin
+ * (default 200 us) so short BCL/TFU/CSD/RCL phases complete with zero GIC/EL2 traps and
+ * sub-microsecond latency. If the job exceeds fast_spin_us, unmasks only the waited bits
+ * under g.irq.lock and sleeps cleanly until v3d_core_isr / v3d_hub_isr wakes us or
+ * deadline_abs expires, then re-masks before returning. */
+bool wait_v3d_events(uint32_t core_mask, uint32_t hub_mask, uint64_t deadline_abs, uint32_t poll_timeout_us,
+                     uint32_t &out_core, uint32_t &out_hub) noexcept {
+    out_core = 0u;
+    out_hub = 0u;
+
+    if (!g.irq.enabled || !g.irq.lock) {
+        const uint64_t start = now_usec();
+        for (;;) {
+            const uint64_t now = now_usec(); /* before the status, as below */
+            const uint32_t h = hub_mask ? (g.hub.rd32(kHubIntSts) & hub_mask) : 0u;
+            const uint32_t c = core_mask ? (g.core0.rd32(kCtlIntSts) & core_mask) : 0u;
+            if ((c | h) != 0u) {
+                if (c) g.core0.wr32(kCtlIntClr, c);
+                if (h) g.hub.wr32(kHubIntClr, h);
+                out_core = c;
+                out_hub = h;
+                return true;
+            }
+            if ((now - start) >= poll_timeout_us) return false;
+            __asm__ volatile("yield" ::: "memory");
+        }
+    }
+
+    const uint32_t spin_us = g.irq.fast_spin_us;
+    const uint64_t spin_start = now_usec();
+    for (;;) {
+        const uint32_t c = core_mask ? (g.core0.rd32(kCtlIntSts) & core_mask) : 0u;
+        const uint32_t h = hub_mask ? (g.hub.rd32(kHubIntSts) & hub_mask) : 0u;
+        if ((c | h) != 0u) {
+            if (c) g.core0.wr32(kCtlIntClr, c);
+            if (h) g.hub.wr32(kHubIntClr, h);
+            out_core = c;
+            out_hub = h;
+            g.irq.fast_hits++;
+            return true;
+        }
+        if (spin_us == 0u || (now_usec() - spin_start) >= spin_us) break;
+        __asm__ volatile("yield" ::: "memory");
+    }
+
+    auto consume_locked = [&]() noexcept -> bool {
+        if (core_mask) {
+            const uint32_t hw = g.core0.rd32(kCtlIntSts) & core_mask;
+            if (hw) {
+                g.core0.wr32(kCtlIntClr, hw);
+                g.irq.pending_core |= hw;
+            }
+        }
+        if (hub_mask) {
+            const uint32_t hw = g.hub.rd32(kHubIntSts) & hub_mask;
+            if (hw) {
+                g.hub.wr32(kHubIntClr, hw);
+                g.irq.pending_hub |= hw;
+            }
+        }
+        const uint32_t c = g.irq.pending_core & core_mask;
+        const uint32_t h = g.irq.pending_hub & hub_mask;
+        if ((c | h) != 0u) {
+            g.irq.pending_core &= ~c;
+            g.irq.pending_hub &= ~h;
+            out_core = c;
+            out_hub = h;
+            return true;
+        }
+        return false;
+    };
+
+    auto disarm_locked = [&]() noexcept {
+        g.irq.waiting = false;
+        g.irq.wait_core_mask = 0u;
+        g.irq.wait_hub_mask = 0u;
+        g.irq.armed_core_mask = 0u;
+        g.irq.armed_hub_mask = 0u;
+        g.core0.wr32(kCtlIntMskSet, kCoreIrqMask);
+        g.hub.wr32(kHubIntMskSet, kHubIrqMask);
+    };
+
+    g.irq.irq_waits++;
+    for (;;) {
+        const bool prev = kpi_ml_set_interrupts_enabled(false);
+        kpi_IOSimpleLockLock(g.irq.lock);
+        uint64_t now_abs = 0; /* before the status: a job that finished by then is never called late */
+        kpi_clock_get_uptime(&now_abs);
+        if (consume_locked()) {
+            disarm_locked();
+            kpi_IOSimpleLockUnlock(g.irq.lock);
+            kpi_ml_set_interrupts_enabled(prev);
+            return true;
+        }
+        if (now_abs >= deadline_abs) {
+            disarm_locked();
+            g.irq.timeouts++;
+            kpi_IOSimpleLockUnlock(g.irq.lock);
+            kpi_ml_set_interrupts_enabled(prev);
+            return false;
+        }
+        g.irq.wait_core_mask = core_mask;
+        g.irq.wait_hub_mask = hub_mask;
+        g.irq.armed_core_mask = core_mask;
+        g.irq.armed_hub_mask = hub_mask;
+        g.irq.waiting = true;
+        const int wr = kpi_assert_wait_deadline(&g.irq.wait_event, kThreadUnint, deadline_abs);
+        if (core_mask) g.core0.wr32(kCtlIntMskClr, core_mask);
+        if (hub_mask) g.hub.wr32(kHubIntMskClr, hub_mask);
+        kpi_IOSimpleLockUnlock(g.irq.lock);
+        kpi_ml_set_interrupts_enabled(prev);
+
+        if (wr == kThreadWaiting) {
+            (void)kpi_thread_block(nullptr);
+        }
+    }
+}
+
+void setup_irqs() noexcept {
+    int irq_arg = 1;
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_irq", &irq_arg, sizeof(irq_arg));
+    if (irq_arg == 0) {
+        klog("[malum:gpu] IRQ mode disabled by pi5_v3d_irq=0 (polling fallback)\n");
+        return;
+    }
+
+    int spin_arg = static_cast<int>(kDefaultIrqFastSpinUs);
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_irq_spin", &spin_arg, sizeof(spin_arg));
+    if (spin_arg < 0) spin_arg = 0;
+    if (spin_arg > 2000) spin_arg = 2000;
+    g.irq.fast_spin_us = static_cast<uint32_t>(spin_arg);
+
+    g.irq.lock = kpi_IOSimpleLockAlloc();
+    if (!g.irq.lock) {
+        klog("[malum:gpu] IRQ setup: IOSimpleLockAlloc failed (polling fallback)\n");
+        return;
+    }
+
+    IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree("/arm-io/v3d");
+    IOService *nub =
+        entry ? reinterpret_cast<IOService *>(const_cast<OSObject *>(
+                    kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(entry), "IOService")))
+              : nullptr;
+    if (!nub) {
+        if (entry) kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+        klog("[malum:gpu] IRQ setup: /arm-io/v3d DT node missing (polling fallback)\n");
+        return;
+    }
+
+    /* Keep V3D interrupt lines masked while registering & enabling GIC SPIs. */
+    g.hub.wr32(kHubIntMskSet, 0xffffffffu);
+    g.core0.wr32(kCtlIntMskSet, 0xffffffffu);
+    g.hub.wr32(kHubIntClr, 0xffffffffu);
+    g.core0.wr32(kCtlIntClr, 0xffffffffu);
+
+    auto *target = reinterpret_cast<OSObject *>(nub);
+    const IOReturn rc_hub = kpi_IOService_registerInterrupt(nub, 0, target, v3d_hub_isr, nullptr);
+    const IOReturn rc_core = (rc_hub == kIOReturnSuccess)
+                                 ? kpi_IOService_registerInterrupt(nub, 1, target, v3d_core_isr, nullptr)
+                                 : rc_hub;
+    if (rc_hub != kIOReturnSuccess || rc_core != kIOReturnSuccess) {
+        klog("[malum:gpu] IRQ setup: registerInterrupt failed hub=0x%x core=0x%x (polling fallback)\n",
+             rc_hub, rc_core);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+        return;
+    }
+
+    const IOReturn en_hub = kpi_IOService_enableInterrupt(nub, 0);
+    const IOReturn en_core = (en_hub == kIOReturnSuccess) ? kpi_IOService_enableInterrupt(nub, 1) : en_hub;
+    if (en_hub != kIOReturnSuccess || en_core != kIOReturnSuccess) {
+        klog("[malum:gpu] IRQ setup: enableInterrupt failed hub=0x%x core=0x%x (polling fallback)\n", en_hub,
+             en_core);
+        (void)kpi_IOService_disableInterrupt(nub, 0);
+        (void)kpi_IOService_disableInterrupt(nub, 1);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+        return;
+    }
+
+    const int64_t rel_hub = el2_spi_relay_set(kV3dHubIntId, true);
+    const int64_t rel_core = el2_spi_relay_set(kV3dCore0IntId, true);
+    if (rel_hub != 0 || rel_core != 0) {
+        klog("[malum:gpu] IRQ setup: EL2 SPI relay unsupported (hub=%lld core=%lld) -> polling fallback\n",
+             static_cast<long long>(rel_hub), static_cast<long long>(rel_core));
+        (void)kpi_IOService_disableInterrupt(nub, 0);
+        (void)kpi_IOService_disableInterrupt(nub, 1);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+        return;
+    }
+
+    g.irq.nub = nub; /* retains 'entry' reference for driver lifetime */
+    g.irq.relay_armed = true;
+    g.irq.enabled = true;
+    apply_v3d_irq_masks();
+    klog("[malum:gpu] Interrupt-driven completion ACTIVE (HUB=INTID %u/SPI %u, CORE0=INTID %u/SPI %u, "
+         "spin=%uus qspin=%uus wspin=%uus pipe=%u)\n",
+         kV3dHubIntId, kV3dHubIntId - 32u, kV3dCore0IntId, kV3dCore0IntId - 32u, g.irq.fast_spin_us,
+         g.qspin_us, g.wspin_us, g.pipe_enabled ? 1u : 0u);
 }
 
 /* Program the hub/core interrupt state and the GPU MMU. The page table itself lives in RAM
@@ -240,87 +597,59 @@ void clean_gpu_caches() noexcept {
 bool program_mmu_and_irqs() noexcept {
     g.core0.wr32(kCtlL2tFlSta, 0u);
     g.core0.wr32(kCtlL2tFlEnd, 0xffffffffu);
-    g.hub.wr32(kHubIntMskClr, 0xffffffffu);
-    g.core0.wr32(kCtlIntMskClr, 0xffffffffu);
-    g.hub.wr32(kHubIntClr, 0xffffffffu);
-    g.core0.wr32(kCtlIntClr, 0xffffffffu);
+    apply_v3d_irq_masks();
 
     g.hub.wr32(kMmuPtPaBase, static_cast<uint32_t>(kV3dPtPhys >> 12));
     g.hub.wr32(kMmuCtl, kMmuCtlEnable | kMmuCtlPtiEnable | kMmuCtlPtiAbort | kMmuCtlPtiInt | kMmuCtlWrvAbort |
                             kMmuCtlWrvInt | kMmuCtlCapAbort | kMmuCtlCapInt);
     g.hub.wr32(kMmuIllegalAddr, static_cast<uint32_t>(kV3dScratchPhys >> 12) | kMmuIllegalEnable);
     g.hub.wr32(kMmucControl, kMmucEnable);
-    return mmu_flush_all();
+    return g.mappings.synchronize(mmu_flush_all, true);
 }
 
-/* Reset the V3D core through the SMS after a faulted or timed-out job so no control list is
- * still reading or writing memory that the caller is about to free. */
 bool reset_after_fault_locked() noexcept {
-    g.sms.wr32(kSmsReeCs, 0x4u);
-    bool settled = false;
-    for (uint32_t i = 0; i < 100000u; ++i) {
-        const uint32_t st = g.sms.rd32(kSmsReeCs) & kSmsStateMask;
-        if (st != kSmsIsolatingReset && st != kSmsResetting) {
-            settled = true;
-            break;
-        }
-        udelay(1u);
-    }
-    const bool ok = settled && program_mmu_and_irqs();
-    klog("[RAVYN-V3D] reset after fault: %s\n", ok ? "ok" : "FAILED");
+    const bool ok = g.recovery.attempt([] { return transition(g.sms, Transition::Reset, udelay); },
+                                       program_mmu_and_irqs, now_usec);
+    klog("[malum:gpu] recovery %s\n", ok ? "complete" : "blocked");
     return ok;
+}
+
+inline bool hw_usable_locked() noexcept {
+    return g.recovery.ready(now_usec, reset_after_fault_locked);
+}
+
+// Only flush between jobs or at a tile allocation stall. Flushing a
+// running binning job can wedge it. Recovery prepares the next submission.
+bool begin_job_locked() noexcept {
+    if (!g.online || !hw_usable_locked()) return false;
+    if (g.mappings.synchronize(mmu_flush_all)) return true;
+    reset_after_fault_locked();
+    return false;
+}
+
+inline void register_bo_slot_locked(int slot, uint32_t handle) noexcept {
+    if (g.handle_hint) g.handle_hint[handle & (kMaxBos - 1u)] = static_cast<int16_t>(slot);
+    if (static_cast<uint32_t>(slot) + 1u > g.bo_active_end) {
+        g.bo_active_end = static_cast<uint32_t>(slot) + 1u;
+    }
 }
 
 BoEntry *find_bo_locked(uint32_t handle) noexcept {
     if (!handle || !g.bos) return nullptr;
-    for (uint32_t i = 0; i < kMaxBos; ++i) {
-        if (g.bos[i].used && g.bos[i].handle == handle) return &g.bos[i];
+    if (g.handle_hint) {
+        const int16_t h = g.handle_hint[handle & (kMaxBos - 1u)];
+        if (h >= 0 && static_cast<uint32_t>(h) < kMaxBos && g.bos[h].used && g.bos[h].handle == handle) {
+            return &g.bos[h];
+        }
+    }
+    const uint32_t end = g.bo_active_end;
+    for (uint32_t i = 0; i < end; ++i) {
+        if (g.bos[i].used && g.bos[i].handle == handle) {
+            if (g.handle_hint) g.handle_hint[handle & (kMaxBos - 1u)] = static_cast<int16_t>(i);
+            return &g.bos[i];
+        }
     }
     return nullptr;
-}
-
-uint32_t alloc_va_pages_locked(uint32_t pages_4k, uint32_t *out_alloc_pages) noexcept {
-    /* Round up to 16-page (64 KiB) granularity + 4-page guard band so every GPU VA is 64 KiB aligned */
-    const uint32_t need = (pages_4k + 15u) & ~15u;
-    if (g.free_spans) {
-        for (uint32_t i = 0; i < g.free_span_count; ++i) {
-            if (g.free_spans[i].page_count >= need) {
-                const uint32_t start = g.free_spans[i].start_page;
-                if (g.free_spans[i].page_count == need) {
-                    g.free_spans[i] = g.free_spans[--g.free_span_count];
-                } else {
-                    g.free_spans[i].start_page += need;
-                    g.free_spans[i].page_count -= need;
-                }
-                if (out_alloc_pages) *out_alloc_pages = need;
-                return start;
-            }
-        }
-    }
-    const uint32_t start_page = (g.next_va_page + 15u) & ~15u;
-    if (start_page + need >= kV3dPtEntries - 16u) return 0u;
-    g.next_va_page = start_page + need;
-    if (out_alloc_pages) *out_alloc_pages = need;
-    return start_page;
-}
-
-void free_va_pages_locked(uint32_t start_page, uint32_t alloc_pages) noexcept {
-    if (!g.free_spans || start_page == 0u || alloc_pages == 0u) return;
-    /* Coalesce with any immediately adjacent free span */
-    for (uint32_t i = 0; i < g.free_span_count; ++i) {
-        if (g.free_spans[i].start_page + g.free_spans[i].page_count == start_page) {
-            g.free_spans[i].page_count += alloc_pages;
-            return;
-        }
-        if (start_page + alloc_pages == g.free_spans[i].start_page) {
-            g.free_spans[i].start_page = start_page;
-            g.free_spans[i].page_count += alloc_pages;
-            return;
-        }
-    }
-    if (g.free_span_count < kMaxFreeSpans) {
-        g.free_spans[g.free_span_count++] = VaSpan{start_page, alloc_pages};
-    }
 }
 
 int alloc_bo_slot_locked() noexcept {
@@ -331,78 +660,98 @@ int alloc_bo_slot_locked() noexcept {
     return -1;
 }
 
-BoEntry *create_bo_locked(size_t req_size) noexcept {
-    if (!g.online || !g.bos || req_size == 0u || req_size > (256u * 1024u * 1024u)) {
-        return nullptr;
-    }
+/* Zeroed, wired memory for a BO. Needs no lock: clearing a large one takes a good part of a second. */
+IOBufferMemoryDescriptor *alloc_bo_memory(size_t req_size, void **out_kv) noexcept {
+    if (req_size == 0u || req_size > kMaxBoBytes) return nullptr;
     const size_t size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
-    const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
-
-    const int slot = alloc_bo_slot_locked();
-    if (slot < 0) return nullptr;
-
-    uint32_t va_alloc = 0u;
-    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
-    if (start_page == 0u) return nullptr;
-
     auto *mem = kpi_IOBufferMemoryDescriptor_withOptions(
         kIOMemoryKernelUserShared | kIODirectionInOut, size, kHostPageSize);
-    if (!mem) {
-        free_va_pages_locked(start_page, va_alloc);
-        return nullptr;
-    }
-
+    if (!mem) return nullptr;
     auto *md = reinterpret_cast<IOMemoryDescriptor *>(mem);
     if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
-        free_va_pages_locked(start_page, va_alloc);
         return nullptr;
     }
     void *kv = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(mem);
     if (!kv) {
         kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
-        free_va_pages_locked(start_page, va_alloc);
         return nullptr;
     }
     mem_zero(kv, size);
     cpu_cache_clean_inv(kv, size);
+    *out_kv = kv;
+    return mem;
+}
 
-    uint32_t cur_page = start_page;
-    IOByteCount offset = 0;
-    while (offset < size) {
-        IOByteCount seg_len = 0;
-        const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
-        if (pa == 0u || seg_len == 0u) {
-            for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
-            kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
-            kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
-            free_va_pages_locked(start_page, va_alloc);
-            return nullptr;
-        }
-        const uint32_t seg_pages = static_cast<uint32_t>(seg_len >> 12);
-        const uint32_t pfn = static_cast<uint32_t>(pa >> 12);
-        for (uint32_t k = 0; k < seg_pages && cur_page < start_page + pages_4k; ++k) {
-            g.pt[cur_page++] = kPteValid | kPteWriteable | (pfn + k);
-        }
-        offset += seg_len;
-    }
+void free_bo_memory(IOBufferMemoryDescriptor *mem) noexcept {
+    kpi_IOGeneralMemoryDescriptor_complete(reinterpret_cast<IOMemoryDescriptor *>(mem), kIODirectionInOut);
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(mem));
+}
+
+void publish_page_edits() noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
-    mmu_flush_all();
+    g.mappings.publish();
+}
 
-    BoEntry &bo = g.bos[slot];
-    mem_zero(&bo, sizeof(BoEntry));
-    bo.used = true;
-    bo.kind = kBoKindAlloc;
-    bo.prepared = true;
-    bo.handle = g.next_handle++;
-    bo.gpu_va = start_page << 12;
-    bo.num_pages_4k = pages_4k;
-    bo.va_alloc_pages = va_alloc;
-    bo.size_bytes = size;
-    bo.mem = mem;
-    bo.kvaddr = kv;
-    return &bo;
+// The caller owns the backing until all page entries have been installed.
+// Under g.lock, a failed mapping leaves neither a handle nor a VA reservation.
+template <class Runs> BoEntry *install_buffer_locked(BoKind kind, size_t bytes, Runs runs) noexcept {
+    if (!g.online || !bytes || bytes > kV3dPtEntries * PageTable::unit) return nullptr;
+    // Memory types share the handle namespace. Never wrap into a stale handle.
+    if (!g.next_handle) return nullptr;
+    const int slot = alloc_bo_slot_locked();
+    if (slot < 0) return nullptr;
+    const auto pages = static_cast<uint32_t>(1 + (bytes - 1) / PageTable::unit);
+    const auto range = g.pages.take(pages);
+    if (!range.first) return nullptr;
+    const bool ready = PageTable{g.pt}.populate(range, bytes, runs);
+    publish_page_edits();
+    if (!ready) {
+        g.pages.give(range);
+        return nullptr;
+    }
+
+    auto &entry = g.bos[slot];
+    mem_zero(&entry, sizeof(entry));
+    entry.used = true;
+    entry.kind = kind;
+    entry.handle = issue_handle(g.next_handle);
+    entry.gpu_va = range.first << 12;
+    entry.num_pages_4k = pages;
+    entry.va_alloc_pages = range.count();
+    entry.size_bytes = bytes;
+    register_bo_slot_locked(slot, entry.handle);
+    g.addresses->assign(range, slot);
+    return &entry;
+}
+
+BoEntry *map_descriptor_locked(BoKind kind, IOMemoryDescriptor *md, size_t bytes) noexcept {
+    return install_buffer_locked(kind, bytes, [md](uint64_t offset) {
+        IOByteCount length = 0;
+        const auto address = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &length, 0u);
+        return PhysicalRun{address, length};
+    });
+}
+
+BoEntry *map_bo_memory_locked(size_t req_size, IOBufferMemoryDescriptor *mem, void *kv) noexcept {
+    const auto size = (req_size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
+    auto *bo = map_descriptor_locked(kBoKindAlloc, reinterpret_cast<IOMemoryDescriptor *>(mem), size);
+    if (!bo) return nullptr;
+    bo->prepared = true;
+    bo->mem = mem;
+    bo->kvaddr = kv;
+    __atomic_add_fetch(&g.bo_alloc_bytes, static_cast<uint64_t>(size), __ATOMIC_RELAXED);
+    return bo;
+}
+
+BoEntry *create_bo_locked(size_t req_size) noexcept {
+    void *kv = nullptr;
+    IOBufferMemoryDescriptor *mem = alloc_bo_memory(req_size, &kv);
+    if (!mem) return nullptr;
+    BoEntry *bo = map_bo_memory_locked(req_size, mem, kv);
+    if (!bo) free_bo_memory(mem);
+    return bo;
 }
 
 IOSurfaceRoot *get_surface_root_locked() noexcept {
@@ -415,14 +764,8 @@ IOSurfaceRoot *get_surface_root_locked() noexcept {
     return g.surface_root;
 }
 
-BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
-    if (!g.online || !g.bos || !surface_id) return nullptr;
-    IOSurfaceRoot *root = get_surface_root_locked();
-    if (!root) return nullptr;
-
-    IOSurface *surf = kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task);
-    if (!surf) return nullptr;
-
+// Consumes the caller's IOSurface reference, including on failure.
+BoEntry *map_iosurface_locked(IOSurface *surf) noexcept {
     IOMemoryDescriptor *md = kpi_IOSurface_getMemoryDescriptor(surf);
     if (!md) {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
@@ -434,93 +777,40 @@ BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
         return nullptr;
     }
-    const size_t size = (raw_len + 4095u) & ~4095u;
-    const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
-
-    const int slot = alloc_bo_slot_locked();
-    if (slot < 0) {
+    const bool prepared = kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess;
+    auto *bo = map_descriptor_locked(kBoKindIOSurface, md, raw_len);
+    if (!bo) {
+        if (prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
         return nullptr;
     }
-
-    uint32_t va_alloc = 0u;
-    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
-    if (start_page == 0u) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
-        return nullptr;
+    bo->prepared = prepared;
+    bo->cpu_mapped = true; // Clients can write directly through IOSurfaceLock.
+    bo->iosurf = surf;
+    bo->ext_md = md;
+    bo->iomap = kpi_IOMemoryDescriptor_map(md, 0u);
+    if (bo->iomap) {
+        bo->kvaddr = reinterpret_cast<void *>(kpi_IOMemoryMap_getVirtualAddress(bo->iomap));
+        if (bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, raw_len);
     }
+    return bo;
+}
 
-    const bool did_prep = (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess);
-    uint32_t cur_page = start_page;
-    IOByteCount offset = 0;
-    while (offset < raw_len && cur_page < start_page + pages_4k) {
-        IOByteCount seg_len = 0;
-        const addr64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
-        if (pa == 0u || seg_len == 0u) {
-            for (uint32_t p = start_page; p < cur_page; ++p) g.pt[p] = 0u;
-            if (did_prep) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
-            kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
-            free_va_pages_locked(start_page, va_alloc);
-            return nullptr;
-        }
-        const uint32_t seg_pages = static_cast<uint32_t>((seg_len + 4095u) >> 12);
-        const uint32_t pfn = static_cast<uint32_t>(pa >> 12);
-        for (uint32_t k = 0; k < seg_pages && cur_page < start_page + pages_4k; ++k) {
-            g.pt[cur_page++] = kPteValid | kPteWriteable | (pfn + k);
-        }
-        offset += seg_len;
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-    mmu_flush_all();
+BoEntry *import_iosurface_locked(uint32_t surface_id, task_t task) noexcept {
+    if (!g.online || !g.bos || !surface_id) return nullptr;
+    IOSurfaceRoot *root = get_surface_root_locked();
+    if (!root) return nullptr;
 
-    IOMemoryMap *iomap = kpi_IOMemoryDescriptor_map(md, 0u);
-    void *kv = iomap ? reinterpret_cast<void *>(kpi_IOMemoryMap_getVirtualAddress(iomap)) : nullptr;
-    if (kv) cpu_cache_clean_inv(kv, raw_len);
+    IOSurface *surf = kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task);
+    if (!surf) return nullptr;
 
-    BoEntry &bo = g.bos[slot];
-    mem_zero(&bo, sizeof(BoEntry));
-    bo.used = true;
-    bo.kind = kBoKindIOSurface;
-    bo.prepared = did_prep;
-    bo.handle = g.next_handle++;
-    bo.gpu_va = start_page << 12;
-    bo.num_pages_4k = pages_4k;
-    bo.va_alloc_pages = va_alloc;
-    bo.size_bytes = raw_len;
-    bo.iosurf = surf;
-    bo.ext_md = md;
-    bo.iomap = iomap;
-    bo.kvaddr = kv;
-    return &bo;
+    return map_iosurface_locked(surf);
 }
 
 BoEntry *map_phys_bo_locked(uint64_t phys_addr, size_t size_bytes) noexcept {
-    if (!g.online || !g.bos || phys_addr == 0u || size_bytes == 0u) return nullptr;
-    const size_t size = (size_bytes + 4095u) & ~4095u;
-    const uint32_t pages_4k = static_cast<uint32_t>(size >> 12);
-    const int slot = alloc_bo_slot_locked();
-    if (slot < 0) return nullptr;
-    uint32_t va_alloc = 0u;
-    const uint32_t start_page = alloc_va_pages_locked(pages_4k, &va_alloc);
-    if (start_page == 0u) return nullptr;
-
-    const uint32_t base_pfn = static_cast<uint32_t>(phys_addr >> 12);
-    for (uint32_t k = 0; k < pages_4k; ++k) {
-        g.pt[start_page + k] = kPteValid | kPteWriteable | (base_pfn + k);
-    }
-    __asm__ volatile("dsb sy" ::: "memory");
-    mmu_flush_all();
-
-    BoEntry &bo = g.bos[slot];
-    mem_zero(&bo, sizeof(BoEntry));
-    bo.used = true;
-    bo.kind = kBoKindPhys;
-    bo.handle = g.next_handle++;
-    bo.gpu_va = start_page << 12;
-    bo.num_pages_4k = pages_4k;
-    bo.va_alloc_pages = va_alloc;
-    bo.size_bytes = size;
-    return &bo;
+    if (!size_bytes || size_bytes > kV3dPtEntries * PageTable::unit) return nullptr;
+    const auto bytes = (size_bytes + PageTable::unit - 1) & ~(PageTable::unit - 1);
+    return install_buffer_locked(kBoKindPhys, bytes, [=](uint64_t) { return PhysicalRun{phys_addr, bytes}; });
 }
 
 bool destroy_bo_locked(uint32_t handle) noexcept {
@@ -528,13 +818,16 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     if (!bo) return false;
 
     const uint32_t start_page = bo->gpu_va >> 12;
-    const uint32_t va_alloc = bo->va_alloc_pages ? bo->va_alloc_pages : bo->num_pages_4k;
-    for (uint32_t i = 0; i < bo->num_pages_4k; ++i) g.pt[start_page + i] = 0u;
-    __asm__ volatile("dsb sy" ::: "memory");
-    mmu_flush_all();
-    free_va_pages_locked(start_page, va_alloc);
+    PageTable{g.pt}.clear(start_page, bo->num_pages_4k);
+    publish_page_edits();
+    const PageRange reservation{start_page, start_page + bo->va_alloc_pages};
+    g.addresses->retire(reservation);
+    g.pages.give(reservation);
 
     if (bo->kind == kBoKindAlloc) {
+        const uint64_t sz = static_cast<uint64_t>(bo->size_bytes);
+        uint64_t cur = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
+        __atomic_store_n(&g.bo_alloc_bytes, (cur > sz) ? (cur - sz) : 0ULL, __ATOMIC_RELAXED);
         if (bo->mem) {
             auto *md = reinterpret_cast<IOMemoryDescriptor *>(bo->mem);
             if (bo->prepared) kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
@@ -547,13 +840,23 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
         }
         if (bo->iosurf) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->iosurf));
     }
+    if (bo->kind == kBoKindPhys && bo->ext_md)
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->ext_md));
+    if (bo->scanout_source) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->scanout_source));
+    const uint32_t slot = static_cast<uint32_t>(bo - g.bos);
+    if (g.handle_hint && g.handle_hint[handle & (kMaxBos - 1u)] == static_cast<int16_t>(slot)) {
+        g.handle_hint[handle & (kMaxBos - 1u)] = -1;
+    }
     mem_zero(bo, sizeof(BoEntry));
+    while (g.bo_active_end > 0u && !g.bos[g.bo_active_end - 1u].used) {
+        --g.bo_active_end;
+    }
     return true;
 }
 
 bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
-    g.hub.wr32(kHubIntClr, kHubIntTfuC | kHubIntMmuErr);
+    if (!begin_job_locked()) return false;
+    clear_irq_state(0u, kHubIntTfuC | kHubIntMmuErr);
 
     const uint64_t t0 = now_usec();
     g.hub.wr32(kTfuIia, req.iia);
@@ -568,167 +871,213 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     g.hub.wr32(kTfuCoef2, req.coef[2]);
     g.hub.wr32(kTfuCoef3, req.coef[3]);
     g.hub.wr32(kTfuIcfg, req.icfg | kTfuIcfgIoc);
+    const uint64_t deadline = g.irq.enabled ? make_deadline_us(200000ULL) : 0ULL;
 
-    bool done = false;
-    uint32_t sts = 0;
-    for (uint32_t i = 0; i < 200000u; ++i) {
-        sts = g.hub.rd32(kHubIntSts);
-        if ((sts & (kHubIntTfuC | kHubIntMmuErr)) != 0u) {
-            done = true;
-            break;
-        }
-        udelay(1u);
-    }
+    uint32_t csts = 0u, sts = 0u;
+    const bool done = wait_v3d_events(0u, kHubIntTfuC | kHubIntMmuErr, deadline, 200000u, csts, sts);
     const uint64_t dt = now_usec() - t0;
-    g.hub.wr32(kHubIntClr, sts);
 
     if (!done || (sts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n",
-                  done ? 1 : 0, sts, g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
+        klog("[malum:gpu] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n", done ? 1 : 0, sts,
+             g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
+        (void)
+            reset_after_fault_locked(); /* it may still run: stop it before the next job and before its memory goes */
         return false;
     }
     g.tfu_jobs++;
+    __atomic_add_fetch(&g.busy_tfu_us, dt, __ATOMIC_RELAXED);
     if (elapsed_us) *elapsed_us = dt;
     return true;
 }
 
-bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
-    invalidate_gpu_caches();
-    g.core0.wr32(kCtlIntClr, kIntCsdDoneV7);
-    g.hub.wr32(kHubIntClr, kHubIntMmuErr);
-
-    const uint64_t t0 = now_usec();
+static void start_compute(const CsdJobReq &req) noexcept {
     for (uint32_t i = 1u; i <= 6u; ++i) {
         g.core0.wr32(kCsdQueuedCfg0 + 4u * i, req.cfg[i]);
     }
     g.core0.wr32(kCsdQueuedCfg7, req.cfg7);
     g.core0.wr32(kCsdQueuedCfg0, req.cfg[0]);
+}
 
-    bool done = false;
-    uint32_t csts = 0, hsts = 0;
-    for (uint32_t i = 0; i < 500000u; ++i) {
-        csts = g.core0.rd32(kCtlIntSts);
-        hsts = g.hub.rd32(kHubIntSts);
-        if ((csts & kIntCsdDoneV7) != 0u || (hsts & kHubIntMmuErr) != 0u) {
-            done = true;
-            break;
-        }
-        udelay(1u);
-    }
-    clean_gpu_caches();
+bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
+    if (!begin_job_locked()) return false;
+    invalidate_gpu_caches();
+    clear_irq_state(kIntCsdDoneV7, kHubIntMmuErr);
+    const uint64_t t0 = now_usec();
+    start_compute(req);
+    const uint64_t deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
+
+    uint32_t csts = 0u, hsts = 0u;
+    const bool done = wait_v3d_events(kIntCsdDoneV7, kHubIntMmuErr, deadline, 500000u, csts, hsts);
+    const bool clean = clean_gpu_caches();
     const uint64_t dt = now_usec() - t0;
-    g.core0.wr32(kCtlIntClr, csts);
-    g.hub.wr32(kHubIntClr, hsts);
 
-    if (!done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n",
-                  done ? 1 : 0, csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
+    if (!clean || !done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
+        klog("[malum:gpu] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n", done ? 1 : 0,
+             csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
+        (void)reset_after_fault_locked(); /* as for the TFU */
         return false;
     }
     g.csd_jobs++;
+    __atomic_add_fetch(&g.busy_csd_us, dt, __ATOMIC_RELAXED);
     if (elapsed_us) *elapsed_us = dt;
     return true;
 }
 
+// Durations are dispatch to observed completion, excluding queue and cache work.
+constexpr uint64_t bcl_tail_us(uint64_t start, uint64_t end, uint64_t covered_until) noexcept {
+    const uint64_t from = start > covered_until ? start : covered_until;
+    return end > from ? end - from : 0;
+}
+
+struct BclExecState {
+    TileOverflow overflow;
+    bool active;
+    bool done;
+    bool ok;
+    bool deferred_dyn_oom;
+    uint64_t t0;
+    uint64_t busy_us;
+    uint64_t deadline;
+};
+
+bool use_tile_reserve(BclExecState &job) noexcept {
+    if (!job.overflow.borrow(g.tiles)) return false;
+    g.core0.wr32(kPtbBpoa, g.tiles.address);
+    g.core0.wr32(kPtbBpos, g.tiles.bytes);
+    return true;
+}
+
+void start_bcl_hw_regs(const ClJobReq &req, BclExecState &st) noexcept {
+    st.t0 = now_usec();
+    st.active = true;
+    st.done = false;
+    st.ok = true;
+    st.deferred_dyn_oom = false;
+    g.core0.wr32(kPtbBpos, 0u);
+    if (req.qma) {
+        g.core0.wr32(kCleCt0Qma, req.qma);
+        g.core0.wr32(kCleCt0Qms, req.qms);
+    }
+    if (req.qts) {
+        g.core0.wr32(kCleCt0Qts, (1u << 1) | req.qts);
+    }
+    g.core0.wr32(kCleCt0Qba, req.bcl_start);
+    g.core0.wr32(kCleCt0Qea, req.bcl_end);
+    st.deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
+}
+
+bool alloc_dyn_oom_for_bcl(BclExecState &st) noexcept {
+    kpi_IOLockLock(g.lock);
+    auto &spill = st.overflow;
+    BoEntry *bo = spill.count < TileOverflow::limit ? create_bo_locked(TileOverflow::chunk) : nullptr;
+    if (!bo) {
+        kpi_IOLockUnlock(g.lock);
+        klog("[malum:gpu] no more tile storage after %u allocations\n", spill.count);
+        return false;
+    }
+    spill.handles[spill.count++] = bo->handle;
+    const auto oom_va = bo->gpu_va;
+    const auto oom_sz = static_cast<uint32_t>(bo->size_bytes);
+    kpi_IOLockUnlock(g.lock);
+    if (!g.mappings.synchronize(mmu_flush_all)) return false;
+    g.core0.wr32(kPtbBpoa, oom_va);
+    g.core0.wr32(kPtbBpos, oom_sz);
+    return true;
+}
+
+bool finish_bcl_hw(const ClJobReq &req, BclExecState &st) noexcept {
+    uint32_t poll_rem_us = 500000u;
+    for (;;) {
+        uint32_t csts = 0u, hsts = 0u;
+        const bool got =
+            wait_v3d_events(kIntFlDone | kIntOutOMem, kHubIntMmuErr, st.deadline, poll_rem_us, csts, hsts);
+        if (!got) break;
+        if ((hsts & kHubIntMmuErr) != 0u) {
+            klog("[malum:gpu] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n", hsts,
+                 g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
+            st.ok = false;
+            st.active = false;
+            return false;
+        }
+        if ((csts & kIntOutOMem) != 0u) {
+            if (!use_tile_reserve(st) && !alloc_dyn_oom_for_bcl(st)) {
+                st.ok = false;
+                st.active = false;
+                return false;
+            }
+        }
+        if ((csts & kIntFlDone) != 0u) {
+            st.busy_us = now_usec() - st.t0;
+            st.done = true;
+            st.active = false;
+            return true;
+        }
+        if (!g.irq.enabled) {
+            const uint64_t elapsed = now_usec() - st.t0;
+            poll_rem_us = elapsed >= 500000ULL ? 0u : static_cast<uint32_t>(500000ULL - elapsed);
+        }
+    }
+    klog("[malum:gpu] BCL timeout ct0cs=0x%08x sts=0x%08x ct0ca=0x%08x ct0ea=0x%08x bpca=0x%08x bpcs=0x%08x "
+         "bcl=0x%08x..0x%08x qms=0x%x oom=%u\n",
+         g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts), g.core0.rd32(kCleCt0Ca), g.core0.rd32(kCleCt0Ea),
+         g.core0.rd32(kPtbBpca), g.core0.rd32(kPtbBpcs), req.bcl_start, req.bcl_end, req.qms,
+         st.overflow.regions());
+    st.ok = false;
+    st.active = false;
+    return false;
+}
+
+void retire_tiles(BclExecState &job, bool idle) noexcept {
+    const auto retained = job.overflow.retire(g.tiles, idle, [](const uint32_t *handles, unsigned n) {
+        kpi_IOLockLock(g.lock);
+        for (unsigned i = 0; i < n; ++i)
+            destroy_bo_locked(handles[i]);
+        kpi_IOLockUnlock(g.lock);
+    });
+    if (retained) klog("[malum:gpu] retained %u tile allocations after failed reset\n", retained);
+}
+
 bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
+    if (!begin_job_locked()) return false;
     const uint64_t t0 = now_usec();
 
-    uint32_t oom_handles[4] = {};
-    uint32_t oom_count = 0;
-    bool used_persistent_oom = false;
+    uint64_t render_us = 0;
+    BclExecState bcl{};
+    bcl.ok = true;
     bool ok = true;
 
     if (req.bcl_start && req.bcl_end > req.bcl_start) {
-        g.core0.wr32(kPtbBpos, 0u);
         invalidate_gpu_caches();
-        g.core0.wr32(kCtlIntClr, kIntFlDone | kIntOutOMem);
-        g.hub.wr32(kHubIntClr, kHubIntMmuErr);
-        if (req.qma) {
-            g.core0.wr32(kCleCt0Qma, req.qma);
-            g.core0.wr32(kCleCt0Qms, req.qms);
-        }
-        if (req.qts) {
-            g.core0.wr32(kCleCt0Qts, (1u << 1) | req.qts);
-        }
-        g.core0.wr32(kCleCt0Qba, req.bcl_start);
-        g.core0.wr32(kCleCt0Qea, req.bcl_end);
-
-        bool bdone = false;
-        for (uint32_t i = 0; i < 500000u; ++i) {
-            const uint32_t hsts = g.hub.rd32(kHubIntSts);
-            if ((hsts & kHubIntMmuErr) != 0u) {
-                g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n",
-                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
-                ok = false;
-                break;
-            }
-            const uint32_t csts = g.core0.rd32(kCtlIntSts);
-            if ((csts & kIntOutOMem) != 0u) {
-                g.core0.wr32(kCtlIntClr, kIntOutOMem);
-                if (!used_persistent_oom && g.oom_bo_va != 0u && g.oom_bo_size != 0u) {
-                    used_persistent_oom = true;
-                    g.core0.wr32(kPtbBpoa, g.oom_bo_va);
-                    g.core0.wr32(kPtbBpos, g.oom_bo_size);
-                } else {
-                    BoEntry *oom_bo = (oom_count < 4u) ? create_bo_locked(512u * 1024u) : nullptr;
-                    if (!oom_bo) {
-                        /* The binner is stalled until it gets memory; waiting out the
-                         * timeout would only hide that. */
-                        klog("[RAVYN-V3D] BCL out of overflow memory (oom_count=%u)\n", oom_count);
-                        ok = false;
-                        break;
-                    }
-                    oom_handles[oom_count++] = oom_bo->handle;
-                    g.core0.wr32(kPtbBpoa, oom_bo->gpu_va);
-                    g.core0.wr32(kPtbBpos, static_cast<uint32_t>(oom_bo->size_bytes));
-                }
-            }
-            if ((csts & kIntFlDone) != 0u) {
-                g.core0.wr32(kCtlIntClr, kIntFlDone);
-                bdone = true;
-                break;
-            }
-            udelay(1u);
-        }
-        if (ok && !bdone) {
-            klog("[RAVYN-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n",
-                      g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
-            ok = false;
-        }
+        clear_irq_state(kIntFlDone | kIntOutOMem, kHubIntMmuErr);
+        start_bcl_hw_regs(req, bcl);
+        ok = finish_bcl_hw(req, bcl);
     }
 
     if (ok && req.rcl_start && req.rcl_end > req.rcl_start) {
         invalidate_gpu_caches();
-        g.core0.wr32(kCtlIntClr, kIntFrDone);
-        g.hub.wr32(kHubIntClr, kHubIntMmuErr);
+        clear_irq_state(kIntFrDone, kHubIntMmuErr);
+        const uint64_t start = now_usec();
         g.core0.wr32(kCleCt1Qba, req.rcl_start);
         g.core0.wr32(kCleCt1Qea, req.rcl_end);
+        const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
 
+        uint32_t csts = 0u, hsts = 0u;
+        const bool got = wait_v3d_events(kIntFrDone, kHubIntMmuErr, rcl_deadline, 500000u, csts, hsts);
         bool rdone = false;
-        for (uint32_t i = 0; i < 500000u; ++i) {
-            const uint32_t hsts = g.hub.rd32(kHubIntSts);
+        if (got) {
             if ((hsts & kHubIntMmuErr) != 0u) {
-                g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n",
-                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
+                klog("[malum:gpu] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n", hsts,
+                     g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
                 ok = false;
-                break;
-            }
-            const uint32_t csts = g.core0.rd32(kCtlIntSts);
-            if ((csts & kIntFrDone) != 0u) {
-                g.core0.wr32(kCtlIntClr, kIntFrDone);
+            } else if ((csts & kIntFrDone) != 0u) {
+                render_us = now_usec() - start;
                 rdone = true;
-                break;
             }
-            udelay(1u);
         }
-        clean_gpu_caches();
+        if (!clean_gpu_caches()) ok = false;
         if (ok && !rdone) {
-            klog("[RAVYN-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n",
-                      g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCtlIntSts));
+            klog("[malum:gpu] RCL timeout ct1cs=0x%08x sts=0x%08x\n", g.core0.rd32(kCleCt1Cs),
+                 g.core0.rd32(kCtlIntSts));
             ok = false;
         }
     }
@@ -736,137 +1085,79 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
     /* After a fault or timeout the CLE may still be running and using the overflow BOs:
      * reset the core first, and leak them rather than free memory the GPU may still write. */
     const bool idle = ok || reset_after_fault_locked();
-    if (idle) {
-        for (uint32_t k = 0; k < oom_count; ++k)
-            destroy_bo_locked(oom_handles[k]);
-    } else if (oom_count) {
-        klog("[RAVYN-V3D] leaking %u overflow BO(s): V3D did not reset\n", oom_count);
-    }
+    retire_tiles(bcl, idle);
     if (!ok) return false;
 
     const uint64_t dt = now_usec() - t0;
     g.cl_jobs++;
+    __atomic_add_fetch(&g.busy_cl_us, bcl.busy_us + render_us, __ATOMIC_RELAXED);
     if (elapsed_us) *elapsed_us = dt;
     return true;
 }
 
+// Keep the same allocation and retirement order for both startup probes.
+template <class Exercise> void with_test_buffers(size_t first, size_t second, Exercise run) noexcept {
+    BoEntry *a = create_bo_locked(first);
+    BoEntry *b = create_bo_locked(second);
+    if (a && b) run(*a, *b);
+    if (a) destroy_bo_locked(a->handle);
+    if (b) destroy_bo_locked(b->handle);
+}
+
+void measure_copy(BoEntry &input, BoEntry &output) noexcept {
+    using namespace diagnostics;
+    auto *source = static_cast<uint32_t *>(input.kvaddr);
+    auto *target = static_cast<uint32_t *>(output.kvaddr);
+    copy::prepare(source, target);
+    cpu_cache_clean_inv(source, copy::bytes);
+    cpu_cache_clean_inv(target, copy::bytes);
+    const auto job = copy::request(input.gpu_va, output.gpu_va);
+    const auto t = measure([&](uint64_t *dt) { return submit_tfu_locked(job, dt); }, now_usec, false);
+    if (!t.started) return;
+
+    cpu_cache_clean_inv(target, copy::bytes);
+    const auto errors = copy::mismatches(source, target);
+    g.self_test_pass = t.complete && !errors;
+    g.self_test_mbps = copy::megabytes_per_second(t.series_us);
+    klog("[malum:gpu] TFU 1024x768 BGRA8 HW BLIT %s! err=%u 1f=%lluus 8f=%lluus (~%u MB/s)\n",
+         g.self_test_pass ? "PASS" : "FAIL", errors, static_cast<unsigned long long>(t.first_us),
+         static_cast<unsigned long long>(t.series_us), g.self_test_mbps);
+}
+
+void measure_arithmetic(BoEntry &shader, BoEntry &uniforms) noexcept {
+    using namespace diagnostics;
+    auto *program = static_cast<uint64_t *>(shader.kvaddr);
+    compute::prepare(program);
+    cpu_cache_clean_inv(program, compute::words * sizeof(*program));
+    const auto request = compute::request(g.iprev, shader.gpu_va, uniforms.gpu_va);
+    const auto t = measure([&](uint64_t *dt) { return submit_csd_locked(request, dt); }, now_usec, true);
+    if (!t.started) return;
+
+    mbox::Telemetry clocks{};
+    mbox::query_telemetry(clocks);
+    const auto rate = compute::rate(t.series_us, g.total_qpus, clocks.v3d_cur_hz);
+    g.csd_self_test_pass = t.complete && rate.plausible();
+    g.csd_gflops_x10 = rate.plausible() ? rate.measured : 0;
+    klog("[malum:gpu] CSD QPU FP32 self-test %s: 1d=%lluus 8d=%lluus %u.%u GFLOPS "
+         "(peak %llu.%llu @ %u MHz)%s\n",
+         g.csd_self_test_pass ? "PASS" : "FAIL", static_cast<unsigned long long>(t.first_us),
+         static_cast<unsigned long long>(t.series_us), rate.measured / 10, rate.measured % 10,
+         static_cast<unsigned long long>(rate.peak / 10), static_cast<unsigned long long>(rate.peak % 10),
+         clocks.v3d_cur_hz / 1000000,
+         rate.plausible() ? "" : " ABOVE PEAK: work accounting wrong, not reporting it");
+}
+
 void run_boot_selftests_locked() noexcept {
-    /* 1. Hardware TFU 1024x768 BGRA8888 (3 MiB) RASTER->RASTER blit self-test */
-    constexpr uint32_t kW = 1024u;
-    constexpr uint32_t kH = 768u;
-    constexpr uint32_t kBytes = kW * kH * 4u;
-
-    BoEntry *src = create_bo_locked(kBytes);
-    BoEntry *dst = create_bo_locked(kBytes);
-    if (src && dst) {
-        auto *sp = static_cast<uint32_t *>(src->kvaddr);
-        auto *dp = static_cast<uint32_t *>(dst->kvaddr);
-        for (uint32_t i = 0; i < kW * kH; ++i) {
-            sp[i] = 0xFF000000u ^ (i * 2654435761u);
-            dp[i] = 0xDEADBEEFu;
-        }
-        cpu_cache_clean_inv(sp, kBytes);
-        cpu_cache_clean_inv(dp, kBytes);
-
-        TfuJobReq job{};
-        job.iia  = src->gpu_va;
-        job.iis  = kW;
-        job.ioa  = dst->gpu_va;
-        job.ios  = (kH << 16) | kW;
-        job.ioc  = (kW << 16);
-        job.icfg = (101u << 16);  /* RASTER RGBA8UI */
-
-        uint64_t dt_us = 0;
-        bool ok = submit_tfu_locked(job, &dt_us);
-        if (ok) {
-            const uint64_t t0 = now_usec();
-            for (int r = 0; r < 8; ++r) ok = ok && submit_tfu_locked(job, nullptr);
-            const uint64_t dt8 = now_usec() - t0;
-
-            cpu_cache_clean_inv(dp, kBytes);
-            uint32_t mismatches = 0;
-            for (uint32_t i = 0; i < kW * kH; ++i) {
-                if (dp[i] != sp[i]) mismatches++;
-            }
-            const uint32_t mbps = (dt8 > 0u) ? static_cast<uint32_t>((8ULL * kBytes * 2ULL) / dt8) : 0u;
-            g.self_test_pass = (ok && mismatches == 0u) ? 1u : 0u;
-            g.self_test_mbps = mbps;
-            klog("[RAVYN-V3D] TFU 1024x768 BGRA8 HW BLIT %s! err=%u 1f=%lluus 8f=%lluus (~%u MB/s)\n",
-                      g.self_test_pass ? "PASS" : "FAIL", mismatches,
-                      static_cast<unsigned long long>(dt_us),
-                      static_cast<unsigned long long>(dt8), mbps);
-        }
+    with_test_buffers(diagnostics::copy::bytes, diagnostics::copy::bytes, measure_copy);
+    with_test_buffers(16384, 4096, measure_arithmetic);
+    if (g.irq.enabled) {
+        klog("[malum:gpu] IRQ selftest stats: hub=%llu core=%llu wakes=%llu fast=%llu waits=%llu to=%llu\n",
+             static_cast<unsigned long long>(g.irq.hub_irqs),
+             static_cast<unsigned long long>(g.irq.core_irqs), static_cast<unsigned long long>(g.irq.wakes),
+             static_cast<unsigned long long>(g.irq.fast_hits),
+             static_cast<unsigned long long>(g.irq.irq_waits),
+             static_cast<unsigned long long>(g.irq.timeouts));
     }
-    if (src) destroy_bo_locked(src->handle);
-    if (dst) destroy_bo_locked(dst->handle);
-
-    /* 2. Hardware V3D 7.1 QPU SIMD16 FP32 Compute Shader (CSD) GFLOPS self-test */
-    constexpr uint32_t kFmaInsns = 512u;
-    constexpr uint32_t kNumWgs = 1024u;
-    constexpr uint32_t kBatchesPerWg = 16u;
-    constexpr uint32_t kTotalBatches = kNumWgs * kBatchesPerWg;
-
-    BoEntry *sh = create_bo_locked(16384u);
-    BoEntry *un = create_bo_locked(4096u);
-    if (sh && un) {
-        auto *code = static_cast<uint64_t *>(sh->kvaddr);
-        uint32_t n = 0;
-        for (uint32_t i = 0; i < kFmaInsns; ++i) {
-            const uint64_t b = (i & 3u) * 4u;
-            const uint64_t ra = b, rb = b + 1u, rc = b + 2u, rd = b + 3u;
-            code[n++] = (21ULL << 58) | (rc << 38) | (ra << 32) | (5ULL << 24) |
-                        (rc << 18) | (rd << 12) | (ra << 6) | rb;
-        }
-        constexpr uint64_t kQpuNop   = 0x38000000bb03f000ULL;
-        constexpr uint64_t kQpuThrsw = 0x38200000bb03f000ULL;
-        code[n++] = kQpuThrsw;
-        code[n++] = kQpuThrsw;
-        code[n++] = kQpuNop;
-        code[n++] = kQpuNop;
-        code[n++] = kQpuNop;
-        code[n++] = kQpuNop;
-        cpu_cache_clean_inv(code, n * sizeof(uint64_t));
-
-        CsdJobReq csd{};
-        csd.cfg[0] = (kNumWgs << 16);
-        csd.cfg[1] = (1u << 16);
-        csd.cfg[2] = (1u << 16);
-        csd.cfg[3] = (1u << 26) | (15u << 20) | ((kBatchesPerWg - 1u) << 12) | (1u << 8);
-        csd.cfg[4] = (g.iprev >= 6u) ? kTotalBatches : (kTotalBatches - 1u);
-        csd.cfg[5] = sh->gpu_va | 0x6u;
-        csd.cfg[6] = un->gpu_va;
-        csd.cfg7   = 0u;
-
-        uint64_t dt_us = 0;
-        bool ok = submit_csd_locked(csd, &dt_us);
-        if (ok && dt_us > 0u) {
-            const uint64_t t0 = now_usec();
-            for (int r = 0; r < 8; ++r) ok = ok && submit_csd_locked(csd, nullptr);
-            const uint64_t dt8 = now_usec() - t0;
-            /* Each instruction is a dual-issue FADD + FMUL (V3D has no FMA): 2 FLOPs per lane.
-             * A 16-lane batch runs on a 4-wide ALU over 4 cycles, so the ceiling is
-             * total_qpus * 4 lanes * 2 FLOPs * clock. A figure above it means the job did
-             * less work than counted (e.g. batches skipped), so it is reported, not trusted. */
-            const uint64_t flops = 8ULL * kTotalBatches * 16ULL * kFmaInsns * 2ULL;
-            const uint32_t gflops_x10 = (dt8 > 0u) ? static_cast<uint32_t>(flops / (dt8 * 100ULL)) : 0u;
-            mbox::Telemetry tel{};
-            mbox::query_telemetry(tel);
-            const uint64_t peak_x10 =
-                static_cast<uint64_t>(g.total_qpus) * 4ULL * 2ULL * (tel.v3d_cur_hz / 1000000ULL) / 100ULL;
-            const bool plausible = peak_x10 == 0u || gflops_x10 <= peak_x10;
-            g.csd_self_test_pass = (ok && plausible) ? 1u : 0u;
-            g.csd_gflops_x10 = plausible ? gflops_x10 : 0u;
-            klog("[RAVYN-V3D] CSD QPU FP32 self-test %s: 1d=%lluus 8d=%lluus %u.%u GFLOPS "
-                 "(peak %llu.%llu @ %u MHz)%s\n",
-                 g.csd_self_test_pass ? "PASS" : "FAIL", static_cast<unsigned long long>(dt_us),
-                 static_cast<unsigned long long>(dt8), gflops_x10 / 10u, gflops_x10 % 10u,
-                 static_cast<unsigned long long>(peak_x10 / 10u),
-                 static_cast<unsigned long long>(peak_x10 % 10u), tel.v3d_cur_hz / 1000000u,
-                 plausible ? "" : " ABOVE PEAK: work accounting wrong, not reporting it");
-        }
-    }
-    if (sh) destroy_bo_locked(sh->handle);
-    if (un) destroy_bo_locked(un->handle);
 }
 
 }  // namespace
@@ -875,21 +1166,23 @@ bool init() noexcept {
     if (g.online) return true;
 
     g.lock = kpi_IOLockAlloc();
+    g.hw_lock = kpi_IOLockAlloc();
     g.bos = static_cast<BoEntry *>(kpi_IOMallocData(sizeof(BoEntry) * kMaxBos));
-    g.free_spans = static_cast<VaSpan *>(kpi_IOMallocData(sizeof(VaSpan) * kMaxFreeSpans));
-    if (!g.lock || !g.bos || !g.free_spans) return false;
+    g.handle_hint = static_cast<int16_t *>(kpi_IOMallocData(sizeof(int16_t) * kMaxBos));
+    auto *holes = static_cast<PageRange *>(kpi_IOMallocData(BufferPages::storage_bytes));
+    g.addresses = static_cast<BufferIndex *>(kpi_IOMallocData(sizeof(BufferIndex)));
+    if (!g.lock || !g.hw_lock || !g.bos || !g.handle_hint || !holes || !g.addresses) return false;
+    mem_zero(g.addresses, sizeof(BufferIndex));
     mem_zero(g.bos, sizeof(BoEntry) * kMaxBos);
-    mem_zero(g.free_spans, sizeof(VaSpan) * kMaxFreeSpans);
-    g.free_span_count = 0u;
-    g.next_va_page = 0x01000000u >> 12;
+    for (uint32_t i = 0; i < kMaxBos; ++i)
+        g.handle_hint[i] = -1;
+    g.bo_active_end = 0u;
+    g.pages.reset(holes);
     g.next_handle = 1u;
 
     /* 1. Power & clock V3D via VideoCore Mailbox */
     mbox::set_clock_state(mbox::kClkV3d, 1u);
-    uint32_t v3d_actual = 0;
-    if (mbox::v3d_target_hz() != 0u) {
-        mbox::set_clock_rate(mbox::kClkV3d, mbox::v3d_target_hz(), 0u, &v3d_actual);
-    }
+    const uint32_t v3d_actual = mbox::restore_v3d_clock();
     udelay(2000u);
 
     /* 2. Deassert PM_V3DRSTN */
@@ -904,29 +1197,17 @@ bool init() noexcept {
 
     /* 3. Power up & reset V3D 7.1 SMS */
     if (!g.sms.map(kV3dSmsPhys, 0x1000u)) return false;
-    g.sms.wr32(kSmsTeeCs, kSmsClearPowerOff);
-    bool sms_up = false;
-    for (uint32_t i = 0; i < 100000u; ++i) {
-        if ((g.sms.rd32(kSmsTeeCs) & kSmsStateMask) == kSmsIdle) {
-            sms_up = true;
-            break;
-        }
-        udelay(1u);
-    }
-    g.sms.wr32(kSmsReeCs, 0x4u);
-    for (uint32_t i = 0; i < 100000u; ++i) {
-        const uint32_t st = g.sms.rd32(kSmsReeCs) & kSmsStateMask;
-        if (st != kSmsIsolatingReset && st != kSmsResetting) break;
-        udelay(1u);
-    }
-    if (!sms_up) {
-        klog("[RAVYN-V3D] SMS power-on timeout\n");
+    const bool sms_up = transition(g.sms, Transition::Power, udelay);
+    const bool sms_out = transition(g.sms, Transition::Reset, udelay);
+    if (!sms_up || !sms_out) { /* HUB and CORE0 are off limits while the block is in reset */
+        klog("[malum:gpu] SMS power-on timeout (powered %d, out of reset %d)\n", sms_up ? 1 : 0,
+             sms_out ? 1 : 0);
         return false;
     }
 
     /* 4. Map HUB & CORE0 and identify silicon */
     if (!g.hub.map(kV3dHubPhys, 0x4000u) || !g.core0.map(kV3dCore0Phys, 0x6000u)) {
-        klog("[RAVYN-V3D] failed to map HUB/CORE0\n");
+        klog("[malum:gpu] failed to map HUB/CORE0\n");
         return false;
     }
     g.hub_ident0  = g.hub.rd32(kHubIdent0);
@@ -949,16 +1230,16 @@ bool init() noexcept {
     g.va_width   = 30u + ((g.mmu_debug >> 4) & 0xfu);
     g.pa_width   = 30u + ((g.mmu_debug >> 8) & 0xfu);
 
-    klog("[RAVYN-V3D] SILICON ONLINE! HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
-              "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
-              g.hub_ident0, tver, rev, g.iprev, g.ncores, g.nslc, g.total_qpus,
-              g.total_qpus * 16u, g.va_width, g.pa_width, v3d_actual / 1000000u);
+    klog("[malum:gpu] HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
+         "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
+         g.hub_ident0, tver, rev, g.iprev, g.ncores, g.nslc, g.total_qpus, g.total_qpus * 16u, g.va_width,
+         g.pa_width, v3d_actual / 1000000u);
 
-    if (g.hub_ident0 != 0x33443356u && g.ver < 41u) return false;
+    if (g.hub_ident0 != 0x42554856u || g.ver != 71u) return false;
 
     /* 5. Map 4 MiB flat 1-level MMU page table + 4 KiB scratch page */
     if (!g.pt_map.map(kV3dPtPhys, kV3dPtBytes) || !g.scratch_map.map(kV3dScratchPhys, 0x1000u)) {
-        klog("[RAVYN-V3D] failed to map MMU page table / scratch\n");
+        klog("[malum:gpu] failed to map MMU page table / scratch\n");
         return false;
     }
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
@@ -967,20 +1248,55 @@ bool init() noexcept {
 
     if (!program_mmu_and_irqs()) return false;
 
-    g.online = true;
-    klog("[RAVYN-V3D] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
-              static_cast<unsigned long long>(kV3dPtPhys),
-              static_cast<unsigned long long>(kV3dScratchPhys));
+    int d4_arg = 1;
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_d4", &d4_arg, sizeof(d4_arg));
+    g.d4_opt_enabled = (d4_arg != 0);
 
+    int pipe_arg = 1;
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_pipe", &pipe_arg, sizeof(pipe_arg));
+    g.pipe_enabled = (pipe_arg != 0);
+
+    int qspin_arg = static_cast<int>(kDefaultQueueSpinUs);
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_qspin", &qspin_arg, sizeof(qspin_arg));
+    if (qspin_arg < 0) qspin_arg = 0;
+    if (qspin_arg > 1000) qspin_arg = 1000;
+    g.qspin_us = static_cast<uint32_t>(qspin_arg);
+
+    int wspin_arg = static_cast<int>(kDefaultWaitSpinUs);
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_wspin", &wspin_arg, sizeof(wspin_arg));
+    if (wspin_arg < 0) wspin_arg = 0;
+    if (wspin_arg > 2000) wspin_arg = 2000;
+    g.wspin_us = static_cast<uint32_t>(wspin_arg);
+
+    setup_irqs();
+
+    g.online = true;
+    klog("[malum:gpu] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
+         static_cast<unsigned long long>(kV3dPtPhys), static_cast<unsigned long long>(kV3dScratchPhys));
+
+    kpi_IOLockLock(g.hw_lock);
     kpi_IOLockLock(g.lock);
-    /* Pre-allocate a persistent 2 MiB OOM overflow BO for complex 3D binning lists */
-    if (BoEntry *oom = create_bo_locked(2u * 1024u * 1024u)) {
-        g.oom_bo_handle = oom->handle;
-        g.oom_bo_va = oom->gpu_va;
-        g.oom_bo_size = static_cast<uint32_t>(oom->size_bytes);
+    if (auto *bo = create_bo_locked(TileOverflow::chunk)) {
+        g.tiles.address = bo->gpu_va;
+        g.tiles.bytes = static_cast<uint32_t>(bo->size_bytes);
     }
-    run_boot_selftests_locked();
     kpi_IOLockUnlock(g.lock);
+    kpi_IOLockUnlock(g.hw_lock);
+
+    int run_st = 1;
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_selftest", &run_st, sizeof(run_st));
+    if (run_st != 0) {
+        kpi_IOCreateThread(
+            [](void *) {
+                if (!g.online || !g.lock || !g.hw_lock) return;
+                kpi_IOLockLock(g.hw_lock);
+                kpi_IOLockLock(g.lock);
+                run_boot_selftests_locked();
+                kpi_IOLockUnlock(g.lock);
+                kpi_IOLockUnlock(g.hw_lock);
+            },
+            nullptr);
+    }
     return true;
 }
 
@@ -1023,8 +1339,11 @@ void query_info(DeviceInfo &out) noexcept {
 
 bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
     if (!g.online || owner == kKernelOwner) return false;
+    void *kv = nullptr;
+    IOBufferMemoryDescriptor *mem = alloc_bo_memory(req_size, &kv);
+    if (!mem) return false;
     kpi_IOLockLock(g.lock);
-    BoEntry *bo = create_bo_locked(req_size);
+    BoEntry *bo = map_bo_memory_locked(req_size, mem, kv);
     const bool ok = (bo != nullptr);
     if (ok) {
         bo->owner = owner;
@@ -1033,6 +1352,7 @@ bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept {
         out.aligned_size = bo->size_bytes;
     }
     kpi_IOLockUnlock(g.lock);
+    if (!ok) free_bo_memory(mem);
     return ok;
 }
 
@@ -1051,49 +1371,246 @@ bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreat
     return ok;
 }
 
-bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept {
-    if (!g.online || phys_addr == 0u || size_bytes == 0u) return false;
+bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t base, size_t bytes, BoCreateResult &out) noexcept {
+    if (!g.online || !base || !bytes) return false;
+    // Never nest the framebuffer lock inside the GPU lock. The descriptor holds
+    // this allocation alive even if hot-plug retires the plane in between.
+    bool dram = false;
+    auto *md = display::retain_scanout_memory(index, dram, base, bytes);
+    if (!md) return false;
     kpi_IOLockLock(g.lock);
-    if (g.fb_bo_handle && g.fb_bo_phys == phys_addr && g.fb_bo_size >= size_bytes) {
-        out.handle = g.fb_bo_handle;
-        out.gpu_va = g.fb_bo_va;
-        out.aligned_size = g.fb_bo_size;
+    auto &slot = index ? g.secondary : g.primary;
+    auto *old = slot.buffer.handle ? find_bo_locked(slot.buffer.handle) : nullptr;
+    const bool in_use = old && (old->pins || g.direct_owner || g.recovery.blocked());
+    const bool ok = slot.resolve(
+        base, bytes, out,
+        [&](uint64_t address, size_t size) {
+            auto *bo = map_phys_bo_locked(address, size);
+            if (bo) {
+                bo->ext_md = md;
+                md = nullptr;
+                if (old) destroy_bo_locked(old->handle);
+            }
+            return bo;
+        },
+        in_use);
+    kpi_IOLockUnlock(g.lock);
+    if (md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(md));
+    return ok;
+}
+
+bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t owner, uint32_t handle,
+                                 uint32_t pitch) noexcept {
+    if (!g.online || !task || !owner || !surface_id || !handle || !pitch) return false;
+    kpi_IOLockLock(g.lock);
+    auto *bo = find_bo_locked(handle);
+    if (!bo || bo->owner != owner || bo->kind != kBoKindAlloc) {
         kpi_IOLockUnlock(g.lock);
-        return true;
+        return false;
     }
-    BoEntry *bo = map_phys_bo_locked(phys_addr, size_bytes);
-    const bool ok = (bo != nullptr);
-    if (ok) {
-        g.fb_bo_handle = bo->handle;
-        g.fb_bo_va = bo->gpu_va;
-        g.fb_bo_phys = phys_addr;
-        g.fb_bo_size = bo->size_bytes;
-        out.handle = bo->handle;
-        out.gpu_va = bo->gpu_va;
-        out.aligned_size = bo->size_bytes;
+    IOSurfaceRoot *root = get_surface_root_locked();
+    IOSurface *surface = root ? kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task) : nullptr;
+    const uint32_t width = surface ? kpi_IOSurface_getWidth(surface) : 0u;
+    const uint32_t height = surface ? kpi_IOSurface_getHeight(surface) : 0u;
+    const uint32_t format = surface ? kpi_IOSurface_getPixelFormat(surface) : 0u;
+    const bool valid = needs_conversion(format) && width >= 640u && width <= 4096u && height >= 400u &&
+                       height <= 2160u && pitch >= width * 4u && (pitch & 3u) == 0u &&
+                       pitch / 4u <= 0xffffu && static_cast<uint64_t>(pitch) * height <= bo->size_bytes;
+    if (valid) {
+        if (bo->scanout_source != surface) {
+            if (bo->scanout_source)
+                kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo->scanout_source));
+            bo->scanout_source = surface;
+            surface = nullptr;
+        }
+        bo->scanout_pitch = pitch;
+    }
+    if (surface) kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+    kpi_IOLockUnlock(g.lock);
+    if (!valid) {
+        static uint32_t notes = 0u;
+        if (__atomic_fetch_add(&notes, 1u, __ATOMIC_RELAXED) < 8u) {
+            klog("[malum:dual-hdmi] scanout conversion rejected: surface=%u format=0x%08x %ux%u pitch=%u\n",
+                 surface_id, format, width, height, pitch);
+        }
+    }
+    return valid;
+}
+
+bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
+                        display::CopyTiming &waits) noexcept {
+    if (!g.online || !task || !owner || !surface_id) return false;
+    const auto start = now_usec();
+    kpi_IOLockLock(g.lock);
+    waits.buffers_us = now_usec() - start;
+    auto *root = get_surface_root_locked();
+    auto *surface = root ? kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task) : nullptr;
+    // BGRA may be imported on demand. Only reject a surface
+    // that the copy path itself requires to have been staged.
+    bool missing = false;
+    if (surface) {
+        missing = needs_conversion(kpi_IOSurface_getPixelFormat(surface)) &&
+                  !find_conversion(g.bos, g.bo_active_end, surface, owner, kpi_IOSurface_getWidth(surface),
+                                   kpi_IOSurface_getHeight(surface));
+    }
+    if (surface) kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+    kpi_IOLockUnlock(g.lock);
+    return missing;
+}
+
+display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t task, uintptr_t owner,
+                                                 uint32_t port, uint32_t buffer, uint64_t phys,
+                                                 uint32_t capacity, display::Raster output,
+                                                 display::Raster &layout,
+                                                 display::CopyTiming &waits) noexcept {
+    using display::CopyResult;
+    waits = {};
+    // All destination arguments come from the in-kernel display's acquired buffer.
+    if (!g.online || !task || port >= 2u || buffer >= 2u || !output.width || output.width > 4096u ||
+        !output.height || output.height > 2160u || !phys || (phys & 4095u))
+        return CopyResult::InvalidTarget;
+
+    struct Target {
+        uint64_t phys;
+        uint32_t size;
+        uint32_t handle;
+    };
+    static Target targets[2][2]{};
+    const uint64_t begin = now_usec();
+    kpi_IOLockLock(g.hw_lock);
+    const uint64_t hardware = now_usec();
+    kpi_IOLockLock(g.lock);
+    waits = {hardware - begin, now_usec() - hardware};
+    IOSurfaceRoot *root = get_surface_root_locked();
+    IOSurface *surf = root ? kpi_IOSurfaceRoot_lookupSurface(root, surface_id, task) : nullptr;
+    if (!surf) {
+        kpi_IOLockUnlock(g.lock);
+        kpi_IOLockUnlock(g.hw_lock);
+        return CopyResult::NoSurface;
+    }
+    const uint32_t format = kpi_IOSurface_getPixelFormat(surf);
+    const auto raster = display::Raster::for_copy(kpi_IOSurface_getWidth(surf), kpi_IOSurface_getHeight(surf),
+                                                  output, capacity);
+    if (!raster.width) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+        kpi_IOLockUnlock(g.lock);
+        kpi_IOLockUnlock(g.hw_lock);
+        return CopyResult::InvalidTarget;
+    }
+    const auto [width, height, pitch] = raster;
+    const auto bytes = pitch * height;
+    layout = width == output.width && height == output.height ? display::Raster{} : raster;
+    uint32_t src_pitch = kpi_IOSurface_getBytesPerRow(surf);
+    const bool direct = format == kScanoutBgra && src_pitch >= width * 4u && (src_pitch & 3u) == 0u &&
+                        src_pitch / 4u <= 0xffffu;
+    const bool converted = needs_conversion(format);
+    BoEntry *src = nullptr;
+    if (converted) {
+        src = find_conversion(g.bos, g.bo_active_end, surf, owner, width, height);
+        if (src) src_pitch = src->scanout_pitch;
+    } else if (direct) {
+        for (uint32_t i = 0; i < g.bo_active_end; ++i) {
+            if (g.bos[i].used && g.bos[i].iosurf == surf) {
+                src = &g.bos[i];
+                break;
+            }
+        }
+    }
+    const bool temporary = direct && !src;
+    if (temporary) {
+        src = map_iosurface_locked(surf);
+    } else {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surf));
+    }
+
+    auto &target = targets[port][buffer];
+    BoEntry *dst = nullptr;
+    if (src && src->pins < 0xffu && static_cast<uint64_t>(src_pitch) * height <= src->size_bytes) {
+        if (target.handle != 0u && (target.phys != phys || target.size < bytes)) {
+            (void)destroy_bo_locked(target.handle);
+            target = {};
+        }
+        if (target.handle == 0u) {
+            dst = map_phys_bo_locked(phys, bytes);
+            if (dst) target = {phys, bytes, dst->handle};
+        } else {
+            dst = find_bo_locked(target.handle);
+        }
+    }
+    if (!src || !dst) {
+        if (temporary && src) (void)destroy_bo_locked(src->handle);
+        kpi_IOLockUnlock(g.lock);
+        kpi_IOLockUnlock(g.hw_lock);
+        if (!direct && !converted) return CopyResult::Unsupported;
+        if (converted && !src) return CopyResult::NoConversion;
+        return CopyResult::Mapping;
+    }
+    const uint32_t source_handle = src->handle;
+    ++src->pins;
+    TfuJobReq req{};
+    req.iia = src->gpu_va;
+    req.iis = src_pitch >> 2;
+    req.ioa = dst->gpu_va;
+    req.ios = (height << 16) | width;
+    req.ioc = (pitch >> 2) << 16;
+    req.icfg = 101u << 16; // V3D 7.1 linear 32-bit raster blit, as used by the Metal bundle.
+    kpi_IOLockUnlock(g.lock);
+    const bool ok = submit_tfu_locked(req, nullptr);
+    kpi_IOLockLock(g.lock);
+    src = find_bo_locked(source_handle);
+    if (src) {
+        // A failed copy was stopped by a reset. Keep its source only if that reset did not finish.
+        if (ok || !g.recovery.blocked()) {
+            --src->pins;
+            if (temporary) (void)destroy_bo_locked(source_handle);
+        }
     }
     kpi_IOLockUnlock(g.lock);
-    return ok;
+    kpi_IOLockUnlock(g.hw_lock);
+    return ok ? CopyResult::Done : CopyResult::Fault;
+}
+
+/* Take g.lock to release memory of 'owner'. A direct job names no buffers, so if one of this client
+ * is running on another thread, wait for it first: hw_lock is then held too, and returned as true. */
+static bool lock_for_release(uintptr_t owner) noexcept {
+    kpi_IOLockLock(g.lock);
+    if (g.direct_owner != owner) return false;
+    kpi_IOLockUnlock(g.lock);
+    kpi_IOLockLock(g.hw_lock);
+    kpi_IOLockLock(g.lock);
+    return true;
 }
 
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
     if (!g.online || owner == kKernelOwner) return false;
-    kpi_IOLockLock(g.lock);
-    /* Only the creating client may free a BO; kernel BOs (OOM overflow, FB) never. */
+    const bool hw_held = lock_for_release(owner);
+    /* Only the creating client may free a BO; kernel BOs (OOM overflow, FB) never.
+     * A BO pinned by a queued or running v2 job cannot be freed until it retires. */
     BoEntry *bo = find_bo_locked(handle);
-    const bool ok = bo && bo->owner == owner && destroy_bo_locked(handle);
+    const bool ok =
+        bo && bo->owner == owner && bo->pins == 0u && !g.recovery.blocked() && destroy_bo_locked(handle);
     kpi_IOLockUnlock(g.lock);
+    if (hw_held) kpi_IOLockUnlock(g.hw_lock);
     return ok;
 }
 
 uint32_t release_owner(uintptr_t owner) noexcept {
     if (!g.online || owner == kKernelOwner) return 0u;
+    quiesce_owner(owner); /* uAPI v2: no queued/running job may still use these BOs */
     uint32_t freed = 0u;
-    kpi_IOLockLock(g.lock);
+    const bool hw_held = lock_for_release(owner);
     for (uint32_t i = 0; i < kMaxBos; ++i) {
-        if (g.bos[i].used && g.bos[i].owner == owner && destroy_bo_locked(g.bos[i].handle)) ++freed;
+        if (!g.bos[i].used || g.bos[i].owner != owner) continue;
+        if (g.bos[i].pins != 0u || g.recovery.blocked()) {
+            /* quiesce timed out: the GPU may still use it, so leak rather than free */
+            klog("[malum:gpu] release_owner: BO %u still pinned (%u), leaked\n", g.bos[i].handle,
+                 g.bos[i].pins);
+            continue;
+        }
+        if (destroy_bo_locked(g.bos[i].handle)) ++freed;
     }
     kpi_IOLockUnlock(g.lock);
+    if (hw_held) kpi_IOLockUnlock(g.hw_lock);
     return freed;
 }
 
@@ -1104,6 +1621,7 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
     if (bo && bo->owner != owner) bo = nullptr;
     IOMemoryDescriptor *md = nullptr;
     if (bo) {
+        bo->cpu_mapped = true;
         md = (bo->kind == kBoKindAlloc)
                  ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
                  : bo->ext_md;
@@ -1118,9 +1636,31 @@ bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept {
     kpi_IOLockLock(g.lock);
     BoEntry *bo = find_bo_locked(handle);
     const bool ok = (bo != nullptr && bo->owner == owner && bo->kvaddr != nullptr);
-    if (ok) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
-    kpi_IOLockUnlock(g.lock);
-    return ok;
+    if (!ok) {
+        kpi_IOLockUnlock(g.lock);
+        return false;
+    }
+    if (g.d4_opt_enabled && !bo->cpu_mapped) {
+        g.d4_skipped_syncs++;
+        g.d4_skipped_bytes += bo->size_bytes;
+        kpi_IOLockUnlock(g.lock);
+        return true;
+    }
+    void *const kvaddr = bo->kvaddr;
+    const size_t size_bytes = bo->size_bytes;
+    if (bo->pins < 0xffu) {
+        ++bo->pins;
+        kpi_IOLockUnlock(g.lock);
+        cpu_cache_clean_inv(kvaddr, size_bytes);
+        kpi_IOLockLock(g.lock);
+        BoEntry *bo2 = find_bo_locked(handle);
+        if (bo2 && bo2->pins) --bo2->pins;
+        kpi_IOLockUnlock(g.lock);
+    } else {
+        cpu_cache_clean_inv(kvaddr, size_bytes);
+        kpi_IOLockUnlock(g.lock);
+    }
+    return true;
 }
 
 namespace {
@@ -1129,115 +1669,924 @@ bool owner_can_reference_bo_locked(const BoEntry &bo, uintptr_t owner, bool allo
     if (!bo.used) return false;
     if (owner == kKernelOwner) return true;
     if (bo.owner == owner) return true;
-    /* Only the shared scanout FB BO (never internal OOM overflow pool BOs!) may be referenced. */
-    return allow_fb && g.fb_bo_handle != 0u && bo.handle == g.fb_bo_handle;
+    /* Only the shared scanout FB BOs (never internal OOM overflow pool BOs!) may be referenced:
+     * the firmware framebuffer and the second scanout buffer of the two-buffer flip. */
+    return allow_fb && (g.primary.owns(bo.handle) || g.secondary.owns(bo.handle)) &&
+           v3d_svc::can_access_scanout();
 }
 
-bool validate_gpu_va_span_locked(uint64_t start_va, uint64_t len_bytes, uintptr_t owner,
-                                 bool allow_fb) noexcept {
-    uint64_t end_va = 0ULL;
-    if (start_va < 0x1000ULL || len_bytes == 0ULL ||
-        !platform::checked_add_u64(start_va, len_bytes, end_va) || end_va > 0x100000000ULL) {
-        return false;
-    }
-    for (uint32_t i = 0; i < kMaxBos; ++i) {
-        const BoEntry &bo = g.bos[i];
-        if (!owner_can_reference_bo_locked(bo, owner, allow_fb)) continue;
-        const uint64_t bo_start = bo.gpu_va;
-        uint64_t bo_end = 0ULL;
-        if (!platform::checked_add_u64(bo_start, bo.size_bytes, bo_end)) continue;
-        if (start_va >= bo_start && end_va <= bo_end) return true;
-    }
-    return false;
+// The address index proves containment only. Every path still applies
+// the client's access policy before using the handle or submitting work.
+const BoEntry *job_buffer(uintptr_t owner, uint64_t address, uint64_t bytes, bool display) noexcept {
+    const auto *bo = g.addresses->resolve(g.bos, address, bytes);
+    return bo && owner_can_reference_bo_locked(*bo, owner, display) ? bo : nullptr;
 }
 
 bool validate_cl_job_locked(const ClJobReq &req, uintptr_t owner) noexcept {
-    const bool has_bcl = (req.bcl_start != req.bcl_end);
-    const bool has_rcl = (req.rcl_start != req.rcl_end);
-    if (!has_bcl && !has_rcl) return false;
-    if (has_bcl) {
-        if (req.bcl_end < req.bcl_start) return false;
-        if (!validate_gpu_va_span_locked(req.bcl_start, static_cast<uint64_t>(req.bcl_end) - req.bcl_start,
-                                         owner, false)) {
-            return false;
-        }
-        if (req.qms > 0u && !validate_gpu_va_span_locked(req.qma, req.qms, owner, false)) {
-            return false;
-        }
-    }
-    if (has_rcl) {
-        if (req.rcl_end < req.rcl_start) return false;
-        if (!validate_gpu_va_span_locked(req.rcl_start, static_cast<uint64_t>(req.rcl_end) - req.rcl_start,
-                                         owner, false)) {
-            return false;
-        }
-    }
-    return true;
+    return command_spans(req, [owner](uint32_t address, uint32_t bytes) {
+        return job_buffer(owner, address, bytes, false) != nullptr;
+    });
 }
 
 } // namespace
 
+/* Call with g.lock held, before the direct job starts; and after it, still under hw_lock. */
+static inline void direct_begin_locked(uintptr_t owner) noexcept {
+    g.direct_owner = owner;
+}
+static void direct_end() noexcept {
+    kpi_IOLockLock(g.lock);
+    g.direct_owner = 0u;
+    kpi_IOLockUnlock(g.lock);
+}
+
+static uint32_t g_fb_stall_logs = 0u;
+
 bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
+    kpi_IOLockLock(g.hw_lock);
     kpi_IOLockLock(g.lock);
-    const bool ok = validate_gpu_va_span_locked(req.iia, 16ULL, owner, true) &&
-                    validate_gpu_va_span_locked(req.ioa, 16ULL, owner, true) &&
-                    submit_tfu_locked(req, elapsed_us);
+    const bool valid = job_buffer(owner, req.iia, 16, true) && job_buffer(owner, req.ioa, 16, true);
+    if (valid) direct_begin_locked(owner);
     kpi_IOLockUnlock(g.lock);
+    const bool ok = valid && submit_tfu_locked(req, elapsed_us);
+    if (valid) direct_end();
+    bool to_fb = false;
+    uint64_t presents = 0ULL, gap_us = 0ULL;
+    uint32_t prev_ios = 0u;
+    if (ok && (g.primary.contains(req.ioa) || g.secondary.contains(req.ioa))) {
+        to_fb = true;
+        const uint64_t now = now_usec();
+        if (g.fb_last_present_us != 0ULL && now > g.fb_last_present_us) gap_us = now - g.fb_last_present_us;
+        g.fb_last_present_us = now;
+        prev_ios = g.fb_last_ios;
+        g.fb_last_ios = req.ios;
+        presents = ++g.fb_presents;
+    }
+    kpi_IOLockUnlock(g.hw_lock);
+    if (to_fb) {
+        /* Serial-visible proof that WindowServer is still presenting (it does not log to serial):
+         * first presents, every 600th, size changes, and (capped) resumption after a >5 s gap.
+         * An idle desktop legitimately stops presenting, so a gap alone is not an error. */
+        if (presents <= 3ULL || (presents % 600ULL) == 0ULL || req.ios != prev_ios) {
+            klog("[malum:gpu] FB present #%llu via TFU %ux%u gap=%llums\n",
+                 static_cast<unsigned long long>(presents), req.ios & 0xffffu, req.ios >> 16,
+                 static_cast<unsigned long long>(gap_us / 1000ULL));
+            if (g.irq.enabled && (presents == 1ULL || (presents % 600ULL) == 0ULL)) {
+                klog("[malum:gpu] IRQ stats: hub=%llu core=%llu wakes=%llu fast=%llu waits=%llu to=%llu | D4 "
+                     "skip=%llu (%llu KiB)\n",
+                     static_cast<unsigned long long>(g.irq.hub_irqs),
+                     static_cast<unsigned long long>(g.irq.core_irqs),
+                     static_cast<unsigned long long>(g.irq.wakes),
+                     static_cast<unsigned long long>(g.irq.fast_hits),
+                     static_cast<unsigned long long>(g.irq.irq_waits),
+                     static_cast<unsigned long long>(g.irq.timeouts),
+                     static_cast<unsigned long long>(g.d4_skipped_syncs),
+                     static_cast<unsigned long long>(g.d4_skipped_bytes >> 10));
+            }
+        } else if (gap_us > 5000000ULL && g_fb_stall_logs < 32u) {
+            ++g_fb_stall_logs;
+            klog("[malum:gpu] FB present #%llu resumed after %llums stall\n",
+                 static_cast<unsigned long long>(presents),
+                 static_cast<unsigned long long>(gap_us / 1000ULL));
+        }
+    }
     return ok;
 }
 
+static uint32_t g_cl_fail_logs = 0u;
+
 bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online) return false;
+    kpi_IOLockLock(g.hw_lock);
     kpi_IOLockLock(g.lock);
-    const bool ok = validate_cl_job_locked(req, owner) && submit_cl_locked(req, elapsed_us);
+    const bool valid = validate_cl_job_locked(req, owner);
+    if (valid) direct_begin_locked(owner);
     kpi_IOLockUnlock(g.lock);
+    const bool ok = valid && submit_cl_locked(req, elapsed_us);
+    if (valid) direct_end();
+    kpi_IOLockUnlock(g.hw_lock);
+    /* One line per failed job (first 64), with the job's addresses, so a user-space
+     * CLIF dump can be matched to the fault/timeout line printed above it. */
+    if (!ok && g_cl_fail_logs < 64u) {
+        ++g_cl_fail_logs;
+        klog("[malum:gpu] SUBMIT_CL %s: owner=%p bcl=0x%08x..0x%08x rcl=0x%08x..0x%08x "
+             "qma=0x%08x qms=0x%x qts=0x%08x cl_jobs=%llu\n",
+             valid ? "FAILED on the GPU" : "REJECTED (addresses not in caller's BOs)",
+             reinterpret_cast<void *>(owner), req.bcl_start, req.bcl_end, req.rcl_start, req.rcl_end, req.qma,
+             req.qms, req.qts, g.cl_jobs);
+    }
     return ok;
 }
 
 bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
     if (!g.online || req.pre_sync_count > 32u || req.post_sync_count > 4u) return false;
+    kpi_IOLockLock(g.hw_lock);
     kpi_IOLockLock(g.lock);
     if (!validate_cl_job_locked(req.cl, owner)) {
         kpi_IOLockUnlock(g.lock);
+        kpi_IOLockUnlock(g.hw_lock);
         return false;
     }
     for (uint32_t i = 0; i < req.pre_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.pre_sync_handles[i]);
         if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
             kpi_IOLockUnlock(g.lock);
+            kpi_IOLockUnlock(g.hw_lock);
             return false;
         }
-        if (bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+        if (bo->kvaddr) {
+            if (g.d4_opt_enabled && !bo->cpu_mapped) {
+                g.d4_skipped_syncs++;
+                g.d4_skipped_bytes += bo->size_bytes;
+            } else {
+                cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+            }
+        }
     }
     for (uint32_t i = 0; i < req.post_sync_count; ++i) {
         BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
         if (!bo || !owner_can_reference_bo_locked(*bo, owner, true)) {
             kpi_IOLockUnlock(g.lock);
+            kpi_IOLockUnlock(g.hw_lock);
             return false;
         }
     }
+    direct_begin_locked(owner);
+    kpi_IOLockUnlock(g.lock);
     const bool ok = submit_cl_locked(req.cl, elapsed_us);
-    if (ok) {
+    direct_end();
+    if (ok && req.post_sync_count) {
+        kpi_IOLockLock(g.lock);
         for (uint32_t i = 0; i < req.post_sync_count; ++i) {
             BoEntry *bo = find_bo_locked(req.post_sync_handles[i]);
-            if (bo && bo->kvaddr) cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+            if (bo && bo->kvaddr) {
+                if (g.d4_opt_enabled && !bo->cpu_mapped) {
+                    g.d4_skipped_syncs++;
+                    g.d4_skipped_bytes += bo->size_bytes;
+                } else {
+                    cpu_cache_clean_inv(bo->kvaddr, bo->size_bytes);
+                }
+            }
+        }
+        kpi_IOLockUnlock(g.lock);
+    }
+    kpi_IOLockUnlock(g.hw_lock);
+    return ok;
+}
+
+bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
+    if (!g.online) return false;
+    kpi_IOLockLock(g.hw_lock);
+    kpi_IOLockLock(g.lock);
+    const uint64_t code_va = static_cast<uint64_t>(req.cfg[5]) & ~0x7ULL;
+    const uint64_t unif_va = static_cast<uint64_t>(req.cfg[6]);
+    bool ok = job_buffer(owner, code_va, 8, false) != nullptr;
+    if (ok && unif_va != 0ULL) ok = job_buffer(owner, unif_va, 4, false) != nullptr;
+    if (ok) direct_begin_locked(owner);
+    kpi_IOLockUnlock(g.lock);
+    if (ok) {
+        ok = submit_csd_locked(req, elapsed_us);
+        direct_end();
+    }
+    kpi_IOLockUnlock(g.hw_lock);
+    return ok;
+}
+
+/* =========================================================================
+ * uAPI v2: asynchronous job queue (see v3d71_hw.hpp)
+ *
+ * Locks: g.lock (V3D + BO table) and q.lock (ring + counters) are never held
+ * together. The worker pops a job under q.lock, runs it under g.lock exactly
+ * like the v1 path (so v1 and v2 jobs are serialised), then retires it under
+ * q.lock. Retirement is in FIFO order, so "completed" is a plain counter.
+ *
+ * Waiting: the worker blocks on &q.count via IOLockSleep while idle and is
+ * woken immediately by queue_job() via IOLockWakeup. WAIT_SEQNO and
+ * quiesce_owner() block on &q.storage->history.completed via IOLockSleepDeadline and are woken
+ * immediately on every job retirement, avoiding IOSleep(1) polling latency.
+ * ========================================================================= */
+namespace {
+
+constexpr uint32_t kQueueDepth = 64u;
+enum : uint8_t { kJobFree = 0, kJobCl = 1, kJobTfu = 2, kJobCsd = 3 };
+
+struct QueuedJob {
+    uint8_t type;
+    bool cancelled;
+    bool private_memory;
+    uint8_t pad_;
+    uint32_t flags;
+    uint32_t bo_count;
+    uint32_t pad2_;
+    uintptr_t owner;
+    uint64_t seqno;
+    union {
+        ClJobReq cl;
+        TfuJobReq tfu;
+        CsdJobReq csd;
+    };
+    uint32_t bo_handles[kV2MaxJobBos];
+};
+
+struct QueueStorage {
+    QueuedJob ring[kQueueDepth];
+    uint64_t paired;
+    CompletionHistory<4 * kQueueDepth> history;
+};
+
+struct JobQueue {
+    IOLock *lock;
+    QueueStorage *storage;
+    uint32_t head;  /* next job to run */
+    uint32_t count; /* queued, not yet popped */
+    volatile uint32_t count_atomic;
+    uint64_t submitted; /* last seqno handed out */
+    volatile uint64_t submitted_atomic;
+    volatile uint64_t completed_atomic;
+    uint64_t last_failed;
+    uint64_t failed_jobs;
+    uintptr_t running_owner;    /* owner of the job currently executing on CT1/TFU, 0 if none */
+    uintptr_t prefetched_owner; /* owner of the next CL job pipelined on CT0, 0 if none */
+    bool worker_sleeping;
+    uint32_t seqno_waiters;
+    bool worker_started;
+};
+
+JobQueue q{};
+
+/* Lazily set up on the first v2 submit, so a kernel with this patch boots exactly
+ * like one without it until a v2 client appears. Called with no lock held; the
+ * first-use race is closed by doing it under g.lock. */
+void worker_thread(void *) noexcept;
+
+bool ensure_queue() noexcept {
+    if (q.worker_started) return true;
+    kpi_IOLockLock(g.lock);
+    bool ok = q.worker_started;
+    if (!ok) {
+        if (!q.lock) q.lock = kpi_IOLockAlloc();
+        if (!q.storage) {
+            q.storage = static_cast<QueueStorage *>(kpi_IOMallocData(sizeof(QueueStorage)));
+            if (q.storage) mem_zero(q.storage, sizeof(QueueStorage));
+        }
+        if (q.lock && q.storage && kpi_IOCreateThread(worker_thread, nullptr)) {
+            q.worker_started = true;
+            ok = true;
+            klog("[malum:gpu] uAPI v2 job queue started (depth %u)\n", kQueueDepth);
         }
     }
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
 
-bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept {
-    if (!g.online) return false;
+void unpin_locked(const QueuedJob &j) noexcept {
+    for (uint32_t i = 0; i < j.bo_count; ++i) {
+        BoEntry *bo = find_bo_locked(j.bo_handles[i]);
+        if (bo && bo->pins) --bo->pins;
+    }
+}
+
+struct SyncSpan {
+    void *kvaddr;
+    size_t size;
+    bool post_sync;
+};
+
+/* D4 helper: true when 'bo' is strictly the GPU-private binner tile_alloc (qma) or
+ * tile_state (qts) scratch BO for a CL job and does not overlap BCL/RCL command streams. */
+inline bool is_pure_tile_scratch(const BoEntry &bo, const QueuedJob &job) noexcept {
+    if (job.type != kJobCl || bo.kind != kBoKindAlloc) return false;
+    const bool matches_q =
+        (job.cl.qma != 0u && bo.gpu_va == job.cl.qma) || (job.cl.qts != 0u && bo.gpu_va == job.cl.qts);
+    if (!matches_q) return false;
+    const uint64_t bo_start = bo.gpu_va;
+    const uint64_t bo_end = bo_start + bo.size_bytes;
+    if (job.cl.bcl_start >= bo_start && job.cl.bcl_start < bo_end) return false;
+    if (job.cl.rcl_start >= bo_start && job.cl.rcl_start < bo_end) return false;
+    return true;
+}
+
+// Both engines use the same address space and cache. Dispatch only adjacent
+// disjoint jobs. Wait for both completion bits before cleaning or unpinning.
+bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us) noexcept {
+    clear_irq_state(kIntFrDone | kIntCsdDoneV7, kHubIntMmuErr);
+    const uint64_t start = now_usec();
+    const uint64_t deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
+    g.core0.wr32(kCleCt1Qba, cl.rcl_start);
+    g.core0.wr32(kCleCt1Qea, cl.rcl_end);
+    start_compute(csd);
+    uint32_t pending = kIntFrDone | kIntCsdDoneV7;
+    uint64_t compute_us = 0;
+    while (pending) {
+        const uint64_t elapsed = now_usec() - start;
+        const uint32_t left = elapsed >= 500000 ? 0u : static_cast<uint32_t>(500000 - elapsed);
+        uint32_t core = 0, hub = 0;
+        if (!wait_v3d_events(pending, kHubIntMmuErr, deadline, left, core, hub) || (hub & kHubIntMmuErr) ||
+            !(core & pending))
+            return false;
+        const uint64_t end = now_usec() - start;
+        if (core & kIntFrDone) render_us = end;
+        if (core & kIntCsdDoneV7) compute_us = end;
+        pending &= ~core;
+    }
+    if (!clean_gpu_caches()) return false;
+    ++g.csd_jobs;
+    // Charge just the tail to compute so elapsed busy time is counted once.
+    if (compute_us > render_us) __atomic_add_fetch(&g.busy_csd_us, compute_us - render_us, __ATOMIC_RELAXED);
+    return true;
+}
+
+void worker_thread(void *) noexcept {
+    QueuedJob job;
+    QueuedJob pref;
+    BclExecState cur_bcl{};
+    BclExecState pref_bcl{};
+    bool has_pref = false;
+    SyncSpan spans[kV2MaxJobBos];
+    uint32_t stats_logs = 0u;
+
+    for (;;) {
+        uint32_t nspans = 0u;
+        if (has_pref) {
+            kpi_IOLockLock(q.lock);
+            q.running_owner = pref.owner;
+            q.prefetched_owner = 0u;
+            kpi_IOLockUnlock(q.lock);
+            mem_copy(&job, &pref, sizeof(job));
+            cur_bcl = pref_bcl;
+            has_pref = false;
+        } else {
+            if (g.qspin_us > 0u && __atomic_load_n(&q.count_atomic, __ATOMIC_ACQUIRE) == 0u) {
+                const uint64_t spin_start = now_usec();
+                while (__atomic_load_n(&q.count_atomic, __ATOMIC_ACQUIRE) == 0u) {
+                    if ((now_usec() - spin_start) >= g.qspin_us) break;
+                    __asm__ volatile("yield" ::: "memory");
+                }
+            }
+            kpi_IOLockLock(q.lock);
+            while (q.count == 0u) {
+                q.worker_sleeping = true;
+                kpi_IOLockSleep(q.lock, &q.count, kThreadUnint);
+                q.worker_sleeping = false;
+            }
+            mem_copy(&job, &q.storage->ring[q.head], sizeof(job));
+            q.storage->ring[q.head].type = kJobFree;
+            q.head = (q.head + 1u) % kQueueDepth;
+            --q.count;
+            __atomic_store_n(&q.count_atomic, q.count, __ATOMIC_RELEASE);
+            q.running_owner = job.owner;
+            kpi_IOLockUnlock(q.lock);
+            mem_zero(&cur_bcl, sizeof(cur_bcl));
+            cur_bcl.ok = true;
+
+            /* Snapshot pinned BO mappings under g.lock (~2 us), then run cache maintenance and V3D
+             * hardware execution WITHOUT holding g.lock so SUBMIT_CL2/CREATE_BO never stall on a
+             * running GPU job. BOs stay pinned until unpin_locked() below. */
+            if (!job.cancelled && g.online && (job.flags & kV2FlagCacheSync)) {
+                kpi_IOLockLock(g.lock);
+                for (uint32_t i = 0; i < job.bo_count; ++i) {
+                    BoEntry *bo = find_bo_locked(job.bo_handles[i]);
+                    if (!bo || !bo->kvaddr || !bo->size_bytes) continue;
+                    bool dup = false;
+                    for (uint32_t j = 0; j < nspans; ++j) {
+                        if (spans[j].kvaddr == bo->kvaddr) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (dup) continue;
+                    if (g.d4_opt_enabled) {
+                        if (!bo->cpu_mapped) {
+                            g.d4_skipped_syncs += 2u;
+                            g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
+                            continue;
+                        }
+                        if (is_pure_tile_scratch(*bo, job)) {
+                            if (bo->tile_scratch_cleaned) {
+                                g.d4_skipped_syncs += 2u;
+                                g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
+                                continue;
+                            }
+                            bo->tile_scratch_cleaned = true;
+                            g.d4_skipped_syncs += 1u;
+                            g.d4_skipped_bytes += bo->size_bytes;
+                            spans[nspans].kvaddr = bo->kvaddr;
+                            spans[nspans].size = bo->size_bytes;
+                            spans[nspans].post_sync = false;
+                            ++nspans;
+                            continue;
+                        }
+                    }
+                    spans[nspans].kvaddr = bo->kvaddr;
+                    spans[nspans].size = bo->size_bytes;
+                    spans[nspans].post_sync = true;
+                    ++nspans;
+                }
+                kpi_IOLockUnlock(g.lock);
+                for (uint32_t i = 0; i < nspans; ++i) {
+                    cpu_cache_clean_inv(spans[i].kvaddr, spans[i].size);
+                }
+            }
+        }
+
+        bool paired = false;
+        bool ok = !job.cancelled && g.online;
+        if (ok) {
+            kpi_IOLockLock(g.hw_lock);
+            if (job.type == kJobTfu || job.type == kJobCsd) {
+                uint64_t dt = 0;
+                ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt) : submit_csd_locked(job.csd, &dt);
+            } else {
+                /* a binning that ran ahead and failed was followed by a reset already */
+                bool did_reset = !cur_bcl.ok;
+                if (!did_reset && !hw_usable_locked()) {
+                    did_reset = true;
+                    cur_bcl.ok = false;
+                }
+                bool reset_ok = !g.recovery.blocked();
+                const bool cur_has_bcl = (job.cl.bcl_start != 0u && job.cl.bcl_end > job.cl.bcl_start);
+                const bool cur_has_rcl = (job.cl.rcl_start != 0u && job.cl.rcl_end > job.cl.rcl_start);
+
+                /* Phase 1: BCL for cur (skipped if already completed during previous job's RCL) */
+                if (cur_has_bcl && cur_bcl.ok && !cur_bcl.done) {
+                    if (!cur_bcl.active) cur_bcl.ok = g.mappings.synchronize(mmu_flush_all);
+                    if (cur_bcl.ok && !cur_bcl.active) {
+                        invalidate_gpu_caches();
+                        clear_irq_state(kIntFlDone | kIntOutOMem, kHubIntMmuErr);
+                        start_bcl_hw_regs(job.cl, cur_bcl);
+                    }
+                    if (cur_bcl.ok && !finish_bcl_hw(job.cl, cur_bcl)) {
+                        cur_bcl.ok = false;
+                    }
+                }
+                ok = cur_bcl.ok;
+
+                uint64_t render_us = 0;
+                /* Phase 2: RCL for cur, optionally overlapped with CT0 BCL of the next CL job */
+                if (ok && cur_has_rcl) ok = g.mappings.synchronize(mmu_flush_all);
+                if (ok && cur_has_rcl) {
+                    if (g.pipe_enabled && !cur_bcl.overflow.regions() &&
+                        __atomic_load_n(&q.count_atomic, __ATOMIC_ACQUIRE) > 0u) {
+                        kpi_IOLockLock(q.lock);
+                        if (q.count > 0u) {
+                            const QueuedJob &cand = q.storage->ring[q.head];
+                            const bool cand_has_bcl = cand.type == kJobCl && cand.cl.bcl_start != 0u &&
+                                                      cand.cl.bcl_end > cand.cl.bcl_start;
+                            const bool disjoint_tile =
+                                !cur_has_bcl ||
+                                (cand_has_bcl && cand.cl.qma != job.cl.qma && cand.cl.qts != job.cl.qts);
+                            const bool bin = cand_has_bcl && cand.cl.qma && cand.cl.qts && disjoint_tile;
+                            const bool compute = cand.type == kJobCsd && job.private_memory &&
+                                                 cand.private_memory &&
+                                                 malum_disjoint_jobs(job.bo_handles, job.bo_count,
+                                                                     cand.bo_handles, cand.bo_count);
+                            if ((bin || compute) && !cand.cancelled && cand.owner == job.owner &&
+                                (cand.flags & kV2FlagCacheSync) == 0u && g.mappings.idle()) {
+                                mem_copy(&pref, &cand, sizeof(pref));
+                                q.storage->ring[q.head].type = kJobFree;
+                                q.head = (q.head + 1u) % kQueueDepth;
+                                --q.count;
+                                __atomic_store_n(&q.count_atomic, q.count, __ATOMIC_RELEASE);
+                                q.prefetched_owner = pref.owner;
+                                paired = compute;
+                                has_pref = bin;
+                                mem_zero(&pref_bcl, sizeof(pref_bcl));
+                                pref_bcl.ok = true;
+                            }
+                        }
+                        kpi_IOLockUnlock(q.lock);
+                    }
+
+                    invalidate_gpu_caches();
+                    if (paired) {
+                        ok = run_pair(job.cl, pref.csd, render_us);
+                    } else if (has_pref) {
+                        clear_irq_state(kIntFrDone | kIntFlDone | kIntOutOMem, kHubIntMmuErr);
+                        uint64_t bcl_end_us = 0, render_end_us = 0;
+                        const uint64_t rcl_t0 = now_usec();
+                        g.core0.wr32(kCleCt1Qba, job.cl.rcl_start);
+                        g.core0.wr32(kCleCt1Qea, job.cl.rcl_end);
+                        start_bcl_hw_regs(pref.cl, pref_bcl);
+                        const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
+                        g.pipe_hits++;
+
+                        bool rdone = false;
+                        uint32_t poll_rem_us = 500000u;
+                        while (!rdone || (pref_bcl.active && !pref_bcl.done && pref_bcl.ok)) {
+                            if (rdone && pref_bcl.deferred_dyn_oom) {
+                                pref_bcl.deferred_dyn_oom = false;
+                                if (!alloc_dyn_oom_for_bcl(pref_bcl)) {
+                                    pref_bcl.ok = false;
+                                    break;
+                                }
+                            }
+                            uint32_t cmask = 0u;
+                            if (!rdone) cmask |= kIntFrDone;
+                            if (pref_bcl.active && !pref_bcl.done && pref_bcl.ok &&
+                                !pref_bcl.deferred_dyn_oom) {
+                                cmask |= (kIntFlDone | kIntOutOMem);
+                            }
+                            if (cmask == 0u) break;
+
+                            uint32_t csts = 0u, hsts = 0u;
+                            const bool got =
+                                wait_v3d_events(cmask, kHubIntMmuErr, rcl_deadline, poll_rem_us, csts, hsts);
+                            if (!got) {
+                                if (!rdone) {
+                                    klog("[malum:gpu] RCL(pipe) timeout ct1cs=0x%08x ct0cs=0x%08x "
+                                         "sts=0x%08x\n",
+                                         g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCleCt0Cs),
+                                         g.core0.rd32(kCtlIntSts));
+                                    ok = false;
+                                }
+                                if (pref_bcl.active && !pref_bcl.done) {
+                                    klog("[malum:gpu] BCL(pipe) timeout ct0cs=0x%08x sts=0x%08x\n",
+                                         g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
+                                    pref_bcl.ok = false;
+                                }
+                                break;
+                            }
+                            if ((hsts & kHubIntMmuErr) != 0u) {
+                                klog("[malum:gpu] PIPE MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x "
+                                     "ct0cs=0x%08x\n",
+                                     hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs),
+                                     g.core0.rd32(kCleCt0Cs));
+                                if (!rdone) ok = false;
+                                if (pref_bcl.active && !pref_bcl.done) pref_bcl.ok = false;
+                                break;
+                            }
+                            if ((csts & kIntFrDone) != 0u) {
+                                render_end_us = now_usec();
+                                rdone = true;
+                            }
+                            if ((csts & kIntFlDone) != 0u) {
+                                bcl_end_us = rdone && (csts & kIntFrDone) ? render_end_us : now_usec();
+                            }
+                            if ((csts & kIntOutOMem) && !use_tile_reserve(pref_bcl)) {
+                                if (!rdone)
+                                    pref_bcl.deferred_dyn_oom = true;
+                                else if (!alloc_dyn_oom_for_bcl(pref_bcl))
+                                    pref_bcl.ok = false;
+                            }
+                            if ((csts & kIntFlDone) != 0u) {
+                                pref_bcl.done = true;
+                                pref_bcl.active = false;
+                            }
+                            if (!g.irq.enabled) {
+                                const uint64_t elapsed = now_usec() - rcl_t0;
+                                /* past the limit: one last look at the status, not a verdict */
+                                poll_rem_us =
+                                    elapsed >= 500000ULL ? 0u : static_cast<uint32_t>(500000ULL - elapsed);
+                            }
+                        }
+                        // CT1 is launched first. Only the CT0 tail extending beyond
+                        // a successful CT1 belongs to the next job. Commit that tail
+                        // only when the prefetched job itself succeeds.
+                        if (ok && rdone) render_us = render_end_us - rcl_t0;
+                        pref_bcl.busy_us = bcl_tail_us(pref_bcl.t0, bcl_end_us, ok ? render_end_us : 0);
+                        if (rdone && !clean_gpu_caches()) ok = pref_bcl.ok = false;
+                        if (!ok || !pref_bcl.ok) {
+                            did_reset = true;
+                            reset_ok = reset_after_fault_locked();
+                            retire_tiles(cur_bcl, reset_ok);
+                            if (pref_bcl.active || !pref_bcl.ok) {
+                                pref_bcl.active = false;
+                                pref_bcl.ok = false;
+                                retire_tiles(pref_bcl, reset_ok);
+                            }
+                        }
+                    } else {
+                        clear_irq_state(kIntFrDone, kHubIntMmuErr);
+                        const uint64_t rcl_t0 = now_usec();
+                        g.core0.wr32(kCleCt1Qba, job.cl.rcl_start);
+                        g.core0.wr32(kCleCt1Qea, job.cl.rcl_end);
+                        const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
+
+                        uint32_t csts = 0u, hsts = 0u;
+                        const bool got =
+                            wait_v3d_events(kIntFrDone, kHubIntMmuErr, rcl_deadline, 500000u, csts, hsts);
+                        bool rdone = false;
+                        if (got) {
+                            if ((hsts & kHubIntMmuErr) != 0u) {
+                                klog("[malum:gpu] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n", hsts,
+                                     g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
+                                ok = false;
+                            } else if ((csts & kIntFrDone) != 0u) {
+                                render_us = now_usec() - rcl_t0;
+                                rdone = true;
+                            }
+                        }
+                        if (!clean_gpu_caches()) ok = false;
+                        if (ok && !rdone) {
+                            klog("[malum:gpu] RCL timeout ct1cs=0x%08x sts=0x%08x\n", g.core0.rd32(kCleCt1Cs),
+                                 g.core0.rd32(kCtlIntSts));
+                            ok = false;
+                        }
+                    }
+                }
+
+                const bool idle = ok || (did_reset ? reset_ok : reset_after_fault_locked());
+                retire_tiles(cur_bcl, idle);
+                if (ok) {
+                    g.cl_jobs++;
+                    __atomic_add_fetch(&g.busy_cl_us, cur_bcl.busy_us + render_us, __ATOMIC_RELAXED);
+                    if (stats_logs < 8u && (g.cl_jobs == 512ULL || (g.cl_jobs % 4096ULL) == 0ULL)) {
+                        ++stats_logs;
+                        klog("[malum:gpu] stats cl=%llu pipe=%llu fast=%llu waits=%llu core_irq=%llu "
+                             "hub_irq=%llu to=%llu\n",
+                             static_cast<unsigned long long>(g.cl_jobs),
+                             static_cast<unsigned long long>(g.pipe_hits),
+                             static_cast<unsigned long long>(g.irq.fast_hits),
+                             static_cast<unsigned long long>(g.irq.irq_waits),
+                             static_cast<unsigned long long>(g.irq.core_irqs),
+                             static_cast<unsigned long long>(g.irq.hub_irqs),
+                             static_cast<unsigned long long>(g.irq.timeouts));
+                    }
+                }
+            }
+            kpi_IOLockUnlock(g.hw_lock);
+        } else {
+            retire_tiles(cur_bcl, true);
+        }
+
+        for (uint32_t i = 0; i < nspans; ++i) {
+            if (spans[i].post_sync) {
+                cpu_cache_clean_inv(spans[i].kvaddr, spans[i].size);
+            }
+        }
+        kpi_IOLockLock(g.lock);
+        unpin_locked(job);
+        if (paired) unpin_locked(pref);
+        kpi_IOLockUnlock(g.lock);
+
+        kpi_IOLockLock(q.lock);
+        q.storage->history.retire(job.seqno, ok, job.cancelled);
+        if (paired) {
+            q.storage->history.retire(pref.seqno, ok, false);
+            if (ok) ++q.storage->paired;
+            q.prefetched_owner = 0;
+        }
+        __atomic_store_n(&q.completed_atomic, paired ? pref.seqno : job.seqno, __ATOMIC_RELEASE);
+        q.running_owner = 0u;
+        if (!ok && !job.cancelled) {
+            q.last_failed = paired ? pref.seqno : job.seqno;
+            q.failed_jobs += paired ? 2 : 1;
+        }
+        if (q.seqno_waiters > 0u) {
+            kpi_IOLockWakeup(q.lock, &q.storage->history.completed, /*oneThread=*/false);
+        }
+        kpi_IOLockUnlock(q.lock);
+        display::direct_job_done(job.seqno, ok);
+        if (paired) display::direct_job_done(pref.seqno, ok);
+        if (!ok && !job.cancelled) {
+            klog("[malum:gpu] v2 job seqno=%llu (%s) failed on the GPU\n", job.seqno,
+                 job.type == kJobCl    ? "CL"
+                 : job.type == kJobCsd ? "CSD"
+                                       : "TFU");
+        }
+    }
+}
+
+// Transfer endpoints need references even if the caller omitted them.
+// Resolve once per endpoint. Existing explicit references keep their order.
+bool include_endpoint(QueuedJob &job, uint32_t address, uint32_t bytes, bool display) noexcept {
+    const auto *buffer = job_buffer(job.owner, address, bytes, display);
+    if (!buffer) return false;
+    for (uint32_t i = 0; i < job.bo_count; ++i)
+        if (job.bo_handles[i] == buffer->handle) return true;
+    if (job.bo_count == kV2MaxJobBos) return false;
+    job.bo_handles[job.bo_count++] = buffer->handle;
+    return true;
+}
+
+V2Result queue_job(QueuedJob &job, uint64_t *seqno) noexcept {
+    if (!g.online) return V2Result::kOffline;
+    if (job.bo_count > kV2MaxJobBos || (job.flags & ~kV2FlagCacheSync)) return V2Result::kBadArgs;
+    if (!ensure_queue()) return V2Result::kOffline;
+
+    /* 1. validate addresses + BO list and pin, under the V3D lock */
+    BoEntry *pinned[kV2MaxJobBos]; /* includes any implicit transfer endpoints */
     kpi_IOLockLock(g.lock);
-    const uint64_t code_va = static_cast<uint64_t>(req.cfg[5]) & ~0x7ULL;
-    const uint64_t unif_va = static_cast<uint64_t>(req.cfg[6]);
-    bool ok = validate_gpu_va_span_locked(code_va, 8ULL, owner, false);
-    if (ok && unif_va != 0ULL) ok = validate_gpu_va_span_locked(unif_va, 4ULL, owner, false);
-    if (ok) ok = submit_csd_locked(req, elapsed_us);
+    bool valid = false;
+    if (job.type == kJobCl) {
+        valid = command_spans(job.cl, [&](uint32_t address, uint32_t bytes) {
+            return include_endpoint(job, address, bytes, false);
+        });
+    } else if (job.type == kJobTfu) {
+        valid = include_endpoint(job, job.tfu.iia, 16, true) && include_endpoint(job, job.tfu.ioa, 16, true);
+    } else if (job.type == kJobCsd) {
+        valid = include_endpoint(job, job.csd.cfg[5] & ~7u, 8, false) &&
+                (!job.csd.cfg[6] || include_endpoint(job, job.csd.cfg[6], 4, false));
+    }
+    job.private_memory = job.bo_count != 0;
+    uint32_t held = 0u; /* counted one by one: a handle may be listed more than once */
+    for (; valid && held < job.bo_count; ++held) {
+        BoEntry *bo = find_bo_locked(job.bo_handles[held]);
+        if (!bo || !owner_can_reference_bo_locked(*bo, job.owner, true) || bo->pins == 0xffu) {
+            valid = false;
+            break;
+        }
+        job.private_memory &= bo->kind == kBoKindAlloc && bo->owner == job.owner;
+        pinned[held] = bo;
+        ++bo->pins;
+    }
+    if (!valid) {
+        while (held)
+            --pinned[--held]->pins;
+    }
     kpi_IOLockUnlock(g.lock);
-    return ok;
+    if (!valid) return V2Result::kRejected;
+
+    /* 2. enqueue */
+    kpi_IOLockLock(q.lock);
+    const bool room = q.count < kQueueDepth;
+    if (room) {
+        job.seqno = ++q.submitted;
+        __atomic_store_n(&q.submitted_atomic, job.seqno, __ATOMIC_RELEASE);
+        mem_copy(&q.storage->ring[(q.head + q.count) % kQueueDepth], &job, sizeof(job));
+        ++q.count;
+        __atomic_store_n(&q.count_atomic, q.count, __ATOMIC_RELEASE);
+        if (q.worker_sleeping) {
+            kpi_IOLockWakeup(q.lock, &q.count, /*oneThread=*/true);
+        }
+    }
+    kpi_IOLockUnlock(q.lock);
+    if (!room) {
+        kpi_IOLockLock(g.lock);
+        unpin_locked(job);
+        kpi_IOLockUnlock(g.lock);
+        return V2Result::kQueueFull;
+    }
+    *seqno = job.seqno;
+    return V2Result::kOk;
+}
+
+void snapshot_locked(QueueStatus &st, uint64_t seq) noexcept {
+    st.submitted = q.submitted;
+    st.completed = q.storage->history.completed;
+    st.outcome = q.storage->history.result(seq);
+    st.last_failed = q.last_failed;
+    st.failed_jobs = q.failed_jobs;
+    st.queued = q.count;
+    st.paired = q.storage->paired;
+}
+
+} // namespace
+
+V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (owner == kKernelOwner || !seqno) return V2Result::kBadArgs;
+    QueuedJob job;
+    mem_zero(&job, sizeof(job));
+    job.type = kJobCl;
+    job.flags = req.flags;
+    job.bo_count = req.bo_count;
+    job.owner = owner;
+    mem_copy(&job.cl, &req.cl, sizeof(job.cl));
+    for (uint32_t i = 0; i < req.bo_count && i < kV2MaxJobBos; ++i)
+        job.bo_handles[i] = req.bo_handles[i];
+    return queue_job(job, seqno);
+}
+
+V2Result submit_csd_v2(const MalumQueuedCsd &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (owner == kKernelOwner || !seqno || !req.bo_count || req.bo_count > kV2MaxJobBos)
+        return V2Result::kBadArgs;
+    QueuedJob job{};
+    job.type = kJobCsd;
+    job.bo_count = req.bo_count;
+    job.owner = owner;
+    job.csd = req.csd;
+    mem_copy(job.bo_handles, req.bo_handles, job.bo_count * sizeof(uint32_t));
+    return queue_job(job, seqno);
+}
+
+V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
+    if (owner == kKernelOwner || !seqno) return V2Result::kBadArgs;
+    QueuedJob job;
+    mem_zero(&job, sizeof(job));
+    job.type = kJobTfu;
+    job.flags = req.flags;
+    job.bo_count = req.bo_count;
+    job.owner = owner;
+    mem_copy(&job.tfu, &req.tfu, sizeof(job.tfu));
+    for (uint32_t i = 0; i < req.bo_count && i < kV2MaxJobBos; ++i)
+        job.bo_handles[i] = req.bo_handles[i];
+    return queue_job(job, seqno);
+}
+
+void query_queue(QueueStatus &st) noexcept {
+    mem_zero(&st, sizeof(st));
+    if (!q.worker_started) return;
+    kpi_IOLockLock(q.lock);
+    snapshot_locked(st, 0);
+    kpi_IOLockUnlock(q.lock);
+}
+
+bool wait_seqno(uint64_t seqno, uint64_t timeout_us, QueueStatus &st, uintptr_t release_owner) noexcept {
+    mem_zero(&st, sizeof(st));
+    if (!q.worker_started) return false;
+    if (timeout_us > 0u && g.wspin_us > 0u &&
+        __atomic_load_n(&q.completed_atomic, __ATOMIC_ACQUIRE) < seqno &&
+        seqno <= __atomic_load_n(&q.submitted_atomic, __ATOMIC_ACQUIRE)) {
+        const uint64_t spin_limit = (timeout_us < g.wspin_us) ? timeout_us : g.wspin_us;
+        const uint64_t spin_start = now_usec();
+        while (__atomic_load_n(&q.completed_atomic, __ATOMIC_ACQUIRE) < seqno) {
+            if ((now_usec() - spin_start) >= spin_limit) break;
+            __asm__ volatile("yield" ::: "memory");
+        }
+    }
+    uint64_t deadline = 0;
+    bool have_deadline = false;
+    kpi_IOLockLock(q.lock);
+    for (;;) {
+        snapshot_locked(st, seqno);
+        if (st.completed >= seqno) {
+            kpi_IOLockUnlock(q.lock);
+            return true;
+        }
+        if (seqno > st.submitted || timeout_us == 0u) {
+            kpi_IOLockUnlock(q.lock);
+            return false;
+        }
+        if (!have_deadline) {
+            const uint64_t capped_us = timeout_us > 3600000000ULL ? 3600000000ULL : timeout_us;
+            uint64_t now = 0, delta = 0;
+            kpi_clock_get_uptime(&now);
+            kpi_nanoseconds_to_absolutetime(capped_us * 1000ULL, &delta);
+            deadline = now + delta;
+            have_deadline = true;
+        }
+        ++q.seqno_waiters;
+        const int wr = kpi_IOLockSleepDeadline(q.lock, &q.storage->history.completed, deadline, kThreadUnint);
+        --q.seqno_waiters;
+        if (wr == kThreadTimedOut) {
+            snapshot_locked(st, seqno);
+            if (st.completed < seqno && release_owner) {
+                // The worker dequeues and reserves the next job under this
+                // same lock. A cancelled slot retains its pins but can never
+                // execute or synchronize a buffer reused by the client.
+                for (uint32_t i = 0; i < q.count; ++i) {
+                    auto &pending = q.storage->ring[(q.head + i) % kQueueDepth];
+                    if (pending.seqno != seqno) continue;
+                    if (pending.owner == release_owner) pending.cancelled = true;
+                    kpi_IOLockUnlock(q.lock);
+                    return false;
+                }
+                // Already dispatched. The hardware watchdog owns recovery.
+                // Keep the receipt live until the worker has released its pins.
+                while (st.completed < seqno &&
+                       (q.running_owner == release_owner || q.prefetched_owner == release_owner)) {
+                    ++q.seqno_waiters;
+                    kpi_IOLockSleep(q.lock, &q.storage->history.completed, kThreadUnint);
+                    --q.seqno_waiters;
+                    snapshot_locked(st, seqno);
+                }
+            }
+            kpi_IOLockUnlock(q.lock);
+            return st.completed >= seqno;
+        }
+    }
+}
+
+void quiesce_owner(uintptr_t owner) noexcept {
+    if (!q.worker_started || owner == kKernelOwner) return;
+    uint64_t now = 0, delta = 0;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(3000000000ULL, &delta);
+    const uint64_t deadline = now + delta;
+    /* cancel queued jobs: the worker retires them without running (and unpins) */
+    kpi_IOLockLock(q.lock);
+    for (uint32_t k = 0; k < q.count; ++k) {
+        QueuedJob &j = q.storage->ring[(q.head + k) % kQueueDepth];
+        if (j.owner == owner) j.cancelled = true;
+    }
+    for (;;) {
+        bool busy = (q.running_owner == owner) || (q.prefetched_owner == owner);
+        for (uint32_t k = 0; !busy && k < q.count; ++k)
+            busy = q.storage->ring[(q.head + k) % kQueueDepth].owner == owner;
+        if (!busy) {
+            kpi_IOLockUnlock(q.lock);
+            return;
+        }
+        ++q.seqno_waiters;
+        const int wr = kpi_IOLockSleepDeadline(q.lock, &q.storage->history.completed, deadline, kThreadUnint);
+        --q.seqno_waiters;
+        if (wr == kThreadTimedOut) {
+            kpi_IOLockUnlock(q.lock);
+            klog("[malum:gpu] quiesce_owner %p: jobs still pending after 3 s\n",
+                 reinterpret_cast<void *>(owner));
+            return;
+        }
+    }
+}
+
+void query_perf_stats(PerfStats &out) noexcept {
+    out.recoveries = __atomic_load_n(&g.recovery.completed, __ATOMIC_RELAXED);
+    out.failed_resets = __atomic_load_n(&g.recovery.failed, __ATOMIC_RELAXED);
+    out.cl_us = __atomic_load_n(&g.busy_cl_us, __ATOMIC_RELAXED);
+    out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
+    out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
+    out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
 }
 
 }  // namespace ravyn::v3d

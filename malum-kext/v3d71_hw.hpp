@@ -1,5 +1,5 @@
 #pragma once
-/* Clean-room Broadcom VideoCore VII (V3D 7.1.7) Hardware Abstraction Layer.
+/* Broadcom VideoCore VII (V3D 7.1.7) Hardware Abstraction Layer.
  *
  * Implements power-on/reset (PM_GRAFX_2712 + V3D_SMS), 4 GiB flat 1-level MMU,
  * Buffer Object (BO) lifecycle, TFU 2D blit engine, CLE 3D binning/rendering
@@ -10,77 +10,18 @@
 #include <stdint.h>
 
 #include "vma2_kpi.hpp"
+#include "v3d_jobs.h"
+#include "v3d_completion.hpp"
+#include "display_transfer.hpp"
 
 namespace ravyn::v3d {
 
-struct TfuJobReq {
-    uint32_t icfg;
-    uint32_t iia;
-    uint32_t iis;
-    uint32_t ica;
-    uint32_t iua;
-    uint32_t ioa;
-    uint32_t ios;
-    uint32_t ioc;
-    uint32_t coef[4];
-};
+using TfuJobReq = MalumTfuJob;
+using ClJobReq = MalumClJob;
+using ClBatchReq = MalumClBatch;
+using CsdJobReq = MalumCsdJob;
 
-struct ClJobReq {
-    uint32_t bcl_start;
-    uint32_t bcl_end;
-    uint32_t rcl_start;
-    uint32_t rcl_end;
-    uint32_t qma;
-    uint32_t qms;
-    uint32_t qts;
-};
-
-struct ClBatchReq {
-    ClJobReq cl;
-    uint32_t pre_sync_count;
-    uint32_t post_sync_count;
-    uint32_t pre_sync_handles[32];
-    uint32_t post_sync_handles[4];
-};
-
-struct CsdJobReq {
-    uint32_t cfg[7];
-    uint32_t cfg7;
-};
-
-/* Binary ABI shared with RavynV3DMetal / userspace IOAccelV3DUserClient (selector 0) */
-struct DeviceInfo {
-    uint32_t hub_ident0;
-    uint32_t hub_ident1;
-    uint32_t hub_ident2;
-    uint32_t hub_ident3;
-    uint32_t core_ident0;
-    uint32_t core_ident1;
-    uint32_t core_ident2;
-    uint32_t ver;
-    uint32_t iprev;
-    uint32_t total_qpus;
-    uint32_t va_width;
-    uint32_t pa_width;
-    uint32_t board_rev;
-    uint32_t arm_cur_hz;
-    uint32_t arm_meas_hz;
-    uint32_t arm_max_hz;
-    uint32_t v3d_cur_hz;
-    uint32_t v3d_meas_hz;
-    uint32_t v3d_max_hz;
-    uint32_t temp_millic;
-    uint32_t throttled;
-    uint32_t self_test_pass;
-    uint32_t self_test_mbps;
-    uint32_t csd_self_test_pass;
-    uint32_t csd_gflops_x10;
-    uint32_t fb_blit_avg_us;
-    uint64_t fb_blits;
-    uint64_t tfu_jobs;
-    uint64_t cl_jobs;
-    uint64_t csd_jobs;
-};
+using DeviceInfo = MalumGpuInfo;
 
 struct BoCreateResult {
     uint32_t handle;
@@ -91,7 +32,17 @@ struct BoCreateResult {
 bool init() noexcept;
 bool is_online() noexcept;
 
+struct PerfStats {
+    uint64_t cl_us;
+    uint64_t csd_us;
+    uint64_t tfu_us;
+    uint64_t alloc_bytes;
+    uint64_t recoveries;
+    uint64_t failed_resets;
+};
+
 void query_info(DeviceInfo &out) noexcept;
+void query_perf_stats(PerfStats &out) noexcept;
 /* BO ownership: every user-client BO records an opaque owner id (the user client's address).
  * Free, map and cache-sync only succeed for the owner; release_owner frees everything a client
  * left behind when it closes. Driver-internal BOs (OOM overflow, scanout FB) use kKernelOwner
@@ -100,15 +51,68 @@ void query_info(DeviceInfo &out) noexcept;
 inline constexpr uintptr_t kKernelOwner = 0u;
 bool create_bo(size_t req_size, uintptr_t owner, BoCreateResult &out) noexcept;
 bool import_iosurface(uint32_t surface_id, task_t task, uintptr_t owner, BoCreateResult &out) noexcept;
-bool get_or_map_fb_gpu_va(uint64_t phys_addr, size_t size_bytes, BoCreateResult &out) noexcept;
+bool get_or_map_scanout_gpu_va(uint32_t index, uint64_t phys_addr, size_t size_bytes,
+                               BoCreateResult &out) noexcept;
+/* Associate a WindowServer-owned BGRA conversion BO with the source IOSurface.
+ * Present uses the swap's IOSurface identity and the kernel's destination. */
+bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t owner, uint32_t handle,
+                                 uint32_t pitch) noexcept;
+bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
+                        display::CopyTiming &waits) noexcept;
+display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t task, uintptr_t owner,
+                                                 uint32_t port, uint32_t buffer, uint64_t phys,
+                                                 uint32_t capacity, display::Raster output,
+                                                 display::Raster &layout,
+                                                 display::CopyTiming &waits) noexcept;
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
 uint32_t release_owner(uintptr_t owner) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept;
 bool cache_sync_bo(uint32_t handle, uintptr_t owner) noexcept;
-
 bool submit_tfu(const TfuJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
+
+/* ---- uAPI v2: asynchronous submission with seqnos (selectors 12-15) ----------------
+ *
+ * Jobs go into one kernel FIFO, run by a kernel worker thread in submission
+ * order, and complete with a monotonically increasing 64-bit seqno. The v1
+ * synchronous selectors keep working and are serialised with the worker
+ * through the same V3D lock, so the stand-in and v2 clients can share the GPU.
+ *
+ * Every v2 job carries the list of BO handles it uses. They are validated
+ * (caller-owned or the scanout FB) and pinned until the job retires: FREE_BO
+ * of a pinned BO fails, and a closing client's queued jobs are cancelled and
+ * its running job waited for before its BOs are freed. With kV2FlagCacheSync
+ * the kernel does the CPU cache maintenance (clean+invalidate) of all listed
+ * BOs before the job and invalidate after it, replacing one CACHE_SYNC call
+ * per BO per job. */
+inline constexpr uint32_t kV2MaxJobBos = MALUM_JOB_BUFFERS;
+inline constexpr uint32_t kV2FlagCacheSync = MALUM_JOB_CACHE_SYNC;
+using ClJobReqV2 = MalumQueuedCl;
+using TfuJobReqV2 = MalumQueuedTfu;
+
+struct QueueStatus {
+    uint64_t submitted;   /* last seqno handed out */
+    uint64_t completed;   /* every job <= this has retired (ok, failed or cancelled) */
+    uint64_t last_failed; /* seqno of the most recent job that failed on the GPU, 0 if none */
+    uint64_t failed_jobs;
+    uint32_t queued;
+    uint64_t paired;
+    JobOutcome outcome; // For the requested sequence only. Separate from queue statistics.
+};
+
+enum class V2Result : uint32_t { kOk = 0, kBadArgs, kRejected, kQueueFull, kOffline };
+
+/* Queue a job; on kOk *seqno is its completion seqno. */
+V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept;
+V2Result submit_csd_v2(const MalumQueuedCsd &req, uintptr_t owner, uint64_t *seqno) noexcept;
+V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept;
+/* Wait until job 'seqno' has retired, or timeout_us has passed (0 = just poll).
+ * Returns true when retired; 'st' is filled either way. */
+bool wait_seqno(uint64_t seqno, uint64_t timeout_us, QueueStatus &st, uintptr_t release_owner = 0) noexcept;
+void query_queue(QueueStatus &st) noexcept;
+/* Cancel the owner's queued v2 jobs and wait for its running one (client close). */
+void quiesce_owner(uintptr_t owner) noexcept;
 
 }  // namespace ravyn::v3d

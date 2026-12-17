@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "display_edid.hpp"
+
 namespace ravyn::fan {
 /* Pi 5 fan header: RP1 PWM1 channel 3 on GPIO45 (needs RP1 BAR1, i.e. after Ethernet). Picks the
  * mode from the malum_fan= boot-arg (frosty|quiet|pios|max), else frosty when overclocked, else pios. */
@@ -68,18 +70,6 @@ struct FramebufferInfo {
     uint32_t depth;
 };
 
-struct EdidMode {
-    bool valid;
-    char manufacturer[4];
-    char monitor_name[14];
-    uint32_t width;
-    uint32_t height;
-    uint32_t refresh_mhz;
-    uint32_t width_cm;
-    uint32_t height_cm;
-    bool interlaced;
-};
-
 bool init() noexcept;
 bool is_ready() noexcept;
 uint32_t board_revision() noexcept;
@@ -96,7 +86,6 @@ bool set_display_num(uint32_t display_id) noexcept;
 bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept;
 /* Firmware display id the EDID came from via the per-display tag, or 0xffffffff (legacy tag / none). */
 uint32_t edid_display_id() noexcept;
-bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept;
 
 /* BCM2712 HDMI DDC (Broadcom STB BSC I2C at 0x107d508200 / 0x107d508280) presence & EDID reads.
  * Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
@@ -128,7 +117,7 @@ bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status =
 uint32_t v3d_target_hz() noexcept;
 uint32_t arm_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;
-void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
+bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
                        uint32_t *actual_v3d_mhz) noexcept;
 
 /* Cortex-A76 idle <-> boost governor (cpu_dvfs_governor.hpp). Default OFF;

@@ -12,6 +12,7 @@
 #include "fan_control.hpp"
 #include "mbox_protocol.hpp"
 #include "pmic_rails.hpp"
+#include "malum_v3d_service.hpp"
 
 namespace ravyn::mbox {
 
@@ -86,11 +87,9 @@ struct HwMboxOps {
 /* Raspberry Pi firmware wiki, Mailbox property interface: drain any stale RX FIFO entries
  * before writing, rotate alternating 2 KiB DMA slots, verify the returned channel and
  * buffer address match the sent word, and use wall-clock microsecond timeouts. */
-bool call_property(uint32_t *words, uint32_t count, uint64_t timeout_us = proto::kDefaultTimeoutUs) noexcept {
+bool call_property_locked(uint32_t *words, uint32_t count, uint64_t timeout_us) noexcept {
     if (!g.ready || count < proto::kMinWords || count > proto::kMaxWords) return false;
     const uint32_t req_tag = words[2];
-    kpi_IOLockLock(g.lock);
-
     HwMboxOps ops{g.reg, g.dma};
     proto::TransactionStats stats{};
     const bool ok = proto::transact(ops, g.ring, kMboxDmaPhys, words, count, timeout_us, &stats);
@@ -104,6 +103,13 @@ bool call_property(uint32_t *words, uint32_t count, uint64_t timeout_us = proto:
                  req_tag, stats.drained, stats.discarded);
         }
     }
+    return ok;
+}
+
+bool call_property(uint32_t *words, uint32_t count, uint64_t timeout_us = proto::kDefaultTimeoutUs) noexcept {
+    if (!g.ready) return false;
+    kpi_IOLockLock(g.lock);
+    const bool ok = call_property_locked(words, count, timeout_us);
     kpi_IOLockUnlock(g.lock);
     return ok;
 }
@@ -207,6 +213,7 @@ void telemetry_poller_thread(void *) {
     for (;;) {
         kpi_IOSleep(poller::kPollerTickMs);
         const auto act = sched.tick();
+        v3d_svc::update_perf_stats();
         if (act.poll_nvme_smart) {
             const uint32_t now_ms = static_cast<uint32_t>(now_usec() / 1000u);
             nvme::poll_smart(now_ms);
@@ -408,6 +415,59 @@ bool get_temperature(uint32_t *out_millic) noexcept {
     return query_u32(kTagGetTemperature, 0u, out_millic);
 }
 
+static FbAllocDiag g_fb_diag{};
+const FbAllocDiag &last_fb_alloc_diag() noexcept {
+    return g_fb_diag;
+}
+
+uint32_t restore_v3d_clock() noexcept {
+    if (!g.ready) return 0;
+    kpi_IOLockLock(g.policy_lock);
+    const uint32_t target = g.clocks.limits(__atomic_load_n(&g.thermal_throttled, __ATOMIC_ACQUIRE)).v3d;
+    uint32_t actual = 0;
+    if (target) set_clock_rate(kClkV3d, target, 0, &actual);
+    kpi_IOLockUnlock(g.policy_lock);
+    return actual;
+}
+
+bool blank_screen_on_display(uint32_t index, bool blank) noexcept {
+    if (!g.ready || index > 1) return false;
+    // The firmware display selection is global. Restore it even if blanking fails.
+    auto set = [](uint32_t tag, uint32_t value) {
+        uint32_t req[7] = {28u, 0u, tag, 4u, 4u, value, 0u};
+        return call_property_locked(req, 7u, proto::kDefaultTimeoutUs) &&
+               board::tag_reply(req[4], 4u, tag, req[2], 4u, req[3]);
+    };
+    kpi_IOLockLock(g.lock);
+    const bool done = set(0x48013, index) && set(0x40002, blank);
+    const bool restored = set(0x48013, 0);
+    kpi_IOLockUnlock(g.lock);
+    return done && restored;
+}
+
+bool query_display_count(uint32_t &count) noexcept {
+    uint32_t req[7] = {28u, 0u, 0x40013, 4u, 0u, 0u, 0u};
+    if (!call_property(req, 7u) || !board::tag_reply(req[4], 4u, 0x40013, req[2], 4u, req[3])) return false;
+    count = req[5];
+    return true;
+}
+
+bool get_display_settings(uint32_t index, DisplaySettings &settings) noexcept {
+    // The first payload word selects the display without changing SET_DISPLAY_NUM.
+    // Raspberry Pi Linux uses GET_DISPLAY_SETTINGS with a 64-byte value buffer.
+    constexpr uint32_t kPayloadBytes = 64u;
+    uint32_t req[6u + kPayloadBytes / sizeof(uint32_t)] = {
+        sizeof(req), 0u, 0x00040014u, kPayloadBytes, 0u, index,
+    };
+    if (!call_property(req, sizeof(req) / sizeof(req[0]))) return false;
+    const uint32_t bytes = req[4] & 0x7fffffffu;
+    if ((req[4] & 0x80000000u) == 0u || bytes < 7u * sizeof(uint32_t) || bytes > kPayloadBytes ||
+        req[5] != index)
+        return false;
+    settings = {req[6], req[7], req[8], req[9], req[10], req[11]};
+    return true;
+}
+
 bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
                        FramebufferInfo &out, bool double_buffer) noexcept {
     if (!g.ready) return false;
@@ -433,6 +493,8 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
                     board::tag_reply(req[23], 4u, 0x00048006u, req[21], 4u, req[22]) &&
                     board::tag_reply(req[27], 8u, 0x00040001u, req[25], 8u, req[26]) &&
                     board::tag_reply(req[32], 4u, 0x00040008u, req[30], 4u, req[31]);
+    g_fb_diag = {width,  height, double_buffer, ok,      req[1],  req[4],
+                 req[5], req[6], req[27],       req[28], req[29], req[33]};
     if (!ok) {
         if (double_buffer) {
             return alloc_framebuffer(width, height, depth, out, false);
@@ -589,64 +651,6 @@ bool get_edid_block(uint32_t block_num, uint8_t out_block[128]) noexcept {
         }
     }
     return false;
-}
-
-bool parse_edid_preferred_mode(const uint8_t edid[128], EdidMode &out) noexcept {
-    mem_zero(&out, sizeof(out));
-    if (!edid) return false;
-    static constexpr uint8_t kHeader[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
-    for (uint32_t i = 0; i < 8u; ++i) {
-        if (edid[i] != kHeader[i]) return false;
-    }
-    uint8_t sum = 0u;
-    for (uint32_t i = 0; i < 128u; ++i)
-        sum = static_cast<uint8_t>(sum + edid[i]);
-    if (sum != 0u) return false;
-
-    const uint16_t mfg = static_cast<uint16_t>((static_cast<uint16_t>(edid[8]) << 8) | edid[9]);
-    out.manufacturer[0] = static_cast<char>(((mfg >> 10) & 0x1Fu) + '@');
-    out.manufacturer[1] = static_cast<char>(((mfg >> 5) & 0x1Fu) + '@');
-    out.manufacturer[2] = static_cast<char>((mfg & 0x1Fu) + '@');
-    out.manufacturer[3] = 0;
-    out.width_cm = edid[21];
-    out.height_cm = edid[22];
-
-    for (uint32_t slot = 0; slot < 4u; ++slot) {
-        const uint8_t *d = edid + 54u + slot * 18u;
-        if (d[0] == 0u && d[1] == 0u && d[2] == 0u && d[3] == 0xFCu) {
-            uint32_t n = 0u;
-            for (; n < 13u; ++n) {
-                const uint8_t ch = d[5u + n];
-                if (ch == 0x0Au || ch == 0x00u) break;
-                out.monitor_name[n] = static_cast<char>(ch);
-            }
-            while (n > 0u && out.monitor_name[n - 1u] == ' ')
-                --n;
-            out.monitor_name[n] = 0;
-            break;
-        }
-    }
-
-    const uint8_t *dtd = edid + 54u;
-    const uint32_t pclk_10khz = static_cast<uint32_t>(dtd[0]) | (static_cast<uint32_t>(dtd[1]) << 8);
-    if (pclk_10khz == 0u) return false;
-    const uint32_t h_active = static_cast<uint32_t>(dtd[2]) | ((static_cast<uint32_t>(dtd[4]) & 0xF0u) << 4);
-    const uint32_t h_blank = static_cast<uint32_t>(dtd[3]) | ((static_cast<uint32_t>(dtd[4]) & 0x0Fu) << 8);
-    const uint32_t v_active = static_cast<uint32_t>(dtd[5]) | ((static_cast<uint32_t>(dtd[7]) & 0xF0u) << 4);
-    const uint32_t v_blank = static_cast<uint32_t>(dtd[6]) | ((static_cast<uint32_t>(dtd[7]) & 0x0Fu) << 8);
-    if (h_active == 0u || v_active == 0u) return false;
-
-    const uint64_t total_px =
-        static_cast<uint64_t>(h_active + h_blank) * static_cast<uint64_t>(v_active + v_blank);
-    out.width = h_active;
-    out.height = v_active;
-    out.interlaced = (dtd[17] & 0x80u) != 0u;
-    out.refresh_mhz =
-        (total_px > 0ULL)
-            ? static_cast<uint32_t>((static_cast<uint64_t>(pclk_10khz) * 10000000ULL) / total_px)
-            : 60000u;
-    out.valid = true;
-    return true;
 }
 
 /* ---- BCM2712 HDMI DDC I2C (ported from Pectin, 60541f9, by Cosmo; used with permission) ---- */
@@ -829,6 +833,24 @@ bool read_ddc_edid_on_port(uint32_t port, uint8_t out_edid[256], uint32_t *out_l
     return read_ddc_edid_mask(1u << port, out_edid, out_len, nullptr, out_attempts);
 }
 
+bool scdc_write(uint32_t port, uint8_t reg, uint8_t val) noexcept {
+    MmioRegion bsc{};
+    if (!ddc_region(port, bsc)) return false;
+    const uint32_t init_ctl = bsc.rd32(kBscRegCtl);
+    const uint32_t clk_bits = (init_ctl & 0x80u) ? (init_ctl & 0xB0u) : kBscCtl93k;
+    bsc.wr32(kBscRegIicEn, 0u);
+    bsc.wr32(kBscRegCtlHi, kBscCtlHiData4B);
+    bsc.wr32(kBscRegChipAddr, 0x54u << 1);
+    bsc.wr32(kBscRegDataIn0, static_cast<uint32_t>(reg) | (static_cast<uint32_t>(val) << 8));
+    bsc.wr32(kBscRegCnt, 2u);
+    bsc.wr32(kBscRegCtl, clk_bits | kBscCtlDtfWr);
+    bsc.wr32(kBscRegIicEn, kBscIicEnable);
+    uint32_t st = 0u;
+    const bool ok = bsc_wait_intrp(bsc, &st);
+    bsc.wr32(kBscRegIicEn, 0u);
+    return ok;
+}
+
 bool get_rtc_reg(uint32_t reg_id, uint32_t *out_val) noexcept {
     if (!g.ready || !out_val) return false;
     uint32_t req[8] = {32u, 0u, kTagGetRtcReg, 8u, 8u, reg_id, 0u, 0u};
@@ -935,8 +957,10 @@ void query_telemetry(Telemetry &out) noexcept {
     query_no_id(kTagGetThrottled, &out.throttled);
 }
 
-void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
-                       uint32_t *actual_arm_mhz, uint32_t *actual_v3d_mhz) noexcept {
+bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
+                       uint32_t *actual_v3d_mhz) noexcept {
+    if (!g.ready) return false;
+    bool accepted = true;
     uint32_t a_hz = 0, v_hz = 0;
     /* Commit a new target only if the firmware accepted the set (or, while DVFS owns
      * the ARM PLL, update the ceiling directly for the governor). */
@@ -956,6 +980,7 @@ void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
                 g.clocks.requested.arm = target;
                 publish_clock_mirrors_locked();
             } else {
+                accepted = false;
                 klog("[RAVYN-MBOX] ARM clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
                      g.clocks.requested.arm / 1000000u);
                 (void)get_clock_rate(kClkArm, &a_hz);
@@ -972,6 +997,7 @@ void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
             g.clocks.requested.v3d = target;
             publish_clock_mirrors_locked();
         } else {
+            accepted = false;
             klog("[RAVYN-MBOX] V3D clock set to %u MHz failed (target remains %u MHz)\n", req / 1000000u,
                  g.clocks.requested.v3d / 1000000u);
             (void)get_clock_rate(kClkV3d, &v_hz);
@@ -982,6 +1008,7 @@ void set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz,
     kpi_IOLockUnlock(g.policy_lock);
     if (actual_arm_mhz) *actual_arm_mhz = a_hz / 1000000u;
     if (actual_v3d_mhz) *actual_v3d_mhz = v_hz / 1000000u;
+    return accepted && a_hz && v_hz;
 }
 
 /* ---- Cortex-A76 CPU DVFS governor (ported from Pectin by Cosmo; used with permission) ----

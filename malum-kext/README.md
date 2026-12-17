@@ -6,9 +6,9 @@
 
 | File | Subsystem | Capabilities |
 |---|---|---|
-| `v3d71_hw.cpp/.hpp` | **Broadcom VideoCore VII (`V3D 7.1.7`)** | Full `PM_GRAFX_2712` + `V3D_SMS` power-on/reset, 4 GiB flat 1-level GPU MMU (`4 KiB` PTEs, coalescing free-list VA allocator, `2,048` BOs), persistent `2 MiB` OOM tile overflow pool, **CLE** (`CT0` binning + `CT1` rendering), **TFU** (`3.17–3.43 GB/s` hardware 2D blit), **CSD** (`16-QPU`, `246.4 GFLOPS` FP32 @ 1.0 GHz, `295.5` @ 1.2 GHz), zero-copy `IOSurface` MMU import, single-syscall `SUBMIT_CL_BATCH` (up to 32 pre-sync + 4 post-sync BOs) |
-| `malum_v3d_service.cpp/.hpp` | **IOKit GPU UserClient** | Exposes `IOAccelV3DUserClient` selectors `0..11` (`GET_INFO`, `CREATE_BO`, `FREE_BO`, `SUBMIT_TFU`, `SUBMIT_CL`, `SUBMIT_CSD`, `CACHE_SYNC`, `IMPORT_IOSURFACE`, `GET_FB_INFO`, `GET_FB_GPU_VA`, `SUBMIT_CL_BATCH`) with `kIOMapCopybackCache` (`0x300`) ARM64 SIMD-safe BO mappings |
-| `display_bcm2712.cpp/.hpp`, `iomfb_pi5.cpp/.hpp`, `display_hotplug.hpp`, `display_scanout.hpp`, `display_modes.hpp` | **HDMI Framebuffer Display** | VideoCore Mailbox HDMI negotiation (`1920×1080×32` primary, `1024×768×32` fallback), optional virtual 1080p headless desktop, DDC0/DDC1 hot-plug monitoring, overflow-safe/scaled cursor composition, and multi-mode HiDPI `DisplayAttributes`/`TimingElements` (firmware mailbox modes only; no GPL KMS) |
+| `v3d71_hw.cpp/.hpp` | **VideoCore VII** | V3D 7.1 page tables, buffer allocation, IOSurface imports, queued CLE, TFU and CSD jobs, IRQ completion and recovery |
+| `malum_v3d_service.cpp/.hpp`, [v3d_jobs.h](v3d_jobs.h) | **RavynV3DAccelerator** | Shared Metal request layouts, completion sequences, queue statistics and scanout ownership. Selector 9 returns a framebuffer generation in word zero. |
+| `display_bcm2712.cpp`, `display_edid.cpp`, `hdmi_kms_bcm2712.cpp` | **HDMI display** | IOMobileFramebuffer, EDID and CEA timings, hot-plug, independent HDMI outputs, HVS cursor and direct scanout. Only display planes can use the larger 4096 × 2160 × 4 DMA allocation limit. |
 | `hdmi_audio_bcm2712.cpp/.hpp`, `hdmi_audio_format.hpp`, `hdmi_audio_iokit.cpp` | **BCM2712 HDMI Audio (`IOAudioFamily`)** | Native HDMI0/HDMI1 MAI audio + DMA40 channel 10 ring + Audio InfoFrames + `IOAudioDevice`/`IOAudioEngine` (`RavynBCM2712HDMIAudio`) for CoreAudio stereo LPCM output, gated behind `malum_hdmi_audio=1` |
 | `sdhci_bcm2712.cpp/.hpp` | **BCM2712 SDHCI / eMMC2** | Native `IOBlockStorageDevice` subclass driving the Pi 5 microSDXC APFS root volume (`Macintosh HD` + `Data` volume group + System Cryptex) |
 | `nvme_bcm2712.cpp/.hpp`, `nvme_smart.hpp`, `nvme_smart_uc.cpp/.hpp` | **NVMe 1.4+ Storage & SMART UserClient** | Native PCIe1 NVMe `IOBlockStorageDevice`, 64-bit PRP DMA, TRIM/DSM, CSTS.CFS reset recovery, periodic SMART IORegistry telemetry, and `NVMeSMARTLib.plugin` `IOUserClient` (client type 12, selectors 0/1/5/18 with `copyout` validation) |
@@ -60,15 +60,20 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |
-| `malum_iomfb_old` | `0` | Set to `1` to use the older framebuffer user client. |
-| `malum_iomfb_blank` | `0` | Set to `1` to blank the display on a framebuffer power-off request. |
-| `malum_iomfb_linear` | `0` | Set to `1` to convert linear half-float pixels to sRGB on scanout. |
+| `pi5_v3d_irq` | `1` | Enable V3D hub and core interrupts from the packed device tree. |
+| `pi5_v3d_irq_spin` | `200` | Initial spin before waiting for an interrupt, in microseconds. |
+| `pi5_v3d_qspin` | `60` | Queue worker spin time in microseconds. |
+| `pi5_v3d_wspin` | `50` | Completion waiter spin time in microseconds. |
+| `pi5_v3d_pipe` | `1` | Allow compatible jobs to overlap binning and rendering. |
+| `pi5_v3d_d4` | `1` | Avoid redundant cache maintenance for buffers without CPU mappings. |
+| `pi5_v3d_selftest` | `1` | Run TFU and compute diagnostics during GPU initialization. |
 | `malum_header` | `0` | Set to `1` to enable the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | Set to `1` to enable the BCM2712 HDMI audio `IOAudioFamily` stereo output driver (`RavynBCM2712HDMIAudio`). |
-| `malum_hotplug` | `0` | Set to `1` to enable BCM2712 DDC0/DDC1 HDMI hot-plug monitoring and runtime firmware-mailbox framebuffer reconfiguration (`2` forces connected at boot for diagnostics while still polling). |
-| `malum_virtual_display` | `0` | Set to `1` to allocate a virtual `1920×1080×32` RAM desktop framebuffer when no HDMI monitor is attached at boot (clock-paced 60 Hz vsync). |
-| `malum_hidpi` | `0` | Set to `1` to publish full EDID/standard multi-mode `TimingElements` and `IOMFBScalingLimits` (`MinScaleFraction=2`) for 2x HiDPI/Retina scaled modes. |
-| `pi5_res` | Unset | Optional `WxH` override (e.g. `1920x1080`, `1280x720`) for the requested VideoCore firmware framebuffer resolution. |
+| `malum_hotplug` | `1` | Poll both HDMI connectors. Zero fixes the boot state and 2 forces a connected state at startup. |
+| `malum_dual_hdmi` | `1` | Publish independent displays when possible. This also enables display-directed swaps with one active sink. Zero disables secondary registration. |
+| `pi5_hdmi_probe` | `0` | Log HDMI hardware state at startup. |
+| `pi5_kms` | `1` | Enable BCM2712 display mode programming. Zero leaves the mode with firmware. |
+| `pi5_res` | Unset | Optional `WxH` override (e.g. `1920x1080`, `1280x720`) for the requested framebuffer resolution. |
 
 **RTC charging requires a compatible rechargeable cell.** Check the cell's rated charge voltage first.
 The firmware maximum can exceed it. Never charge a primary cell or use a lithium-ion cell.

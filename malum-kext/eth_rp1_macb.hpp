@@ -5,6 +5,8 @@
 
 namespace ravyn::eth {
 
+void register_timesync_ethernet_stub() noexcept;
+void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
 bool register_ethernet() noexcept;
 bool is_online() noexcept;
 void get_mac_address(uint8_t out_mac[6]) noexcept;

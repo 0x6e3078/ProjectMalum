@@ -14,7 +14,6 @@
  */
 
 #include "eth_rp1_macb.hpp"
-#include "display_bcm2712.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
@@ -366,7 +365,7 @@ bool poll_phy_link(bool log_changes) noexcept {
             kpi_ifnet_set_baudrate(
                 g_drv->ifp, next.state.up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
         }
-        display::update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
+        update_ethernet_stub_link(next.state.up, g_drv->speed_mbps);
         if (log_changes && next.log) {
             if (next.fault)
                 klog(
@@ -960,7 +959,7 @@ bool register_ethernet() noexcept {
     if (g_drv && g_drv->online) return true;
 
     /* Clear the Stage-4 stub's optimistic 1 Gbps link-up until real PHY init succeeds. */
-    display::update_ethernet_stub_link(false, 0u);
+    update_ethernet_stub_link(false, 0u);
 
     g_drv = static_cast<DriverState *>(kpi_IOMallocData(sizeof(DriverState)));
     if (!g_drv) return false;
@@ -1161,7 +1160,7 @@ bool register_ethernet() noexcept {
     g_drv->running = true;
     g_drv->mmio.wr32(kRegNcr, kNcrMpe | kNcrRe | kNcrTe);
     g_drv->online = true;
-    display::update_ethernet_stub_link(g_drv->link_up, g_drv->speed_mbps);
+    update_ethernet_stub_link(g_drv->link_up, g_drv->speed_mbps);
     g_drv->last_activity_us = now_usec();
     kpi_IOCreateThread(napi_worker_thread, nullptr);
 
