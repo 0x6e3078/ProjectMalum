@@ -101,8 +101,13 @@ python3 tests/test_el0_translate.py -v
 
 Without that input the host test uses synthetic pages. With it the test also
 compares every byte, checks the stored HMAC and demonstrates a mismatch after
-the old exhaustive page scan. Board validation requires the original test on
-disk, a passing userspace integrity result over UART and continued startup.
+the old exhaustive page scan.
+
+On one Pi 5 (8 GB) with the original userspace test on the same 26B131 SD
+installation, the J14 log at `154584f` showed 22 passes, an integrity failure
+and a panic. With the kernel from `27ec006`, all 23 tests passed, including
+`fipspost_post_integrity`. The test returned true and launchd reported
+`Early boot complete`. This verifies the startup check for that boot only.
 
 ## Booting from Raspberry Pi OS with tryboot
 
