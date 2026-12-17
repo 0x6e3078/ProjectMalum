@@ -5,10 +5,8 @@
  * Hooked at sleh_synchronous ESR_EC == 0 (0xfffffe000a0a450c) so syscalls, page faults,
  * interrupts, and all normal ARMv8.2-A instructions incur literally ZERO extra instructions.
  *
- * Tier 1 (Fast Path): On the first EL0 PAC/ARMv8.3 fault in a 16 KiB code page, rewrites all
- *   1-to-1 PAC instructions in that physical page in place via XNU's phystokv direct map,
- *   flushes D/I caches, and returns 0 with PC unchanged. Every 16 KiB code page traps AT MOST
- *   ONCE and runs at 100% native Cortex-A76 speed forever!
+ * Tier 1: Rewrite compatible instructions on ordinary writable code pages.
+ *   Emulate one instruction per trap on protected or read-only pages.
  * Tier 3 (Fallback): Emulates non-1:1 instructions (LDRAA/LDRAB, LDAPUR/STLUR, etc.) in place
  *   and advances PC += 4.
  */
@@ -259,50 +257,19 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         uint64_t kva_page = kva & ~0x3fffULL;
         uint64_t par_w = 1;
         __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva_page) : "memory");
-        if ((par_w & 1ULL) == 0ULL) {
-            volatile uint32_t *p = (volatile uint32_t *)kva_page;
-            uint32_t cnt = 0;
-            for (uint32_t i = 0; i < 4096u; ++i) {
-                uint32_t iw = p[i];
-                uint32_t ir = 0;
-                if (tier1_rewrite_word(iw, &ir)) {
-                    p[i] = ir;
-                    cnt++;
-                }
-            }
-            flush_code_page(kva_page, pc & ~0x3fffULL);
-            /* Optional boot trace of first few translated EL0 pages (capped in EL2) */
-            register uint64_t r0 __asm__("x0") = 0x77770002ULL;
-            register uint64_t r1 __asm__("x1") = pc;
-            register uint64_t r2 __asm__("x2") = (uint64_t)w;
-            register uint64_t r3 __asm__("x3") = (uint64_t)cnt;
-            __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
-            /* Re-execute PC directly as native ARMv8.2-A! */
-            return 0;
+        int cnt = (par_w & 1ULL) ? -1 : tier1_rewrite_page((volatile uint32_t *)kva_page);
+        if (cnt < 0) {
+            if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
+            return tier1_emulate(ss, repl);
         }
-        /* Fallback if somehow read-only in direct map: emulate single instruction */
-        if (w == 0xd65f0bffu || w == 0xd65f0fffu) {
-            ss->pc = ss->lr;
-            return 0;
-        }
-        if ((w & 0xfffffc1fu) == 0xd63f081fu || (w & 0xfffffc1fu) == 0xd63f0c1fu ||
-            (w & 0xfffffc00u) == 0xd73f0800u || (w & 0xfffffc00u) == 0xd73f0c00u) {
-            uint32_t rn = (w >> 5) & 31u;
-            uint64_t tgt = get_reg(ss, rn);
-            ss->lr = pc + 4ULL;
-            ss->pc = tgt;
-            return 0;
-        }
-        if ((w & 0xfffffc1fu) == 0xd61f081fu || (w & 0xfffffc1fu) == 0xd61f0c1fu ||
-            (w & 0xfffffc00u) == 0xd71f0800u || (w & 0xfffffc00u) == 0xd71f0c00u) {
-            uint32_t rn = (w >> 5) & 31u;
-            ss->pc = get_reg(ss, rn);
-            return 0;
-        }
-        if ((w & 0xffe0fc00u) == 0x9ac03000u) {
-            set_reg(ss, w & 31u, 0ULL);
-        }
-        ss->pc = pc + 4ULL;
+        flush_code_page(kva_page, pc & ~0x3fffULL);
+        /* Optional boot trace of first few translated EL0 pages (capped in EL2) */
+        register uint64_t r0 __asm__("x0") = 0x77770002ULL;
+        register uint64_t r1 __asm__("x1") = pc;
+        register uint64_t r2 __asm__("x2") = (uint64_t)w;
+        register uint64_t r3 __asm__("x3") = (uint64_t)cnt;
+        __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
+        /* Re-execute PC directly as native ARMv8.2-A! */
         return 0;
     }
 

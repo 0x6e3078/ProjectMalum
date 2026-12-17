@@ -65,6 +65,45 @@ Requires Python 3.10+. Run from the repository root.
    `--trustcache` path does not process `--extra-bins`. For the NVMe examples
    below, append `,"$binary"` to the existing list when using this plug-in.
 
+## Preserving the userspace corecrypto self-test on 26B131
+
+On an SD installation with the original `cc_fips_test`, rewriting instructions in
+`libcorecrypto.dylib` changes the bytes covered by its startup HMAC. The Pi 5
+reported `fipspost_post_integrity: -74` and panicked after the process exited.
+The experimental EL1 shim now emulates Tier 1 substitutions on the 36 aligned
+16 KiB pages that overlap `__TEXT,__text`, including faults outside that section
+on the first or last page. Other writable pages retain the existing rewrite path.
+
+The little-endian vma2 build uses a 64-byte sample at page offset `0x3000`
+inside the checked section on every page. Matching an FNV-1a fingerprint only
+prevents writes. It grants no permissions and cannot validate the code. A collision
+can cause extra traps. A changed sample can miss protection. Revalidate the page
+layout and samples before supporting a new cache. Remove this exception when
+translation can preserve the original bytes for all executable mappings.
+
+Repeated traps can slow cryptographic work. The shim uses Malum's existing
+substitutions, including unauthenticated branches, ignored DIT writes and ISB
+for SB. It preserves flags, reads branch targets before changing LR and writes
+zero for decoded MOV-from-XZR substitutions. On the emulation path unsupported
+counter reads go to XNU's illegal-instruction handler. This change leaves the
+separate kernel integrity bypass in `malum_xlate.py` and the NVMe installer's
+replacement of `cc_fips_test` unchanged. It provides no FIPS certification.
+
+The build uses checked-in fingerprints. To reproduce them locally, use the
+arm64e `.01` subcache from the 26B131 OS cryptex. The generator verifies the
+SHA-256 of the entire page span before emitting any output.
+
+```bash
+export MALUM_DYLD_01=/path/to/dyld_shared_cache_arm64e.01
+python3 malum-xlate/corecrypto_pages.py "$MALUM_DYLD_01" | cmp - malum-xlate/corecrypto_pages.h
+python3 tests/test_el0_translate.py -v
+```
+
+Without that input the host test uses synthetic pages. With it the test also
+compares every byte, checks the stored HMAC and demonstrates a mismatch after
+the old exhaustive page scan. Board validation requires the original test on
+disk, a passing userspace integrity result over UART and continued startup.
+
 ## Booting from Raspberry Pi OS with tryboot
 
 Raspberry Pi OS stays the default. After `sudo reboot '0 tryboot'` the bootloader reads `tryboot.txt` instead of

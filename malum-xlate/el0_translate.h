@@ -1,6 +1,7 @@
 /* EL0 saved state and instruction translation for the 26B131 vma2 shim. */
 #pragma once
 #include <stdint.h>
+#include "corecrypto_pages.h"
 
 typedef struct {
     uint32_t flavor;
@@ -31,16 +32,23 @@ static inline uint64_t get_reg_sp(const arm_saved_state64_t *ss, uint32_t r) {
 }
 
 static inline void set_reg(arm_saved_state64_t *ss, uint32_t r, uint64_t v) {
-    if (r < 29) ss->x[r] = v;
-    else if (r == 29) ss->fp = v;
-    else if (r == 30) ss->lr = v;
+    if (r < 29)
+        ss->x[r] = v;
+    else if (r == 29)
+        ss->fp = v;
+    else if (r == 30)
+        ss->lr = v;
 }
 
 static inline void set_reg_sp(arm_saved_state64_t *ss, uint32_t r, uint64_t v) {
-    if (r < 29) ss->x[r] = v;
-    else if (r == 29) ss->fp = v;
-    else if (r == 30) ss->lr = v;
-    else ss->sp = v;
+    if (r < 29)
+        ss->x[r] = v;
+    else if (r == 29)
+        ss->fp = v;
+    else if (r == 30)
+        ss->lr = v;
+    else
+        ss->sp = v;
 }
 
 /* Shim return codes understood by the sleh_synchronous hook trampoline. */
@@ -121,4 +129,55 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
         return 1;
     }
     return 0;
+}
+
+/* The caller supplies the aligned 16 KiB direct-map alias containing the fault.
+ * FNV-1a over bytes inside __text even on the two partial pages. A match only
+ * vetoes writes to this page, regardless of the fault offset or dyld slide. */
+static inline int corecrypto_page(const volatile uint32_t *page) {
+    const volatile uint8_t *sample = (const volatile uint8_t *)page + CORECRYPTO_SAMPLE_OFFSET;
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (uint32_t i = 0; i < CORECRYPTO_SAMPLE_SIZE; ++i)
+        hash = (hash ^ sample[i]) * 0x100000001b3ULL;
+    for (uint32_t i = 0; i < sizeof(corecrypto_samples) / sizeof(corecrypto_samples[0]); ++i)
+        if (hash == corecrypto_samples[i]) return 1;
+    return 0;
+}
+
+/* Return -1 to emulate, or the number of replacements. Zero still requires
+ * cache maintenance when another core has already rewritten the page. */
+static inline int tier1_rewrite_page(volatile uint32_t *page) {
+    if (corecrypto_page(page)) return -1;
+    int count = 0;
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        uint32_t replacement;
+        if (tier1_rewrite_word(page[i], &replacement)) {
+            page[i] = replacement;
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* Apply the decoded ARMv8.2 substitution to the saved state. As on the
+ * rewrite path, no pointer authentication or PSTATE feature is provided. */
+static inline int tier1_emulate(arm_saved_state64_t *ss, uint32_t replacement) {
+    uint32_t branch = replacement & 0xfffffc1fu;
+    if (replacement == 0xd65f03c0u) {
+        ss->pc = ss->lr;
+    } else if (branch == 0xd61f0000u || branch == 0xd63f0000u) {
+        uint64_t target = get_reg(ss, (replacement >> 5) & 31u);
+        if (branch == 0xd63f0000u) ss->lr = ss->pc + 4ULL;
+        ss->pc = target;
+    } else if ((replacement & 0xffffffe0u) == 0xaa1f03e0u) {
+        set_reg(ss, replacement & 31u, 0ULL);
+        ss->pc += 4ULL;
+    } else if (replacement == 0xd503201fu || replacement == 0xd5033fdfu) {
+        /* NOP or ISB. The shim issues the barrier before returning to EL0. */
+        ss->pc += 4ULL;
+    } else {
+        /* EL1 reads would circumvent EL0 counter access controls. */
+        return SHIM_UNHANDLED;
+    }
+    return SHIM_HANDLED;
 }
