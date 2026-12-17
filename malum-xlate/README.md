@@ -49,11 +49,21 @@ Requires Python 3.10+. Run from the repository root.
    python3 malum-kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
    ```
 
-4. Pack `build/work/kernel_2712_macos27.img`:
+4. For the graphics desktop, build [RavynV3DMetal](../malum-metal/README.md) on
+   an Apple silicon Mac from the same commit. Make the signed bundle available
+   to the packer and stage it intact in the target Data volume's
+   `/Library/GPUBundles/`. Pack `build/work/kernel_2712_macos27.img` with both
+   slices of the executable in the trust cache.
 
    ```bash
-   python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)"
+   binary=build/malum-metal/RavynV3DMetal.bundle/Contents/MacOS/RavynV3DMetal
+   python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
+     --extra-bins "$binary"
    ```
+
+   Verify both printed CDHashes match the Metal build. The single-module
+   `--trustcache` path does not process `--extra-bins`. For the NVMe examples
+   below, append `,"$binary"` to the existing list when using this plug-in.
 
 ## Booting from Raspberry Pi OS with tryboot
 
