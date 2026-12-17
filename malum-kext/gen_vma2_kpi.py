@@ -64,9 +64,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
-    # OSMetaClass & OSObject
-    ("kpi_OSMetaClass_preModLoad", "__ZN11OSMetaClass10preModLoadEPKc"),
-    ("kpi_OSMetaClass_postModLoad", "__ZN11OSMetaClass11postModLoadEPv"),
+    # OSMetaClass & OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with sKextLock)
+    ("kpi_OSMetaClass_preModLoad_raw", "__ZN11OSMetaClass10preModLoadEPKc"),
+    ("kpi_OSMetaClass_postModLoad_raw", "__ZN11OSMetaClass11postModLoadEPv"),
     ("kpi_OSMetaClass_ctor", "__ZN11OSMetaClassC2EPKcPKS_j"),
     ("kpi_OSMetaClass_instanceConstructed", "__ZNK11OSMetaClass19instanceConstructedEv"),
     ("kpi_OSMetaClass_getClassSize", "__ZNK11OSMetaClass12getClassSizeEv"),
@@ -678,6 +678,70 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     return target
 
 
+def find_oskext_s_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
+    """Resolve XNU's unexported OSKext::sKextLock pointer global dynamically.
+
+    _OSKextLoadKextWithIdentifier tail-branches to OSKext::loadKextWithIdentifier(const char*, ...),
+    which calls OSKext::loadKextWithIdentifier(OSString*, ...). That function loads OSKext::sKextLock
+    via ADRP + LDR x0, [xR, #imm] immediately before calling _IORecursiveLockLock.
+    """
+    entry_va = syms["_OSKextLoadKextWithIdentifier"]
+    lock_va = syms["_IORecursiveLockLock"]
+
+    # 1. Follow unconditional tail branch B from _OSKextLoadKextWithIdentifier.
+    wrapper_va = None
+    for off in range(0, 0x40, 4):
+        w = struct.unpack_from("<I", raw, entry_va - VIRT_BASE + off)[0]
+        if (w & 0xFC000000) == 0x14000000:
+            imm = w & 0x3FFFFFF
+            if imm & (1 << 25):
+                imm -= 1 << 26
+            wrapper_va = entry_va + off + (imm << 2)
+            break
+    if wrapper_va is None:
+        raise RuntimeError("Could not find tail branch in _OSKextLoadKextWithIdentifier")
+
+    # 2. Follow first direct BL to OSKext::loadKextWithIdentifier(OSString*, ...).
+    inner_va = first_bl_target(raw, wrapper_va, max_bytes=0x100)
+    if inner_va is None:
+        raise RuntimeError(f"Could not find inner loadKextWithIdentifier BL from {wrapper_va:#x}")
+
+    # 3. Find first BL _IORecursiveLockLock and decode preceding ADRP + LDR x0.
+    inner_off = inner_va - VIRT_BASE
+    for off in range(8, 0x100, 4):
+        w = struct.unpack_from("<I", raw, inner_off + off)[0]
+        if (w & 0xFC000000) != 0x94000000:
+            continue
+        imm = w & 0x3FFFFFF
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        if inner_va + off + (imm << 2) != lock_va:
+            continue
+
+        i_ldr = struct.unpack_from("<I", raw, inner_off + off - 4)[0]
+        i_adrp = struct.unpack_from("<I", raw, inner_off + off - 8)[0]
+        if (i_ldr & 0xFFC0001F) != 0xF9400000 or (i_adrp & 0x9F000000) != 0x90000000:
+            continue
+        rn = (i_ldr >> 5) & 0x1F
+        rd = i_adrp & 0x1F
+        if rn != rd:
+            continue
+        immhi = (i_adrp >> 5) & 0x7FFFF
+        immlo = (i_adrp >> 29) & 0x3
+        page_imm = (immhi << 2) | immlo
+        if page_imm & (1 << 20):
+            page_imm -= 1 << 21
+        adrp_pc = inner_va + off - 8
+        page = (adrp_pc & ~0xFFF) + (page_imm << 12)
+        ldr_off = ((i_ldr >> 10) & 0xFFF) << 3
+        addr = page + ldr_off
+        if (addr & 7) != 0:
+            raise RuntimeError(f"Resolved unaligned OSKext::sKextLock address {addr:#x}")
+        return addr
+
+    raise RuntimeError(f"Could not resolve OSKext::sKextLock in {inner_va:#x}")
+
+
 def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     """Resolve XNU's sysctl_hv_vmm_present handler dynamically from the kernelcache.
 
@@ -762,6 +826,7 @@ def main() -> None:
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
+        ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -912,6 +977,8 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_clock_initialize_calendar = {clk_init_cal:#018x});")
     set_spec = find_iodmacommand_set_specification(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
+    s_kext_lock = find_oskext_s_kext_lock(raw, syms)
+    ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

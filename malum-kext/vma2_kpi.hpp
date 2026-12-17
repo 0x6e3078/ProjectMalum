@@ -226,6 +226,7 @@ void kpi_IOSimpleLockLock(ravyn::IOSimpleLock *lock);
 void kpi_IOSimpleLockUnlock(ravyn::IOSimpleLock *lock);
 void kpi_IORecursiveLockLock(ravyn::IORecursiveLock *lock);
 void kpi_IORecursiveLockUnlock(ravyn::IORecursiveLock *lock);
+extern ravyn::IORecursiveLock *kpi_OSKext_sKextLock;
 bool kpi_ml_set_interrupts_enabled(bool enable);
 int kpi_assert_wait_deadline(void *event, uint32_t interruptible, uint64_t deadline);
 int kpi_thread_block(void (*continuation)(void *, int));
@@ -254,7 +255,10 @@ extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
-/* OSMetaClass / OSObject */
+/* OSMetaClass / OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with
+ * OSKext::sKextLock around OSMetaClass::sStalledClassesLock to match XNU's lock order) */
+void *kpi_OSMetaClass_preModLoad_raw(const char *kmodName);
+int kpi_OSMetaClass_postModLoad_raw(void *loadHandle);
 void *kpi_OSMetaClass_preModLoad(const char *kmodName);
 int kpi_OSMetaClass_postModLoad(void *loadHandle);
 void kpi_OSMetaClass_ctor(ravyn::OSMetaClass *self, const char *className,
