@@ -1,7 +1,7 @@
 /* test_air2nir_fc.c - air2nir cases that depend on function-constant values.
  *
  * Usage: test_air2nir_fc AIRDIR
- *   AIRDIR holds NAME.bc assembled from tests/air-unit/NAME.ll (scripts/build.sh test).
+ *   AIRDIR holds NAME.bc assembled from tests/graphics/air-unit/NAME.ll (bash tests/air.sh).
  *
  * fc_null_fragment: a [[function_constant]] device buffer that is absent but still
  * referenced under a run-time condition (RenderBox's 'tables'), pointers that may be
@@ -51,6 +51,13 @@ main(int argc, char **argv)
    if (!mf_device_init(&dev, &mf_offline_ops, &backend))
       return 1;
    g_compile_log = fopen("/dev/null", "w");
+   struct mf_air_varyings v = {0};
+   struct mf_air_info info;
+   char err[128];
+   CHECK(!mf_air_to_nir(&dev, "BC", 2, "truncated", NULL, &v, &info, err, sizeof(err)) &&
+         strstr(err, "bitcode does not parse"), "truncated AIR must report a parse failure");
+   CHECK(!mf_air_to_nir(&dev, NULL, 0, "empty", NULL, &v, &info, err, sizeof(err)) &&
+         strstr(err, "bitcode does not parse"), "empty AIR must report a parse failure");
    static struct mf_air_constants on;
    const uint8_t one = 1;
    mf_air_constant_set(&on, 0, &one, 1);

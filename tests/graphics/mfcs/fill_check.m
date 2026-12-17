@@ -24,6 +24,7 @@ int main(int argc, char **argv) { @autoreleasepool {
       [ce dispatchThreads:MTLSizeMake(words, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)]; [ce endEncoding];
     }
     [cb commit]; [cb waitUntilCompleted]; ++n;
+    if (cb.status != MTLCommandBufferStatusCompleted) { NSLog(@"command buffer failed: %@", cb.error); return 1; }
     if (memcmp(a.contents, b.contents, L + 64)) { if (bad++ < 5) printf("differs: loc %lu len %lu\n", (unsigned long)loc, (unsigned long)L); }
   }
   printf("fill_check: pectin_fill_buffer %s Apple's fillBuffer:range:value: (%d of %d ranges differ)\n", bad ? "DIFFERS FROM" : "writes the same bytes as", bad, n);

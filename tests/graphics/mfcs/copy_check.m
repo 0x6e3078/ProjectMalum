@@ -59,6 +59,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     [be copyFromBuffer:src sourceOffset:so toBuffer:a destinationOffset:dof size:sz]; [be endEncoding];
     copy_rows(cb, b, dof, 0, src, so, 0, sz, 1);
     [cb commit]; [cb waitUntilCompleted]; ++n;
+    if (cb.status != MTLCommandBufferStatusCompleted) { NSLog(@"command buffer failed: %@", cb.error); return 1; }
     if (memcmp(a.contents, b.contents, a.length) && bad++ < 5) printf("buffer copy %lu -> %lu, %lu bytes differs\n", (unsigned long)so, (unsigned long)dof, (unsigned long)sz);
   }
   { // 40 MB at odd offsets: three dispatches per copy
@@ -72,6 +73,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     [be copyFromBuffer:src sourceOffset:so toBuffer:a destinationOffset:dof size:sz]; [be endEncoding];
     copy_rows(cb, b, dof, 0, src, so, 0, sz, 1);
     [cb commit]; [cb waitUntilCompleted]; ++n;
+    if (cb.status != MTLCommandBufferStatusCompleted) { NSLog(@"command buffer failed: %@", cb.error); return 1; }
     if (memcmp(a.contents, b.contents, a.length) && bad++ < 5) printf("40 MB buffer copy differs\n");
   }
   // textures: linear (buffer-backed) W x H, pitch = the alignment rounded up plus one alignment of padding

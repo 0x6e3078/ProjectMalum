@@ -72,8 +72,8 @@ matching bundle together for rollback. The historical Gallium experiments in
 
 ## Verification
 
-Run the following after building. The final suite needs Metal compiler service
-access and the locally supplied Core Image stitchable shader fixture
+Run the following after building. The AIR and Metal tests need Metal compiler service
+access. The final suite also needs the locally supplied Core Image stitchable shader fixture
 `$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`. Keep that fixture
 outside the repository.
 
@@ -82,11 +82,15 @@ python3 -m unittest discover -s tests -p test_graphics_drivers.py
 bash tests/graphics.sh
 xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/metal/test_slice.cpp -o build/test-slice
 build/test-slice
+bash tests/air.sh
 bash tests/metal.sh "$binary"
 ```
 
 The offline checks exercise command encoding, layout and error handling,
-including cold and warm shader caches. The signed-bundle tests load the arm64
+including cold and warm shader caches. The AIR checks use LLVM's `llvm-as`,
+compile a fragment with two different resource layouts to V3D instructions,
+compare reflection and function constants to Metal and compare copy and fill
+kernels with blits on the Mac GPU. The signed-bundle tests load the arm64
 slice on the Mac. Hardware execution and arm64e loading still need a Pi.
 For an authorized bench target build the probes on the Mac and include their
 signed executables in the target trust cache.

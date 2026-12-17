@@ -4930,6 +4930,17 @@ static LLVMValueRef drop_extra_arguments(struct ctx *c, LLVMValueRef def, LLVMTy
     return w;
 }
 
+static LLVMModuleRef parse_air_module(LLVMContextRef context, const void *bitcode, size_t size) {
+    if (!bitcode || !size) return NULL;
+    LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode, size, "air");
+    if (!buffer) return NULL;
+    LLVMModuleRef module = NULL;
+    const bool failed = LLVMParseBitcodeInContext2(context, buffer, &module) != 0;
+    /* Eager parsing leaves the input buffer owned by the caller, even on failure. */
+    LLVMDisposeMemoryBuffer(buffer);
+    return failed ? NULL : module;
+}
+
 /* Link the visible functions the module calls from 'linked' (the pipeline's
  * MTLLinkedFunctions) into c->mod. Each definition is renamed to a private
  * name, replaces the declaration its callers use and becomes internal, so the
@@ -4966,12 +4977,8 @@ static bool link_visible_functions(struct ctx *c, LLVMContextRef lctx,
                 fail(c, "linked function %.80s has no AIR bitcode", fname);
                 break;
             }
-            LLVMMemoryBufferRef mb =
-                LLVMCreateMemoryBufferWithMemoryRangeCopy(lf->bitcode, lf->size, "air-linked");
-            LLVMModuleRef lm = NULL;
-            const bool bad = LLVMParseBitcodeInContext2(lctx, mb, &lm) != 0;
-            LLVMDisposeMemoryBuffer(mb);
-            if (bad) {
+            LLVMModuleRef lm = parse_air_module(lctx, lf->bitcode, lf->size);
+            if (!lm) {
                 fail(c, "linked function %.80s: bitcode does not parse", fname);
                 break;
             }
@@ -5151,8 +5158,8 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     err[0] = 0;
 
     LLVMContextRef lctx = LLVMContextCreate();
-    LLVMMemoryBufferRef mb = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode, size, "air");
-    if (LLVMParseBitcodeInContext2(lctx, mb, &c.mod)) {
+    c.mod = parse_air_module(lctx, bitcode, size);
+    if (!c.mod) {
         snprintf(err, err_size, "bitcode does not parse");
         LLVMContextDispose(lctx);
         return NULL;
