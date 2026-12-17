@@ -10,7 +10,7 @@ from pathlib import Path
 
 SRC_M = Path(__file__).resolve().parent / "MalumV3DMetal.m"
 SCRATCH = Path(os.environ.get("MALUM_OUT_DIR", "build/malum-metal"))
-WORK = Path("/tmp/m27_metal_v3")
+WORK = SCRATCH / "work"
 INC = WORK / "inc"
 TBD = WORK / "tbd"
 BUNDLE = SCRATCH / "RavynV3DMetal.bundle"
@@ -162,6 +162,8 @@ install-name: '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit'
 exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
+      - _IOServiceMatching
+      - _IOServiceGetMatchingService
       - _IOServiceOpen
       - _IOServiceClose
       - _IOConnectCallMethod
@@ -357,7 +359,7 @@ size_t strlen(const char *s);
     arm64e_bin = WORK / "RavynV3DMetal.arm64e"
 
     subprocess.run([
-        "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
+        "clang", "-target", "arm64-apple-macos15.0", "-mlinker-version=700", "-x", "objective-c",
         "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-isystem", res_inc,
         "-O2", "-fno-stack-protector", "-fno-builtin",
         "-fobjc-runtime=macosx-15.0", "-fno-objc-arc",

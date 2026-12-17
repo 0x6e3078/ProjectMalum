@@ -60,6 +60,9 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memset(void *dst, int c, size_t n);
 extern int printf(const char *fmt, ...);
 
+extern void *IOServiceMatching(const char *name);
+extern mach_port_t IOServiceGetMatchingService(mach_port_t mainPort, void *matching);
+extern kern_return_t IOObjectRelease(mach_port_t object);
 extern kern_return_t IOServiceOpen(mach_port_t svc, mach_port_t task, uint32_t type, mach_port_t *conn);
 extern kern_return_t IOServiceClose(mach_port_t conn);
 extern kern_return_t IORegistryEntryGetRegistryEntryID(mach_port_t entry, uint64_t *entryID);
@@ -905,6 +908,7 @@ static struct {
     int rclTested, rclWorks;
     int isWindowServer;
     int useHwBo;
+    int nativeIomfb;
     uint8_t *fbCpu;
     uint32_t fbW, fbH, fbPitch, fbSize;
     uint32_t fbGpuHandle, fbGpuVa;
@@ -5394,12 +5398,13 @@ static int gRavynCommitLog = 0;
             }
         }
     }
-    if (gDev.fbCpu && _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height) {
+    if ((gDev.fbCpu || gDev.nativeIomfb) && _presentTex && _presentTex->_contents && _presentTex->_width &&
+        _presentTex->_height) {
         ++gRavynPresentSeq;
         int tfuPresented = 0;
         int gpuPresented = (gRavynIsWS && malum_gpu_present(_presentTex, _gpuPresentEpoch)) ? 1 : 0;
         NSUInteger pNz = ravyn_sample_nz(_presentTex);
-        if (!gpuPresented && gDev.fbGpuVa && _presentTex->_pixelFormat == 80u &&
+        if (!gDev.nativeIomfb && !gpuPresented && gDev.fbGpuVa && _presentTex->_pixelFormat == 80u &&
             _presentTex->_width == gDev.fbW && _presentTex->_height == gDev.fbH &&
             (_presentTex->_pitch & 3u) == 0 && (gDev.fbPitch & 3u) == 0) {
             uint32_t srcVa = ravyn_tex_ensure_gpu_va(_presentTex);
@@ -5423,7 +5428,7 @@ static int gRavynCommitLog = 0;
                 }
             }
         }
-        if (!tfuPresented && !gpuPresented) {
+        if (!gDev.nativeIomfb && !tfuPresented && !gpuPresented && gDev.fbCpu) {
             ravyn_blit_tex_clipped(gDev.fbCpu, gDev.fbPitch, gDev.fbSize,
                                    gDev.fbW, gDev.fbH, 80u,
                                    0, 0, gDev.fbW, gDev.fbH, 0, 0, gDev.fbW, gDev.fbH,
@@ -5431,7 +5436,9 @@ static int gRavynCommitLog = 0;
                                    (const uint8_t *)_presentTex->_alphaContents, _presentTex->_alphaPitch, _presentTex->_alphaLen,
                                    _presentTex->_width, _presentTex->_height, _presentTex->_pixelFormat, NO);
         }
-        if (gRavynIsWS && gRavynPresentSeq >= 2 && gRavynFrameLen > 0 &&
+        static int gRavynDumpFb = -1;
+        if (gRavynDumpFb < 0) gRavynDumpFb = getenv("RAVYN_DUMP_FB") ? 1 : 0;
+        if (gRavynDumpFb && gRavynIsWS && gRavynPresentSeq >= 2 && gRavynFrameLen > 0 &&
             (gRavynPresentSeq <= 30 || (gRavynPresentSeq % 5) == 0)) {
             int dfd = open("/private/tmp/ravyn_ws_desk.log", 0x0601, 0644);
             if (dfd >= 0) {
@@ -5439,8 +5446,9 @@ static int gRavynCommitLog = 0;
                 close(dfd);
             }
         }
-        if (gRavynIsWS && ((gRavynPresentSeq >= 5 && (gRavynPresentSeq % 5) == 0) ||
-                           (gRavynDesktopActive && (gRavynPresentSeq % 3) == 0))) {
+        if (gRavynDumpFb && gRavynIsWS &&
+            ((gRavynPresentSeq >= 5 && (gRavynPresentSeq % 5) == 0) ||
+             (gRavynDesktopActive && (gRavynPresentSeq % 3) == 0))) {
             /* Capture exact 16:9 1280x720 bilinear-filtered screenshot from native 1920x1080 _presentTex */
             uint32_t outW = (_presentTex->_width >= 1280) ? 1280u : (uint32_t)_presentTex->_width;
             uint32_t outH = (_presentTex->_height >= 720) ? 720u  : (uint32_t)_presentTex->_height;
@@ -5570,22 +5578,44 @@ RAVYN_RESOLVE_FALLBACK
             ravyn_public_log("V3D 7.1.7 HW 16-QPU 3D/2D ENGINE ONLINE!");
         }
     }
-    if (gDev.isWindowServer && !gDev.fbCpu && gDev.conn) {
-        uint64_t fbOut[5] = {0}; uint32_t fbOc = 5;
-        if (IOConnectCallScalarMethod(gDev.conn, 9, NULL, 0, fbOut, &fbOc) == KERN_SUCCESS && fbOut[1] && fbOut[2]) {
-            mach_vm_address_t fbAddr = 0; mach_vm_size_t fbSz = 0;
-            if (IOConnectMapMemory64(gDev.conn, 0xFB00u, mach_task_self(), &fbAddr, &fbSz, kIOMapAnywhere) == KERN_SUCCESS && fbAddr) {
-                gDev.fbCpu = (uint8_t *)(uintptr_t)fbAddr;
-                gDev.fbW = (uint32_t)fbOut[1];
-                gDev.fbH = (uint32_t)fbOut[2];
-                gDev.fbPitch = (uint32_t)fbOut[3];
-                gDev.fbSize = (uint32_t)fbOut[4];
-                uint64_t fbgOut[3] = {0}; uint32_t fbgOc = 3;
-                if (IOConnectCallScalarMethod(gDev.conn, 10 /* GET_FB_GPU_VA */, NULL, 0, fbgOut, &fbgOc) == KERN_SUCCESS) {
-                    gDev.fbGpuHandle = (uint32_t)fbgOut[0];
-                    gDev.fbGpuVa = (uint32_t)fbgOut[1];
+    if (gDev.isWindowServer && !gDev.fbCpu && !gDev.nativeIomfb && gDev.conn) {
+        if (!getenv("RAVYN_FORCE_RAW_FB")) {
+            void *m = IOServiceMatching("MalumHDMIFramebuffer");
+            if (m) {
+                mach_port_t mfb = IOServiceGetMatchingService(0u, m);
+                if (mfb) {
+                    gDev.nativeIomfb = 1;
+                    IOObjectRelease(mfb);
                 }
-                RAVYN_TRACE("Mapped live FB %ux%u pitch=%u sz=%u gpuVa=0x%x", gDev.fbW, gDev.fbH, gDev.fbPitch, gDev.fbSize, gDev.fbGpuVa);
+            }
+        }
+        uint64_t fbOut[5] = {0};
+        uint32_t fbOc = 5;
+        if (IOConnectCallScalarMethod(gDev.conn, 9, NULL, 0, fbOut, &fbOc) == KERN_SUCCESS && fbOut[1] && fbOut[2]) {
+            gDev.fbW = (uint32_t)fbOut[1];
+            gDev.fbH = (uint32_t)fbOut[2];
+            gDev.fbPitch = (uint32_t)fbOut[3];
+            gDev.fbSize = (uint32_t)fbOut[4];
+            if (gDev.nativeIomfb) {
+                RAVYN_TRACE("Native MalumHDMIFramebuffer active (%ux%u) -> skipping raw 0xFB00 blit", gDev.fbW,
+                            gDev.fbH);
+            } else {
+                mach_vm_address_t fbAddr = 0;
+                mach_vm_size_t fbSz = 0;
+                if (IOConnectMapMemory64(gDev.conn, 0xFB00u, mach_task_self(), &fbAddr, &fbSz, kIOMapAnywhere) ==
+                        KERN_SUCCESS &&
+                    fbAddr) {
+                    gDev.fbCpu = (uint8_t *)(uintptr_t)fbAddr;
+                    uint64_t fbgOut[3] = {0};
+                    uint32_t fbgOc = 3;
+                    if (IOConnectCallScalarMethod(gDev.conn, 10 /* GET_FB_GPU_VA */, NULL, 0, fbgOut, &fbgOc) ==
+                        KERN_SUCCESS) {
+                        gDev.fbGpuHandle = (uint32_t)fbgOut[0];
+                        gDev.fbGpuVa = (uint32_t)fbgOut[1];
+                    }
+                    RAVYN_TRACE("Mapped live FB %ux%u pitch=%u sz=%u gpuVa=0x%x", gDev.fbW, gDev.fbH, gDev.fbPitch,
+                                gDev.fbSize, gDev.fbGpuVa);
+                }
             }
         }
     }
