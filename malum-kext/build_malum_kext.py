@@ -174,7 +174,6 @@ def main() -> None:
         "header_rp1.cpp", "rp1_bus.cpp", "rp1_msi.cpp", "serial_pl011.cpp",
         "boot_device.cpp", "sysinfo_pi5.cpp", "bluetooth_cyw43455.cpp",
         "vc_mailbox.cpp", "eth_registry.cpp", "display_edid.cpp", "hdmi_kms_bcm2712.cpp",
-        "hdmi_audio_bcm2712.cpp", "hdmi_audio_iokit.cpp",
     }
     size_opt_sources = {
         "v3d71_hw.cpp",
