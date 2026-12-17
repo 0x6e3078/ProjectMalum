@@ -1,9 +1,6 @@
-/* Clean-room Raspberry Pi 5 macOS 27 live framebuffer & WindowServer pixel inspector.
- *
- * Opens RavynV3DAccelerator (IOAccelV3DUserClient), queries selector 9 (GET_FB_INFO),
- * maps the live 1024x768x32 HDMI/fallback framebuffer via clientMemoryForType(0xFB00),
- * reports non-black pixel coverage & unique colors, and optionally writes a PPM/BGRA dump.
- */
+/* Inspect the primary Malum scanout allocation as a privileged diagnostic.
+ * A display swap may present a different buffer while the capture runs. */
+#include "../malum-kext/v3d_jobs.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -47,6 +44,10 @@ int main(int argc, char **argv) {
     fn_IOServiceClose_t pClose = (fn_IOServiceClose_t)dlsym(io, "IOServiceClose");
     fn_IOObjectRelease_t pRel = (fn_IOObjectRelease_t)dlsym(io, "IOObjectRelease");
 
+    if (!pMatch || !pGet || !pOpen || !pScalar || !pMap || !pClose || !pRel) {
+        printf("[fb_inspect] IOKit entry points unavailable\n");
+        return 1;
+    }
     io_object_t svc = pGet(0, pMatch("RavynV3DAccelerator"));
     if (!svc) { printf("[fb_inspect] RavynV3DAccelerator not found\n"); return 2; }
     io_object_t conn = 0;
@@ -56,23 +57,39 @@ int main(int argc, char **argv) {
 
     uint64_t out[5] = {0};
     uint32_t oc = 5;
-    kr = pScalar(conn, 9, (const uint64_t *)0, 0, out, &oc);
+    kr = pScalar(conn, MALUM_FRAMEBUFFER_INFO, NULL, 0, out, &oc);
     if (kr != 0) { printf("[fb_inspect] GET_FB_INFO failed: 0x%x\n", kr); pClose(conn); return 4; }
 
-    uint64_t pa = out[0];
+    if (oc != 5 || !out[1] || out[1] > 4096 || !out[2] || out[2] > 2160 || out[3] < out[1] * 4 ||
+        out[3] > UINT32_MAX || out[4] > UINT32_MAX || out[4] < out[2] * out[3]) {
+        printf("[fb_inspect] invalid framebuffer geometry\n");
+        pClose(conn);
+        return 4;
+    }
     uint32_t w = (uint32_t)out[1], h = (uint32_t)out[2], stride = (uint32_t)out[3], sz = (uint32_t)out[4];
-    printf("[fb_inspect] FB pa=0x%llx %ux%u stride=%u size=%u\n",
-           (unsigned long long)pa, w, h, stride, sz);
+    printf("[fb_inspect] FB generation=%llu %ux%u stride=%u size=%u\n", (unsigned long long)out[0], w, h,
+           stride, sz);
 
     mach_vm_address_t addr = 0;
     mach_vm_size_t map_sz = 0;
-    kr = pMap(conn, 0xFB00u, mach_task_self_, &addr, &map_sz, kIOMapAnywhere);
-    if (kr != 0 || !addr) {
-        printf("[fb_inspect] IOConnectMapMemory64(0xFB00) failed: 0x%x\n", kr);
+    kr = pMap(conn, MALUM_FB_PRIMARY, mach_task_self_, &addr, &map_sz, kIOMapAnywhere);
+    if (kr != 0 || !addr || map_sz < sz) {
+        printf("[fb_inspect] unusable scanout mapping (status=0x%x, mapped=%llu, required=%u)\n", kr,
+               (unsigned long long)map_sz, sz);
         pClose(conn);
         return 5;
     }
 
+    /* The mode can change between the metadata query and mapping. */
+    uint64_t observed[5] = {0};
+    oc = 5;
+    kr = pScalar(conn, MALUM_FRAMEBUFFER_INFO, NULL, 0, observed, &oc);
+    if (kr || oc != 5 || observed[0] != out[0] || observed[1] != w || observed[2] != h ||
+        observed[3] != stride || observed[4] != sz) {
+        printf("[fb_inspect] could not confirm the mapped framebuffer generation\n");
+        pClose(conn);
+        return 5;
+    }
     const uint8_t *fb = (const uint8_t *)(uintptr_t)addr;
     uint64_t non_black = 0, total = (uint64_t)w * (uint64_t)h;
     uint64_t sum_r = 0, sum_g = 0, sum_b = 0;
@@ -101,22 +118,24 @@ int main(int argc, char **argv) {
 
     if (argc >= 3 && strcmp(argv[1], "ppm") == 0) {
         void *fp = fopen(argv[2], "wb");
-        if (fp) {
-            fprintf(fp, "P6\n%u %u\n255\n", w, h);
-            for (uint32_t y = 0; y < h; ++y) {
-                const uint8_t *row = fb + (size_t)y * stride;
-                uint8_t rgb[1024 * 3];
-                uint32_t cw = w > 1024 ? 1024 : w;
-                for (uint32_t x = 0; x < cw; ++x) {
-                    rgb[x * 3 + 0] = row[x * 4 + 2];
-                    rgb[x * 3 + 1] = row[x * 4 + 1];
-                    rgb[x * 3 + 2] = row[x * 4 + 0];
-                }
-                fwrite(rgb, 3, cw, fp);
+        int ok = fp && fprintf(fp, "P6\n%u %u\n255\n", w, h) > 0;
+        for (uint32_t y = 0; ok && y < h; ++y) {
+            const uint8_t *row = fb + (size_t)y * stride;
+            uint8_t rgb[4096 * 3];
+            for (uint32_t x = 0; x < w; ++x) {
+                rgb[x * 3 + 0] = row[x * 4 + 2];
+                rgb[x * 3 + 1] = row[x * 4 + 1];
+                rgb[x * 3 + 2] = row[x * 4 + 0];
             }
-            fclose(fp);
-            printf("[fb_inspect] Wrote %s\n", argv[2]);
+            ok = fwrite(rgb, 3, w, fp) == w;
         }
+        if (fp && fclose(fp)) ok = 0;
+        if (!ok) {
+            printf("[fb_inspect] failed to write %s\n", argv[2]);
+            pClose(conn);
+            return 6;
+        }
+        printf("[fb_inspect] Wrote %s\n", argv[2]);
     }
     pClose(conn);
     return 0;

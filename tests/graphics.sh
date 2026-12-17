@@ -14,6 +14,15 @@ for name in probe packets geometry texture_access transfer integral display dama
     "./$name"
 done
 ./diagnostics disabled
+xcrun clang -std=c11 -O2 -Wall -Werror -fno-builtin -fsanitize=undefined,address \
+    "$root/tests/graphics/test_scanout.c" -o scanout
+./scanout
+python3 -B - <<'PYTEST'
+from pathlib import Path
+expected = b"P6\n1920 2\n255\n" + bytes(1920 * 2 * 3 - 3) + bytes([1, 2, 3])
+if Path("out/test/wide.ppm").read_bytes() != expected:
+    raise SystemExit("Incorrect RGB conversion, stride or width")
+PYTEST
 ROOT="$root/malum-metal"
 OUT="$out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
