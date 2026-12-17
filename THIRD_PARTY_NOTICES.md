@@ -20,6 +20,17 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+## Pi 5 system counter
+
+The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)
+with a Pi 5 counter calibration adapted from
+[Pectin 0e524ef](https://github.com/Cosmo/pectin/tree/0e524ef320dfef59f156afc9498116176a9d281d/third_party/tf-a)
+under the [MIT license](licenses/pectin.txt). The builder patches a temporary
+source tree. Distribute `malum-24mhz-notices.txt` alongside `malum-24mhz.bin`.
+It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
+[runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
+and both projects' MIT notices.
+
 ## Companion Source Forks
 
 1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**

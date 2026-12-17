@@ -1,0 +1,6 @@
+--- a/plat/rpi/common/rpi3_common.c
++++ b/plat/rpi/common/rpi3_common.c
+@@ -218,2 +218,3 @@
++#pragma weak plat_get_syscnt_freq2
+ unsigned int plat_get_syscnt_freq2(void)
+ {
