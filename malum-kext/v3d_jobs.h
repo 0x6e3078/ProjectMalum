@@ -1,0 +1,124 @@
+#pragma once
+/* Ported from Pectin (github.com/Cosmo/pectin, b428f5c). See THIRD_PARTY_NOTICES.md. */
+#include <stdint.h>
+
+// V3D user client requests shared by the kernel, Metal and AIR renderers.
+// These are the wire records. Keep renderer-specific job state outside them.
+enum MalumV3DMethod {
+    MALUM_GPU_INFO = 0,
+    MALUM_SET_CLOCKS = 1,
+    MALUM_CREATE_BUFFER = 2,
+    MALUM_RELEASE_BUFFER = 3,
+    MALUM_SUBMIT_TFU = 4,
+    MALUM_SUBMIT_CL = 5,
+    MALUM_SUBMIT_CSD = 6,
+    MALUM_SYNC_BUFFER = 7,
+    MALUM_IMPORT_SURFACE = 8,
+    MALUM_FRAMEBUFFER_INFO = 9,
+    MALUM_FRAMEBUFFER_VA = 10,
+    MALUM_SUBMIT_BATCH = 11,
+    MALUM_SUBMIT_CL2 = 12,
+    MALUM_SUBMIT_TFU2 = 13,
+    MALUM_WAIT_SEQNO = 14,
+    MALUM_QUERY_QUEUE = 15,
+    MALUM_ACQUIRE_SCANOUT = 16,
+    MALUM_FLIP_SCANOUT = 17,
+    MALUM_ENABLE_DISPLAY_SWAPS = 19,
+    MALUM_REGISTER_SCANOUT_CONVERSION = 20,
+    MALUM_DIRECT_SCANOUT = 21,
+    MALUM_SUBMIT_CSD2 = 22,
+};
+
+enum MalumDisplayMemory {
+    MALUM_FB_PRIMARY = 0xFB00,
+    MALUM_FB_BACK = 0xFB01,
+};
+
+// Optional third WAIT_SEQNO input. Only the submitting client can cancel
+// its own pending job. Active jobs must finish before scratch is reusable.
+enum { MALUM_WAIT_RELEASE = 1 };
+
+enum { MALUM_JOB_BUFFERS = 64, MALUM_JOB_CACHE_SYNC = 1 };
+
+// Handles uniquely identify driver allocations. Imported surfaces must first
+// be excluded by the kernel, since two handles can refer to the same storage.
+static inline int malum_disjoint_jobs(const uint32_t *a, uint32_t na, const uint32_t *b, uint32_t nb) {
+    if (!na || !nb || na > MALUM_JOB_BUFFERS || nb > MALUM_JOB_BUFFERS) return 0;
+    for (uint32_t i = 0; i < na; ++i)
+        for (uint32_t j = 0; j < nb; ++j)
+            if (a[i] == b[j]) return 0;
+    return 1;
+}
+
+// GET_INFO returns 26 words followed by four 64-bit counters.
+typedef struct {
+    uint32_t hub_ident0, hub_ident1, hub_ident2, hub_ident3;
+    uint32_t core_ident0, core_ident1, core_ident2;
+    uint32_t ver, iprev, total_qpus, va_width, pa_width, board_rev;
+    uint32_t arm_cur_hz, arm_meas_hz, arm_max_hz;
+    uint32_t v3d_cur_hz, v3d_meas_hz, v3d_max_hz;
+    uint32_t temp_millic, throttled;
+    uint32_t self_test_pass, self_test_mbps, csd_self_test_pass, csd_gflops_x10;
+    uint32_t fb_blit_avg_us;
+    uint64_t fb_blits, tfu_jobs, cl_jobs, csd_jobs;
+} MalumGpuInfo;
+
+typedef struct {
+    uint32_t icfg, iia, iis, ica, iua, ioa, ios, ioc;
+    uint32_t coef[4];
+} MalumTfuJob;
+
+typedef struct {
+    uint32_t bcl_start, bcl_end, rcl_start, rcl_end;
+    uint32_t qma, qms, qts;
+} MalumClJob;
+
+typedef struct {
+    uint32_t cfg[7], cfg7;
+} MalumCsdJob;
+
+typedef struct {
+    MalumClJob cl;
+    uint32_t pre_sync_count, post_sync_count;
+    uint32_t pre_sync_handles[32], post_sync_handles[4];
+} MalumClBatch;
+
+typedef struct {
+    MalumClJob cl;
+    uint32_t flags, bo_count, bo_handles[MALUM_JOB_BUFFERS];
+} MalumQueuedCl;
+
+typedef struct {
+    MalumTfuJob tfu;
+    uint32_t flags, bo_count, bo_handles[MALUM_JOB_BUFFERS];
+} MalumQueuedTfu;
+
+typedef struct {
+    MalumCsdJob csd;
+    uint32_t bo_count, bo_handles[MALUM_JOB_BUFFERS];
+} MalumQueuedCsd;
+
+// The optional sixth queue statistic counts completed render/compute pairs.
+enum { MALUM_QUEUE_PAIRED = 5, MALUM_QUEUE_WORDS = 6 };
+
+#ifdef __cplusplus
+#define MALUM_JOB_CHECK static_assert
+#else
+#define MALUM_JOB_CHECK _Static_assert
+#endif
+#define MALUM_JOB_LAYOUT(type, bytes, member, offset)                                                        \
+    MALUM_JOB_CHECK(sizeof(type) == bytes && __builtin_offsetof(type, member) == offset, #type " ABI")
+
+MALUM_JOB_LAYOUT(MalumGpuInfo, 136, ver, 28);
+MALUM_JOB_LAYOUT(MalumGpuInfo, 136, total_qpus, 36);
+MALUM_JOB_LAYOUT(MalumGpuInfo, 136, fb_blits, 104);
+MALUM_JOB_LAYOUT(MalumTfuJob, 48, ioc, 28);
+MALUM_JOB_LAYOUT(MalumClJob, 28, qma, 16);
+MALUM_JOB_LAYOUT(MalumCsdJob, 32, cfg7, 28);
+MALUM_JOB_LAYOUT(MalumClBatch, 180, pre_sync_handles, 36);
+MALUM_JOB_LAYOUT(MalumClBatch, 180, post_sync_handles, 164);
+MALUM_JOB_LAYOUT(MalumQueuedCl, 292, bo_handles, 36);
+MALUM_JOB_LAYOUT(MalumQueuedTfu, 312, bo_handles, 56);
+MALUM_JOB_LAYOUT(MalumQueuedCsd, 292, bo_handles, 36);
+#undef MALUM_JOB_LAYOUT
+#undef MALUM_JOB_CHECK

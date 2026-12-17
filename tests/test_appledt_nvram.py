@@ -36,6 +36,25 @@ def sample_dt() -> bytes:
 
 
 class TestDeviceTree(unittest.TestCase):
+    def test_v3d_device_tree(self):
+        from malum_pack import add_v3d_node
+
+        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", b"bad")])
+        bus = node([prop("name", b"arm-io\0")], [gic])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        with self.assertRaises(ValueError):
+            add_v3d_node(dt)
+        dt.set_u32("/device-tree/arm-io/gic", "AAPL,phandle", 17)
+        add_v3d_node(dt)
+        gpu = "/device-tree/arm-io/v3d"
+        tree = appledt.DeviceTree(dt.serialize())
+        self.assertEqual(tree.get(gpu, "compatible"), b"ravyn,pi5-v3d\0")
+        self.assertEqual(tree.get(gpu, "interrupt-parent"), struct.pack("<I", 17))
+        self.assertEqual(tree.get(gpu, "interrupts"), struct.pack("<4I", 282, 1, 281, 1))
+        self.assertEqual(tree.get(gpu, "reg"), struct.pack("<4Q", 0x2000000, 0x4000, 0x2008000, 0x6000))
+        with self.assertRaises(ValueError):
+            add_v3d_node(tree)
+
     def test_round_trip_is_identical(self) -> None:
         blob = sample_dt()
         self.assertEqual(appledt.DeviceTree(blob).serialize(), blob)

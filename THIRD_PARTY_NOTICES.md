@@ -3,6 +3,23 @@
 Original tooling, build/verification scripts, and documentation authored in this lab repository are licensed under the MIT License (see `LICENSE`).
 Derived patches and companion source forks preserve their respective upstream licenses, attribution, and pinned source commits below.
 
+## Pectin graphics
+
+The [pectin](https://github.com/Cosmo/pectin/tree/b428f5c76b7e488dc79ac4d1be0ee3519b90302e)
+graphics sources, tests, GPU and HDMI drivers are copyright 2026 pectin contributors
+under the [MIT license](licenses/pectin.txt). They include work derived from
+[Cam396's original Project Malum](LICENSE).
+The shared request definitions live in `malum-kext/v3d_jobs.h`.
+The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
+to Malum. It omits the HEVC provider and its kernel calls.
+
+The V3D renderer, NIR options and compiler patches derive from Mesa 26.3.2.
+See the [Mesa](licenses/mesa.txt), [Mesa runtime](licenses/mesa-runtime.txt)
+and [LLVM and compiler-rt](licenses/llvm.txt) notices. These notices ship
+inside the signed bundle. The fixed shader recipes and manifest come from the same
+pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
+by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
+
 ## Companion Source Forks
 
 1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**
@@ -43,4 +60,4 @@ Derived patches and companion source forks preserve their respective upstream li
 6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and `malum-air2v3d` Broadcom V3D/NIR backend linkage)**
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
-   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`gen_v3d71_shaders.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.

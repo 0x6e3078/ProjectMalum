@@ -86,6 +86,26 @@ def load_bluetooth_hcd(path: Path) -> tuple[bytes, bytes]:
     descriptor = struct.pack("<QQII", BT_HCD_PA, len(payload), crc32, 0)
     return payload, descriptor
 
+def add_v3d_node(dt: DeviceTree) -> None:
+    # Register BCM2712 V3D 7.1 GPU node under /arm-io with its hardware GIC-400 SPIs
+    # (verified from bcm2712-rpi-5-b.dtb & Linux drivers/gpu/drm/v3d/v3d_irq.c):
+    #   source 0: HUB   (TFU + MMU) = GIC_SPI 250 -> INTID 282, level-high (kIOInterruptTypeLevel=1)
+    #   source 1: CORE0 (CL + CSD)  = GIC_SPI 249 -> INTID 281, level-high (kIOInterruptTypeLevel=1)
+    v3d_path = "/device-tree/arm-io/v3d"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if v3d_path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected vma2 V3D node or invalid GIC phandle")
+    dt.nodes[v3d_path] = {
+        "name": Property("name", b"v3d\x00"),
+        "compatible": Property("compatible", b"ravyn,pi5-v3d\x00"),
+        "reg": Property("reg", struct.pack("<QQQQ", 0x02000000, 0x4000, 0x02008000, 0x6000)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<IIII", 282, 1, 281, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(v3d_path)
+    dt.children[v3d_path] = []
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
@@ -359,7 +379,7 @@ def main():
         dt.put("/device-tree/chosen", "pi5-wifi-firmware", wifi_descriptor)
 
     # Register display-subsystem node under /arm-io so IOMobileFramebuffer.framework's
-    # getDisplayListNumber() counts Ref_FB = 1 and matches RavynPi5MobileFramebuffer!
+    # getDisplayListNumber() counts the reference framebuffer.
     disp_path = "/device-tree/arm-io/disp0"
     dt.nodes[disp_path] = {
         "name": Property("name", b"disp0\x00"),
@@ -368,6 +388,7 @@ def main():
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []
+    add_v3d_node(dt)
 
     # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 6 edge-triggered GIC-400 SPIs
     # starting at INTID 160 (SPI 128). Ported from Pectin (github.com/Cosmo/pectin, 60541f9).

@@ -1,0 +1,74 @@
+Mesa 26.3.2
+
+Copyright © 2014-2018 Broadcom
+  include/drm-uapi/v3d_drm.h
+
+Copyright © 2016 Broadcom
+  src/broadcom/compiler/nir_to_vir.c
+  src/broadcom/compiler/v3d_compiler.h
+
+Copyright © 2010 Intel Corporation
+Copyright © 2014-2017 Broadcom
+  src/broadcom/compiler/qpu_schedule.c
+
+Copyright © 2015 Broadcom
+  src/broadcom/compiler/v3d_nir_lower_txf_ms.c
+
+Copyright © 2016-2017 Broadcom
+  src/broadcom/compiler/vir.c
+
+Copyright © 2012 Intel Corporation
+Copyright © 2016 Broadcom
+  src/broadcom/compiler/vir_live_variables.c
+
+Copyright © 2014 Broadcom
+  src/broadcom/compiler/vir_opt_copy_propagate.c
+  src/broadcom/compiler/vir_register_allocate.c
+
+Copyright © 2019 Raspberry Pi Ltd
+  src/broadcom/vulkan/v3dv_cl.h
+  src/broadcom/vulkan/v3dv_cmd_buffer.c
+  src/broadcom/vulkan/v3dv_image.c
+  src/broadcom/vulkan/v3dv_pipeline.c
+
+Copyright © 2020 Raspberry Pi Ltd
+  src/broadcom/vulkan/v3dv_limits.h
+
+Copyright © 2021 Raspberry Pi Ltd
+  src/broadcom/vulkan/v3dvx_cmd_buffer.c
+  src/broadcom/vulkan/v3dvx_device.c
+  src/broadcom/vulkan/v3dvx_formats.c
+  src/broadcom/vulkan/v3dvx_image.c
+  src/broadcom/vulkan/v3dvx_meta_common.c
+  src/broadcom/vulkan/v3dvx_pipeline.c
+
+Copyright © 2014-2017 Broadcom
+  src/gallium/drivers/v3d/v3d_job.c
+  src/gallium/drivers/v3d/v3dx_draw.c
+  src/gallium/drivers/v3d/v3dx_emit.c
+  src/gallium/drivers/v3d/v3dx_job.c
+
+Copyright © 2017 Broadcom
+  src/gallium/drivers/v3d/v3dx_rcl.c
+
+Copyright © 2010 Intel Corporation
+  src/util/register_allocate.c
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
