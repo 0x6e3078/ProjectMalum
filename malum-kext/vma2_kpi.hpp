@@ -660,7 +660,7 @@ ravyn::CCFaultReporter *kpi_CCFaultReporter_withStreamWorkloop(ravyn::CCDataStre
 ravyn::IO80211FaultReporter *kpi_IO80211FaultReporter_allocWithParams(ravyn::CCFaultReporter *reporter);
 bool kpi_IOSkywalkEthernetInterface_initRegistrationInfo(void *self, void *regInfo, uint32_t version,
                                                          size_t size);
-void kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
+ravyn::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
 ravyn::IOSkywalkPacketBufferPool *kpi_IOSkywalkPacketBufferPool_withName(const char *name,
                                                                          ravyn::OSObject *owner,
                                                                          uint32_t flags,

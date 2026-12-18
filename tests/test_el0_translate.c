@@ -55,8 +55,65 @@ static int test_state(void) {
     return 0;
 }
 
+/* Issue #36: SHA3 results must land in the saved NEON context that XNU reloads on ERET. */
+static int test_sha3(void) {
+    static uint64_t ctx[0x350 / 8];
+    static uint64_t before[0x350 / 8];
+    arm_saved_state64_t *ss = (arm_saved_state64_t *)ctx;
+    uint64_t *q = ctx + CTX_NEON_Q_OFF / 8;
+    static const uint64_t inputs[3][2] = {
+        {0x0123456789abcdefULL, 0xfedcba9876543210ULL}, /* v1 */
+        {0x0f0f0f0f0f0f0f0fULL, 0x8000000000000001ULL}, /* v2 */
+        {0x00ff00ff00ff00ffULL, 0xffff0000ffff0000ULL}, /* v3 */
+    };
+    const struct {
+        uint32_t word, rd;
+        uint64_t lo, hi;
+    } cases[] = {
+        /* Expected values were checked against the real instructions under qemu-aarch64 -cpu max. */
+        /* eor3 v0.16b, v1.16b, v2.16b, v3.16b */
+        {0xce020c20, 0, 0x0ed34a97865bc21fULL, 0x8123ba9889ab3211ULL},
+        /* bcax v4.16b, v1.16b, v2.16b, v3.16b */
+        {0xce220c24, 4, 0x0e234a6786abc2efULL, 0xfedcba9876543211ULL},
+        /* rax1 v31.2d, v1.2d, v2.2d */
+        {0xce628c3f, 31, 0x1f3d5b7997b5d3f1ULL, 0xfedcba9876543213ULL},
+        /* xar v5.2d, v1.2d, v2.2d, #8 */
+        {0xce822025, 5, 0xe00e2c4a6886a4c2ULL, 0x117edcba98765432ULL},
+        /* xar v6.2d, v1.2d, v2.2d, #0 */
+        {0xce820026, 6, 0x0e2c4a6886a4c2e0ULL, 0x7edcba9876543211ULL},
+        /* eor3 v3.16b, v1.16b, v2.16b, v3.16b (destination aliases an input) */
+        {0xce020c23, 3, 0x0ed34a97865bc21fULL, 0x8123ba9889ab3211ULL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        memset(ctx, 0xa5, sizeof(ctx));
+        *(uint32_t *)((uint8_t *)ctx + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
+        memcpy(q + 2, inputs, sizeof(inputs));
+        ss->pc = 0x8000;
+        memcpy(before, ctx, sizeof(ctx));
+        CHECK(sha3_emulate(ss, cases[i].word) == SHIM_HANDLED);
+        CHECK(ss->pc == 0x8004);
+        CHECK(q[2 * cases[i].rd] == cases[i].lo && q[2 * cases[i].rd + 1] == cases[i].hi);
+        /* Nothing else in the context may change. */
+        ss->pc = 0x8000;
+        q[2 * cases[i].rd] = before[CTX_NEON_Q_OFF / 8 + 2 * cases[i].rd];
+        q[2 * cases[i].rd + 1] = before[CTX_NEON_Q_OFF / 8 + 2 * cases[i].rd + 1];
+        CHECK(!memcmp(ctx, before, sizeof(ctx)));
+    }
+    /* No NEON save area, or a non-SHA3 word (sha512h, eor3 with bit 15 set): leave everything alone. */
+    memset(ctx, 0, sizeof(ctx));
+    memcpy(before, ctx, sizeof(ctx));
+    CHECK(sha3_emulate(ss, 0xce020c20) == SHIM_UNHANDLED);
+    *(uint32_t *)((uint8_t *)ctx + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
+    memcpy(before, ctx, sizeof(ctx));
+    CHECK(sha3_emulate(ss, 0xce628020) == SHIM_UNHANDLED);
+    CHECK(sha3_emulate(ss, 0xce028c20) == SHIM_UNHANDLED);
+    CHECK(!memcmp(ctx, before, sizeof(ctx)));
+    return 0;
+}
+
 int main(void) {
     CHECK(test_state() == 0);
+    CHECK(test_sha3() == 0);
     uint32_t page[4096] = {0};
     page[0] = 0xd65f0fff;
     page[1] = 0xd503201f;

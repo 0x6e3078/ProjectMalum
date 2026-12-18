@@ -15,6 +15,7 @@
 #include "board_info.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
+#include "wifi_sdio_perf.hpp"
 
 namespace ravyn::sdio {
 
@@ -151,11 +152,11 @@ void apply_pinmux_and_power_on() noexcept {
     uint32_t iodir = g_host->gio.rd32(kGioIoDir);
     g_host->gio.wr32(kGioIoDir, iodir & ~kWlRegOnBit); // 0 = output
 
-    udelay(20000u);
+    kpi_IOSleep(20u);
 
     data = g_host->gio.rd32(kGioData);
     g_host->gio.wr32(kGioData, data | kWlRegOnBit);
-    udelay(150000u);
+    kpi_IOSleep(150u);
 }
 
 bool reset_host(uint8_t mask) noexcept {
@@ -208,9 +209,13 @@ void clear_cmd_dat_error_locked() noexcept {
 }
 
 bool wait_inhibit_clear_locked(uint32_t mask) noexcept {
-    for (int i = 0; i < 50000; ++i) {
+    for (uint32_t i = 0u; i < 50000u; ++i) {
         if ((g_host->mmio.rd32(kRegPresent) & mask) == 0u) return true;
-        udelay(2u);
+        if (i < wifi_perf::kCmdSpinIters) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     return false;
 }
@@ -224,7 +229,7 @@ bool send_cmd_locked(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32
     const uint32_t cmd_reg = ((cmd_idx & 0x3Fu) << 8) | (resp_flags & 0xFFu);
     g_host->mmio.wr32(kRegXferCmd, cmd_reg << 16);
 
-    for (int i = 0; i < 100000; ++i) {
+    for (uint32_t i = 0u; i < 100000u; ++i) {
         const uint32_t st = g_host->mmio.rd32(kRegIntStatus);
         if (st & 0x00008000u) {
             clear_cmd_dat_error_locked();
@@ -235,7 +240,11 @@ bool send_cmd_locked(uint32_t cmd_idx, uint32_t arg, uint32_t resp_flags, uint32
             if (resp0) *resp0 = g_host->mmio.rd32(kRegResp0);
             return true;
         }
-        udelay(1u);
+        if (i < wifi_perf::kCmdSpinIters) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     clear_cmd_dat_error_locked();
     return false;
@@ -284,7 +293,7 @@ bool cmd53_chunk_locked(bool write, uint8_t func, uint32_t addr, bool incr_addr,
 
     // Wait for Command Complete first
     bool cmd_done = false;
-    for (int i = 0; i < 100000; ++i) {
+    for (uint32_t i = 0u; i < 100000u; ++i) {
         const uint32_t st = g_host->mmio.rd32(kRegIntStatus);
         if (st & 0x00008000u) {
             clear_cmd_dat_error_locked();
@@ -295,7 +304,11 @@ bool cmd53_chunk_locked(bool write, uint8_t func, uint32_t addr, bool incr_addr,
             cmd_done = true;
             break;
         }
-        udelay(1u);
+        if (i < wifi_perf::kCmdSpinIters) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     if (!cmd_done) {
         clear_cmd_dat_error_locked();
@@ -308,13 +321,13 @@ bool cmd53_chunk_locked(bool write, uint8_t func, uint32_t addr, bool incr_addr,
         return false;
     }
 
-    // Stream PIO FIFO words block by block
-    const uint32_t words_per_blk = (static_cast<uint32_t>(blk_sz) + 3u) / 4u;
+    // Stream PIO FIFO words block by block directly through DATA_PORT with one DSB per block.
+    auto *data_port = reinterpret_cast<volatile uint32_t *>(g_host->mmio.raw() + kRegDataPort);
     const uint32_t ready_bit = write ? 0x00000010u : 0x00000020u; // BWR / BRR
     uint8_t *cur = buf;
     for (uint16_t b = 0u; b < blocks; ++b) {
         bool brdy = false;
-        for (int i = 0; i < 200000; ++i) {
+        for (uint32_t i = 0u; i < 200000u; ++i) {
             const uint32_t st = g_host->mmio.rd32(kRegIntStatus);
             if (st & 0x00008000u) {
                 clear_cmd_dat_error_locked();
@@ -325,38 +338,28 @@ bool cmd53_chunk_locked(bool write, uint8_t func, uint32_t addr, bool incr_addr,
                 brdy = true;
                 break;
             }
-            udelay(1u);
+            if (i < wifi_perf::kBlkReadySpinIters) {
+                __asm__ volatile("yield");
+            } else {
+                udelay(1u);
+            }
         }
         if (!brdy) {
             clear_cmd_dat_error_locked();
             return false;
         }
 
-        uint32_t rem = blk_sz;
-        for (uint32_t w = 0u; w < words_per_blk; ++w) {
-            if (write) {
-                uint32_t word = 0u;
-                const uint32_t take = (rem >= 4u) ? 4u : rem;
-                for (uint32_t k = 0u; k < take; ++k) {
-                    word |= static_cast<uint32_t>(cur[k]) << (8u * k);
-                }
-                g_host->mmio.wr32(kRegDataPort, word);
-                cur += take;
-                rem -= take;
-            } else {
-                const uint32_t word = g_host->mmio.rd32(kRegDataPort);
-                const uint32_t take = (rem >= 4u) ? 4u : rem;
-                for (uint32_t k = 0u; k < take; ++k) {
-                    cur[k] = static_cast<uint8_t>((word >> (8u * k)) & 0xFFu);
-                }
-                cur += take;
-                rem -= take;
-            }
+        if (write) {
+            wifi_perf::pio_write_block(data_port, cur, blk_sz);
+        } else {
+            wifi_perf::pio_read_block(data_port, cur, blk_sz);
         }
+        __asm__ volatile("dsb sy" ::: "memory");
+        cur += blk_sz;
     }
 
     // Wait for Transfer Complete (bit 1)
-    for (int i = 0; i < 100000; ++i) {
+    for (uint32_t i = 0u; i < 100000u; ++i) {
         const uint32_t st = g_host->mmio.rd32(kRegIntStatus);
         if (st & 0x00008000u) {
             clear_cmd_dat_error_locked();
@@ -366,7 +369,11 @@ bool cmd53_chunk_locked(bool write, uint8_t func, uint32_t addr, bool incr_addr,
             g_host->mmio.wr32(kRegIntStatus, 0x00000002u);
             return true;
         }
-        udelay(1u);
+        if (i < wifi_perf::kCmdSpinIters) {
+            __asm__ volatile("yield");
+        } else {
+            udelay(1u);
+        }
     }
     clear_cmd_dat_error_locked();
     return false;

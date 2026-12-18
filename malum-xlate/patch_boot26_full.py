@@ -160,7 +160,7 @@ SECTIONS {{
         binp = td / "ravyn_el1_shim.bin"
         subprocess.run([
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2",
-            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-fno-pic", "-fno-stack-protector",
+            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector",
             "-Wl,-T," + str(ld_script), str(SHIM_SRC), "-o", str(elf)
         ], check=True)
         sec_out = subprocess.check_output(["aarch64-linux-gnu-objdump", "-h", str(elf)], text=True)

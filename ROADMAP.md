@@ -26,7 +26,7 @@
 
 ### 3. Real Wall-Clock Time (RTC + NTP)
 - [x] Native `IORTC` driver for the Pi 5's DA9091 PMIC RTC via VideoCore mailbox (`malum-kext/rtc_bcm2712.cpp`), replacing the read-only `SYS_TIMER` shim.
-- [ ] Automatic `timed` NTP sync once Ethernet is online (needed on boards without the optional RTC battery).
+- [ ] Automatic `timed` NTP sync once Ethernet is online (needed on boards without the optional RTC battery) and mDNS/Bonjour `.local` over `en0` — host tooling and LaunchDaemon ready in `scripts/malum-time-mdns.sh`, `malum-xlate/build_nvme_image.py`, and `docs/TIME-AND-MDNS.md` (pending Pi bench verification).
 
 ---
 

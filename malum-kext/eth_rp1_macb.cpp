@@ -14,6 +14,7 @@
  */
 
 #include "eth_rp1_macb.hpp"
+#include "eth_tx.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
@@ -23,15 +24,15 @@ namespace ravyn::eth {
 
 namespace {
 
-inline constexpr uint64_t kPcie2Phys     = 0x1000120000ULL;
-inline constexpr uint64_t kRp1GemPhys    = 0x1f00100000ULL;
-inline constexpr uint32_t kPhyAddr       = 1u;   /* bcm2712-rpi-5-b.dts: ethernet-phy@1 */
-inline constexpr uint32_t kRxRingSize    = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
-inline constexpr uint32_t kTxRingSize    = 512u; /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
-inline constexpr uint32_t kRxBufSize     = 2048u;
-inline constexpr uint32_t kRxBufOffset   = 2u;   /* 2-byte RBOF -> 4-byte aligned IP header */
-inline constexpr uint32_t kNapiBatchMax  = 128u;
-inline constexpr uint32_t kTxMaxSegs     = 24u;
+inline constexpr uint64_t kPcie2Phys = 0x1000120000ULL;
+inline constexpr uint64_t kRp1GemPhys = 0x1f00100000ULL;
+inline constexpr uint32_t kPhyAddr = 1u;                     /* bcm2712-rpi-5-b.dts: ethernet-phy@1 */
+inline constexpr uint32_t kRxRingSize = 512u;                /* 512 * 16B = 8 KiB (uncached ml_io_map ring) */
+inline constexpr uint32_t kTxRingSize = eth_tx::kTxRingSize; /* 1024 * 16B = 16 KiB (full 16 KiB page) */
+inline constexpr uint32_t kRxBufSize = 2048u;
+inline constexpr uint32_t kRxBufOffset = 2u; /* 2-byte RBOF -> 4-byte aligned IP header */
+inline constexpr uint32_t kNapiBatchMax = 128u;
+inline constexpr uint32_t kTxMaxSegs = eth_tx::kTxMaxSegs;
 
 /* Cadence GEM register offsets */
 inline constexpr uint32_t kRegNcr        = 0x0000u; /* Network Control */
@@ -92,13 +93,13 @@ inline constexpr uint32_t kDmacfgRxbs2k  = ((kRxBufSize / 64u) << 16);
 inline constexpr uint32_t kDmacfgAddr64  = (1u << 30);
 
 /* RX/TX descriptor bits */
-inline constexpr uint32_t kRxAddrUsed    = (1u << 0);
-inline constexpr uint32_t kRxAddrWrap    = (1u << 1);
-inline constexpr uint32_t kRxCtrlSof     = (1u << 14);
-inline constexpr uint32_t kRxCtrlEof     = (1u << 15);
-inline constexpr uint32_t kTxCtrlLast    = (1u << 15);
-inline constexpr uint32_t kTxCtrlWrap    = (1u << 30);
-inline constexpr uint32_t kTxCtrlUsed    = (1u << 31);
+inline constexpr uint32_t kRxAddrUsed = (1u << 0);
+inline constexpr uint32_t kRxAddrWrap = (1u << 1);
+inline constexpr uint32_t kRxCtrlSof = (1u << 14);
+inline constexpr uint32_t kRxCtrlEof = (1u << 15);
+inline constexpr uint32_t kTxCtrlLast = eth_tx::kTxCtrlLast;
+inline constexpr uint32_t kTxCtrlWrap = eth_tx::kTxCtrlWrap;
+inline constexpr uint32_t kTxCtrlUsed = eth_tx::kTxCtrlUsed;
 
 /* RP1 GPIO/RIO/PAD bank offsets relative to RP1 BAR1. */
 inline constexpr uint32_t kRp1IoBank0 = 0x000D0000u;
@@ -186,12 +187,31 @@ struct alignas(16) GemDesc64 {
     volatile uint32_t resvd;
 };
 static_assert(sizeof(GemDesc64) == 16u, "GEM 64-bit DMA descriptor must be 16 bytes");
+static_assert(kTxRingSize * sizeof(GemDesc64) <= kHostPageSize, "TX ring must fit in one 16 KiB page");
+static_assert((kTxRingSize & (kTxRingSize - 1u)) == 0u, "TX ring size must be a power of two");
+static_assert(eth_tx::kTxLinSlots * eth_tx::kTxLinSlotSize <= kHostPageSize,
+              "TX bounce pool must fit in one 16 KiB page");
+static_assert(eth_tx::kTxMaxFrameLen <= eth_tx::kTxLinSlotSize,
+              "TX bounce slot must hold a maximum Ethernet frame");
 
 struct TxSlotMeta {
     mbuf_t mbuf;
     uint16_t desc_count;
     uint16_t byte_len;
-    bool uses_tx_lin; /* frame was copied into the shared tx_lin bounce buffer */
+    uint8_t tx_lin_slot; /* eth_tx::kTxLinNoSlot when zero-copy, else 0..kTxLinSlots-1 */
+};
+
+struct TxFreeBatch {
+    static constexpr uint32_t kCap = 64u;
+    mbuf_t items[kCap];
+    uint32_t count = 0u;
+
+    void flush() noexcept {
+        for (uint32_t i = 0; i < count; ++i) {
+            kpi_mbuf_freem(items[i]);
+        }
+        count = 0u;
+    }
 };
 
 /* Heap-allocated driver state to keep static .bss tiny */
@@ -216,9 +236,9 @@ struct DriverState {
     uint64_t tx_ring_pa;
     uint64_t dummy_pa;
     uint64_t tx_lin_pa;
-    bool tx_lin_busy;      /* tx_lin holds a frame the GEM has not finished sending */
-    uint64_t dma_hi_mask;  /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
-    uint64_t rp1_bar1_pa;  /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
+    eth_tx::BouncePool tx_lin_pool; /* 8 x 2 KiB bounce slots inside the 16 KiB tx_lin page */
+    uint64_t dma_hi_mask;           /* 0x10_0000_0000ULL (64 GiB hole-free RC_BAR4) */
+    uint64_t rp1_bar1_pa;           /* Live RP1 BAR1 CPU physical base (0x1c_0000_0000 or 0x1f_0000_0000) */
 
     mbuf_t rx_mbufs[kRxRingSize];
     TxSlotMeta tx_meta[kTxRingSize];
@@ -241,6 +261,7 @@ struct DriverState {
     uint64_t tx_packets;
     uint64_t rx_drops;
     uint64_t tx_drops;
+    eth_tx::Counters tx_counters;
 };
 
 DriverState *g_drv = nullptr;
@@ -312,11 +333,12 @@ bool reset_phy_via_rp1_gpio() noexcept {
     gpio.wr32(pad_off, 1u << 6u);
     gpio.wr32(rio_off + 0x2004u, mask); /* RIO_OE_SET */
 
-    /* BCM54213PE PHY reset is active-low on GPIO 32: assert 5 ms, then deassert. */
+    /* BCM54213PE PHY reset is active-low on GPIO 32: assert 5 ms, then deassert.
+     * Sleep cooperatively so concurrent IOKit/APFS/IOMFB boot threads can progress. */
     gpio.wr32(rio_off + 0x3000u, mask); /* RIO_OUT_CLR */
-    udelay(5000u);
+    kpi_IOSleep(5u);
     gpio.wr32(rio_off + 0x2000u, mask); /* RIO_OUT_SET */
-    udelay(150000u);
+    kpi_IOSleep(150u);
     return true;
 }
 
@@ -471,9 +493,9 @@ bool init_rings() noexcept {
         g_drv->tx_ring[i].addrh = 0u;
         g_drv->tx_ring[i].resvd = 0u;
         g_drv->tx_ring[i].ctrl = kTxCtrlUsed | ((i == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
-        g_drv->tx_meta[i] = {nullptr, 0u, 0u, false};
+        g_drv->tx_meta[i] = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
     }
-    g_drv->tx_lin_busy = false;
+    g_drv->tx_lin_pool = {};
     __asm__ volatile("dsb sy" ::: "memory");
 
     /* Pre-arm all 512 RX descriptors with fresh zero-copy XNU mbuf clusters */
@@ -493,25 +515,58 @@ bool init_rings() noexcept {
     return true;
 }
 
-/* Reclaim all hardware-completed TX descriptors (caller MUST hold tx_lock) */
-uint32_t reclaim_tx_locked() noexcept {
+/* Read and clear GEM TSR (including HRESP bit 8), recording per-reason hardware errors. */
+uint32_t poll_tsr_locked() noexcept {
+    const uint32_t tsr = g_drv->mmio.rd32(kRegTsr);
+    if ((tsr & eth_tx::kTsrClearMask) != 0u) {
+        g_drv->mmio.wr32(kRegTsr, tsr & eth_tx::kTsrClearMask);
+        if ((tsr & eth_tx::kTsrErrorMask) != 0u) {
+            eth_tx::record_tsr(g_drv->tx_counters, tsr);
+            const uint64_t errs = g_drv->tx_counters.total_hw_errors();
+            if (eth_tx::should_log_event(errs)) {
+                klog("[RAVYN-ETH] TX TSR error=0x%08x (und=%llu tfc=%llu hresp=%llu rle=%llu col=%llu)\n",
+                     tsr, static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_und),
+                     static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_tfc),
+                     static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_hresp),
+                     static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_rle),
+                     static_cast<unsigned long long>(g_drv->tx_counters.hw_tsr_col));
+            }
+        }
+    }
+    return tsr;
+}
+
+/* Reclaim hardware-completed TX descriptors (caller MUST hold tx_lock).
+ * Completed mbufs are queued in free_batch so kpi_mbuf_freem() runs outside tx_lock. */
+uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
     uint32_t reclaimed = 0u;
     __asm__ volatile("dsb ld" ::: "memory");
-    while (g_drv->tx_tail != g_drv->tx_head) {
+    while (g_drv->tx_tail != g_drv->tx_head && free_batch.count < TxFreeBatch::kCap) {
         const uint32_t idx = g_drv->tx_tail;
         GemDesc64 &d0 = g_drv->tx_ring[idx];
-        if ((d0.ctrl & kTxCtrlUsed) == 0u) break;
+        const uint32_t ctrl = d0.ctrl;
+        if ((ctrl & kTxCtrlUsed) == 0u) break;
+
+        if (eth_tx::record_desc_status(g_drv->tx_counters, ctrl)) {
+            const uint64_t errs = g_drv->tx_counters.hw_desc_err;
+            if (eth_tx::should_log_event(errs)) {
+                klog("[RAVYN-ETH] TX desc error ctrl=0x%08x idx=%u (desc_errs=%llu)\n", ctrl, idx,
+                     static_cast<unsigned long long>(errs));
+            }
+        }
 
         TxSlotMeta meta = g_drv->tx_meta[idx];
-        g_drv->tx_meta[idx] = {nullptr, 0u, 0u, false};
-        if (meta.uses_tx_lin) g_drv->tx_lin_busy = false;
+        g_drv->tx_meta[idx] = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
+        g_drv->tx_lin_pool.free(meta.tx_lin_slot);
         const uint32_t n = meta.desc_count ? meta.desc_count : 1u;
         for (uint32_t k = 0; k < n; ++k) {
             const uint32_t di = (idx + k) & (kTxRingSize - 1u);
             g_drv->tx_ring[di].ctrl = kTxCtrlUsed | ((di == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
         }
         g_drv->tx_tail = (idx + n) & (kTxRingSize - 1u);
-        if (meta.mbuf) kpi_mbuf_freem(meta.mbuf);
+        g_drv->tx_counters.reclaim_frames++;
+        g_drv->tx_counters.reclaim_descs += n;
+        if (meta.mbuf) free_batch.items[free_batch.count++] = meta.mbuf;
         reclaimed++;
     }
     if (reclaimed > 0u) {
@@ -620,13 +675,29 @@ uint32_t poll_rx_batch() noexcept {
  * ========================================================================= */
 errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     if (!m) return 0;
-    if (!g_drv || !g_drv->running) {
+    if (!g_drv) {
+        kpi_mbuf_freem(m);
+        return 0;
+    }
+    if (!g_drv->running) {
+        kpi_IOLockLock(g_drv->tx_lock);
+        g_drv->tx_counters.drop_not_running++;
+        kpi_IOLockUnlock(g_drv->tx_lock);
         kpi_mbuf_freem(m);
         return 0;
     }
 
     const size_t total_len = kpi_mbuf_pkthdr_len(m);
-    if (total_len < 14u || total_len > 1522u) {
+    if (total_len < eth_tx::kTxMinFrameLen || total_len > eth_tx::kTxMaxFrameLen) {
+        kpi_IOLockLock(g_drv->tx_lock);
+        g_drv->tx_counters.drop_bad_len++;
+        g_drv->tx_drops++;
+        const uint64_t n = g_drv->tx_counters.drop_bad_len;
+        kpi_IOLockUnlock(g_drv->tx_lock);
+        if (eth_tx::should_log_event(n)) {
+            klog("[RAVYN-ETH] TX drop reason=bad_len len=%zu (count=%llu)\n", total_len,
+                 static_cast<unsigned long long>(n));
+        }
         kpi_mbuf_freem(m);
         kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
         return 0;
@@ -634,49 +705,116 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
 
     kpi_bpf_tap_out(ifp, kDltEn10mb, m, nullptr, 0u);
 
-    kpi_IOLockLock(g_drv->tx_lock);
-
-    /* Clear any transient TX status errors (TSR W1C) */
-    const uint32_t tsr = g_drv->mmio.rd32(kRegTsr);
-    if ((tsr & 0xFFu) != 0u) {
-        g_drv->mmio.wr32(kRegTsr, tsr & 0xFFu);
-    }
-
-    reclaim_tx_locked();
-
-    /* Collect zero-copy physical segments of the mbuf chain */
+    /* Collect zero-copy physical segments (split at 16 KiB host page boundaries) and clean
+     * caches BEFORE taking tx_lock so the critical section stays minimal under line-rate load. */
     uint64_t seg_pa[kTxMaxSegs];
     uint32_t seg_len[kTxMaxSegs];
     uint32_t nsegs = 0u;
     bool need_linear = false;
+    eth_tx::LinearReason lin_reason = eth_tx::LinearReason::None;
 
     for (mbuf_t cur = m; cur != nullptr; cur = kpi_mbuf_next(cur)) {
         const size_t sl = kpi_mbuf_len(cur);
         if (sl == 0u) continue;
-        if (nsegs >= kTxMaxSegs) {
-            need_linear = true;
-            break;
-        }
         void *sd = kpi_mbuf_data(cur);
-        const uint64_t pa = sd ? kpi_mbuf_data_to_physical(sd) : 0ULL;
-        if (!pa) {
+        if (!sd) {
             need_linear = true;
+            lin_reason = eth_tx::LinearReason::BadPa;
             break;
         }
-        cpu_cache_clean_inv(sd, sl);
-        seg_pa[nsegs] = to_rp1_dma(pa);
-        seg_len[nsegs] = static_cast<uint32_t>(sl);
-        nsegs++;
+        uintptr_t chunk_vas[kTxMaxSegs];
+        uint32_t chunk_lens[kTxMaxSegs];
+        uint32_t chunk_n = 0u;
+        bool crossed_page = false;
+        const uint32_t room = (nsegs < kTxMaxSegs) ? (kTxMaxSegs - nsegs) : 0u;
+        if (!eth_tx::split_page_chunks(reinterpret_cast<uintptr_t>(sd), sl, kHostPageSize, chunk_vas,
+                                       chunk_lens, room, chunk_n, crossed_page)) {
+            need_linear = true;
+            lin_reason =
+                crossed_page ? eth_tx::LinearReason::PageCrossOverflow : eth_tx::LinearReason::TooManySegs;
+            break;
+        }
+        for (uint32_t c = 0u; c < chunk_n; ++c) {
+            auto *chunk_ptr = reinterpret_cast<void *>(chunk_vas[c]);
+            const uint64_t pa = kpi_mbuf_data_to_physical(chunk_ptr);
+            if (!pa) {
+                need_linear = true;
+                lin_reason = eth_tx::LinearReason::BadPa;
+                break;
+            }
+            cpu_cache_clean_inv(chunk_ptr, chunk_lens[c]);
+            seg_pa[nsegs] = to_rp1_dma(pa);
+            seg_len[nsegs] = chunk_lens[c];
+            nsegs++;
+        }
+        if (need_linear) break;
     }
 
     const uint32_t need_descs = need_linear ? 1u : nsegs;
-    const uint32_t used = (g_drv->tx_head - g_drv->tx_tail) & (kTxRingSize - 1u);
-    const uint32_t avail = (kTxRingSize - 1u) - used;
-    /* One bounce buffer: a second deep-chain frame must wait until the first is sent,
-     * or the copy would overwrite bytes the GEM is still reading. */
-    if (need_descs == 0u || need_descs > avail || (need_linear && g_drv->tx_lin_busy)) {
+    TxFreeBatch free_batch{};
+
+    kpi_IOLockLock(g_drv->tx_lock);
+
+    uint32_t tsr = poll_tsr_locked();
+    reclaim_tx_locked(free_batch);
+
+    eth_tx::SubmitBlock blk =
+        eth_tx::check_submit(g_drv->tx_head, g_drv->tx_tail, need_descs, need_linear, g_drv->tx_lin_pool);
+
+    /* Absorb brief TCP bursts without dropping: at 1 Gbps a 1514 B frame drains in ~12 us,
+     * so releasing tx_lock for 2 us steps lets GEM finish frames and NAPI reclaim cleanly. */
+    if (blk == eth_tx::SubmitBlock::RingFull || blk == eth_tx::SubmitBlock::LinBusy) {
+        for (uint32_t spin = 0u; spin < eth_tx::kTxReclaimWaitMaxSpins; ++spin) {
+            if ((tsr & eth_tx::kTsrTgo) == 0u && g_drv->tx_tail != g_drv->tx_head) {
+                g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
+            }
+            kpi_IOLockUnlock(g_drv->tx_lock);
+            free_batch.flush();
+            udelay(eth_tx::kTxReclaimWaitStepUs);
+            kpi_IOLockLock(g_drv->tx_lock);
+
+            if (!g_drv->running) {
+                g_drv->tx_counters.drop_not_running++;
+                kpi_IOLockUnlock(g_drv->tx_lock);
+                kpi_mbuf_freem(m);
+                return 0;
+            }
+            tsr = poll_tsr_locked();
+            reclaim_tx_locked(free_batch);
+            g_drv->tx_counters.submit_wait_spins++;
+            blk = eth_tx::check_submit(g_drv->tx_head, g_drv->tx_tail, need_descs, need_linear,
+                                       g_drv->tx_lin_pool);
+            if (blk == eth_tx::SubmitBlock::Ready) {
+                g_drv->tx_counters.submit_wait_ok++;
+                break;
+            }
+        }
+    }
+
+    if (blk != eth_tx::SubmitBlock::Ready) {
+        const char *reason = "unknown";
+        if (blk == eth_tx::SubmitBlock::ZeroSegs) {
+            g_drv->tx_counters.drop_zero_segs++;
+            reason = "zero_segs";
+        } else if (blk == eth_tx::SubmitBlock::RingFull) {
+            g_drv->tx_counters.drop_ring_full++;
+            reason = "ring_full";
+        } else if (blk == eth_tx::SubmitBlock::LinBusy) {
+            g_drv->tx_counters.drop_lin_busy++;
+            reason = "lin_busy";
+        }
         g_drv->tx_drops++;
+        const uint64_t total_drops = g_drv->tx_counters.total_drops();
+        const uint32_t used = eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail);
+        const uint32_t avail = eth_tx::ring_avail(g_drv->tx_head, g_drv->tx_tail);
+        const uint32_t lin_used = g_drv->tx_lin_pool.in_use();
         kpi_IOLockUnlock(g_drv->tx_lock);
+        free_batch.flush();
+        if (eth_tx::should_log_event(total_drops)) {
+            klog("[RAVYN-ETH] TX drop reason=%s need=%u used=%u avail=%u lin=%u/%u total_drops=%llu\n",
+                 reason, need_descs, used, avail, lin_used, eth_tx::kTxLinSlots,
+                 static_cast<unsigned long long>(total_drops));
+        }
         kpi_mbuf_freem(m);
         kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
         return 55; /* ENOBUFS */
@@ -684,10 +822,12 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
 
     const uint32_t head0 = g_drv->tx_head;
     if (need_linear) {
-        /* Rare deep-chain fallback: copy into physically contiguous TX buffer */
-        kpi_mbuf_copydata(m, 0u, total_len, g_drv->tx_lin_va);
-        cpu_cache_clean_inv(g_drv->tx_lin_va, total_len);
-        const uint64_t dma = to_rp1_dma(g_drv->tx_lin_pa);
+        const uint8_t slot = g_drv->tx_lin_pool.alloc();
+        const uint32_t slot_off = static_cast<uint32_t>(slot) * eth_tx::kTxLinSlotSize;
+        uint8_t *dst = g_drv->tx_lin_va + slot_off;
+        kpi_mbuf_copydata(m, 0u, total_len, dst);
+        cpu_cache_clean_inv(dst, total_len);
+        const uint64_t dma = to_rp1_dma(g_drv->tx_lin_pa + slot_off);
         GemDesc64 &d = g_drv->tx_ring[head0];
         d.addr = static_cast<uint32_t>(dma & 0xFFFFFFFFULL);
         d.addrh = static_cast<uint32_t>(dma >> 32);
@@ -696,9 +836,15 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
         d.ctrl = (static_cast<uint32_t>(total_len) & 0x3FFFu) | kTxCtrlLast |
                  ((head0 == kTxRingSize - 1u) ? kTxCtrlWrap : 0u);
         __asm__ volatile("dsb st" ::: "memory");
-        g_drv->tx_meta[head0] = {m, 1u, static_cast<uint16_t>(total_len), true};
-        g_drv->tx_lin_busy = true;
+        g_drv->tx_meta[head0] = {m, 1u, static_cast<uint16_t>(total_len), slot};
         g_drv->tx_head = (head0 + 1u) & (kTxRingSize - 1u);
+        g_drv->tx_counters.submit_linear++;
+        if (lin_reason == eth_tx::LinearReason::TooManySegs)
+            g_drv->tx_counters.linear_too_many_segs++;
+        else if (lin_reason == eth_tx::LinearReason::BadPa)
+            g_drv->tx_counters.linear_bad_pa++;
+        else if (lin_reason == eth_tx::LinearReason::PageCrossOverflow)
+            g_drv->tx_counters.linear_page_cross++;
     } else {
         /* Zero-copy scatter-gather on uncached TX ring: tail descriptors first, head LAST */
         for (uint32_t s = nsegs; s-- > 0u;) {
@@ -714,16 +860,22 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
             d.ctrl = ctrl; /* bit 31 TX_USED = 0 -> hardware owns descriptor */
         }
         __asm__ volatile("dsb st" ::: "memory");
-        g_drv->tx_meta[head0] = {m, static_cast<uint16_t>(nsegs), static_cast<uint16_t>(total_len), false};
+        g_drv->tx_meta[head0] = {m, static_cast<uint16_t>(nsegs), static_cast<uint16_t>(total_len),
+                                 eth_tx::kTxLinNoSlot};
         g_drv->tx_head = (head0 + nsegs) & (kTxRingSize - 1u);
     }
+
+    eth_tx::record_high_water(g_drv->tx_counters, eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail),
+                              g_drv->tx_lin_pool.in_use());
 
     /* Ring GEM hardware TX doorbell immediately (sub-2 us TX latency!) */
     g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
     g_drv->tx_packets++;
+    g_drv->tx_counters.submit_ok++;
     g_drv->last_activity_us = now_usec();
 
     kpi_IOLockUnlock(g_drv->tx_lock);
+    free_batch.flush();
     kpi_ifnet_stat_increment_out(ifp, 1u, total_len, 0u);
     return 0;
 }
@@ -811,9 +963,12 @@ void napi_worker_thread(void *) {
 
         uint32_t tx_n = 0u;
         if (g_drv->tx_tail != g_drv->tx_head) {
+            TxFreeBatch free_batch{};
             kpi_IOLockLock(g_drv->tx_lock);
-            tx_n = reclaim_tx_locked();
+            (void)poll_tsr_locked();
+            tx_n = reclaim_tx_locked(free_batch);
             kpi_IOLockUnlock(g_drv->tx_lock);
+            free_batch.flush();
         }
 
         const uint64_t now = now_usec();
@@ -827,8 +982,8 @@ void napi_worker_thread(void *) {
             continue;
         }
 
-        /* Periodically monitor BCM54213PE PHY link state every 2 seconds */
-        if (now - last_phy_us >= 2000000ULL) {
+        /* Poll BCM54213PE PHY link rapidly while negotiating, then every 2 s once up. */
+        if (now - last_phy_us >= link::poll_interval_us(g_drv->link_up)) {
             last_phy_us = now;
             poll_phy_link(true);
         }
@@ -1041,17 +1196,12 @@ bool register_ethernet() noexcept {
         return false;
     }
 
-    /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation. */
+    /* Advertise 10/100/1000 full+half duplex and restart auto-negotiation asynchronously.
+     * Gigabit auto-negotiation takes >1.5 s after GPIO32 reset; blocking boot here always timed out
+     * while napi_worker_thread polls link state at 200 ms intervals and brings en0 up in parallel. */
     (void)mdio_write(kPhyAddr, 4u, 0x01E1u);
     (void)mdio_write(kPhyAddr, 9u, 0x0300u);
     (void)mdio_write(kPhyAddr, 0u, 0x1200u);
-    const bool phy_linked = platform::wait_us_until(1000000u, 10000u, []() noexcept {
-        const int bmsr = mdio_read(kPhyAddr, 1u);
-        return bmsr >= 0 && (bmsr & 0xFFFF) != 0xFFFF && (bmsr & 0x0024u) == 0x0024u;
-    });
-    if (!phy_linked) {
-        klog("[RAVYN-ETH] PHY no link after auto-negotiation wait; continuing\n");
-    }
 
     /* Allocate 64-bit DMA rings & pre-arm 256 zero-copy RX mbufs */
     if (!init_rings()) {
@@ -1092,13 +1242,11 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegHrb, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegHrt, 0xFFFFFFFFu);
 
-    /* Query negotiated PHY link speed/duplex & configure GEM_NCFGR. */
+    /* Query live PHY link speed/duplex without blocking; napi_worker_thread tracks negotiation. */
     g_drv->mtu = 1500u;
     g_drv->speed_mbps = 1000u;
     g_drv->full_duplex = true;
-    if (phy_linked) {
-        (void)poll_phy_link(true);
-    } else {
+    if (!poll_phy_link(true)) {
         apply_mac_link_config(1000u, true, false);
     }
 
@@ -1191,4 +1339,13 @@ uint64_t rp1_bar1_phys() noexcept {
     return (g_drv && g_drv->rp1_bar1_pa) ? g_drv->rp1_bar1_pa : 0x1c00000000ULL;
 }
 
-}  // namespace ravyn::eth
+eth_tx::Counters get_tx_counters() noexcept {
+    eth_tx::Counters snap{};
+    if (!g_drv || !g_drv->tx_lock) return snap;
+    kpi_IOLockLock(g_drv->tx_lock);
+    snap = g_drv->tx_counters;
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    return snap;
+}
+
+} // namespace ravyn::eth

@@ -43,6 +43,9 @@ Requires Python 3.10+. Run from the repository root.
    python3 malum-xlate/inject_el1_shim.py    # vma2_arm64.img -> vma2_arm64_e.img
    ```
 
+   Pass `--csr-config <mask|preset|flags>` (default `0x1ff7`, presets `baseline`/`minimal`/`strict`) to
+   override `csr_active_config` on fresh injection or `--reinject` (see `docs/SIP-MINIMAL.md`).
+
 3. Build and inject the Pi 5 driver suite (needs `clang`, `ld.lld` and `llvm-objcopy`;
    on Raspberry Pi OS: `sudo apt install clang lld llvm`):
 
@@ -226,8 +229,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
 - with `--root-ssh-key`, enables sshd with that key for root and `UsePAM no` (sshd drops the connection in
   PAM's account stage here).
 - adds a LaunchDaemon (`local.malum.netsetup`) that runs `networksetup -detectnewhardware` at boot, which
-  creates the Ethernet service so en0 gets a DHCP lease, and with `--hostname` sets the computer, Bonjour
-  and host names (otherwise macOS calls itself `Apple-Virtual-Machine-1`), and with `--timezone` the time
+  creates the Ethernet service so en0 gets a DHCP lease, enables `timed` NTP sync (`--ntp-server`, default
+  `time.apple.com`; opt out with `--no-ntp`), with `--hostname` sets the computer, Bonjour (`.local`), and
+  host names (otherwise macOS calls itself `Apple-Virtual-Machine-1`), and with `--timezone` sets the time
   zone (otherwise Pacific).
 - with `--ip`, adds a LaunchDaemon (`local.malum.en0`) that also sets that static address on en0, so SSH
   has a fixed address alongside the DHCP one.
@@ -271,5 +275,6 @@ sudo reboot '0 tryboot'
 ## Architectural Guarantees
 
 - **Pure EL1 execution:** `HCR_EL2.VM = 0` — macOS owns the MMU, page tables, exceptions, and physical RAM directly at native Cortex-A76 clock speed.
+- **Native PSCI shutdown and restart:** `inject_el1_shim.py` patches XNU's `halt_all_cpus(reboot)` (in both fresh and `--reinject` modes) to issue `HVC #0` with PSCI `SYSTEM_OFF` (`0x84000008`) or `SYSTEM_RESET` (`0x84000009`), and `malum_el2.c` flushes the PL011 UART before forwarding the call to Pi 5 firmware via `SMC #0`.
 - **No Apple binaries distributed:** All scripts operate on a legally obtained macOS 27.2.1 IPSW / `vma2` kernelcache supplied by the user.
 - **Clean-room KPI resolution:** Works hand-in-hand with [`malum-kext`](../malum-kext/) so every kernel hook is resolved dynamically from the target kernelcache symbol/Mach-O layout.

@@ -940,9 +940,9 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         g_ctl.read_only = false;
     }
 
-    /* Quick 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts); opt out with malum_sd_bench=0. */
+    /* Optional 8 MiB sequential read self-benchmark (16 x 512 KiB ADMA2 bursts); opt in with malum_sd_bench=1. */
     uint32_t mbps = 0u;
-    int bench_arg = 1;
+    int bench_arg = 0;
     const bool bench_present = kpi_PE_parse_boot_argn("malum_sd_bench", &bench_arg, sizeof(bench_arg));
     if (sd::bench_enabled(bench_present, bench_arg) && g_ctl.block_count >= 16384ULL) {
         const uint64_t t0 = now_usec();

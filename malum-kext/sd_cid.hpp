@@ -151,7 +151,7 @@ inline CardIdentity decode_sdhci_cid(const uint32_t resp[4], bool sdhc) noexcept
 }
 
 inline constexpr bool bench_enabled(bool arg_present, int arg_val) noexcept {
-    return !(arg_present && arg_val == 0);
+    return arg_present && arg_val != 0;
 }
 
 /* bcm2712-rpi-5-b.dts (&sdio1): cd-gpios = <&gio_aon 5 GPIO_ACTIVE_LOW>;

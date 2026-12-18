@@ -112,3 +112,6 @@ class TestPi5Board(unittest.TestCase):
 
     def test_link_registry_props(self):
         self.run_case("link_registry_props")
+
+    def test_gencmd_framing(self):
+        self.run_case("gencmd_framing")

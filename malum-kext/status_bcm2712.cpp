@@ -1,5 +1,6 @@
 /* One named IOService under IOResources. It needs no custom methods or user client. */
 #include "status_bcm2712.hpp"
+#include "eth_rp1_macb.hpp"
 #include "led_bcm2712.hpp"
 #include "pmic_rails.hpp"
 #include "vma2_kpi.hpp"
@@ -17,6 +18,18 @@ struct Property {
     board::Reading last{};
     void set(IOService *svc, uint32_t value) noexcept {
         if (last.changed(value) && kpi_IORegistryEntry_setPropU64(svc, key, value, 64u)) last = {value, true};
+    }
+};
+
+struct Property64 {
+    const char *key;
+    uint64_t last = 0u;
+    bool valid = false;
+    void set(IOService *svc, uint64_t value) noexcept {
+        if ((!valid || value != last) && kpi_IORegistryEntry_setPropU64(svc, key, value, 64u)) {
+            last = value;
+            valid = true;
+        }
     }
 };
 
@@ -67,6 +80,7 @@ bool publish(const Stages &s) noexcept {
     put("SMC", s.smc);
     put("Header", s.header);
     put("HDMIAudio", s.hdmi_audio);
+    put("BootInitMs", s.boot_init_ms);
     uint32_t fw;
     if (mbox::firmware_revision(fw)) put("FirmwareRevision", fw);
     if (mbox::board_revision()) put("BoardRevision", mbox::board_revision());
@@ -111,6 +125,30 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
     const bool arm_ok = arm.sample(svc, mbox::kClkArm, mbox::arm_target_hz());
     const bool v3d_ok = v3d.sample(svc, mbox::kClkV3d, mbox::v3d_target_hz());
     clocks_valid.set(svc, arm_ok && v3d_ok);
+
+    if (eth::is_online()) {
+        const eth_tx::Counters tx = eth::get_tx_counters();
+        static Property64 eth_tx_ok{"EthTxPackets"};
+        static Property64 eth_tx_drops{"EthTxDrops"};
+        static Property64 eth_tx_drop_ring{"EthTxDropRingFull"};
+        static Property64 eth_tx_drop_lin{"EthTxDropLinBusy"};
+        static Property64 eth_tx_drop_len{"EthTxDropBadLen"};
+        static Property64 eth_tx_drop_zero{"EthTxDropZeroSegs"};
+        static Property64 eth_tx_wait_ok{"EthTxWaitOk"};
+        static Property64 eth_tx_linear{"EthTxLinear"};
+        static Property64 eth_tx_hw_err{"EthTxHwErrors"};
+        static Property eth_tx_hwm{"EthTxRingHighWater"};
+        eth_tx_ok.set(svc, tx.submit_ok);
+        eth_tx_drops.set(svc, tx.total_drops());
+        eth_tx_drop_ring.set(svc, tx.drop_ring_full);
+        eth_tx_drop_lin.set(svc, tx.drop_lin_busy);
+        eth_tx_drop_len.set(svc, tx.drop_bad_len);
+        eth_tx_drop_zero.set(svc, tx.drop_zero_segs);
+        eth_tx_wait_ok.set(svc, tx.submit_wait_ok);
+        eth_tx_linear.set(svc, tx.submit_linear);
+        eth_tx_hw_err.set(svc, tx.total_hw_errors());
+        eth_tx_hwm.set(svc, tx.ring_high_water);
+    }
 }
 
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */

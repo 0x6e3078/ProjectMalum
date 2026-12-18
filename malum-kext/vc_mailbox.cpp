@@ -37,8 +37,7 @@ inline constexpr uint32_t kTagGetTurbo = 0x00030009u;
 inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
 inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
-inline constexpr uint32_t kTagGetGencmdResult = 0x00030080u;
-inline constexpr uint32_t kGencmdMaxString = 1024u;
+inline constexpr uint32_t kGencmdMaxString = board::kGencmdMaxString;
 inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
 inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
 inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
@@ -880,30 +879,12 @@ bool get_board_serial(char (&out)[17]) noexcept {
 bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status) noexcept {
     if (out && out_len) out[0] = '\0';
     if (!g.ready || !cmd || !out || out_len < 2u) return false;
-    uint32_t len = 0;
-    while (cmd[len])
-        ++len;
-    if (len + 1u >= kGencmdMaxString) return false;
 
-    /* Layout used by vcgencmd: {size, code, tag, buf_len, req_len, status, string[1024], end}. */
-    constexpr uint32_t kWords = 6u + kGencmdMaxString / 4u + 1u;
-    static_assert(kWords * 4u <= proto::kSlotBytes, "gencmd request must fit a 2 KiB DMA slot");
-    uint32_t req[kWords];
-    mem_zero(req, sizeof(req));
-    req[0] = kWords * 4u;
-    req[2] = kTagGetGencmdResult;
-    req[3] = kGencmdMaxString;
-    auto *str = reinterpret_cast<char *>(&req[6]);
-    for (uint32_t i = 0; i < len; ++i)
-        str[i] = cmd[i];
-    if (!call_property(req, kWords, proto::kGencmdTimeoutUs)) return false;
-    if ((req[4] & 0x80000000u) == 0u) return false;
-    if (out_status) *out_status = req[5];
-    uint32_t i = 0;
-    for (; i + 1u < out_len && i < kGencmdMaxString && str[i]; ++i)
-        out[i] = str[i];
-    out[i] = '\0';
-    return true;
+    static_assert(board::kGencmdWords * 4u <= proto::kSlotBytes, "gencmd request must fit a 2 KiB DMA slot");
+    uint32_t req[board::kGencmdWords];
+    if (!board::build_gencmd_request(cmd, req)) return false;
+    if (!call_property(req, board::kGencmdWords, proto::kGencmdTimeoutUs)) return false;
+    return board::parse_gencmd_reply(req, out, out_len, out_status);
 }
 
 bool get_board_mac(uint8_t out_mac[6]) noexcept {

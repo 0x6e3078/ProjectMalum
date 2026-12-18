@@ -14,19 +14,6 @@ inline void *operator new(size_t, void *memory) noexcept {
 namespace ravyn::wifi_native::native {
 namespace {
 
-struct PendingEapolReply {
-    bool active;
-    uint8_t frame[192];
-    size_t frame_len;
-    Wpa2Supplicant::Action action;
-    uint8_t tk[16];
-    uint8_t gtk[32];
-    uint8_t rsc[6];
-    uint8_t gtk_index;
-    bool have_gtk;
-    unsigned attempts;
-};
-
 struct NativeStation {
     sdio::Bcm2712Host host;
     Backplane bus{host};
@@ -216,17 +203,7 @@ void receive_frame(void *context, ByteView frame) noexcept {
             res.action == Wpa2Supplicant::Action::InstallGtkAndSendG2) {
             auto &p = station.pending_eapol;
             erase_secret(&p, sizeof(p));
-            if (res.reply_len <= sizeof(p.frame)) {
-                p.active = true;
-                mem_copy(p.frame, res.reply, res.reply_len);
-                p.frame_len = res.reply_len;
-                p.action = res.action;
-                mem_copy(p.tk, res.tk, sizeof(p.tk));
-                mem_copy(p.gtk, res.gtk, sizeof(p.gtk));
-                mem_copy(p.rsc, res.rsc, sizeof(p.rsc));
-                p.gtk_index = res.gtk_index;
-                p.have_gtk = res.have_gtk;
-                p.attempts = 0;
+            if (stage_pending_eapol(p, res)) {
                 flush_pending_eapol(station);
             }
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {

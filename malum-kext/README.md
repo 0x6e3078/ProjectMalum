@@ -18,6 +18,7 @@
 | `sysinfo_pi5.cpp/.hpp` | **System Information & Board Detection** | Detects Pi 5, CM5 (eMMC/Lite), Pi 500, and Pi 500+ from firmware board revisions; publishes LPDDR4X MR5 vendor, SPI EEPROM bootloader version, product/SoC names, and Cortex-A76 cluster properties to `IODeviceTree` |
 | `firmware_fdt.hpp`, `fdt_cooling.hpp`, `fdt_console.hpp` | **Firmware FDT Reader & Topology** | Bounded freestanding FDT v17+ reader for the Pi firmware DTB handed over in `/chosen/firmware-fdt`, plus cooling fan and console route discovery |
 | `boot_device.cpp/.hpp`, `partition_map.hpp`, `storage_props.hpp`, `storage_media.hpp`, `block_io.hpp` | **Deterministic Root Selection** | Reads `/chosen/bootargs` (`root=PARTUUID=`) and `/chosen/bootloader` (`boot-mode`) from the firmware FDT to install `/chosen/root-matching`, defer non-startup SD/NVMe/USB disks until after `IOFindBSDRoot`, and publish `/chosen/boot-uuid` |
+| `eth_rp1_macb.cpp/.hpp`, `eth_tx.hpp`, `link_state.hpp` | **RP1 Gigabit Ethernet (`en0`)** | Cadence GEM 64-bit SG DMA (512 RX / 1024 TX descriptors in 16 KiB uncached rings), 8-slot TX bounce pool, page-boundary SG split, bounded reclaim-wait backpressure, HW checksum offload, BCM54213PE MDIO link state, and per-reason `EthTx*` telemetry on `RavynPi5Status` |
 | `usb_storage_rp1.cpp/.hpp`, `usb_attachment.hpp`, `usb_bulk_storage.hpp` | **RP1 USB Mass Storage** | Lock-free hot-unplug lifecycle (`Attachment`), BOT 1.0 framing/retry/reset recovery, USB 2.0 120 KiB / SuperSpeed 256 KiB chunk capping, and USB SSD startup-disk support |
 | `rtc_bcm2712.cpp/.hpp` | **Real-Time Clock (`IORTC`)** | Native macOS RTC backed by the DA9091 PMIC RTC through VideoCore mailbox tags: read/set epoch, alarm, and RTC battery voltage reporting |
 | `smc_pi5.cpp/.hpp`, `smc_keys.hpp`, `pmic_rails.hpp` | **AppleSMC, HID Thermal Sensors & PMIC Rails** | Native `AppleSMC` subclass (`RavynPi5SMC` / `RavynPi5SMCClient`, selector 2) plus Apple Silicon `IOHIDEventService` thermal sensors (`0xFF00/0x0005`), exposing live SoC/NVMe die temperatures, DA9091 PMIC `VDD_CORE` voltage/current, all 14 PMIC rails on `RavynPi5Status`, and read-only RP1 PWM1 fan RPM while Malum's fan controller and overclock safeguards stay in charge |
@@ -53,10 +54,11 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_sdhci_rw` | `0` | Set to `1` to allow writes through the SD block device. |
 | `ravyn_sdhci_no_uhs` | `0` | Set to `1` to skip the 1.8 V UHS pass and use 3.3 V. |
 | `ravyn_sdhci_no_dma` | `0` | Set to `1` to use programmed I/O for SD transfers. |
-| `malum_sd_bench` | `1` | Set to `0` to skip the 8 MiB sequential read benchmark during SD init. |
+| `malum_sd_bench` | `0` | Set to `1` to run the 8 MiB sequential read benchmark during SD init. |
 | `malum_sd_removable` | `0` | Set to `1` to report the microSD slot as removable/ejectable and log `gio_aon[5]` insert/remove transitions (no hot re-init). |
 | `ravyn_gpt_repair` | `0` | **Writes SD sectors 0 and 1** independently of `ravyn_sdhci_rw`. Set to `1` only for recovery of missing protective MBR and primary GPT signatures using a valid backup header. |
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. |
+| `malum_nvme` | `1` | Set to `0` to skip Stage 2b PCIe1/NVMe bring-up on systems with no NVMe HAT attached. |
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |

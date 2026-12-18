@@ -9,12 +9,65 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 
 import build_nvme_image as bni  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey jeff@macmini"
+
+
+class TestValidateNtpServer(unittest.TestCase):
+    def test_valid_servers(self) -> None:
+        for host in ("time.apple.com", "pool.ntp.org", "0.us.pool.ntp.org", "192.168.1.1"):
+            self.assertTrue(bni.validate_ntp_server(host), host)
+
+    def test_invalid_servers(self) -> None:
+        for host in ("", "-bad.host", "bad.host-", ".leading", "trailing.", "a..b", "time.apple.com;id", "a b"):
+            self.assertFalse(bni.validate_ntp_server(host), host)
+
+
+class TestProvisionDataHost(unittest.TestCase):
+    """Non-root unit tests for provision_data (mocking os.chown so they run in Linux CI)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def disabled(self) -> dict:
+        return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd/disabled.plist").read_bytes())
+
+    def test_ntp_server_configures_timed_and_netsetup(self) -> None:
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, "malum", "America/Chicago", "time.apple.com")
+        self.assertEqual(
+            self.disabled(),
+            {**bni.DISABLED_SERVICES, **dict.fromkeys(bni.IDLE_DAEMONS, True), "com.apple.timed": False},
+        )
+        netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
+        self.assertEqual(
+            netsetup["ProgramArguments"],
+            [
+                "/bin/sh",
+                "-c",
+                "/usr/sbin/networksetup -detectnewhardware; /usr/sbin/scutil --set ComputerName malum; "
+                "/usr/sbin/scutil --set LocalHostName malum; /usr/sbin/scutil --set HostName malum; "
+                "/usr/sbin/systemsetup -settimezone America/Chicago; "
+                "/usr/sbin/systemsetup -setnetworktimeserver time.apple.com; "
+                "/usr/sbin/systemsetup -setusingnetworktime on",
+            ],
+        )
+
+    def test_no_ntp_omits_timed_override_and_ntp_commands(self) -> None:
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, ntp_server=None)
+        self.assertNotIn("com.apple.timed", self.disabled())
+        netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
+        self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c", "/usr/sbin/networksetup -detectnewhardware"])
 
 
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")

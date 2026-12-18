@@ -1,0 +1,174 @@
+#!/bin/bash -p
+# Ported from Pectin (github.com/Cosmo/pectin, 8e19239) by Cosmo; used with permission.
+# The privileged entry point never accepts a path, mount option or command string.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+unset CDPATH
+helper=/usr/local/libexec/malum-boot
+
+fail() {
+    printf 'malum-boot: %s\n' "$*" >&2
+    exit 1
+}
+
+field() {
+    /usr/bin/plutil -extract "$2" raw -expect "${3:-string}" - <<<"$1" ||
+        fail "Cannot read $2 from the system report"
+}
+
+check_platform() {
+    local rev
+    rev=$(/usr/sbin/ioreg -ar -n RavynPi5Status -d 1 |
+        /usr/bin/plutil -extract 0.BoardRevision raw -expect integer -) ||
+        fail 'Run this on a Raspberry Pi 5 running Project Malum'
+    [[ $rev =~ ^[0-9]+$ && $rev -gt 0 ]] || fail 'Unknown Project Malum runtime'
+}
+
+# Only an omitted selector uses the physical store backing the running macOS.
+current_drive() {
+    local root store_id store
+    root=$(/usr/sbin/diskutil info -plist /)
+    [[ $(field "$root" APFSPhysicalStores array) == 1 ]] ||
+        fail 'Cannot identify one APFS store. Select a drive from malum-boot list.'
+    store_id=$(field "$root" APFSPhysicalStores.0.APFSPhysicalStore)
+    [[ $store_id =~ ^disk[0-9]+s[0-9]+$ ]] || fail 'Invalid APFS store identifier'
+    store=$(/usr/sbin/diskutil info -plist "$store_id")
+    [[ $(field "$store" Content) == Apple_APFS ]] || fail 'Expected a physical APFS partition'
+    field "$store" ParentWholeDisk
+}
+
+# Resolve by BSD identifier on the chosen physical disk. Clones can share UUIDs.
+read_volume() {
+    local info uuid
+    info=$(/usr/sbin/diskutil info -plist "$device")
+    [[ $(field "$info" DeviceIdentifier) == "$device" &&
+       $(field "$info" ParentWholeDisk) == "$parent" &&
+       $(field "$info" DiskUUID) == "$partition" &&
+       $(field "$info" VolumeUUID) == "$volume" &&
+       $(field "$info" Content) == EFI &&
+       $(field "$info" VolumeName) == BOOT &&
+       $(field "$info" FilesystemType) == msdos &&
+       $(field "$info" FilesystemName) == 'MS-DOS FAT32' ]] ||
+        fail "Cannot confirm FAT32 BOOT on $parent"
+    for uuid in "$partition" "$volume"; do
+        [[ $uuid =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] ||
+            fail 'Invalid BOOT identity'
+    done
+    mount_point=$(field "$info" MountPoint)
+    writable=$(field "$info" WritableVolume bool)
+}
+
+# A drive may have several EFI partitions. Only a volume labelled BOOT qualifies.
+inspect_partition() {
+    local part=$1 disk
+    [[ $device =~ ^disk[0-9]+s[0-9]+$ && $device == "${parent}s"* ]] ||
+        fail 'Partition does not belong to selected drive'
+    partition=$(field "$map" "$part.DiskUUID")
+    volume=$(field "$map" "$part.VolumeUUID")
+    disk=$(/usr/sbin/diskutil info -plist "$parent")
+    [[ $(field "$disk" DeviceIdentifier) == "$parent" &&
+       $(field "$disk" VirtualOrPhysical) == Physical &&
+       $(field "$disk" Content) == GUID_partition_scheme ]] || fail "Cannot confirm physical drive $parent"
+    read_volume
+    if [[ -z $target ]]; then
+        local size model bus
+        size=$(field "$disk" TotalSize integer)
+        model=$(field "$disk" MediaName)
+        bus=$(field "$disk" BusProtocol)
+        printf '%-8s %-11s %-8s %6d GB  %s  [%s]\n' "$parent" "$device" "$bus" \
+            "$(((size + 500000000) / 1000000000))" "$model" "${mount_point:-unmounted}"
+    fi
+}
+
+# List eligible volumes, or resolve exactly one on the requested drive.
+discover() {
+    local target=$1 drive map disks d entry candidate parts n i part name leaf matches=0
+    drive=${target%%s[0-9]*}
+    map=$(/usr/sbin/diskutil list -plist physical)
+    disks=$(field "$map" AllDisksAndPartitions array)
+    for ((d=0; d<disks; d++)); do
+        entry=AllDisksAndPartitions.$d
+        candidate=$(field "$map" "$entry.DeviceIdentifier")
+        [[ -z $drive || $candidate == "$drive" ]] || continue
+        [[ $candidate =~ ^disk[0-9]+$ ]] || fail 'Invalid physical disk identifier'
+        [[ $(field "$map" "$entry.Content") == GUID_partition_scheme ]] || continue
+        parts=$entry.Partitions
+        n=$(field "$map" "$parts" array)
+        for ((i=0; i<n; i++)); do
+            part=$parts.$i
+            [[ $(field "$map" "$part.Content") == EFI ]] || continue
+            # Unlabelled EFI partitions are common on unrelated drives.
+            name=$(/usr/bin/plutil -extract "$part.VolumeName" raw -expect string - <<<"$map" 2>/dev/null) || continue
+            [[ $name == BOOT ]] || continue
+            leaf=$(field "$map" "$part.DeviceIdentifier")
+            [[ $target == "$drive" || $target == "$leaf" ]] || continue
+            parent=$candidate
+            device=$leaf
+            ((matches+=1))
+            [[ -z $target || $matches == 1 ]] || fail "Multiple BOOT partitions on $parent. Specify a partition."
+            if [[ -z $target ]]; then
+                # One unreadable volume must not obscure the rest of the list.
+                ( inspect_partition "$part" ) || printf 'Skipping %s\n' "$device" >&2
+            else
+                inspect_partition "$part"
+            fi
+        done
+    done
+    if (( matches == 0 )); then
+        [[ -z $target ]] || fail "No eligible BOOT partition on $target"
+        echo 'No eligible BOOT partitions found.'
+    fi
+}
+
+report() {
+    printf 'BOOT (%s on %s)  EFI System Partition, FAT32\n' "$device" "$parent"
+    printf 'Partition UUID: %s\nVolume UUID:    %s\n' "$partition" "$volume"
+    if [[ -z $mount_point ]]; then
+        echo 'Unmounted'
+    else
+        printf 'Mounted at %s (writable: %s)\n' "$mount_point" "$writable"
+    fi
+}
+
+main() {
+    local action=${1:-} target=${2:-} before
+    local usage='Usage: malum-boot list | {status|mount|unmount} [diskN|diskNsM]'
+    case "$action" in
+        list) [[ $# == 1 ]] || fail "$usage" ;;
+        status|mount|unmount)
+            [[ $# == 1 || ( $# == 2 && $target =~ ^disk[0-9]+(s[0-9]+)?$ ) ]] || fail "$usage"
+            if [[ $action != status && $EUID != 0 ]]; then
+                [[ -x $helper ]] || fail 'Maintenance requires setup on this board'
+                exec /usr/bin/sudo -n "$helper" "$@"
+            fi ;;
+        *) fail "$usage" ;;
+    esac
+
+    cd /
+    check_platform
+    if [[ $action == list ]]; then discover ''; return; fi
+    if [[ -z $target ]]; then
+        target=$(current_drive)
+        [[ $target =~ ^disk[0-9]+$ ]] || fail 'Invalid APFS parent drive'
+    fi
+    discover "$target"
+    if [[ $action == status ]]; then report; return; fi
+
+    before="$device $partition $volume"
+    if [[ $action == mount && -z $mount_point ]]; then
+        /usr/sbin/diskutil mount nobrowse "$device"
+    elif [[ $action == unmount && -n $mount_point ]]; then
+        /bin/sync
+        /usr/sbin/diskutil unmount "$device"
+    fi
+    discover "$target"
+    [[ "$device $partition $volume" == "$before" ]] || fail 'BOOT identity changed during the operation'
+    report
+    if [[ $action == mount ]]; then
+        [[ -n $mount_point && $writable == true ]] || fail 'BOOT is not mounted writable. Stop before copying files.'
+    else
+        [[ -z $mount_point ]] || fail 'BOOT remains mounted. Do not restart.'
+    fi
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

@@ -1,0 +1,202 @@
+#pragma once
+/* Pure RP1 Cadence GEM TX ring, bounce-pool, page-boundary splitter, and per-reason
+ * submit/reclaim/hardware-error counter logic shared by eth_rp1_macb.cpp and host tests. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace ravyn::eth_tx {
+
+/* Full 16 KiB ARM64 page holds 1024 x 16-byte 64-bit GEM TX descriptors (no extra page). */
+inline constexpr uint32_t kTxRingSize = 1024u;
+inline constexpr uint32_t kTxMaxSegs = 24u;
+
+/* Full 16 KiB ARM64 page holds 8 x 2 KiB contiguous TX linearize bounce slots. */
+inline constexpr uint32_t kTxLinSlots = 8u;
+inline constexpr uint32_t kTxLinSlotSize = 2048u;
+inline constexpr uint8_t kTxLinNoSlot = 0xFFu;
+
+inline constexpr uint32_t kTxMinFrameLen = 14u;
+inline constexpr uint32_t kTxMaxFrameLen = 1522u;
+
+/* Bounded short spin-reclaim budget when a TCP burst momentarily fills the TX ring:
+ * at 1 Gbps a 1514 B frame drains in ~12.1 us, so 250 x 2 us = 500 us absorbs ~40 frames. */
+inline constexpr uint32_t kTxReclaimWaitMaxSpins = 250u;
+inline constexpr uint32_t kTxReclaimWaitStepUs = 2u;
+
+/* Cadence GEM Transmit Status Register (TSR, offset 0x0014) bits. */
+inline constexpr uint32_t kTsrUbr = (1u << 0);   /* Used bit read */
+inline constexpr uint32_t kTsrCol = (1u << 1);   /* Collision occurred */
+inline constexpr uint32_t kTsrRle = (1u << 2);   /* Retry limit exceeded */
+inline constexpr uint32_t kTsrTgo = (1u << 3);   /* Transmit go (RO) */
+inline constexpr uint32_t kTsrTfc = (1u << 4);   /* TX frame corruption / AHB/AXI error */
+inline constexpr uint32_t kTsrComp = (1u << 5);  /* Transmit complete */
+inline constexpr uint32_t kTsrUnd = (1u << 6);   /* Transmit underrun */
+inline constexpr uint32_t kTsrHresp = (1u << 8); /* HRESP not OK */
+inline constexpr uint32_t kTsrClearMask = 0x1FFu;
+inline constexpr uint32_t kTsrErrorMask = kTsrCol | kTsrRle | kTsrTfc | kTsrUnd | kTsrHresp;
+
+/* Cadence GEM TX descriptor ctrl bits. */
+inline constexpr uint32_t kTxCtrlLast = (1u << 15);
+inline constexpr uint32_t kTxCtrlCsumErrMask = (0x7u << 20);
+inline constexpr uint32_t kTxCtrlLateCol = (1u << 26);
+inline constexpr uint32_t kTxCtrlExhausted = (1u << 27);
+inline constexpr uint32_t kTxCtrlUnd = (1u << 28);
+inline constexpr uint32_t kTxCtrlRle = (1u << 29);
+inline constexpr uint32_t kTxCtrlWrap = (1u << 30);
+inline constexpr uint32_t kTxCtrlUsed = (1u << 31);
+inline constexpr uint32_t kTxCtrlErrMask =
+    kTxCtrlRle | kTxCtrlUnd | kTxCtrlExhausted | kTxCtrlLateCol | kTxCtrlCsumErrMask;
+
+enum class LinearReason : uint8_t {
+    None = 0u,
+    TooManySegs = 1u,
+    BadPa = 2u,
+    PageCrossOverflow = 3u,
+};
+
+enum class SubmitBlock : uint8_t {
+    Ready = 0u,
+    ZeroSegs = 1u,
+    RingFull = 2u,
+    LinBusy = 3u,
+};
+
+struct Counters {
+    uint64_t submit_ok;
+    uint64_t submit_linear;
+    uint64_t submit_wait_ok;
+    uint64_t submit_wait_spins;
+    uint64_t linear_too_many_segs;
+    uint64_t linear_bad_pa;
+    uint64_t linear_page_cross;
+    uint64_t drop_not_running;
+    uint64_t drop_bad_len;
+    uint64_t drop_zero_segs;
+    uint64_t drop_ring_full;
+    uint64_t drop_lin_busy;
+    uint64_t reclaim_frames;
+    uint64_t reclaim_descs;
+    uint64_t hw_tsr_und;
+    uint64_t hw_tsr_tfc;
+    uint64_t hw_tsr_hresp;
+    uint64_t hw_tsr_rle;
+    uint64_t hw_tsr_col;
+    uint64_t hw_desc_err;
+    uint32_t ring_high_water;
+    uint32_t lin_high_water;
+
+    /* Exact sum of reasons that increment ifnet errors_out (Oerrs). */
+    constexpr uint64_t total_drops() const noexcept {
+        return drop_bad_len + drop_zero_segs + drop_ring_full + drop_lin_busy;
+    }
+
+    constexpr uint64_t total_hw_errors() const noexcept {
+        return hw_tsr_und + hw_tsr_tfc + hw_tsr_hresp + hw_tsr_rle + hw_tsr_col + hw_desc_err;
+    }
+};
+
+struct BouncePool {
+    uint8_t used_mask = 0u;
+
+    constexpr uint8_t alloc() noexcept {
+        for (uint8_t i = 0u; i < kTxLinSlots; ++i) {
+            const uint8_t bit = static_cast<uint8_t>(1u << i);
+            if ((used_mask & bit) == 0u) {
+                used_mask = static_cast<uint8_t>(used_mask | bit);
+                return i;
+            }
+        }
+        return kTxLinNoSlot;
+    }
+
+    constexpr void free(uint8_t slot) noexcept {
+        if (slot < kTxLinSlots) {
+            used_mask = static_cast<uint8_t>(used_mask & ~static_cast<uint8_t>(1u << slot));
+        }
+    }
+
+    constexpr uint32_t in_use() const noexcept {
+        uint32_t n = 0u;
+        for (uint8_t i = 0u; i < kTxLinSlots; ++i) {
+            if ((used_mask & static_cast<uint8_t>(1u << i)) != 0u) n++;
+        }
+        return n;
+    }
+
+    constexpr bool has_free() const noexcept {
+        return used_mask != static_cast<uint8_t>((1u << kTxLinSlots) - 1u);
+    }
+};
+
+constexpr uint32_t ring_used(uint32_t head, uint32_t tail, uint32_t ring_size = kTxRingSize) noexcept {
+    return (head - tail) & (ring_size - 1u);
+}
+
+constexpr uint32_t ring_avail(uint32_t head, uint32_t tail, uint32_t ring_size = kTxRingSize) noexcept {
+    return (ring_size - 1u) - ring_used(head, tail, ring_size);
+}
+
+constexpr SubmitBlock check_submit(uint32_t head, uint32_t tail, uint32_t need_descs, bool need_linear,
+                                   const BouncePool &pool, uint32_t ring_size = kTxRingSize) noexcept {
+    if (need_descs == 0u) return SubmitBlock::ZeroSegs;
+    if (need_descs > ring_avail(head, tail, ring_size)) return SubmitBlock::RingFull;
+    if (need_linear && !pool.has_free()) return SubmitBlock::LinBusy;
+    return SubmitBlock::Ready;
+}
+
+constexpr void record_tsr(Counters &c, uint32_t tsr) noexcept {
+    if ((tsr & kTsrUnd) != 0u) c.hw_tsr_und++;
+    if ((tsr & kTsrTfc) != 0u) c.hw_tsr_tfc++;
+    if ((tsr & kTsrHresp) != 0u) c.hw_tsr_hresp++;
+    if ((tsr & kTsrRle) != 0u) c.hw_tsr_rle++;
+    if ((tsr & kTsrCol) != 0u) c.hw_tsr_col++;
+}
+
+constexpr bool record_desc_status(Counters &c, uint32_t ctrl) noexcept {
+    if ((ctrl & kTxCtrlErrMask) == 0u) return false;
+    c.hw_desc_err++;
+    return true;
+}
+
+constexpr void record_high_water(Counters &c, uint32_t used_descs, uint32_t lin_used) noexcept {
+    if (used_descs > c.ring_high_water) c.ring_high_water = used_descs;
+    if (lin_used > c.lin_high_water) c.lin_high_water = lin_used;
+}
+
+/* Log the first 8 occurrences and then powers of two so UART never floods at line rate. */
+constexpr bool should_log_event(uint64_t count) noexcept {
+    if (count == 0u) return false;
+    if (count <= 8u) return true;
+    return (count & (count - 1u)) == 0u;
+}
+
+/* Split a virtual buffer [va, va+len) at page_size boundaries so each chunk maps to a
+ * single contiguous physical page before calling mbuf_data_to_physical(). Returns false
+ * if more than max_chunks are required. */
+constexpr bool split_page_chunks(uintptr_t va, size_t len, size_t page_size, uintptr_t *out_va,
+                                 uint32_t *out_len, uint32_t max_chunks, uint32_t &out_count,
+                                 bool &crossed_page) noexcept {
+    out_count = 0u;
+    crossed_page = false;
+    if (len == 0u || page_size == 0u) return true;
+
+    const size_t page_mask = page_size - 1u;
+    uintptr_t cur = va;
+    size_t rem = len;
+    while (rem > 0u) {
+        const size_t off = static_cast<size_t>(cur) & page_mask;
+        const size_t avail_in_page = page_size - off;
+        const size_t chunk = (rem < avail_in_page) ? rem : avail_in_page;
+        if (chunk < rem) crossed_page = true;
+        if (out_count >= max_chunks) return false;
+        out_va[out_count] = cur;
+        out_len[out_count] = static_cast<uint32_t>(chunk);
+        out_count++;
+        cur += chunk;
+        rem -= chunk;
+    }
+    return true;
+}
+
+} // namespace ravyn::eth_tx

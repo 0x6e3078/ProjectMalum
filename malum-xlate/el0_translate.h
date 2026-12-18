@@ -56,6 +56,76 @@ static inline void set_reg_sp(arm_saved_state64_t *ss, uint32_t r, uint64_t v) {
 #define SHIM_UNHANDLED 1  /* continue normal EC=0 dispatch (SIGILL) */
 #define SHIM_DATA_ABORT 2 /* ss->esr/ss->far now describe an EL0 data abort; dispatch it */
 
+/* EL0 SIMD&FP state lives in XNU's saved context, not in the live V registers.
+ *
+ * ss is the base of the thread's arm_context_t (sleh_synchronous's first argument):
+ *   +0x000 arm_saved_state64 (flavor 0x15)   +0x130 arm_neon_saved_state64 flavor (0x17)
+ *   +0x140 q0..q31, 16 bytes each            +0x340 fpsr   +0x344 fpcr
+ * 26B131: the EL0 exception entry spills Q0..Q31 here (stp q0, q1, [x0, #0x140] at
+ * 0xfffffe0009ece420) and the return-to-user path reloads them from the same slots
+ * (ldp q0, q1, [x0, #0x140] at 0xfffffe0009eceb24). A result written to a live V register
+ * would be overwritten on the way out, so emulated instructions read and write these slots. */
+#define CTX_NEON_FLAVOR_OFF 0x130u
+#define CTX_NEON_Q_OFF 0x140u
+#define ARM_NEON_SAVED_STATE64 0x17u
+
+/* 1 if the context carries a 64-bit NEON save area we can read and write. */
+static inline int neon_state_ok(const arm_saved_state64_t *ss) {
+    return *(const volatile uint32_t *)((const uint8_t *)ss + CTX_NEON_FLAVOR_OFF) == ARM_NEON_SAVED_STATE64;
+}
+
+static inline void read_qreg(const arm_saved_state64_t *ss, uint32_t r, uint64_t out[2]) {
+    const volatile uint64_t *q =
+        (const volatile uint64_t *)((const uint8_t *)ss + CTX_NEON_Q_OFF + 16u * (r & 31u));
+    out[0] = q[0];
+    out[1] = q[1];
+}
+
+static inline void write_qreg(arm_saved_state64_t *ss, uint32_t r, const uint64_t in[2]) {
+    volatile uint64_t *q = (volatile uint64_t *)((uint8_t *)ss + CTX_NEON_Q_OFF + 16u * (r & 31u));
+    q[0] = in[0];
+    q[1] = in[1];
+}
+
+/* FEAT_SHA3 (emitted by Apple arm64e clang in SecurityAgent, apsd, etc.):
+ *   EOR3 Vd.16B, Vn.16B, Vm.16B, Va.16B : 1100_1110_000_mmmmm_0_aaaaa_nnnnn_ddddd (mask 0xffe08000, match 0xce000000)
+ *   BCAX Vd.16B, Vn.16B, Vm.16B, Va.16B : 1100_1110_001_mmmmm_0_aaaaa_nnnnn_ddddd (mask 0xffe08000, match 0xce200000)
+ *   RAX1 Vd.2D,  Vn.2D,  Vm.2D          : 1100_1110_011_mmmmm_100011_nnnnn_ddddd  (mask 0xffe0fc00, match 0xce608c00)
+ *   XAR  Vd.2D,  Vn.2D,  Vm.2D, #imm6   : 1100_1110_100_mmmmm_iiiiii_nnnnn_ddddd  (mask 0xffe00000, match 0xce800000)
+ * Operates on the saved context and advances PC. Returns SHIM_UNHANDLED, with the state
+ * untouched, for any other word or when the context has no NEON save area. */
+static inline int sha3_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    uint32_t rd = w & 31u;
+    uint32_t rn = (w >> 5) & 31u;
+    uint32_t rm = (w >> 16) & 31u;
+    uint32_t ra = (w >> 10) & 31u;
+    uint64_t vn[2], vm[2], va[2] = {0, 0}, vd[2];
+    int eor3 = (w & 0xffe08000u) == 0xce000000u;
+    int bcax = (w & 0xffe08000u) == 0xce200000u;
+    int rax1 = (w & 0xffe0fc00u) == 0xce608c00u;
+    int xar = (w & 0xffe00000u) == 0xce800000u;
+    if (!(eor3 || bcax || rax1 || xar) || !neon_state_ok(ss)) return SHIM_UNHANDLED;
+    read_qreg(ss, rn, vn);
+    read_qreg(ss, rm, vm);
+    if (eor3 || bcax) read_qreg(ss, ra, va);
+    for (uint32_t i = 0; i < 2u; ++i) {
+        if (eor3) {
+            vd[i] = vn[i] ^ vm[i] ^ va[i]; /* Vd = Vn ^ Vm ^ Va */
+        } else if (bcax) {
+            vd[i] = vn[i] ^ (vm[i] & ~va[i]); /* Vd = Vn ^ (Vm & ~Va) */
+        } else if (rax1) {
+            vd[i] = vn[i] ^ ((vm[i] << 1) | (vm[i] >> 63)); /* Vd = Vn ^ ROL64(Vm, 1) */
+        } else {
+            uint32_t imm6 = (w >> 10) & 63u; /* Vd = ROR64(Vn ^ Vm, imm6) */
+            uint64_t t = vn[i] ^ vm[i];
+            vd[i] = imm6 ? ((t >> imm6) | (t << (64u - imm6))) : t;
+        }
+    }
+    write_qreg(ss, rd, vd);
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
     /* RETAA (0xd65f0bff) / RETAB (0xd65f0fff) -> RET (0xd65f03c0) */
     if (w == 0xd65f0bffu || w == 0xd65f0fffu) {
