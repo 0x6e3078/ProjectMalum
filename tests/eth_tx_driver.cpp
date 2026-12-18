@@ -256,6 +256,28 @@ bool case_log_rate_limit() {
     return true;
 }
 
+bool case_stalled_tx_restart() {
+    const uint32_t hw_owned = 1514u | kTxCtrlLast; /* USED clear: still the GEM's */
+    const uint32_t done = hw_owned | kTxCtrlUsed;
+    /* Queued, oldest still hardware-owned, no progress, TGO clear: restart. */
+    if (!expect(tx_needs_restart(0u, 5u, 3u, hw_owned, 0u), "idle GEM with queued frames restarts"))
+        return false;
+    if (!expect(tx_needs_restart(kTsrUbr, 5u, 3u, hw_owned, 0u), "UBR set, TGO clear restarts")) return false;
+    /* Any sign of life means no restart. */
+    if (!expect(!tx_needs_restart(kTsrTgo, 5u, 3u, hw_owned, 0u), "TGO set: busy")) return false;
+    if (!expect(!tx_needs_restart(0u, 5u, 3u, hw_owned, 2u), "reclaimed this pass")) return false;
+    if (!expect(!tx_needs_restart(0u, 5u, 3u, done, 0u), "oldest already completed")) return false;
+    if (!expect(!tx_needs_restart(0u, 3u, 3u, hw_owned, 0u), "empty ring")) return false;
+    /* Wrapped ring is treated the same. */
+    if (!expect(tx_needs_restart(0u, 2u, kTxRingSize - 2u, hw_owned, 0u), "wrapped queued ring restarts"))
+        return false;
+    Counters c{};
+    c.tx_restarts = 3u;
+    if (!expect(c.total_hw_errors() == 0u && c.total_drops() == 0u, "restarts are not counted as errors"))
+        return false;
+    return true;
+}
+
 struct CaseEntry {
     const char *name;
     bool (*fn)();
@@ -269,6 +291,7 @@ constexpr CaseEntry kCases[] = {
     {"page_split_segments", case_page_split_segments},
     {"burst_reclaim_simulation", case_burst_reclaim_simulation},
     {"log_rate_limit", case_log_rate_limit},
+    {"stalled_tx_restart", case_stalled_tx_restart},
 };
 
 } // namespace

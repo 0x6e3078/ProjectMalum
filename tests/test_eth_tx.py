@@ -21,6 +21,7 @@ CASES = [
     "page_split_segments",
     "burst_reclaim_simulation",
     "log_rate_limit",
+    "stalled_tx_restart",
 ]
 
 

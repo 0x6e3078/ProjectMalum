@@ -256,6 +256,7 @@ struct DriverState {
     bool promisc;
     bool running;
     bool online;
+    bool tx_kick; /* malum_eth_txkick: NCR read-back after TSTART + stalled-TX restart */
     volatile uint64_t last_activity_us;
 
     uint64_t rx_packets;
@@ -537,6 +538,14 @@ uint32_t poll_tsr_locked() noexcept {
     return tsr;
 }
 
+/* TX doorbell (caller holds tx_lock). TSTART reaches RP1 as a posted PCIe write, so it can still
+ * be in flight when we return. A read of NCR on the same path cannot complete before that write
+ * has landed in the GEM, so reading it back guarantees the doorbell was delivered. */
+void ring_tx_doorbell_locked() noexcept {
+    g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
+    if (g_drv->tx_kick) (void)g_drv->mmio.rd32(kRegNcr);
+}
+
 /* Reclaim hardware-completed TX descriptors (caller MUST hold tx_lock).
  * Completed mbufs are queued in free_batch so kpi_mbuf_freem() runs outside tx_lock. */
 uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
@@ -574,6 +583,28 @@ uint32_t reclaim_tx_locked(TxFreeBatch &free_batch) noexcept {
         __asm__ volatile("dsb st" ::: "memory");
     }
     return reclaimed;
+}
+
+/* Called after a reclaim pass (caller holds tx_lock): restart a GEM that went idle with frames
+ * still queued (eth_tx::tx_needs_restart). The cheap ring checks run first so the TSR read only
+ * happens when the ring has not moved. Counted in EthTxRestarts. */
+void restart_stalled_tx_locked(uint32_t reclaimed) noexcept {
+    if (g_drv->tx_tail == g_drv->tx_head || reclaimed != 0u) return;
+    __asm__ volatile("dsb ld" ::: "memory");
+    if ((g_drv->tx_ring[g_drv->tx_tail].ctrl & kTxCtrlUsed) != 0u) return;
+    const uint32_t tsr = g_drv->mmio.rd32(kRegTsr);
+    /* Look at the oldest descriptor again after the TSR read: the GEM may have finished it and
+     * gone idle in between, and its used-bit write is visible once the TSR read has completed.
+     * Without this second look a just-finished ring would be counted as a stall. */
+    __asm__ volatile("dsb ld" ::: "memory");
+    const uint32_t tail_ctrl = g_drv->tx_ring[g_drv->tx_tail].ctrl;
+    if (!eth_tx::tx_needs_restart(tsr, g_drv->tx_head, g_drv->tx_tail, tail_ctrl, reclaimed)) return;
+    ring_tx_doorbell_locked();
+    const uint64_t n = ++g_drv->tx_counters.tx_restarts;
+    if (eth_tx::should_log_event(n)) {
+        klog("[RAVYN-ETH] TX restart #%llu: GEM idle with %u descriptors queued (TSR=0x%08x)\n",
+             static_cast<unsigned long long>(n), eth_tx::ring_used(g_drv->tx_head, g_drv->tx_tail), tsr);
+    }
 }
 
 /* Drain up to kNapiBatchMax ready RX frames in ONE batched ifnet_input_extended() call! */
@@ -767,7 +798,7 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
     if (blk == eth_tx::SubmitBlock::RingFull || blk == eth_tx::SubmitBlock::LinBusy) {
         for (uint32_t spin = 0u; spin < eth_tx::kTxReclaimWaitMaxSpins; ++spin) {
             if ((tsr & eth_tx::kTsrTgo) == 0u && g_drv->tx_tail != g_drv->tx_head) {
-                g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
+                ring_tx_doorbell_locked();
             }
             kpi_IOLockUnlock(g_drv->tx_lock);
             free_batch.flush();
@@ -870,7 +901,7 @@ errno_t macb_output(ifnet_t ifp, mbuf_t m) noexcept {
                               g_drv->tx_lin_pool.in_use());
 
     /* Ring GEM hardware TX doorbell immediately (sub-2 us TX latency!) */
-    g_drv->mmio.wr32(kRegNcr, g_drv->mmio.rd32(kRegNcr) | kNcrTstart);
+    ring_tx_doorbell_locked();
     g_drv->tx_packets++;
     g_drv->tx_counters.submit_ok++;
     g_drv->last_activity_us = now_usec();
@@ -968,6 +999,7 @@ void napi_worker_thread(void *) {
             kpi_IOLockLock(g_drv->tx_lock);
             (void)poll_tsr_locked();
             tx_n = reclaim_tx_locked(free_batch);
+            if (g_drv->tx_kick) restart_stalled_tx_locked(tx_n);
             kpi_IOLockUnlock(g_drv->tx_lock);
             free_batch.flush();
         }
@@ -1306,6 +1338,11 @@ bool register_ethernet() noexcept {
         return false;
     }
     kpi_bpfattach(g_drv->ifp, kDltEn10mb, 14u);
+
+    /* malum_eth_txkick=0 restores the bare TSTART write with no read-back or stall restart. */
+    uint32_t kick_arg = 1u;
+    kpi_PE_parse_boot_argn("malum_eth_txkick", &kick_arg, sizeof(kick_arg));
+    g_drv->tx_kick = kick_arg != 0u;
 
     /* Enable GEM RX + TX hardware engines & launch adaptive ultra-low-latency NAPI thread! */
     g_drv->running = true;

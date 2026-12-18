@@ -138,6 +138,8 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
         static Property64 eth_tx_linear{"EthTxLinear"};
         static Property64 eth_tx_hw_err{"EthTxHwErrors"};
         static Property eth_tx_hwm{"EthTxRingHighWater"};
+        static Property64 eth_tx_restarts{"EthTxRestarts"};
+        eth_tx_restarts.set(svc, tx.tx_restarts);
         eth_tx_ok.set(svc, tx.submit_ok);
         eth_tx_drops.set(svc, tx.total_drops());
         eth_tx_drop_ring.set(svc, tx.drop_ring_full);
