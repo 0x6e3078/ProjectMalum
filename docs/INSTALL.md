@@ -7,7 +7,7 @@ The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is
 author's permission.
 
 This is an experimental port. Use a spare drive and a Pi with nothing on it you need. Read the
-[security notes](../README.md#security-posture-read-before-using-this-for-anything-real) first.
+[security notes](../README.md#security) first.
 
 ## What you need
 
