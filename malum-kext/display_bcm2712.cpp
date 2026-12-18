@@ -2676,6 +2676,10 @@ bool register_display() noexcept {
         hdmi_audio::enabled()) {
         hdmi_audio::capture_boot_sink(ddc_port, g_primary.edid_raw, g_primary.edid_len, g_hvs.rd32(0) & 0xff,
                                       g_primary.edid_mode.monitor_name);
+    } else if (hdmi_audio::enabled()) {
+        klog("[RAVYN-AUDIO] no boot sink: firmware_fb=%d edid=%d edid_src=%c hvs=%d\n",
+             g_primary.fb_is_firmware ? 1 : 0, g_primary.has_edid ? 1 : 0, edid_src[0] ? edid_src[0] : '-',
+             g_hvs.valid() ? 1 : 0);
     }
     /* From here on the display follows the monitor (HDMI hot-plug). */
     if (g_primary.mfb_instance) {

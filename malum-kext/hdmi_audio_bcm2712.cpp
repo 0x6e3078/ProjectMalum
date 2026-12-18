@@ -328,7 +328,10 @@ bool link_clock_unchanged() noexcept {
 }
 
 bool prepare() noexcept {
-    if (!sink_ready(__atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE))) return false;
+    if (!sink_ready(__atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE))) {
+        klog("[RAVYN-AUDIO] no HDMI sink captured at boot\n");
+        return false;
+    }
     uint32_t dma_request = 0;
     g_controller_compatible = read_fdt_hdmi_audio_route(g_sink_port, dma_request);
     if (!g_controller_compatible) {
@@ -336,13 +339,24 @@ bool prepare() noexcept {
         return false;
     }
     const PortRegisters &port = kPorts[g_sink_port];
+    const char *why = nullptr;
     if (!g_hdmi.map(port.hdmi, 0x200) || !g_mai.map(kHdAudio + port.mai_offset, kMaiSmp + sizeof(uint32_t)) ||
         !g_packet.map(port.packets, (kAudioSlot + 1) * kPacketStride) || !g_clock.map(kDvpClock, 0x0c) ||
         !g_dma.map(kDma10, 0x100) || !g_phy.map(port.phy, kPhyWordSel + sizeof(uint32_t)) ||
-        !g_rm.map(port.rate_manager, kRmFormat + sizeof(uint32_t)) || !link_ok() || !idle_dma() ||
-        (g_hdmi.rd32(kPacketConfig) & kPacketEnable) == 0 ||
-        !g_buffer.alloc(kDmaBytes + sizeof(DmaControlBlock), kHostPageSize))
+        !g_rm.map(port.rate_manager, kRmFormat + sizeof(uint32_t)))
+        why = "MMIO map";
+    else if (!link_ok())
+        why = "link (sink state, hot-plug or scheduler)";
+    else if (!idle_dma())
+        why = "DMA10 busy";
+    else if ((g_hdmi.rd32(kPacketConfig) & kPacketEnable) == 0)
+        why = "packet RAM disabled";
+    else if (!g_buffer.alloc(kDmaBytes + sizeof(DmaControlBlock), kHostPageSize))
+        why = "DMA buffer alloc";
+    if (why) {
+        klog("[RAVYN-AUDIO] HDMI%u prepare failed: %s\n", g_sink_port, why);
         return false;
+    }
     DmaControlBlock block{};
     const uint64_t fifo = kHdAudio + port.mai_offset + kMaiData;
     const uint32_t dreq = dma_request & 31u;
