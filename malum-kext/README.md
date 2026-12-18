@@ -72,7 +72,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_hotplug` | `1` | Poll both HDMI connectors. Zero fixes the boot state and 2 forces a connected state at startup. |
 | `malum_dual_hdmi` | `1` | Publish independent displays when possible. This also enables display-directed swaps with one active sink. Zero disables secondary registration. |
 | `pi5_hdmi_probe` | `0` | Log HDMI hardware state at startup. |
-| `pi5_kms` | `1` | Enable BCM2712 display mode programming. Zero leaves the mode with firmware. |
+| `pi5_kms` | `1` | Enable BCM2712 display mode programming once the clean-room engine lands. Today the firmware always sets the mode. |
 | `pi5_res` | Unset | Optional `WxH` override (e.g. `1920x1080`, `1280x720`) for the requested framebuffer resolution. |
 
 **RTC charging requires a compatible rechargeable cell.** Check the cell's rated charge voltage first.
