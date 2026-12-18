@@ -285,25 +285,28 @@ void test_scanout_and_cursor() {
     CHECK((fb_px(9 * 16 + 9) & 0xffu) == 0x40u);
     CHECK(fb_px(10 * 16 + 10) == 0xff000000u);
 
-    // cursor::place clipping and overflow safety
-    cursor::Placement pl{};
-    CHECK(cursor::place({10, 20, 64, 64}, 1920u, 1080u, pl));
-    CHECK(pl.position == ((20u << 16) | 10u));
-    CHECK(pl.size == ((63u << 16) | 63u));
-    CHECK(pl.offset == 0u);
-    CHECK(pl.pitch == cursor::row_bytes(64u));
+    // cursor::Plane clipping and overflow safety (unscaled 64x64 bitmap)
+    const auto place = [](scanout::Rect r) {
+        return cursor::Plane({nullptr, r, r.width, r.height}, 1920u, 1080u, 0u, 0x490cc007u, 0u, 0x690u);
+    };
+    const auto pl = place({10, 20, 64, 64});
+    CHECK(pl.size == 9u && pl.words[0] == 0x4900c007u);
+    CHECK(pl.words[1] == ((20u << 16) | 10u));
+    CHECK(pl.words[3] == ((63u << 16) | 63u));
+    CHECK(pl.words[6] == 0u);
+    CHECK(pl.words[7] == cursor::row_bytes(64u));
 
     // Partial negative clip
-    CHECK(cursor::place({-16, -8, 64, 64}, 1920u, 1080u, pl));
-    CHECK(pl.position == 0u);
-    CHECK(pl.size == (((56u - 1u) << 16) | (48u - 1u)));
-    CHECK(pl.offset == 8u * cursor::row_bytes(64u) + 16u * 4u);
+    const auto clip = place({-16, -8, 64, 64});
+    CHECK(clip.words[1] == 0u);
+    CHECK(clip.words[3] == (((56u - 1u) << 16) | (48u - 1u)));
+    CHECK(clip.words[6] == 8u * cursor::row_bytes(64u) + 16u * 4u);
 
     // Overflow safety with INT32_MIN / INT32_MAX
-    CHECK(!cursor::place({INT32_MIN, 0, 64, 64}, 1920u, 1080u, pl));
-    CHECK(!cursor::place({INT32_MAX, 0, 64, 64}, 1920u, 1080u, pl));
-    CHECK(!cursor::place({1920, 0, 64, 64}, 1920u, 1080u, pl));
-    CHECK(!cursor::place({0, 0, 0, 64}, 1920u, 1080u, pl));
+    CHECK(!place({INT32_MIN, 0, 64, 64}).size);
+    CHECK(!place({INT32_MAX, 0, 64, 64}).size);
+    CHECK(!place({1920, 0, 64, 64}).size);
+    CHECK(!place({0, 0, 0, 64}).size);
 
     // cursor::Update::read and accepts
     uint32_t rec[0x160u / 4u]{};
@@ -332,19 +335,19 @@ void test_scanout_and_cursor() {
     CHECK(upd.accepts(cur_img, 0x42475241u));
     CHECK(!upd.accepts(cur_img, 0x52474241u));
 
-    // cursor::Snapshot refresh + scaled upload (64x64 -> 128x128)
+    // cursor::Snapshot refresh + unscaled upload (the HVS scales 64x64 -> 128x128)
     std::vector<uint32_t> snap_buf(cursor::source_side * cursor::source_side, 0u);
     cursor::Snapshot snap{snap_buf.data(), {}, 0, 0};
-    const uint32_t dst_row_words = cursor::row_bytes(128u) / sizeof(uint32_t);
-    std::vector<uint32_t> bank(dst_row_words * 128u, 0u);
+    const uint32_t dst_row_words = cursor::row_bytes(64u) / sizeof(uint32_t);
+    std::vector<uint32_t> bank(dst_row_words * 64u, 0u);
     CHECK(snap.refresh(upd, cur_img) == cursor::Snapshot::bitmap);
     snap.upload(bank.data());
-    CHECK(bank[0] == 0xff112233u && bank[127u * dst_row_words + 127u] == 0xff112233u);
+    CHECK(bank[0] == 0xff112233u && bank[63u * dst_row_words + 63u] == 0xff112233u);
 
-    // Position-only update and unchanged update
+    // Geometry-only update and unchanged update
     cursor::Update moved = upd;
     moved.destination.x = 150;
-    CHECK(snap.refresh(moved, cur_img) == cursor::Snapshot::position);
+    CHECK(snap.refresh(moved, cur_img) == cursor::Snapshot::geometry);
     CHECK(snap.refresh(moved, cur_img) == cursor::Snapshot::unchanged);
 
     // Storage::available

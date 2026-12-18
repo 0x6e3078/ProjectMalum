@@ -167,14 +167,22 @@ DisplayState &mfb_display(const void *self) noexcept {
 inline constexpr uint64_t kHvs6PhysBase = 0x107c580000ULL;
 inline constexpr uint32_t kHvs6MmioSize = 0x1a000u;
 inline constexpr uint32_t kHvs6DlistOff = 0x4000u;
-inline constexpr uint32_t kHvsCursorSlotA = 0x600u; /* word index 1536 (well above ch0 dl=0x2a0) */
-inline constexpr uint32_t kHvsCursorSlotB = 0x620u; /* word index 1568 */
-inline constexpr uint32_t kHvsCursorSlotC = 0x640u; /* word index 1600 (3rd slot for tear-free triple-buf) */
 
-// Six 32-word lists followed by a single read-only filter shared by both ports.
-constexpr unsigned kFilterAddress = kHvsCursorSlotC + 0x80u;
-static_assert(hvs::Desktop::limit + 9 + 1 <= kHvsCursorSlotB - kHvsCursorSlotA);
-static_assert(kFilterAddress + hvs::filter_words <= 4096);
+// Three lists and one immutable filter per output (Pectin PR #14). Each list must hold
+// two independently scaled planes plus the final list terminator. The firmware's own
+// lists stay below 0x400 words.
+constexpr unsigned kListBase = 0x600u;
+constexpr unsigned kListWords = 0x30u;
+constexpr unsigned kOutputWords = 0xa0u;
+constexpr unsigned list_base(bool secondary) noexcept {
+    return kListBase + (secondary ? kOutputWords : 0u);
+}
+constexpr unsigned filter_address(bool secondary) noexcept {
+    return list_base(secondary) + cursor::banks * kListWords;
+}
+static_assert(2 * hvs::Plane::limit + 1 <= kListWords);
+static_assert(filter_address(false) + hvs::filter_words <= list_base(true));
+static_assert(filter_address(true) + hvs::filter_words <= 4096);
 
 MmioRegion g_hvs{};
 bool g_hvs_d0 = false;
@@ -201,55 +209,33 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     // Do not write either the active list or the next list armed for vblank.
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
     const uint32_t armed = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
-    const uint32_t offset = d.secondary ? 0x60u : 0u;
-    const uint32_t slot_a = kHvsCursorSlotA + offset;
-    const uint32_t slot_b = kHvsCursorSlotB + offset;
-    const uint32_t slot_c = kHvsCursorSlotC + offset;
+    const uint32_t slot_a = list_base(d.secondary);
+    const uint32_t slot_b = slot_a + kListWords;
+    const uint32_t slot_c = slot_b + kListWords;
     const uint32_t slot = (slot_a != lact && slot_a != armed)   ? slot_a
                           : (slot_b != lact && slot_b != armed) ? slot_b
                                                                 : slot_c;
     const uint32_t base = kHvs6DlistOff + slot * 4u;
 
-    const hvs::Desktop desktop(d.hvs_primary, d.scan_layout, d.fb.width, d.fb.height, d.port, kFilterAddress);
+    const unsigned filter = filter_address(d.secondary);
+    const hvs::Desktop desktop(d.hvs_primary, d.scan_layout, d.fb.width, d.fb.height, d.port, filter);
     for (unsigned i = 0; i < desktop.size; ++i)
         g_hvs.wr32(base + 4 * i, desktop.words[i]);
-    const uint32_t overlay = base + 4 * desktop.size;
 
     auto &storage = d.cursor_storage;
-    constexpr unsigned spacing = kHvsCursorSlotB - kHvsCursorSlotA;
     if (upload) {
-        storage.current = storage.available((lact - slot_a) / spacing, (armed - slot_a) / spacing);
+        storage.current = storage.available((lact - slot_a) / kListWords, (armed - slot_a) / kListWords);
         d.pointer.upload(d.cursor_memory.as<volatile uint32_t>() +
                          storage.current * cursor::bank_bytes / sizeof(uint32_t));
     }
-    storage.images[(slot - slot_a) / spacing] = storage.current;
-    cursor::Placement placement{};
-    if (cursor::place(d.pointer.rect, d.fb.width, d.fb.height, placement)) {
-        const uint64_t cpa = d.cursor_memory.phys + storage.current * cursor::bank_bytes + placement.offset;
-        // Two 2048-byte rows plus unaligned fetches can span 17 UPM words.
-        // Give each cursor its own quarter after the two desktop planes.
-        const uint32_t cur_upm_base = d.secondary ? 768u : 512u;
-        const uint32_t cur_upm_handle = d.secondary ? 14u : 15u;
-        const uint32_t cur_ptr0 = (cur_upm_base << 16) | (cur_upm_handle << 10) |
-                                  (0u << 8) | /* SCALER6_PTR0_UPM_BUFF_SIZE_2_LINES */
-                                  static_cast<uint32_t>((cpa >> 32) & 0xFFu);
-        // Cursor destination rectangles already use output coordinates. Keep
-        // UNITY and per-pixel alpha even when the desktop uses the scaler.
-        const uint32_t cursor_plane[] = {hvs::chain(d.hvs_primary[0] & ~(3u << 18), 9),
-                                         placement.position,
-                                         0x2000fff0u,
-                                         placement.size,
-                                         hvs::context,
-                                         cur_ptr0,
-                                         static_cast<uint32_t>(cpa),
-                                         placement.pitch,
-                                         hvs::end,
-                                         hvs::end};
-        for (unsigned i = 0; i < 10; ++i)
-            g_hvs.wr32(overlay + 4 * i, cursor_plane[i]);
-    } else {
-        g_hvs.wr32(overlay, hvs::end);
-    }
+    storage.images[(slot - slot_a) / kListWords] = storage.current;
+    // The HVS scales the original bitmap; the plane keeps the sampling phase when clipped.
+    const auto address = d.cursor_memory.phys + storage.current * cursor::bank_bytes;
+    const cursor::Plane pointer(d.pointer, d.fb.width, d.fb.height, address, d.hvs_primary[0], d.port, filter);
+    const uint32_t overlay = base + 4 * desktop.size;
+    for (unsigned i = 0; i < pointer.size; ++i)
+        g_hvs.wr32(overlay + 4 * i, pointer.words[i]);
+    g_hvs.wr32(overlay + 4 * pointer.size, hvs::end);
 
     asm volatile("dsb sy" ::: "memory");
     /* SCALER6_DISPX_LPTRS is the writable dlist head pointer (bits 11:0);
@@ -360,6 +346,10 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         klog("[malum:hvs] Cannot allocate cursor buffers\n");
         return;
     }
+    // Each output owns its filter. Write it before the first list that can reference it;
+    // cursor swaps can precede publication of the second display.
+    for (unsigned i = 0; i < hvs::filter_words; ++i)
+        g_hvs.wr32(kHvs6DlistOff + 4 * (filter_address(d.secondary) + i), hvs::coefficient_word(i));
     mem_zero(pixels, cursor::source_bytes);
     d.pointer.pixels = pixels;
     if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
@@ -758,7 +748,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing, bool is_boo
         kpi_IOLockUnlock(d.fb_lock);
     }
 
-    const uint32_t dlist_slot = kHvsCursorSlotA + (d.secondary ? 0x60u : 0u);
+    const uint32_t dlist_slot = list_base(d.secondary);
     const bool is_hdmi = !d.has_edid || d.edid_mode.is_hdmi;
     const bool scdc_ok = d.has_edid && d.edid_mode.scdc_supported;
     hdmi_kms::ModeSetResult res{};
@@ -3023,8 +3013,8 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
 namespace {
 
 bool secondary_cursor_slots_free() noexcept {
-    constexpr uint32_t first = kHvsCursorSlotA + 0x60u;
-    constexpr uint32_t end = kFilterAddress + hvs::filter_words;
+    constexpr uint32_t first = list_base(true);
+    constexpr uint32_t end = filter_address(true) + hvs::filter_words;
     // The primary cursor may already own the preceding three slots. Check the
     // head and the currently executing list of every channel for overlap.
     for (uint32_t channel = 0; channel < 3u; ++channel) {
@@ -3082,6 +3072,11 @@ void register_dual_boot_display(bool enabled) noexcept {
     const bool scanouts_ok =
         (boot_hdmi_scanout(g_primary.port, primary) && primary.fb.phys_addr == g_primary.fb.phys_addr) ||
         (g_primary.fb_dram && g_secondary.fb_dram);
+    // Check the secondary's lists and filter are free before anything programs them.
+    if (!scanouts_ok || !secondary_cursor_slots_free()) {
+        klog("[malum:dual-hdmi] boot scanouts or secondary HVS list space unavailable\n");
+        return;
+    }
     const bool pri_ready =
         g_primary.has_edid
             ? prepare_dual_scanout(g_primary)
@@ -3091,7 +3086,7 @@ void register_dual_boot_display(bool enabled) noexcept {
                                ? prepare_dual_scanout(g_secondary)
                                : (g_secondary.fb_lock != nullptr && g_secondary.present_lock != nullptr &&
                                   g_secondary.fb_pixels != nullptr);
-    if (!scanouts_ok || !secondary_cursor_slots_free() || !pri_ready || !sec_ready ||
+    if (!pri_ready || !sec_ready ||
         !create_mobile_framebuffer(g_secondary, static_cast<IOService *>(g_prov_instance))) {
         klog("[malum:dual-hdmi] independent boot scanout preparation failed\n");
         return;
@@ -3102,9 +3097,6 @@ void register_dual_boot_display(bool enabled) noexcept {
         klog("[malum:dual-hdmi] could not publish the second display count\n");
         return;
     }
-    for (unsigned i = 0; i < hvs::filter_words; ++i)
-        g_hvs.wr32(kHvs6DlistOff + 4 * (kFilterAddress + i), hvs::coefficient_word(i));
-    asm volatile("dsb sy" ::: "memory");
     const bool kms_ok = hdmi_kms::is_supported();
     g_primary.fixed_timing = !kms_ok;
     g_secondary.fixed_timing = !kms_ok;
