@@ -83,6 +83,7 @@ struct Counters {
     uint64_t hw_tsr_rle;
     uint64_t hw_tsr_col;
     uint64_t hw_desc_err;
+    uint64_t tx_restarts; /* TSTART re-issued because the GEM sat idle with frames queued */
     uint32_t ring_high_water;
     uint32_t lin_high_water;
 
@@ -162,6 +163,17 @@ constexpr bool record_desc_status(Counters &c, uint32_t ctrl) noexcept {
 constexpr void record_high_water(Counters &c, uint32_t used_descs, uint32_t lin_used) noexcept {
     if (used_descs > c.ring_high_water) c.ring_high_water = used_descs;
     if (lin_used > c.lin_high_water) c.lin_high_water = lin_used;
+}
+
+/* Stalled transmitter: the GEM follows the ring until it reads a descriptor still marked USED,
+ * then goes idle (TSR.TGO clear). If the driver filled that slot just after the GEM looked, or the
+ * TSTART doorbell never arrived, frames sit queued with nothing to send them until the next
+ * transmit. Seen from the reclaim loop that is: frames queued, the oldest one still owned by the
+ * hardware (USED clear), no completions this pass, and TGO clear. Another TSTART resumes it; one
+ * sent while the GEM is busy is ignored, so a false positive costs only a register write. */
+constexpr bool tx_needs_restart(uint32_t tsr, uint32_t head, uint32_t tail, uint32_t tail_ctrl,
+                                uint32_t reclaimed) noexcept {
+    return head != tail && reclaimed == 0u && (tail_ctrl & kTxCtrlUsed) == 0u && (tsr & kTsrTgo) == 0u;
 }
 
 /* Log the first 8 occurrences and then powers of two so UART never floods at line rate. */
