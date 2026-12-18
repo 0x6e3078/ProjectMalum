@@ -61,6 +61,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. Without it, `dtparam=pciex1_gen=<1..3>` in `config.txt` (firmware FDT `max-link-speed`) applies; Gen 2 otherwise. When the firmware already trained the link (NVMe boot), its speed is kept. |
 | `malum_nvme` | `1` | Set to `0` to skip Stage 2b PCIe1/NVMe bring-up on systems with no NVMe HAT attached. |
 | `pi5_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer offered to DRAM-less controllers (never more than the controller's HMPRE). `0` disables it. `HMBPreferredPages`/`HMBAllocatedPages` on `RavynPi5NVMeController` show the request and the allocation. |
+| `malum_quiesce` | `1` | At halt/restart, before PSCI: stop RP1 Ethernet DMA, halt both RP1 xHCIs and send the NVMe a normal shutdown notification (CC.SHN, waits for CSTS.SHST up to the drive's RTD3E, 1–10 s, 5 s if unreported). `0` publishes no `MalumPi5Quiesce` service and leaves shutdown as before. |
 | `pi5_pwrbtn` | `1` | Power button: `0` leaves the pin alone and publishes no service, `1` sends the macOS power key, `2` only logs and counts presses. |
 | `pi5_pwrbtn_debounce_ms` | `50` | Power-button debounce, 10–200 ms. |
 | `pi5_pwrbtn_poll_ms` | `20` | Power-button sample period, 5–25 ms. |

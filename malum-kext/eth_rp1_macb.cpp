@@ -1364,4 +1364,22 @@ eth_tx::Counters get_tx_counters() noexcept {
     return snap;
 }
 
+/* Halt/restart path: stop the GEM DMA engines. THALT lets the frame on the wire finish, then TE
+ * and RE go off so neither ring is fetched or written again. MPE stays on (the PHY management
+ * port does no DMA). The read-back pushes the posted NCR write through PCIe before PSCI. */
+void quiesce() noexcept {
+    if (!g_drv || !g_drv->online || !g_drv->tx_lock) return;
+    kpi_IOLockLock(g_drv->tx_lock);
+    g_drv->running = false;
+    const uint32_t ncr = g_drv->mmio.rd32(kRegNcr);
+    g_drv->mmio.wr32(kRegNcr, ncr | kNcrThalt);
+    const bool idle = platform::wait_us_until(
+        2000u, 10u, []() noexcept { return (g_drv->mmio.rd32(kRegTsr) & eth_tx::kTsrTgo) == 0u; });
+    g_drv->mmio.wr32(kRegNcr, ncr & ~(kNcrTe | kNcrRe | kNcrTstart | kNcrThalt));
+    const uint32_t ncr_after = g_drv->mmio.rd32(kRegNcr);
+    kpi_IOLockUnlock(g_drv->tx_lock);
+    klog("[RAVYN-ETH] quiesce: TX %s, NCR 0x%08x -> 0x%08x\n", idle ? "idle" : "still busy after 2 ms", ncr,
+         ncr_after);
+}
+
 } // namespace ravyn::eth

@@ -847,7 +847,7 @@ def main() -> None:
             ("kVtableSlotsIO80211Controller", 471), ("kVtableSlotsIO80211InfraProtocol", 684),
             ("kSlotDtorD1", 0), ("kSlotDtorD0", 1), ("kSlotGetMetaClass", 7),
             ("kSlotFree", 22), ("kSlotConfigureReport", 137), ("kSlotUpdateReport", 138),
-            ("kSlotStart", 190), ("kSlotStop", 191),
+            ("kSlotStart", 190), ("kSlotStop", 191), ("kSlotCallPlatformFunction", 221),
             ("kSlotMatchPropertyTableScore", 205), ("kSlotMatchPropertyTable", 206),
             ("kSlotNewUserClient5", 244), ("kSlotNewUserClient4", 245),
             ("kSlotMetaClassAlloc", 11), ("kSlotUCExternalMethod", 295),
@@ -1059,6 +1059,10 @@ def main() -> None:
         ("kSlotUpdateReport", find_slot(vt_svc, addr2sym, "12updateReportEP19IOReportChannelListjPvS2_")),
         ("kSlotStart", find_slot(vt_svc, addr2sym, "5startEPS_")),
         ("kSlotStop", find_slot(vt_svc, addr2sym, "4stopEPS_")),
+        # IOService::callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *):
+        # the halt/restart platform action entry point (shutdown_pi5.cpp).
+        ("kSlotCallPlatformFunction", find_slot_exact(
+            vt_svc, addr2sym, "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_")),
         ("kSlotMatchPropertyTableScore", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi")),
         ("kSlotMatchPropertyTable", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionary")),
         ("kSlotNewUserClient5", find_slot(vt_svc, addr2sym, "13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient")),

@@ -19,5 +19,7 @@ void get_mac_address(uint8_t out_mac[6]) noexcept;
 void *get_ifnet() noexcept;
 uint64_t rp1_bar1_phys() noexcept;
 eth_tx::Counters get_tx_counters() noexcept;
+/* Halt/restart path only: stop GEM TX/RX DMA (THALT, then TE/RE off). */
+void quiesce() noexcept;
 
 } // namespace ravyn::eth
