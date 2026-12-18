@@ -127,10 +127,10 @@ struct DisplayState {
     bool present_failed = false;
     uint32_t rejected_presents = 0u;
     /* a surface whose picture WindowServer draws straight into the back buffer (present_lock) */
-    uint32_t direct_state = 0u; /* 0 none, 1 being drawn, 2 handed over, waiting for its swap,
+    uint32_t direct_state = 0u;  /* 0 none, 1 being drawn, 2 handed over, waiting for its swap,
                                     * 3 swapped, shown as soon as its GPU job is done */
     bool direct_swapped = false; /* its swap came while it was still being drawn (state 1) */
-    uint64_t direct_seq = 0ULL; /* that job (uAPI v2 seqno), 0: done already */
+    uint64_t direct_seq = 0ULL;  /* that job (uAPI v2 seqno), 0: done already */
     ConversionHistory conversions{};
     uint32_t direct_sid = 0u;
     uint32_t direct_index = 0u;
@@ -553,9 +553,15 @@ void send_hotplug(DisplayState &d, uint64_t state) noexcept {
          static_cast<unsigned long long>(state), sent, failed, static_cast<uint32_t>(last_err));
 }
 
-const OSMetaClass *prov_getMetaClass(const void *) noexcept { return g_prov_meta.as_meta(); }
-const OSMetaClass *mfb_getMetaClass(const void *) noexcept { return g_mfb_meta.as_meta(); }
-const OSMetaClass *mfb_uc_getMetaClass(const void *) noexcept { return g_mfb_uc_meta.as_meta(); }
+const OSMetaClass *prov_getMetaClass(const void *) noexcept {
+    return g_prov_meta.as_meta();
+}
+const OSMetaClass *mfb_getMetaClass(const void *) noexcept {
+    return g_mfb_meta.as_meta();
+}
+const OSMetaClass *mfb_uc_getMetaClass(const void *) noexcept {
+    return g_mfb_uc_meta.as_meta();
+}
 uint32_t mfb_display_width(const void *self) noexcept {
     return mfb_display(self).logical_w ? mfb_display(self).logical_w : mfb_display(self).fb.width;
 }
@@ -1235,11 +1241,12 @@ void publish_mode_properties(DisplayState &d, IOService *mfb) noexcept {
 uint32_t mfb_get_framebuffer_id(const void *self) noexcept {
     return mfb_display(self).mfb_display_id;
 }
-OSObject *alloc_null(const OSMetaClass *) noexcept { return nullptr; }
+OSObject *alloc_null(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void dtor_noop(void *) noexcept {}
 
-template <typename Ret, typename... Args>
-inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
+template <typename Ret, typename... Args> inline Ret vcall(void *obj, uint32_t slot, Args... args) noexcept {
     auto *vt = *reinterpret_cast<uint64_t **>(obj);
     using Fn = Ret (*)(void *, Args...);
     return reinterpret_cast<Fn>(vt[slot])(obj, args...);
@@ -1471,386 +1478,386 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
 
     IOReturn ret = kIOReturnUnsupported;
     switch (selector) {
-        case 4u: {  /* SwapBegin */
-            if (st->swaps.open) {
-                ret = kIOReturnBusy;
-            } else if (!args->scalarOutput || !args->scalarOutputCount) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = st->swaps.begin();
-                args->scalarOutputCount = 1;
+    case 4u: { /* SwapBegin */
+        if (st->swaps.open) {
+            ret = kIOReturnBusy;
+        } else if (!args->scalarOutput || !args->scalarOutputCount) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = st->swaps.begin();
+            args->scalarOutputCount = 1;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 5u: { /* SwapSubmit */
+        ret = handle_swap_submit(st, static_cast<const uint32_t *>(args->structureInput),
+                                 args->structureInputSize);
+        if (ret == kIOReturnSuccess) {
+            st->swaps.complete();
+        }
+        break;
+    }
+    case 6u: { /* SwapWait / Poll */
+        if (!args->scalarInput || args->scalarInputCount < 2u)
+            ret = kIOReturnBadArgument;
+        else
+            ret = st->swaps.ready(args->scalarInput[0], args->scalarInput[1]) ? kIOReturnSuccess
+                                                                              : kIOReturnNotReady;
+        break;
+    }
+    case 7u: { /* GetID */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = d.mfb_display_id;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 8u: { /* GetDisplaySize */
+        if (!args->scalarOutput || args->scalarOutputCount < 2u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = d.logical_w ? d.logical_w : d.fb.width;
+            args->scalarOutput[1] = d.logical_h ? d.logical_h : d.fb.height;
+            args->scalarOutputCount = 2u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 12u: { /* RequestPowerChange */
+        if (!args->scalarInput || args->scalarInputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            const bool on = args->scalarInput[0] != 0ULL;
+            if (!dual_displays_published()) {
+                st->powered = on;
+                (void)mbox::blank_screen(!on);
                 ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 5u: {  /* SwapSubmit */
-            ret = handle_swap_submit(st, static_cast<const uint32_t *>(args->structureInput),
-                                     args->structureInputSize);
-            if (ret == kIOReturnSuccess) {
-                st->swaps.complete();
-            }
-            break;
-        }
-        case 6u: {  /* SwapWait / Poll */
-            if (!args->scalarInput || args->scalarInputCount < 2u)
-                ret = kIOReturnBadArgument;
-            else
-                ret = st->swaps.ready(args->scalarInput[0], args->scalarInput[1]) ? kIOReturnSuccess
-                                                                                  : kIOReturnNotReady;
-            break;
-        }
-        case 7u: {  /* GetID */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = d.mfb_display_id;
-                args->scalarOutputCount = 1u;
+            } else if (on == st->powered || set_display_blank(d, !on)) {
+                st->powered = on;
                 ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 8u: {  /* GetDisplaySize */
-            if (!args->scalarOutput || args->scalarOutputCount < 2u) {
-                ret = kIOReturnBadArgument;
             } else {
-                args->scalarOutput[0] = d.logical_w ? d.logical_w : d.fb.width;
-                args->scalarOutput[1] = d.logical_h ? d.logical_h : d.fb.height;
-                args->scalarOutputCount = 2u;
-                ret = kIOReturnSuccess;
+                ret = kIOReturnIOError;
             }
-            break;
         }
-        case 12u: {  /* RequestPowerChange */
-            if (!args->scalarInput || args->scalarInputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                const bool on = args->scalarInput[0] != 0ULL;
-                if (!dual_displays_published()) {
-                    st->powered = on;
-                    (void)mbox::blank_screen(!on);
-                    ret = kIOReturnSuccess;
-                } else if (on == st->powered || set_display_blank(d, !on)) {
-                    st->powered = on;
-                    ret = kIOReturnSuccess;
-                } else {
-                    ret = kIOReturnIOError;
-                }
+        break;
+    }
+    case 17u: { /* SetGammaTable (0xc0c bytes) */
+        if (!args->structureInput || args->structureInputSize < kGammaTableSize) {
+            ret = kIOReturnBadArgument;
+        } else {
+            if (!d.gamma_table) {
+                d.gamma_table = static_cast<uint8_t *>(kpi_IOMallocData(kGammaTableSize));
             }
-            break;
-        }
-        case 17u: { /* SetGammaTable (0xc0c bytes) */
-            if (!args->structureInput || args->structureInputSize < kGammaTableSize) {
-                ret = kIOReturnBadArgument;
-            } else {
-                if (!d.gamma_table) {
-                    d.gamma_table = static_cast<uint8_t *>(kpi_IOMallocData(kGammaTableSize));
-                }
-                if (d.gamma_table) {
-                    mem_copy(d.gamma_table, args->structureInput, kGammaTableSize);
-                    d.gamma_valid = true;
-                }
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 27u: { /* GetGammaTable (0xc0c bytes) */
-            if (!args->structureOutput || args->structureOutputSize < kGammaTableSize) {
-                ret = kIOReturnBadArgument;
-            } else {
-                if (d.gamma_table && d.gamma_valid) {
-                    mem_copy(args->structureOutput, d.gamma_table, kGammaTableSize);
-                } else {
-                    mem_zero(args->structureOutput, kGammaTableSize);
-                }
-                args->structureOutputSize = kGammaTableSize;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 23u: { /* SetDigitalOutMode(color_id, timing_id) */
-            if (!args->scalarInput || args->scalarInputCount < 2u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                ret = apply_digital_out_mode(d, static_cast<uint32_t>(args->scalarInput[0]),
-                                             static_cast<uint32_t>(args->scalarInput[1]));
-            }
-            break;
-        }
-        case 24u: { /* GetHDCPDownstreamState (stOut=0x10) */
-            if (!args->structureOutput || args->structureOutputSize < 0x10u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                mem_zero(args->structureOutput, 0x10u);
-                args->structureOutputSize = 0x10u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 25u: { /* GetDigitalOutState: 1 = a monitor is attached and scanned out, 0 = none */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 42u: { /* GetExternalMirroringCapability (stOut=0x14) */
-            if (!args->structureOutput || args->structureOutputSize < 0x14u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                mem_zero(args->structureOutput, 0x14u);
-                args->structureOutputSize = 0x14u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 49u: { /* SurfaceIsReplaceable(sid) -> 0 */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = 0ULL;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 51u: { /* SetColorRemapMode */
-            if (!args->scalarInput || args->scalarInputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                d.color_remap_mode = static_cast<uint32_t>(args->scalarInput[0]);
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 53u: { /* SetCanvasSize (supports up to 4096x2560 for 2x HiDPI/Retina backing buffers) */
-            if (args->scalarInput && args->scalarInputCount >= 2u && args->scalarInput[0] >= 640ULL &&
-                args->scalarInput[0] <= 4096ULL && args->scalarInput[1] >= 480ULL &&
-                args->scalarInput[1] <= 2560ULL && d.mfb_instance) {
-                const uint32_t cw = static_cast<uint32_t>(args->scalarInput[0]);
-                const uint32_t ch = static_cast<uint32_t>(args->scalarInput[1]);
-                if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
-                if (d.canvas_w != cw || d.canvas_h != ch) {
-                    d.canvas_w = cw;
-                    d.canvas_h = ch;
-                    ++d.fb_phys_gen;
-                }
-                if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
-                auto *mfb = static_cast<IOService *>(d.mfb_instance);
-                kpi_IORegistryEntry_setPropU64(mfb, "canvas-width", cw, 32u);
-                kpi_IORegistryEntry_setPropU64(mfb, "canvas-height", ch, 32u);
+            if (d.gamma_table) {
+                mem_copy(d.gamma_table, args->structureInput, kGammaTableSize);
+                d.gamma_valid = true;
             }
             ret = kIOReturnSuccess;
-            break;
         }
-        case 67u: { /* SPLCGetBrightness -> 1.0 (16.16) */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
+        break;
+    }
+    case 27u: { /* GetGammaTable (0xc0c bytes) */
+        if (!args->structureOutput || args->structureOutputSize < kGammaTableSize) {
+            ret = kIOReturnBadArgument;
+        } else {
+            if (d.gamma_table && d.gamma_valid) {
+                mem_copy(args->structureOutput, d.gamma_table, kGammaTableSize);
             } else {
-                args->scalarOutput[0] = 0x10000ULL;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
+                mem_zero(args->structureOutput, kGammaTableSize);
             }
-            break;
-        }
-        case 74u: { /* SupportedFrameInfo (sOut=2, stOut=0x40) */
-            if (args->structureOutput && args->structureOutputSize > 0u) {
-                mem_zero(args->structureOutput, args->structureOutputSize);
-            }
-            if (args->scalarOutput && args->scalarOutputCount >= 2u) {
-                args->scalarOutput[0] = 0ULL;
-                args->scalarOutput[1] = 0ULL;
-                args->scalarOutputCount = 2u;
-            }
+            args->structureOutputSize = kGammaTableSize;
             ret = kIOReturnSuccess;
-            break;
         }
-        case 77u: { /* GetCurrentAbsoluteTime */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                uint64_t ticks = 0ULL;
-                asm volatile("mrs %0, cntpct_el0" : "=r"(ticks));
-                args->scalarOutput[0] = ticks;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
+        break;
+    }
+    case 23u: { /* SetDigitalOutMode(color_id, timing_id) */
+        if (!args->scalarInput || args->scalarInputCount < 2u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            ret = apply_digital_out_mode(d, static_cast<uint32_t>(args->scalarInput[0]),
+                                         static_cast<uint32_t>(args->scalarInput[1]));
         }
-        case 78u: { /* SetBlock */
-            if (st->block_log_count < 8u) {
-                ++st->block_log_count;
-                klog("[malum:display] set_block type=0x%llx sub=0x%llx stIn=0x%x\n",
-                     (args->scalarInput && args->scalarInputCount > 0u) ? args->scalarInput[0] : 0ULL,
-                     (args->scalarInput && args->scalarInputCount > 1u) ? args->scalarInput[1] : 0ULL,
-                     args->structureInputSize);
-            }
+        break;
+    }
+    case 24u: { /* GetHDCPDownstreamState (stOut=0x10) */
+        if (!args->structureOutput || args->structureOutputSize < 0x10u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            mem_zero(args->structureOutput, 0x10u);
+            args->structureOutputSize = 0x10u;
             ret = kIOReturnSuccess;
-            break;
         }
-        case 79u: { /* GetBlock (type 0x41 = IOMobileFramebufferGetDigitalOutMode, 0x2c bytes) */
-            const uint64_t btype =
-                (args->scalarInput && args->scalarInputCount > 0u) ? args->scalarInput[0] : 0ULL;
-            if (btype == 0x41ULL) {
-                if (!args->structureOutput || args->structureOutputSize < 8u) {
-                    ret = kIOReturnBadArgument;
-                } else {
-                    mem_zero(args->structureOutput, args->structureOutputSize);
-                    auto *out32 = static_cast<uint32_t *>(args->structureOutput);
-                    out32[0] = d.active_color_id;
-                    out32[1] = d.active_timing_id;
-                    ret = kIOReturnSuccess;
-                }
-            } else {
-                if (st->block_log_count < 8u) {
-                    ++st->block_log_count;
-                    klog("[malum:display] get_block unsupported type=0x%llx sub=0x%llx stOut=0x%x\n", btype,
-                         (args->scalarInput && args->scalarInputCount > 1u) ? args->scalarInput[1] : 0ULL,
-                         args->structureOutputSize);
-                }
-                ret = kIOReturnUnsupported;
-            }
-            break;
-        }
-        case 83u: { /* DisplayedFbSurface(layer) -> IOSurfaceID */
-            if (!args->scalarInput || args->scalarInputCount < 1u || !args->scalarOutput ||
-                args->scalarOutputCount < 1u || args->scalarInput[0] > 3ULL) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = st->last_surface_id[args->scalarInput[0]];
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
-        }
-        case 72u: { /* SetNotify {callback, refcon, type, tag mask} */
-            if (!args->scalarInput || args->scalarInputCount < 3u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                ret = mfb_uc_set_notify(self, st->owner, args->scalarInput[0], args->scalarInput[1],
-                                        static_cast<uint32_t>(args->scalarInput[2]));
-            }
-            break;
-        }
-        case 52u: /* SwapCancel */
-            if (!args->scalarInput || !args->scalarInputCount)
-                ret = kIOReturnBadArgument;
-            else
-                ret = st->swaps.claim(args->scalarInput[0]) ? kIOReturnSuccess : kIOReturnNotReady;
-            break;
-        case 81u: /* SwapCancelAll */
-            st->swaps.cancel_all();
+        break;
+    }
+    case 25u: { /* GetDigitalOutState: 1 = a monitor is attached and scanned out, 0 = none */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
+            args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
-            break;
-        case 91u:   /* SwapGetCurrent */
-        case 92u: { /* SwapCancelAllGetCurrent */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                if (selector == 92u) st->swaps.cancel_all();
-                args->scalarOutput[0] = st->swaps.accepted;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
         }
-        case 13u:  /* EnableStats */
-        case 20u:  /* SwapSignal */
-        case 22u:  /* SetDisplayDevice */
-        case 30u:  /* EnableDisableDithering */
-        case 31u:  /* SetUnderrunColor */
-        case 33u:  /* EnableDisableVideoPowerSavings */
-        case 43u:  /* SetRenderingAngle */
-        case 44u:  /* SetOverscanSafeRegion */
-        case 50u:  /* SetBrightnessCorrection */
-        case 55u:  /* SetMatrix */
-        case 66u:  /* SPLCSetBrightness */
-        case 68u:  /* SetParameter */
-        case 69u:  /* SwapSetColorMatrix */
-        case 73u:  /* SetTagMask */
-        case 84u:  /* SetContrast */
-        case 87u:  /* AnnounceNextSwapPTS */
-        case 88u:  /* MapDisplayType (macOS 27 WindowServer hook) */
-        case 89u:  /* SetClamshellState */
+        break;
+    }
+    case 42u: { /* GetExternalMirroringCapability (stOut=0x14) */
+        if (!args->structureOutput || args->structureOutputSize < 0x14u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            mem_zero(args->structureOutput, 0x14u);
+            args->structureOutputSize = 0x14u;
             ret = kIOReturnSuccess;
-            break;
-        case 14u:  /* SetFlags */
-        case 15u:  /* SetDebugFlags */
-        case 57u:  /* GetColorRemapMode */
-        case 80u:  /* GetLinkQuality */
-        case 82u:  /* GetProtectionOptions (0 = no HDCP required) */
-            if (args->scalarOutput && args->scalarOutputCount >= 1u) {
-                args->scalarOutput[0] = (selector == 57u) ? static_cast<uint64_t>(d.color_remap_mode) : 0ULL;
-                args->scalarOutputCount = 1u;
-            }
+        }
+        break;
+    }
+    case 49u: { /* SurfaceIsReplaceable(sid) -> 0 */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = 0ULL;
+            args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
-            break;
-        case 18u: {  /* IsMainDisplay */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = d.secondary ? 0u : 1u;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
         }
-        case 28u: { /* GetDotPitch (16.16 fixed point DPI) */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = static_cast<uint64_t>(compute_dpi_u32(d)) << 16;
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
-            }
-            break;
+        break;
+    }
+    case 51u: { /* SetColorRemapMode */
+        if (!args->scalarInput || args->scalarInputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            d.color_remap_mode = static_cast<uint32_t>(args->scalarInput[0]);
+            ret = kIOReturnSuccess;
         }
-        case 90u: { /* GetDotPitchFloat (IEEE-754 float DPI bits) */
-            if (!args->scalarOutput || args->scalarOutputCount < 1u) {
-                ret = kIOReturnBadArgument;
-            } else {
-                args->scalarOutput[0] = static_cast<uint64_t>(u32_to_f32_bits(compute_dpi_u32(d)));
-                args->scalarOutputCount = 1u;
-                ret = kIOReturnSuccess;
+        break;
+    }
+    case 53u: { /* SetCanvasSize (supports up to 4096x2560 for 2x HiDPI/Retina backing buffers) */
+        if (args->scalarInput && args->scalarInputCount >= 2u && args->scalarInput[0] >= 640ULL &&
+            args->scalarInput[0] <= 4096ULL && args->scalarInput[1] >= 480ULL &&
+            args->scalarInput[1] <= 2560ULL && d.mfb_instance) {
+            const uint32_t cw = static_cast<uint32_t>(args->scalarInput[0]);
+            const uint32_t ch = static_cast<uint32_t>(args->scalarInput[1]);
+            if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
+            if (d.canvas_w != cw || d.canvas_h != ch) {
+                d.canvas_w = cw;
+                d.canvas_h = ch;
+                ++d.fb_phys_gen;
             }
-            break;
+            if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
+            auto *mfb = static_cast<IOService *>(d.mfb_instance);
+            kpi_IORegistryEntry_setPropU64(mfb, "canvas-width", cw, 32u);
+            kpi_IORegistryEntry_setPropU64(mfb, "canvas-height", ch, 32u);
         }
-        case 29u: {  /* GetDisplayArea / GetCanvasSize */
+        ret = kIOReturnSuccess;
+        break;
+    }
+    case 67u: { /* SPLCGetBrightness -> 1.0 (16.16) */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = 0x10000ULL;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 74u: { /* SupportedFrameInfo (sOut=2, stOut=0x40) */
+        if (args->structureOutput && args->structureOutputSize > 0u) {
+            mem_zero(args->structureOutput, args->structureOutputSize);
+        }
+        if (args->scalarOutput && args->scalarOutputCount >= 2u) {
+            args->scalarOutput[0] = 0ULL;
+            args->scalarOutput[1] = 0ULL;
+            args->scalarOutputCount = 2u;
+        }
+        ret = kIOReturnSuccess;
+        break;
+    }
+    case 77u: { /* GetCurrentAbsoluteTime */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            uint64_t ticks = 0ULL;
+            asm volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+            args->scalarOutput[0] = ticks;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 78u: { /* SetBlock */
+        if (st->block_log_count < 8u) {
+            ++st->block_log_count;
+            klog("[malum:display] set_block type=0x%llx sub=0x%llx stIn=0x%x\n",
+                 (args->scalarInput && args->scalarInputCount > 0u) ? args->scalarInput[0] : 0ULL,
+                 (args->scalarInput && args->scalarInputCount > 1u) ? args->scalarInput[1] : 0ULL,
+                 args->structureInputSize);
+        }
+        ret = kIOReturnSuccess;
+        break;
+    }
+    case 79u: { /* GetBlock (type 0x41 = IOMobileFramebufferGetDigitalOutMode, 0x2c bytes) */
+        const uint64_t btype =
+            (args->scalarInput && args->scalarInputCount > 0u) ? args->scalarInput[0] : 0ULL;
+        if (btype == 0x41ULL) {
             if (!args->structureOutput || args->structureOutputSize < 8u) {
                 ret = kIOReturnBadArgument;
             } else {
-                auto *out = static_cast<uint32_t *>(args->structureOutput);
-                out[0] = d.logical_w ? d.logical_w : d.fb.width;
-                out[1] = d.logical_h ? d.logical_h : d.fb.height;
-                args->structureOutputSize = 8u;
+                mem_zero(args->structureOutput, args->structureOutputSize);
+                auto *out32 = static_cast<uint32_t *>(args->structureOutput);
+                out32[0] = d.active_color_id;
+                out32[1] = d.active_timing_id;
                 ret = kIOReturnSuccess;
             }
-            break;
-        }
-        case 123u: { /* GetScanoutGeometry -> [physical width, physical height, HDMI port, connected?] */
-            if (!args->scalarOutput || args->scalarOutputCount < 3u) {
-                ret = kIOReturnBadArgument;
-                break;
+        } else {
+            if (st->block_log_count < 8u) {
+                ++st->block_log_count;
+                klog("[malum:display] get_block unsupported type=0x%llx sub=0x%llx stOut=0x%x\n", btype,
+                     (args->scalarInput && args->scalarInputCount > 1u) ? args->scalarInput[1] : 0ULL,
+                     args->structureOutputSize);
             }
-            if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
-            args->scalarOutput[0] = d.fb.width;
-            args->scalarOutput[1] = d.fb.height;
-            args->scalarOutput[2] = d.port;
-            if (args->scalarOutputCount >= 4u) {
-                args->scalarOutput[3] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
-                args->scalarOutputCount = 4u;
-            } else {
-                args->scalarOutputCount = 3u;
-            }
-            if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
-            ret = kIOReturnSuccess;
-            break;
-        }
-        default:
             ret = kIOReturnUnsupported;
+        }
+        break;
+    }
+    case 83u: { /* DisplayedFbSurface(layer) -> IOSurfaceID */
+        if (!args->scalarInput || args->scalarInputCount < 1u || !args->scalarOutput ||
+            args->scalarOutputCount < 1u || args->scalarInput[0] > 3ULL) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = st->last_surface_id[args->scalarInput[0]];
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 72u: { /* SetNotify {callback, refcon, type, tag mask} */
+        if (!args->scalarInput || args->scalarInputCount < 3u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            ret = mfb_uc_set_notify(self, st->owner, args->scalarInput[0], args->scalarInput[1],
+                                    static_cast<uint32_t>(args->scalarInput[2]));
+        }
+        break;
+    }
+    case 52u: /* SwapCancel */
+        if (!args->scalarInput || !args->scalarInputCount)
+            ret = kIOReturnBadArgument;
+        else
+            ret = st->swaps.claim(args->scalarInput[0]) ? kIOReturnSuccess : kIOReturnNotReady;
+        break;
+    case 81u: /* SwapCancelAll */
+        st->swaps.cancel_all();
+        ret = kIOReturnSuccess;
+        break;
+    case 91u:   /* SwapGetCurrent */
+    case 92u: { /* SwapCancelAllGetCurrent */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            if (selector == 92u) st->swaps.cancel_all();
+            args->scalarOutput[0] = st->swaps.accepted;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 13u: /* EnableStats */
+    case 20u: /* SwapSignal */
+    case 22u: /* SetDisplayDevice */
+    case 30u: /* EnableDisableDithering */
+    case 31u: /* SetUnderrunColor */
+    case 33u: /* EnableDisableVideoPowerSavings */
+    case 43u: /* SetRenderingAngle */
+    case 44u: /* SetOverscanSafeRegion */
+    case 50u: /* SetBrightnessCorrection */
+    case 55u: /* SetMatrix */
+    case 66u: /* SPLCSetBrightness */
+    case 68u: /* SetParameter */
+    case 69u: /* SwapSetColorMatrix */
+    case 73u: /* SetTagMask */
+    case 84u: /* SetContrast */
+    case 87u: /* AnnounceNextSwapPTS */
+    case 88u: /* MapDisplayType (macOS 27 WindowServer hook) */
+    case 89u: /* SetClamshellState */
+        ret = kIOReturnSuccess;
+        break;
+    case 14u: /* SetFlags */
+    case 15u: /* SetDebugFlags */
+    case 57u: /* GetColorRemapMode */
+    case 80u: /* GetLinkQuality */
+    case 82u: /* GetProtectionOptions (0 = no HDCP required) */
+        if (args->scalarOutput && args->scalarOutputCount >= 1u) {
+            args->scalarOutput[0] = (selector == 57u) ? static_cast<uint64_t>(d.color_remap_mode) : 0ULL;
+            args->scalarOutputCount = 1u;
+        }
+        ret = kIOReturnSuccess;
+        break;
+    case 18u: { /* IsMainDisplay */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = d.secondary ? 0u : 1u;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 28u: { /* GetDotPitch (16.16 fixed point DPI) */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = static_cast<uint64_t>(compute_dpi_u32(d)) << 16;
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 90u: { /* GetDotPitchFloat (IEEE-754 float DPI bits) */
+        if (!args->scalarOutput || args->scalarOutputCount < 1u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            args->scalarOutput[0] = static_cast<uint64_t>(u32_to_f32_bits(compute_dpi_u32(d)));
+            args->scalarOutputCount = 1u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 29u: { /* GetDisplayArea / GetCanvasSize */
+        if (!args->structureOutput || args->structureOutputSize < 8u) {
+            ret = kIOReturnBadArgument;
+        } else {
+            auto *out = static_cast<uint32_t *>(args->structureOutput);
+            out[0] = d.logical_w ? d.logical_w : d.fb.width;
+            out[1] = d.logical_h ? d.logical_h : d.fb.height;
+            args->structureOutputSize = 8u;
+            ret = kIOReturnSuccess;
+        }
+        break;
+    }
+    case 123u: { /* GetScanoutGeometry -> [physical width, physical height, HDMI port, connected?] */
+        if (!args->scalarOutput || args->scalarOutputCount < 3u) {
+            ret = kIOReturnBadArgument;
             break;
+        }
+        if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
+        args->scalarOutput[0] = d.fb.width;
+        args->scalarOutput[1] = d.fb.height;
+        args->scalarOutput[2] = d.port;
+        if (args->scalarOutputCount >= 4u) {
+            args->scalarOutput[3] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
+            args->scalarOutputCount = 4u;
+        } else {
+            args->scalarOutputCount = 3u;
+        }
+        if (d.fb_lock) kpi_IOLockUnlock(d.fb_lock);
+        ret = kIOReturnSuccess;
+        break;
+    }
+    default:
+        ret = kIOReturnUnsupported;
+        break;
     }
 
     kpi_IOLockUnlock(st->lock);

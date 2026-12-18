@@ -105,9 +105,9 @@ struct ctx {
     struct hash_table *blocks; /* LLVMBasicBlockRef -> struct ablock */
     /* The phis, in program order (their stores are emitted in this order,
     * so it must not depend on where things are in memory). */
-    struct util_dynarray phis;           /* struct phi_var: phi -> nir_variable */
-    struct util_dynarray aggphis;        /* struct phi_var: struct phi -> nir_variable *[members] */
-    bool has_priv;                       /* allocas were translated (indirect derefs to lower) */
+    struct util_dynarray phis;    /* struct phi_var: phi -> nir_variable */
+    struct util_dynarray aggphis; /* struct phi_var: struct phi -> nir_variable *[members] */
+    bool has_priv;                /* allocas were translated (indirect derefs to lower) */
     /* pointers stored in thread memory (an array of buffer pointers), per alloca variable:
      * struct priv_ptrs. Kept there as two words: the offset, and the buffer number with
      * PRIV_PTR_NOT_NULL set unless the pointer is null. */
