@@ -1,12 +1,37 @@
 #!/bin/sh
-# Guided Malum installer for Apple silicon Macs. See docs/INSTALL.md.
+# Malum installer for Apple silicon Macs and Linux. See docs/INSTALL.md.
 set -eu
-if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
-    echo "malum-install runs on an Apple silicon Mac. See docs/INSTALL.md." >&2
-    exit 1
+here=$(cd "$(dirname "$0")" && pwd)
+fail() {
+    # Keep the --json contract even before Python starts: one result line, exit 3.
+    for arg in "$@"; do
+        if [ "$arg" = --json ]; then
+            printf '{"v": 1, "step": "result", "status": "failed", "pct": null, "exit_code": 3, "kind": "preflight", "message": "%s"}\n' "$msg"
+            exit 3
+        fi
+    done
+    echo "malum-install: $msg" >&2
+    exit 3
+}
+case "$(uname -s)" in
+Darwin)
+    # The system python3 is a stub until the command line tools are installed.
+    if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+        msg="install the Xcode command line tools first: xcode-select --install"
+        fail "$@"
+    fi
+    python=/usr/bin/python3
+    ;;
+*)
+    python=$(command -v python3 || true)
+    if [ -z "$python" ]; then
+        msg="python3 (3.9 or newer) is needed"
+        fail "$@"
+    fi
+    ;;
+esac
+if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+    msg="$python is older than 3.9"
+    fail "$@"
 fi
-if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
-    echo "Install the Xcode command line tools first: xcode-select --install" >&2
-    exit 1
-fi
-exec /usr/bin/python3 "$(cd "$(dirname "$0")" && pwd)/malum-xlate/malum_install.py" "$@"
+exec "$python" "$here/malum-xlate/malum_install.py" "$@"

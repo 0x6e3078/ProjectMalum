@@ -4,7 +4,8 @@ The release pins (URL, size, archive and manifest SHA-256, decrypted image SHA-2
 Pectin (github.com/Cosmo/pectin, 093ac1c and 639afea) by Cosmo; used with permission.
 
 Runs on a stock macOS Python 3.9. AEA images are decrypted with /usr/bin/aea; the HPKE key unwrap
-uses /usr/bin/openssl for ECDH and AES, so the cryptography package is not needed.
+uses /usr/bin/openssl for ECDH and AES, so the cryptography package is not needed. The device
+trees and base images also download on Linux, with urllib.
 """
 from __future__ import annotations
 
@@ -20,10 +21,13 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 
 import fetch_macos27_rootfs as wkms
+import install_events as events
 
 BUILD = "26B131"
 VERSION = "27.2.1"
@@ -57,24 +61,23 @@ CHUNK = 4 << 20
 class MediaError(Exception):
     """A problem with downloaded or local media; the message says what to do next."""
 
+    def __init__(self, message: str, code: int = events.MEDIA) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+STEP = "media"  # the step name progress events carry; malum_install.py sets it per step
+
 
 class Meter:
-    def __init__(self, label: str, total: int) -> None:
-        self.label, self.total, self.done = label, total, 0
-        self.started = self.last = time.monotonic()
-        self.tty = sys.stderr.isatty()
+    def __init__(self, label: str, total: int, step: str | None = None) -> None:
+        self.label, self.total, self.done, self.step = label, total, 0, step or STEP
+        self.started = time.monotonic()
 
     def add(self, count: int) -> None:
         self.done += count
-        now = time.monotonic()
-        if now - self.last < (0.5 if self.tty else 15) and self.done < self.total:
-            return
-        self.last = now
-        rate = self.done / max(now - self.started, 1e-3)
-        eta = int((self.total - self.done) / rate) if rate else 0
-        print(f"\r{self.label}: {100 * self.done // max(self.total, 1):3d}%  {self.done / 1e9:.2f}/"
-              f"{self.total / 1e9:.2f} GB  {rate / 1e6:.0f} MB/s  ETA {eta // 60:02d}:{eta % 60:02d}",
-              end="\n" if self.done >= self.total or not self.tty else "", file=sys.stderr, flush=True)
+        rate = self.done / max(time.monotonic() - self.started, 1e-3)
+        events.CURRENT.progress(self.step, self.done, self.total, self.label, rate)
 
 
 def digest_stream(stream, total: int, label: str, algorithm: str | None, consume=None) -> str:
@@ -138,11 +141,108 @@ class Lock:
         try:
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise MediaError(f"another malum-install is using {Path(self.file.name).parent}") from None
+            raise MediaError(f"another malum-install is using {Path(self.file.name).parent}",
+                             events.PREFLIGHT) from None
         return self
 
     def __exit__(self, *exc) -> None:
         self.file.close()
+
+    @staticmethod
+    def busy(cache: Path) -> bool:
+        """True while another malum-install holds the cache (for doctor; takes no lock)."""
+        path = cache / "lock"
+        if not path.exists():
+            return False
+        with path.open("a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
+CURL = "/usr/bin/curl"
+USER_AGENT = "malum-install"
+
+
+def _watch(part: Path, total: int, label: str, stop: threading.Event) -> None:
+    started, first = time.monotonic(), (part.stat().st_size if part.exists() else 0)
+    while not stop.wait(1.0):
+        done = part.stat().st_size if part.exists() else 0
+        rate = (done - first) / max(time.monotonic() - started, 1e-3)
+        events.CURRENT.progress(STEP, min(done, total), total, label, rate)
+
+
+def _urllib_fetch(url: str, part: Path, total: int | None, label: str, tries: int = 5) -> None:
+    for attempt in range(tries):
+        have = part.stat().st_size if part.exists() else 0
+        if total is not None and have == total:
+            return
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        if have:
+            req.add_header("Range", f"bytes={have}-")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if have and getattr(r, "status", None) != 206:
+                    have = 0  # the server ignored the range: start over
+                size = (have + int(r.headers["Content-Length"])) if r.headers.get("Content-Length") else total
+                meter = Meter(label, size or 0)
+                meter.done = have
+                with part.open("ab" if have else "wb") as out:
+                    for chunk in iter(lambda: r.read(CHUNK), b""):
+                        out.write(chunk)
+                        if size:
+                            meter.add(len(chunk))
+            return
+        except urllib.error.HTTPError as error:
+            if error.code == 416 and total is not None and have == total:
+                return
+            if 400 <= error.code < 500:
+                raise MediaError(f"{url}: HTTP {error.code}") from None
+            last = error
+        except (urllib.error.URLError, OSError) as error:
+            last = error
+        time.sleep(min(2 ** attempt, 30))
+    raise MediaError(f"the download of {url} stopped ({last}). Run the same command to resume")
+
+
+def fetch(url: str, part: Path, total: int | None, label: str) -> None:
+    """Download url into part, resuming what is there. curl on macOS (the system Python's TLS
+    setup is curl's), urllib everywhere else."""
+    part.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "darwin" or not Path(CURL).exists() or not url.startswith("https://"):
+        _urllib_fetch(url, part, total, label)
+        return
+    stop = threading.Event()
+    watcher = threading.Thread(target=_watch, args=(part, total, label, stop), daemon=True) if total else None
+    if watcher:
+        watcher.start()
+    try:
+        r = subprocess.run([CURL, "-q", "-sS", "--fail", "--location", "--proto", "=https", "--retry", "5",
+                            "--continue-at", "-", "--output", str(part), url])
+    finally:
+        stop.set()
+    if r.returncode:
+        raise MediaError(f"the download of {url} stopped (curl exit {r.returncode}). Run the same command to resume")
+
+
+def reachable(url: str, timeout: int = 10) -> str | None:
+    """None if url answers a HEAD request (any HTTP status), else the reason it doesn't."""
+    if sys.platform == "darwin" and Path(CURL).exists():
+        r = subprocess.run([CURL, "-q", "-sS", "-I", "-o", "/dev/null", "--max-time", str(timeout), "-w",
+                            "%{http_code}", url], capture_output=True, text=True)
+        return None if r.returncode == 0 and r.stdout.strip() not in ("", "000") else \
+            (r.stderr.strip() or f"curl exit {r.returncode}")
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            return None
+    except urllib.error.HTTPError:
+        return None
+    except (urllib.error.URLError, OSError) as error:
+        return str(getattr(error, "reason", error))
 
 
 def ipsw_path(cache: Path) -> Path:
@@ -169,14 +269,12 @@ def download_ipsw(cache: Path) -> Path:
     need = IPSW_BYTES - (part.stat().st_size if part.exists() else 0)
     free = shutil.disk_usage(final.parent).free
     if need > free:
-        raise MediaError(f"{need / 1e9:.1f} GB more is needed in {final.parent}, {free / 1e9:.1f} GB is free")
+        raise MediaError(f"{need / 1e9:.1f} GB more is needed in {final.parent}, {free / 1e9:.1f} GB is free",
+                         events.PREFLIGHT)
     if need:
-        print(f"Downloading macOS {VERSION} ({BUILD}), {need / 1e9:.1f} GB to go. Interrupting is safe; "
-              "the next run resumes.", flush=True)
-        r = subprocess.run(["/usr/bin/curl", "-q", "--fail", "--location", "--proto", "=https", "--retry", "5",
-                            "--continue-at", "-", "--output", str(part), IPSW_URL])
-        if r.returncode:
-            raise MediaError(f"the download stopped (curl exit {r.returncode}). Run the same command to resume")
+        events.CURRENT.info(STEP, f"Downloading macOS {VERSION} ({BUILD}), {need / 1e9:.1f} GB to go. "
+                            "Interrupting is safe; the next run resumes.")
+        fetch(IPSW_URL, part, IPSW_BYTES, "Downloading the IPSW")
     if part.stat().st_size != IPSW_BYTES or not verified(part, IPSW_DIGEST, "IPSW"):
         raise MediaError(f"{part} does not match the pinned SHA-256. Delete it and run again")
     publish(part, final, IPSW_DIGEST)
@@ -302,7 +400,8 @@ def extract_images(ipsw: Path, images: Path) -> dict:
                 continue
             free = shutil.disk_usage(images).free
             if free < info.file_size * 1.1:
-                raise MediaError(f"{name} needs {info.file_size / 1e9:.1f} GB in {images}; {free / 1e9:.1f} GB is free")
+                raise MediaError(f"{name} needs {info.file_size / 1e9:.1f} GB in {images}; "
+                                 f"{free / 1e9:.1f} GB is free", events.PREFLIGHT)
             with part.open("wb") as dst:
                 if pinned:
                     with archive.open(info) as src:
@@ -326,10 +425,28 @@ def fetch_dtbs(directory: Path) -> list:
         out, part = directory / name, directory / (name + ".part")
         if verified(out, "sha256:" + sha, name):
             continue
-        r = subprocess.run(["/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
-                            "-o", str(part), FIRMWARE_URL + name])
-        if r.returncode or not verified(part, "sha256:" + sha, name):
+        part.unlink(missing_ok=True)
+        try:
+            fetch(FIRMWARE_URL + name, part, None, name)
+        except MediaError as error:
             part.unlink(missing_ok=True)
-            raise MediaError(f"could not fetch a verified {name} from {FIRMWARE_URL}")
+            raise MediaError(f"could not fetch {name}: {error}") from None
+        if not verified(part, "sha256:" + sha, name):
+            part.unlink(missing_ok=True)
+            raise MediaError(f"{name} from {FIRMWARE_URL} doesn't match its pinned SHA-256")
         publish(part, out, "sha256:" + sha)
     return sorted(DTBS)
+
+
+def dtbs_cached(directory: Path) -> bool:
+    return all(_stamp(directory / name).is_file() and (directory / name).is_file() and
+               json.loads(_stamp(directory / name).read_text()) ==
+               _identity(directory / name, "sha256:" + sha) for name, sha in DTBS.items())
+
+
+def stamped(path: Path, digest: str) -> bool:
+    """True if path has an up-to-date .verified stamp for digest (no hashing)."""
+    try:
+        return path.is_file() and json.loads(_stamp(path).read_text()) == _identity(path, digest)
+    except (OSError, ValueError):
+        return False

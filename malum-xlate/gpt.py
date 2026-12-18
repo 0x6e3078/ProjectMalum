@@ -51,6 +51,57 @@ def disk_guid(f: BinaryIO) -> str:
     return str(uuid.UUID(bytes_le=_read_header(f, 1)[9])).upper()
 
 
+def entries(f: BinaryIO) -> list[dict]:
+    """partitions() plus each entry's attribute bits."""
+    primary = _read_header(f, 1)
+    f.seek(primary[10] * SECTOR)
+    table = f.read(primary[11] * ENTRY.size)
+    found = partitions(f)
+    for p in found:
+        p["attrs"] = ENTRY.unpack_from(table, (p["index"] - 1) * ENTRY.size)[4]
+    return found
+
+
+def write_table(f: BinaryIO, total_sectors: int, parts: list[dict], guid: uuid.UUID,
+                count: int = 128) -> None:
+    """Write a protective MBR and both GPT copies for a disk of total_sectors.
+
+    parts are dicts with type, guid, first_lba, last_lba, name and optional attrs, in table order.
+    """
+    table_sectors = count * ENTRY.size // SECTOR
+    first_usable, last_usable = 2 + table_sectors, total_sectors - 2 - table_sectors
+    table = bytearray(count * ENTRY.size)
+    if len(parts) > count:
+        raise ValueError("too many partitions")
+    spans = []
+    for i, p in enumerate(parts):
+        if not first_usable <= p["first_lba"] <= p["last_lba"] <= last_usable:
+            raise ValueError(f"partition {i + 1} is outside the usable area")
+        spans.append((p["first_lba"], p["last_lba"]))
+        ENTRY.pack_into(table, i * ENTRY.size, uuid.UUID(p["type"]).bytes_le, uuid.UUID(p["guid"]).bytes_le,
+                        p["first_lba"], p["last_lba"], p.get("attrs", 0),
+                        p.get("name", "").encode("utf-16-le")[:72].ljust(72, b"\0"))
+    spans.sort()
+    if any(a[1] >= b[0] for a, b in zip(spans, spans[1:])):
+        raise ValueError("partitions overlap")
+    mbr = bytearray(SECTOR)
+    struct.pack_into("<B3sB3sII", mbr, 446, 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff", 1,
+                     min(total_sectors - 1, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+    crc = zlib.crc32(table)
+    backup_table = total_sectors - 1 - table_sectors
+    f.seek(0)
+    f.write(mbr)
+    for cur, other, at in ((1, total_sectors - 1, 2), (total_sectors - 1, 1, backup_table)):
+        hdr = [b"EFI PART", 0x10000, HEADER.size, 0, 0, cur, other, first_usable, last_usable, guid.bytes_le,
+               at, count, ENTRY.size, crc]
+        f.seek(at * SECTOR)
+        f.write(table)
+        _write_header(f, hdr, crc)
+        f.seek(cur * SECTOR + HEADER.size)
+        f.write(bytes(SECTOR - HEADER.size))
+
+
 def add_partition(f: BinaryIO, size_bytes: int, type_guid: str, name: str,
                   align_bytes: int = 1 << 20, unique_guid: uuid.UUID | None = None) -> tuple[int, int]:
     """Add a partition that ends at the last usable LBA; returns its (first, last) LBA."""

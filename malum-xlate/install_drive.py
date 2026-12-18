@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Pick a removable drive and write a Malum disk image to it, then read it back.
 
-The selection rules and the privilege handling follow Pectin's drive writer (Drive.swift and
-apfs.py, github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission.
+The macOS selection rules and the privilege handling follow Pectin's drive writer (Drive.swift and
+apfs.py, github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission. The Linux rules (lsblk)
+are Malum's own and apply the same idea.
 
-Only whole, physical, writable disks with 512-byte sectors and at least 32 GB are offered, and
-never the disk behind the running macOS or behind a protected path (the cache and the IPSW). A
-Mac's built-in SD reader is allowed. The write runs under sudo: it opens the raw disk, then drops
-back to the invoking user before reading any input.
+Only whole disks with 512-byte sectors and at least 32 GB are offered, and never a disk that holds
+the running system or a protected path (the cache, the IPSW, the base image).
+- macOS: physical and external, or a Mac's built-in SD reader.
+- Linux: on a USB bus (sticks, card readers, NVMe enclosures) or an SD card in a built-in reader,
+  and with nothing on it mounted or in use by LVM, RAID or disk encryption.
+The write runs under sudo: it opens the raw disk, then drops back to the invoking user before
+reading any input.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import json
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -24,6 +29,7 @@ from pathlib import Path
 
 import apfs_xart
 import gpt
+import install_events as events
 
 DISKUTIL = "/usr/sbin/diskutil"
 MIN_BYTES = 32_000_000_000
@@ -36,16 +42,24 @@ TAIL = 33 * SECTOR  # backup GPT entries and header
 APFS_TYPES = {"7C3457EF-0000-11AA-AA11-00306543ECAC", "69646961-6700-11AA-AA11-00306543ECAC"}
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 TEST_IMAGES_ENV = "MALUM_INSTALL_TEST_DISK_IMAGES"
+PROTECTED = "holds the running system or a source file"
 
 
 class DriveError(Exception):
-    pass
+    def __init__(self, message: str, code: int = events.WRITE) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def refused(message: str) -> DriveError:
+    return DriveError(message, events.REFUSED)
 
 
 def diskutil(*args: str) -> dict:
     r = subprocess.run([DISKUTIL, *args], capture_output=True)
     if r.returncode:
-        raise DriveError(f"diskutil {' '.join(args)} failed: {r.stdout.decode(errors='replace').strip()}")
+        raise DriveError(f"diskutil {' '.join(args)} failed: {r.stdout.decode(errors='replace').strip()}",
+                         events.PREFLIGHT)
     return plistlib.loads(r.stdout)
 
 
@@ -62,13 +76,37 @@ class Drive:
     def label(self) -> str:
         return f"{self.name}  {self.model}  {self.bus}  {self.size / 1e9:.1f} GB"
 
+    def as_dict(self) -> dict:
+        return {"name": self.name, "device": device_path(self.name), "model": self.model, "bus": self.bus,
+                "size": self.size, "partitions": list(self.volumes), "fingerprint": self.fingerprint}
+
+
+def host() -> str:
+    return "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else sys.platform
+
+
+def normalize(name: str) -> str:
+    """diskN, /dev/diskN, /dev/rdiskN, sdb or /dev/sdb -> the bare name."""
+    name = name.strip()
+    if name.startswith("/dev/"):
+        name = name[5:]
+    if host() == "darwin" and re.fullmatch(r"rdisk[0-9]+", name):
+        name = name[1:]
+    return name
+
+
+def device_path(name: str) -> str:
+    return f"/dev/r{name}" if host() == "darwin" else f"/dev/{name}"
+
+
+# ---- macOS (diskutil) ------------------------------------------------------------------------
 
 def eligible(info: dict, name: str, protected: set, images_only: bool = False) -> str | None:
     """None if the disk may be erased, else the reason it may not."""
     if not re.fullmatch(r"disk[0-9]+", name) or info.get("DeviceIdentifier") != name or not info.get("WholeDisk"):
         return "not a whole disk"
     if name in protected:
-        return "holds the running macOS or a source file"
+        return PROTECTED
     if images_only:
         # Test mode: only attached disk images qualify, never hardware.
         if info.get("BusProtocol") != "Disk Image":
@@ -98,12 +136,13 @@ def backing(volume: dict) -> set:
         for store in stores:
             part = store.get("APFSPhysicalStore", "")
             if not re.fullmatch(r"disk[0-9]+s[0-9]+", part):
-                raise DriveError("cannot identify an APFS physical store")
+                raise DriveError("cannot identify an APFS physical store", events.PREFLIGHT)
             found.add(part[:part.rindex("s")])
         return found
     parent = volume.get("ParentWholeDisk")
     if not parent:
-        raise DriveError("cannot identify the disk behind a source path; keep sources on a local disk")
+        raise DriveError("cannot identify the disk behind a source path; keep sources on a local disk",
+                         events.PREFLIGHT)
     return {parent}
 
 
@@ -119,7 +158,8 @@ def volume_device(path: Path) -> str:
     lines = out.stdout.splitlines()
     device = lines[1].split()[0] if out.returncode == 0 and len(lines) > 1 else ""
     if not device.startswith("/dev/disk"):
-        raise DriveError(f"{path} is not on a local disk. Keep the cache and the IPSW on a local disk")
+        raise DriveError(f"{path} is not on a local disk. Keep the cache and the IPSW on a local disk",
+                         events.PREFLIGHT)
     return device
 
 
@@ -134,10 +174,10 @@ def protected_disks(paths: list, run=diskutil) -> set:
 
 
 def list_drives(protect: list, run=diskutil) -> tuple:
-    """(eligible drives, [(name, reason)] for the rest)."""
+    """macOS: (eligible drives, [(name, reason)] for the rest)."""
     images_only = os.environ.get(TEST_IMAGES_ENV) == "1"
     protected = protected_disks(protect, run)
-    drives, refused = [], []
+    drives, refusals = [], []
     for item in run("list", "-plist")["AllDisksAndPartitions"]:
         name = item.get("DeviceIdentifier", "")
         if not re.fullmatch(r"disk[0-9]+", name) or "APFSPhysicalStores" in item:
@@ -145,25 +185,192 @@ def list_drives(protect: list, run=diskutil) -> tuple:
         info = run("info", "-plist", name)
         why = eligible(info, name, protected, images_only)
         if why:
-            refused.append((name, why))
+            refusals.append((name, why))
             continue
         names = [str(p.get("VolumeName") or p.get("Content") or p.get("DeviceIdentifier"))
                  for p in item.get("Partitions", [])]
         model = re.sub(r"[\x00-\x1f\x7f]", " ", str(info.get("MediaName", "unknown"))).strip()
         drives.append(Drive(name, int(info["TotalSize"]), model, str(info.get("BusProtocol", "?")),
                             tuple(names), fingerprint(info)))
-    return drives, refused
+    return drives, refusals
 
 
-def find(name: str, size: int, print_id: str, protect: list, run=diskutil) -> Drive:
-    drives, refused = list_drives(protect, run)
-    for d in drives:
+# ---- Linux (lsblk) ---------------------------------------------------------------------------
+
+LSBLK = "lsblk"
+LSBLK_COLUMNS = "NAME,KNAME,MAJ:MIN,TYPE,TRAN,RM,HOTPLUG,RO,SIZE,LOG-SEC,MODEL,SERIAL,WWN,FSTYPE,LABEL"
+
+
+def lsblk() -> dict:
+    """lsblk -J -b with the columns the rules need. Older util-linux has MOUNTPOINT only."""
+    for mounts in ("MOUNTPOINTS", "MOUNTPOINT"):
+        r = subprocess.run([LSBLK, "-J", "-b", "-o", f"{LSBLK_COLUMNS},{mounts}"], capture_output=True, text=True)
+        if r.returncode == 0:
+            return json.loads(r.stdout)
+    raise DriveError(f"lsblk failed: {r.stderr.strip()}. Install util-linux", events.PREFLIGHT)
+
+
+def sysfs(name: str, rel: str) -> str | None:
+    try:
+        return Path("/sys/block", name, rel).read_text().strip()
+    except OSError:
+        return None
+
+
+def _flag(value) -> bool:
+    return value in (True, 1, "1", "true")
+
+
+def _num(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _mounts(dev: dict) -> list:
+    found = [m for m in (dev.get("mountpoints") or [dev.get("mountpoint")]) if m]
+    for child in dev.get("children") or []:
+        found += _mounts(child)
+    return found
+
+
+def _holders(dev: dict) -> list:
+    """Children that aren't plain partitions: LVM, dm-crypt, RAID members and the like."""
+    found = []
+    for child in dev.get("children") or []:
+        if child.get("type") != "part":
+            found.append(child.get("type") or "?")
+        found += _holders(child)
+    return found
+
+
+def eligible_linux(dev: dict, protected: set, images_only: bool = False, read=None) -> str | None:
+    """None if the lsblk device may be erased, else the reason it may not."""
+    read = read or sysfs
+    name, kind = str(dev.get("name") or ""), dev.get("type")
+    if not re.fullmatch(r"[a-z][a-z0-9]*", name):
+        return "not a whole disk"
+    if images_only:
+        if kind != "loop":
+            return "not a loop device (test mode)"
+        backing_file = (read(name, "loop/backing_file") or "").replace(" (deleted)", "")
+        if not backing_file or not Path(backing_file).is_file():
+            return "loop device without a backing file (test mode)"
+    elif kind == "loop":
+        return "loop device, not a drive"
+    elif kind != "disk":
+        return "not a whole disk"
+    if name in protected:
+        return PROTECTED
+    mounts = _mounts(dev)
+    if mounts:
+        return f"mounted at {', '.join(sorted(mounts)[:3])}; unmount it first"
+    holders = _holders(dev)
+    if holders:
+        return f"in use ({', '.join(sorted(set(holders)))}); stop LVM, RAID or encryption on it first"
+    if not images_only:
+        tran = str(dev.get("tran") or "").lower()
+        if tran == "usb":
+            pass
+        elif name.startswith("mmcblk") or tran == "mmc":
+            card = read(name, "device/type")
+            if card != "SD":
+                return f"built-in {card or 'MMC'} storage, not an SD card"
+        elif tran == "nvme" or name.startswith("nvme"):
+            return "internal NVMe disk (an NVMe drive in a USB enclosure shows up as USB)"
+        else:
+            return f"not on a USB or SD bus ({tran or 'no transport'})"
+    if _flag(dev.get("ro")):
+        return "read-only"
+    sector = _num(dev.get("log-sec"))
+    if sector != SECTOR:
+        return f"{sector}-byte sectors (512 needed)"
+    size = _num(dev.get("size"))
+    if size == 0:
+        return "no medium"
+    if size < MIN_BYTES:
+        return "smaller than 32 GB"
+    return None
+
+
+def fingerprint_linux(dev: dict, read=None) -> str:
+    read = read or sysfs
+    keys = ("name", "maj:min", "size", "model", "serial", "wwn", "tran", "log-sec", "type")
+    extra = read(dev.get("name", ""), "loop/backing_file") if dev.get("type") == "loop" else None
+    return hashlib.sha256(json.dumps([dev.get(k) for k in keys] + [extra], default=str).encode()).hexdigest()[:16]
+
+
+def disks_behind(path: Path, sys_root: Path = Path("/sys")) -> set:
+    """Whole disks under the file system holding path (partitions and device-mapper resolved)."""
+    st = os.stat(path)
+    node = sys_root / "dev/block" / f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+    if not node.exists():
+        return set()  # btrfs, overlay, network: the mounted-disk rule still covers these
+    found, todo = set(), [node.resolve()]
+    while todo:
+        real = todo.pop()
+        slaves = sorted((real / "slaves").glob("*")) if (real / "slaves").is_dir() else []
+        if (real / "partition").exists():
+            found.add(real.parent.name)
+        elif slaves:
+            todo += [s.resolve() for s in slaves]
+        else:
+            found.add(real.name)
+    return found
+
+
+def list_drives_linux(protect: list, tree=None, read=None, behind=None) -> tuple:
+    """Linux: (eligible drives, [(name, reason)] for the rest)."""
+    read, behind = read or sysfs, behind or disks_behind
+    images_only = os.environ.get(TEST_IMAGES_ENV) == "1"
+    protected = set()
+    for path in [Path("/"), *map(Path, protect)]:
+        while not path.exists():
+            path = path.parent
+        protected |= behind(path)
+    tree = tree if tree is not None else lsblk()
+    drives, refusals = [], []
+    for dev in tree.get("blockdevices", []):
+        name = str(dev.get("name") or "")
+        if dev.get("type") in ("rom",) or name.startswith(("zram", "ram")):
+            continue  # not disks anyone would pick
+        why = eligible_linux(dev, protected, images_only, read)
+        if why:
+            refusals.append((name, why))
+            continue
+        parts = [str(c.get("label") or c.get("fstype") or c.get("name")) for c in dev.get("children") or []]
+        bus = "loop" if dev.get("type") == "loop" else \
+            "SD" if name.startswith("mmcblk") else str(dev.get("tran") or "?").upper()
+        model = re.sub(r"[\x00-\x1f\x7f]", " ", str(dev.get("model") or "unknown")).strip()
+        drives.append(Drive(name, _num(dev.get("size")), model, bus, tuple(parts), fingerprint_linux(dev, read)))
+    return drives, refusals
+
+
+def lsblk_device(name: str, tree=None) -> dict | None:
+    tree = tree if tree is not None else lsblk()
+    return next((d for d in tree.get("blockdevices", []) if d.get("name") == name), None)
+
+
+# ---- either ----------------------------------------------------------------------------------
+
+def drives(protect: list) -> tuple:
+    if host() == "darwin":
+        return list_drives(protect)
+    if host() == "linux":
+        return list_drives_linux(protect)
+    raise DriveError(f"listing drives isn't supported on {sys.platform}", events.PREFLIGHT)
+
+
+def find(name: str, size: int, print_id: str, protect: list, run=None) -> Drive:
+    found, refusals = (list_drives(protect, run) if run else drives(protect))
+    for d in found:
         if d.name == name:
             if (d.size, d.fingerprint) != (size, print_id):
-                raise DriveError(f"{name} is now a different disk. Nothing was written. Start over")
+                raise refused(f"{name} is now a different disk. Nothing was written. Start over")
             return d
-    why = dict(refused).get(name, "not connected")
-    raise DriveError(f"{name} can't be used: {why}. Nothing was written")
+    why = dict(refusals).get(name, "not connected")
+    raise refused(f"{name} can't be used: {why}. Nothing was written")
 
 
 # ---- write plan ------------------------------------------------------------------------------
@@ -223,9 +430,9 @@ def plan(image: Path) -> list:
 
 # ---- transfer --------------------------------------------------------------------------------
 
-def _copy(src_fd: int, dst_fd: int, ranges: list, label: str, verify: bool) -> None:
+def _copy(src_fd: int, dst_fd: int, ranges: list, label: str, verify: bool, step: str = "write") -> None:
     total = sum(end - start for start, end in ranges)
-    done, last = 0, -1
+    done = 0
     for start, end in ranges:
         pos = start
         while pos < end:
@@ -240,11 +447,21 @@ def _copy(src_fd: int, dst_fd: int, ranges: list, label: str, verify: bool) -> N
                 raise DriveError(f"short write at byte {pos}")
             pos += count
             done += count
-            pct = 100 * done // total
-            if pct != last and (sys.stdout.isatty() or pct % 10 == 0):
-                print(f"\r{label}: {pct:3d}%  {done / 1e9:.2f}/{total / 1e9:.2f} GB", end="", flush=True)
-                last = pct
-    print(flush=True)
+            events.CURRENT.progress(step, done, total, label)
+
+
+def _flush(fd: int) -> None:
+    os.fsync(fd)
+    try:
+        import fcntl
+        fcntl.fcntl(fd, getattr(fcntl, "F_FULLFSYNC", 51))
+    except OSError:
+        pass
+    if hasattr(os, "posix_fadvise"):
+        try:  # Linux: drop the cached pages so the read-back comes from the drive
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
 
 
 def transfer(image: Path, dst_fd: int, ranges: list, verify: bool = True) -> int:
@@ -258,17 +475,21 @@ def transfer(image: Path, dst_fd: int, ranges: list, verify: bool = True) -> int
         os.pwrite(dst_fd, bytes(TAIL), size - TAIL)
         first = ranges[0]
         body = [(HEAD, first[1])] if first[1] > HEAD else []
-        _copy(src.fileno(), dst_fd, body + ranges[1:], "Writing", False)
-        _copy(src.fileno(), dst_fd, [(0, HEAD)], "Writing the partition table", False)
-        os.fsync(dst_fd)
-        try:
-            import fcntl
-            fcntl.fcntl(dst_fd, getattr(fcntl, "F_FULLFSYNC", 51))
-        except OSError:
-            pass
+        _copy(src.fileno(), dst_fd, body + ranges[1:], "Writing", False, "write")
+        _copy(src.fileno(), dst_fd, [(0, HEAD)], "Writing the partition table", False, "write.table")
+        _flush(dst_fd)
         if verify:
-            _copy(src.fileno(), dst_fd, ranges, "Verifying", True)
+            _copy(src.fileno(), dst_fd, ranges, "Verifying", True, "verify")
     return sum(end - start for start, end in ranges)
+
+
+def _check_node(name: str) -> None:
+    """Linux: /dev/name must be the block device lsblk described."""
+    dev = lsblk_device(name)
+    st = os.stat(f"/dev/{name}")
+    if dev is None or not stat.S_ISBLK(st.st_mode) or \
+            f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}" != dev.get("maj:min"):
+        raise refused(f"/dev/{name} is not the device lsblk lists. Nothing was written")
 
 
 def write_main(argv: list) -> int:
@@ -280,25 +501,32 @@ def write_main(argv: list) -> int:
     ap.add_argument("--protect", type=Path, action="append", default=[])
     ap.add_argument("--skip-verify", action="store_true")
     ap.add_argument("--result", type=Path, required=True)
+    ap.add_argument("--json", action="store_true", help="progress as JSON lines (malum_install.py --json)")
     ap.add_argument("--test-disk-images", action="store_true",
-                    help="accept only attached disk images (sudo drops the environment variable)")
+                    help="accept only attached disk images or file-backed loop devices "
+                         "(sudo drops the environment variable)")
     args = ap.parse_args(argv)
+    rep = events.set_reporter(events.Reporter(args.json))
     if args.test_disk_images:
         os.environ[TEST_IMAGES_ENV] = "1"
     uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
     if os.geteuid() != 0 or not uid or not gid or int(uid) == 0:
-        raise DriveError("run through sudo from your own account")
+        raise DriveError("run through sudo from your own account", events.PREFLIGHT)
     if args.image.stat().st_size != args.size:
-        raise DriveError(f"{args.image} is {args.image.stat().st_size} bytes; the disk is {args.size}")
+        raise DriveError(f"{args.image} is {args.image.stat().st_size} bytes; the disk is {args.size}", events.BUILD)
     protect = [args.image, *args.protect]
     drive = find(args.disk, args.size, args.fingerprint, protect)
     ranges = plan(args.image)
-    r = subprocess.run([DISKUTIL, "unmountDisk", drive.name], capture_output=True, text=True)
-    if r.returncode:
-        raise DriveError(f"could not unmount {drive.name}: {r.stdout.strip()}{r.stderr.strip()}. "
-                         "Quit apps using it and try again")
+    if host() == "darwin":
+        r = subprocess.run([DISKUTIL, "unmountDisk", drive.name], capture_output=True, text=True)
+        if r.returncode:
+            raise DriveError(f"could not unmount {drive.name}: {r.stdout.strip()}{r.stderr.strip()}. "
+                             "Quit apps using it and try again", events.REFUSED)
+    else:
+        _check_node(drive.name)
     find(args.disk, args.size, args.fingerprint, protect)
-    fd = os.open(f"/dev/r{drive.name}", os.O_RDWR | os.O_EXCL)
+    # O_EXCL: macOS refuses a second writer; Linux refuses a disk that is mounted or claimed.
+    fd = os.open(device_path(drive.name), os.O_RDWR | os.O_EXCL)
     try:
         find(args.disk, args.size, args.fingerprint, protect)
         os.setgroups([])
@@ -306,15 +534,20 @@ def write_main(argv: list) -> int:
         os.setuid(int(uid))
         if os.geteuid() == 0:
             raise DriveError("could not drop root privileges")
-        print(f"Writing {sum(e - s for s, e in ranges) / 1e9:.1f} GB to {drive.label}", flush=True)
+        rep.info("write", f"Writing {sum(e - s for s, e in ranges) / 1e9:.1f} GB to {drive.label}")
         written = transfer(args.image, fd, ranges, verify=not args.skip_verify)
     finally:
         os.close(fd)
-    args.result.write_text(json.dumps({"disk": drive.name, "model": drive.model, "size": drive.size,
-                                       "bytes_written": written, "verified": not args.skip_verify}))
-    r = subprocess.run([DISKUTIL, "eject", drive.name], capture_output=True, text=True)
-    print(f"Ejected {drive.name}." if r.returncode == 0 else
-          f"Could not eject {drive.name}; eject it in Finder before unplugging.")
+    result = {"disk": drive.name, "model": drive.model, "size": drive.size, "bytes_written": written,
+              "verified": not args.skip_verify}
+    args.result.write_text(json.dumps(result))
+    if host() == "darwin":
+        r = subprocess.run([DISKUTIL, "eject", drive.name], capture_output=True, text=True)
+        rep.info("eject", f"Ejected {drive.name}." if r.returncode == 0 else
+                 f"Could not eject {drive.name}; eject it in Finder before unplugging.")
+    else:
+        rep.info("eject", f"{drive.name} is written and synced. Unplug it; Linux still shows the old partitions "
+                 "until it's plugged in again.")
     return 0
 
 
@@ -323,5 +556,9 @@ if __name__ == "__main__":
         sys.exit("usage: sudo install_drive.py write ... (malum_install.py runs this)")
     try:
         sys.exit(write_main(sys.argv[2:]))
-    except (DriveError, OSError, ValueError) as error:
-        sys.exit(f"install_drive: {error}")
+    except DriveError as error:
+        events.CURRENT.result(error.code, f"install_drive: {error}")
+        sys.exit(error.code)
+    except (OSError, ValueError) as error:
+        events.CURRENT.result(events.WRITE, f"install_drive: {error}")
+        sys.exit(events.WRITE)
