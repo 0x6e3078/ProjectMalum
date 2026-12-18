@@ -4520,6 +4520,9 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
 }
 - (NSUInteger)length { return _length; }
 - (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
+/* MPSGraphTensorData asks buffers for their surface (Geekbench GPU crashed on the missing
+ * selector). Only newBufferWithIOSurface: buffers have one; the rest answer NULL, like Apple's. */
+- (void *)iosurface { return _iosurface; }
 - (uint32_t)boHandle { return _boHandle; }
 - (void)didModifyRange:(NSRange)range {
     (void)range;
