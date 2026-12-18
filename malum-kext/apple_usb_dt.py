@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Add Apple-USB device tree state to a raw Pi 5 boot image (docs/APPLE-USB-STACK.md).
 
-usage: apple_usb_dt.py <in.raw> <out.raw> --layout <build-dir>/apple_usb.json
+usage: apple_usb_dt.py <in.raw> <out.raw> --layout <build-dir>/apple_usb.json [--usb-mode apple|apple-poll]
 
 Pair it with a kernelcache built by build_malum_kext.py --apple-usb. It makes these changes:
   - adds /arm-io/pcie ('pcie,vmapple1'), whose 2 MiB BAR window maps onto RP1's two xHCI controllers;
   - adds a RAM alias to /arm-io ranges, because arm-io addresses otherwise only reach device space;
   - adds a GIC reg[2] pointing at the kext's fake MSI frame (bridge msi-frame-index 2);
-  - adds malum_usb=apple to the boot-args.
+  - sets malum_usb=apple (or apple-poll, --usb-mode) in the boot-args.
 The image layout is stage1 | ... | DT | boot_args | kernelcache. The DT may grow, so the later regions and
 their stage1 copy literals move with it.
 """
@@ -29,7 +29,10 @@ PCI_WINDOW = 0x40000000
 RP1_XHCI_ARMIO = 0x0C_0020_0000  # CPU 0x1c00200000 through arm-io's 0x10_0000_0000 offset
 WINDOW_SIZE = 0x200000
 FRAME_SIZE = 0x1000
-BOOT_ARG = "malum_usb=apple"
+BOOT_ARG_KEY = "malum_usb="
+# apple: Apple's driver with RP1 MSI-X interrupts (polls a controller whose MSI-X setup fails).
+# apple-poll: Apple's driver with the 1 ms polled interrupt path only.
+USB_MODES = ("apple", "apple-poll")
 
 
 @dataclass
@@ -165,7 +168,15 @@ def stage1_copies(img: bytes) -> dict[int, tuple[int, int]]:
     return copies
 
 
-def patch_image(img: bytes, frame_va: int) -> bytes:
+def boot_args_with_mode(cmdline: str, mode: str) -> str:
+    """Set exactly one malum_usb=<mode>, replacing any earlier choice."""
+    if mode not in USB_MODES:
+        raise SystemExit(f"unknown USB mode {mode!r}; expected one of {', '.join(USB_MODES)}")
+    words = [w for w in cmdline.split() if not w.startswith(BOOT_ARG_KEY)]
+    return " ".join(words + [BOOT_ARG_KEY + mode])
+
+
+def patch_image(img: bytes, frame_va: int, mode: str = "apple") -> bytes:
     copies = stage1_copies(img)
     for pa in (DT_PA, BA_PA, KC_PA):
         if pa not in copies:
@@ -196,8 +207,7 @@ def patch_image(img: bytes, frame_va: int) -> bytes:
 
     struct.pack_into("<I", ba, BA_DT_LEN, len(new_dt))
     cmdline = ba[BA_CMDLINE:BA_CMDLINE + CMDLINE_LEN].split(b"\0")[0].decode()
-    if BOOT_ARG not in cmdline.split():
-        cmdline = f"{cmdline} {BOOT_ARG}".strip()
+    cmdline = boot_args_with_mode(cmdline, mode)
     if len(cmdline) >= CMDLINE_LEN:
         raise SystemExit("boot-args too long")
     ba[BA_CMDLINE:BA_CMDLINE + CMDLINE_LEN] = cmdline.encode().ljust(CMDLINE_LEN, b"\0")
@@ -217,9 +227,11 @@ def main() -> None:
     ap.add_argument("image_in", type=Path)
     ap.add_argument("image_out", type=Path)
     ap.add_argument("--layout", type=Path, required=True, help="apple_usb.json from build_malum_kext.py --apple-usb")
+    ap.add_argument("--usb-mode", choices=USB_MODES, default="apple",
+                    help="malum_usb boot-arg value (default: apple, MSI-X interrupts)")
     args = ap.parse_args()
     frame_va = int(json.loads(args.layout.read_text())["msi_frame_va"], 0)
-    args.image_out.write_bytes(patch_image(args.image_in.read_bytes(), frame_va))
+    args.image_out.write_bytes(patch_image(args.image_in.read_bytes(), frame_va, args.usb_mode))
 
 
 if __name__ == "__main__":

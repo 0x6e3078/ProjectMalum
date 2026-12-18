@@ -6,6 +6,7 @@
 #include "boot_device.hpp"
 #include "firmware_fdt.hpp"
 #include "partition_map.hpp"
+#include "rp1_interrupts.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::bootdev {
@@ -327,10 +328,11 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
     return "FDT has no end token";
 }
 
-/* Copies the firmware FDT (recorded by Stage-1) into kernel memory and parses it. The FDT lies
+/* Copies the firmware FDT (recorded by Stage-1) into kernel memory. The FDT lies
  * below the EL2 stub in DRAM that XNU never manages (Stage-1 checks this), so nothing has
- * overwritten it; it is read through an uncached mapping with aligned 32-bit loads. */
-const char *read_firmware_fdt() noexcept {
+ * overwritten it; it is read through an uncached mapping with aligned 32-bit loads.
+ * Free the copy with release_firmware_fdt(). */
+const char *copy_firmware_fdt(uint8_t *&copy, uint32_t &length) noexcept {
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/chosen"));
     if (!chosen) return "IODeviceTree:/chosen not found";
     OSObject *prop = kpi_IORegistryEntry_copyProperty(chosen, "firmware-fdt");
@@ -362,7 +364,7 @@ const char *read_firmware_fdt() noexcept {
     const uintptr_t va = kpi_ml_io_map(page_base, map_len);
     if (!va) return "could not map the firmware FDT";
     const uint32_t words = static_cast<uint32_t>((size + 3u) / 4u);
-    auto *copy = static_cast<uint8_t *>(kpi_IOMallocData(static_cast<size_t>(words) * 4u));
+    copy = static_cast<uint8_t *>(kpi_IOMallocData(static_cast<size_t>(words) * 4u));
     if (!copy) return "out of memory copying the firmware FDT";
     const auto *src = reinterpret_cast<const volatile uint32_t *>(va + offset);
     for (uint32_t i = 0; i < words; ++i) {
@@ -374,8 +376,22 @@ const char *read_firmware_fdt() noexcept {
 #else
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
-    why = walk_fdt(copy, static_cast<uint32_t>(size));
-    kpi_IOFreeData(copy, static_cast<size_t>(words) * 4u);
+    length = static_cast<uint32_t>(size);
+    return nullptr;
+}
+
+void release_firmware_fdt(uint8_t *copy, uint32_t length) noexcept {
+    kpi_IOFreeData(copy, (static_cast<size_t>(length) + 3u) & ~static_cast<size_t>(3u));
+}
+
+/* Copies the firmware FDT and parses it. */
+const char *read_firmware_fdt() noexcept {
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    const char *why = copy_firmware_fdt(copy, size);
+    if (why) return why;
+    why = walk_fdt(copy, size);
+    release_firmware_fdt(copy, size);
     if (!why) g.fdt_ok = true;
     return why;
 }
@@ -514,6 +530,17 @@ void boot_uuid_thread(void *arg) noexcept {
 }
 
 } // namespace
+
+// PCI matching can precede bootdev::init. Read a bounded copy of the firmware FDT without touching the
+// root selection state.
+unsigned usb_interrupts() noexcept {
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    if (copy_firmware_fdt(copy, size)) return 0;
+    const unsigned mask = rp1::usbInterrupts(firmware::Tree{copy, size});
+    release_firmware_fdt(copy, size);
+    return mask;
+}
 
 void init() noexcept {
     mem_zero(&g, sizeof(g));

@@ -56,6 +56,9 @@ class TestHeader(unittest.TestCase):
     def test_header_config_and_targets(self):
         self.run_case("header_config_and_targets")
 
+    def test_rp1_usb_interrupts(self):
+        self.run_case("rp1_usb_interrupts")
+
 
 if __name__ == "__main__":
     unittest.main()

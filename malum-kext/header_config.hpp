@@ -1,6 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "firmware_fdt.hpp"
+#include "rp1_interrupts.hpp"
 #include "rp1_targets.hpp"
 
 namespace ravyn::header {
@@ -69,22 +70,7 @@ constexpr unsigned source(unsigned vector) noexcept {
 }
 
 inline bool supportsInterrupts(firmware::Tree t) noexcept {
-    using namespace firmware;
-    constexpr auto m = "/axi/msi-controller@1000130000";
-    constexpr auto rc = "/axi/pcie@1000120000";
-    const auto gic = t.ph("/soc@107c000000/interrupt-controller@7fff9000");
-    const auto ranges = t.get(rc, "dma-ranges");
-    if (!gic || !t.ph(m) || !t.enabled(m) || !text(t.get(m, "compatible"), "brcm,bcm2712-mip") ||
-        !cells(t.get(rc, "msi-parent"), {t.ph(m)}) ||
-        !cells(t.get(m, "reg"), {16u, 0x130000u, 0u, 0xc0u, 255u, 0xfffff000u, 0u, 0x1000u}) ||
-        !cells(t.get(m, "msi-ranges"), {gic, 0u, 128u, 1u, 64u}) ||
-        !cells(t.get(m, "brcm,msi-offset"), {0u}) ||
-        !cells(t.get(gpio, "interrupts"), {0u, 4u, 1u, 4u, 2u, 4u}))
-        return false;
-    for (unsigned i = 0; i + 28 <= ranges.size; i += 28)
-        if (cells({ranges.bytes + i, 28}, {0x3000000u, 255u, 0xfffff000u, 16u, 0x130000u, 0u, 0x1000u}))
-            return true;
-    return false;
+    return rp1::supportsMsi(t) && firmware::cells(t.get(gpio, "interrupts"), {0u, 4u, 1u, 4u, 2u, 4u});
 }
 
 inline Config discover(firmware::Tree t, bool headerConsole, Target *targets = nullptr) noexcept {

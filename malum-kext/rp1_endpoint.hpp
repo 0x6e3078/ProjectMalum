@@ -2,13 +2,18 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include <stdint.h>
 
+namespace ravyn {
+struct IOLock;
+}
+
 namespace ravyn::rp1 {
 
 inline constexpr uint32_t kPcieMiscPcieStatus = 0x4068u;
 inline constexpr uint32_t kPcieExtCfgIndex = 0x9000u;
 inline constexpr uint32_t kPcieExtCfgData = 0x8000u;
 
-// Only used during single-threaded startup. Firmware may have left the
+// PCI matching (AppleUSBXHCIPCI) and the kext's own startup can run concurrently. Hold
+// configuration_lock() around selector changes. Firmware may have left the
 // secondary bus unnumbered. Restore both selectors after configuration cycles.
 template <class Registers> struct Access {
     Registers &host;
@@ -23,6 +28,7 @@ template <class Registers> struct Access {
         if (!buses) host.wr32(0x18, 0);
     }
     uint32_t read(unsigned off) { return host.rd32(kPcieExtCfgData + off); }
+    void write(unsigned off, uint32_t value) { host.wr32(kPcieExtCfgData + off, value); }
     bool ready() { return read(0) == 0x00011de4 && (read(4) & 6) == 6; }
     unsigned msix() {
         if (!ready() || !(read(4) & 0x100000)) return 0;
@@ -41,6 +47,12 @@ struct Endpoint {
     uint32_t id, classRevision, subsystem;
     uint16_t link;
 };
+
+/* Serialises RP1 configuration cycles and MSI-X setup (rp1_bus.cpp). */
+IOLock *configuration_lock() noexcept;
+/* The RP1 endpoint, discovered once under configuration_lock(), which also programs the PCIe2 inbound
+ * DMA windows before any RP1 client uses them. Empty if the link is down. */
+Endpoint acquire() noexcept;
 
 template <class Registers> Endpoint discover(Registers &host) {
     if ((host.rd32(kPcieMiscPcieStatus) & 0x30) != 0x30) return {};
