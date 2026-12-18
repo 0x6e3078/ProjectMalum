@@ -89,12 +89,41 @@ bool publish(const Endpoint &ep) {
     kpi_IOService_registerService(dev, 0);
     return true;
 }
+IOLock *g_config_lock;
+Endpoint g_endpoint;
 } // namespace
 
+/* From Pectin PR #19 (0fdb947) by Cosmo. */
+IOLock *configuration_lock() noexcept {
+    IOLock *current = __atomic_load_n(&g_config_lock, __ATOMIC_ACQUIRE);
+    if (current) return current;
+    IOLock *allocated = kpi_IOLockAlloc();
+    if (!allocated) return nullptr;
+    if (__atomic_compare_exchange_n(&g_config_lock, &current, allocated, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE))
+        return allocated;
+    kpi_IOLockFree(allocated);
+    return current;
+}
+
+// Either AppleUSBXHCIPCI::start or the kext's startup can arrive first. Configure the shared PCIe2
+// DMA windows once, before any RP1 client uses them.
+Endpoint acquire() noexcept {
+    IOLock *lock = configuration_lock();
+    if (!lock) return {};
+    platform::ScopedIoLock held(lock);
+    if (!g_endpoint.base) {
+        MmioRegion host;
+        if (!host.map(platform::kPcie2RcBase, 0x10000)) return {};
+        g_endpoint = discover(host);
+        if (g_endpoint.base) platform::configure_bcm2712_inbound_dma(host);
+    }
+    return g_endpoint;
+}
+
 void initialize() noexcept {
-    MmioRegion host;
-    if (state || !host.map(platform::kPcie2RcBase, 0x10000)) return;
-    const auto ep = discover(host);
+    if (state) return;
+    const auto ep = acquire();
     if (!ep.base) {
         klog("[RAVYN-RP1] no active RP1 peripheral window on PCIe2\n");
         return;
@@ -103,7 +132,6 @@ void initialize() noexcept {
     if (!state) return;
     mem_zero(state, sizeof(State));
     state->endpoint = ep;
-    platform::configure_bcm2712_inbound_dma(host);
     if (!publish(ep)) klog("[RAVYN-RP1] PCI service unavailable\n");
 }
 

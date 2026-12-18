@@ -39,6 +39,11 @@ void init() noexcept;
 /* True if deterministic root selection is active (malum_bootdev != 0). */
 bool is_enabled() noexcept;
 
+/* Bit i: the firmware FDT shows RP1 USB host i enabled, in host mode, with the MSI-X -> MIP0 wiring
+ * the Apple USB path routes (rp1_interrupts.hpp). Reads its own bounded FDT copy, so it is safe to call
+ * from PCI matching before init(). From Pectin PR #19 by Cosmo. */
+unsigned usb_interrupts() noexcept;
+
 /* True if cmdline.txt on the boot partition named the startup partition (root=PARTUUID=...). */
 bool has_recorded_root() noexcept;
 

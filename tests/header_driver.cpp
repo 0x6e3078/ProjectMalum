@@ -722,6 +722,81 @@ void test_header_config_and_targets() {
     }
 }
 
+/* RP1 USB hosts as the Pi 5 firmware describes them (rp1_interrupts.hpp, from Pectin PR #19). */
+struct UsbFdt {
+    bool mip = true, selfParent = true, usb1 = true;
+    const char *usb0Mode = "host";
+    uint32_t usb0Trigger = 1u; // IRQ_TYPE_EDGE_RISING
+};
+
+std::vector<uint8_t> build_usb_fdt(const UsbFdt &o) {
+    FdtBuilder b;
+    b.begin_node("");
+    b.begin_node("soc@107c000000");
+    b.begin_node("interrupt-controller@7fff9000");
+    b.prop_u32("phandle", 4u);
+    b.end_node();
+    b.end_node();
+    b.begin_node("axi");
+    if (o.mip) {
+        b.begin_node("msi-controller@1000130000");
+        b.prop_u32("phandle", 5u);
+        b.prop_str("compatible", "brcm,bcm2712-mip");
+        b.prop_u32_list("reg", {16u, 0x130000u, 0u, 0xc0u, 255u, 0xfffff000u, 0u, 0x1000u});
+        b.prop_u32_list("msi-ranges", {4u, 0u, 128u, 1u, 64u});
+        b.prop_u32("brcm,msi-offset", 0u);
+        b.end_node();
+    }
+    b.begin_node("pcie@1000120000");
+    b.prop_u32("msi-parent", 5u);
+    b.prop_u32_list("dma-ranges", {0x2000000u, 16u, 0u, 0u, 0u, 16u, 0u,                         // RAM
+                                   0x3000000u, 255u, 0xfffff000u, 16u, 0x130000u, 0u, 0x1000u}); // MIP0
+    b.begin_node("rp1");
+    b.prop_u32("phandle", 6u);
+    b.prop_u32("interrupt-parent", o.selfParent ? 6u : 4u);
+    const auto host = [&](const char *name, uint32_t address, uint32_t line, uint32_t trigger,
+                          const char *mode, bool enabled) {
+        b.begin_node(name);
+        b.prop_str("compatible", "snps,dwc3");
+        b.prop_str("dr_mode", mode);
+        b.prop_str("status", enabled ? "okay" : "disabled");
+        b.prop_u32_list("reg", {0xc0u, address, 0u, 0x100000u});
+        b.prop_u32_list("interrupts", {line, trigger});
+        b.end_node();
+    };
+    host("usb@200000", 0x40200000u, 31u, o.usb0Trigger, o.usb0Mode, true);
+    host("usb@300000", 0x40300000u, 36u, 1u, "host", o.usb1);
+    b.end_node(); // rp1
+    b.end_node(); // pcie
+    b.end_node(); // axi
+    b.end_node(); // root
+    return b.finish();
+}
+
+void test_rp1_usb_interrupts() {
+    using ravyn::firmware::Tree;
+    const auto mask = [](const UsbFdt &o) {
+        const auto blob = build_usb_fdt(o);
+        return ravyn::rp1::usbInterrupts(Tree(blob.data(), static_cast<uint32_t>(blob.size())));
+    };
+    CHECK(mask({}) == 3u);
+    UsbFdt o;
+    o.usb1 = false;
+    CHECK(mask(o) == 1u);
+    o = {};
+    o.usb0Trigger = 4u; // level: not what the edge router programs
+    CHECK(mask(o) == 2u);
+    o = {};
+    o.usb0Mode = "otg";
+    CHECK(mask(o) == 2u);
+    o = {};
+    o.mip = false;
+    CHECK(mask(o) == 0u);
+    o = {};
+    o.selfParent = false;
+    CHECK(mask(o) == 0u);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -732,5 +807,6 @@ int main(int argc, char **argv) {
     if (which == "all" || which == "spi_ssi") test_spi_ssi();
     if (which == "all" || which == "rp1_endpoint") test_rp1_endpoint();
     if (which == "all" || which == "header_config_and_targets") test_header_config_and_targets();
+    if (which == "all" || which == "rp1_usb_interrupts") test_rp1_usb_interrupts();
     return g_failures ? 1 : 0;
 }
