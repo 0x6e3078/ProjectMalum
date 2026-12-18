@@ -2751,7 +2751,8 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
 
 bool scanout_setup(DisplayState &d) noexcept {
     if (d.scan_broken) return false;
-    if (d.scan1.valid()) return true;
+    // Readiness first, also for a scan1 preallocated at boot: a buffer alone does not make a
+    // flippable output (no lock, no armed HVS list, or a framebuffer it cannot hold).
     if (!d.hvs_cursor_ready && d.fb.phys_addr != 0ULL) hvs_cursor_init(d);
     if (!d.hvs_cursor_ready || !d.cursor_memory.valid() || d.fb_double_buffered || !d.fb_lock ||
         !d.fb_pixels || d.fb.phys_addr == 0ULL ||
@@ -2767,8 +2768,18 @@ bool scanout_setup(DisplayState &d) noexcept {
     const FramebufferDesc fb = d.fb;
     uint8_t *const fb_pixels = d.fb_pixels;
     const uint32_t gen = d.fb_phys_gen;
-    kpi_IOLockUnlock(d.fb_lock);
     const size_t bytes = static_cast<size_t>(fb.stride) * fb.height;
+    if (d.scan1.valid()) {
+        const bool fits = bytes != 0u && d.scan1.size_bytes >= bytes;
+        kpi_IOLockUnlock(d.fb_lock);
+        if (!fits) {
+            d.scan_broken = true;
+            klog("[malum:scanout] preallocated second buffer (%lu bytes) is smaller than the frame (%lu)\n",
+                 static_cast<unsigned long>(d.scan1.size_bytes), static_cast<unsigned long>(bytes));
+        }
+        return fits;
+    }
+    kpi_IOLockUnlock(d.fb_lock);
     platform::UncachedDmaRegion r{};
     if (bytes == 0u || bytes > fb.size || !r.alloc_scanout(bytes, 65536u)) {
         d.scan_broken = true;
