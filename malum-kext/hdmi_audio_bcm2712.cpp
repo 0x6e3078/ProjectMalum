@@ -354,7 +354,11 @@ bool prepare() noexcept {
     else if (!g_buffer.alloc(kDmaBytes + sizeof(DmaControlBlock), kHostPageSize))
         why = "DMA buffer alloc";
     if (why) {
-        klog("[RAVYN-AUDIO] HDMI%u prepare failed: %s\n", g_sink_port, why);
+        klog("[RAVYN-AUDIO] HDMI%u prepare failed: %s (sink=0x%x hotplug=0x%x scheduler=0x%x packet=0x%x)\n",
+             g_sink_port, why, __atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE),
+             g_hdmi.valid() ? g_hdmi.rd32(kHotplug) : 0xdeadu,
+             g_hdmi.valid() ? g_hdmi.rd32(kScheduler) : 0xdeadu,
+             g_hdmi.valid() ? g_hdmi.rd32(kPacketConfig) : 0xdeadu);
         return false;
     }
     DmaControlBlock block{};
