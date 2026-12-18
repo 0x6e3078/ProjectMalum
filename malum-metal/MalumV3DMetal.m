@@ -106,6 +106,7 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "arguments.h"
 #include "transfer.h"
 #include "integral.h"
+#include "vblur_window.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -1997,6 +1998,8 @@ typedef struct {
     float vbEdr;  /* edr_scale (fragment buffer 6, half) */
     float *sat;   /* summed-area table of t0 (RGBA float, (w+1) x (h+1)) for RV_FS_VBLUR */
     int satW, satH;
+    int satX0, satY0, satX1, satY1; /* the cells of sat this draw filled (and can read), inclusive */
+    struct RvSatBuf *satBuf;        /* sat's allocation (rv_sat_take / rv_sat_release) */
     float glassHx, glassHy, glassR;
     int glassOk; /* RV_FS_GLASS shape: half extents + corner radius */
     /* Uniform filter union: 5 x float4 colour matrix @272, two params @352 */ /* in-shader "Bpld" (plus-darker) blend replaces the fixed-function blend */
@@ -2810,13 +2813,46 @@ static inline uint32_t rv_pack_premul(const float *c) {
  *         x = lo * darken * m.y + hi * lighten * m.y + (1 - (darken + lighten) * m.y) * u;
  *         c.rgb = mix(x, f, normal * m.y) * c.a
  *   c *= sat(fade_mul * r + fade_add);  c.rgb *= edr_scale       (the dither noise is not reproduced) */
+
+/* The table's storage outlives the draw: a full-screen source needs (1921 x 1081) RGBA floats, 33 MB, and a
+ * fresh allocation per draw cost a page fault and a zero fill per 16 KB. One buffer is kept and only grows.
+ * A draw takes it with an atomic exchange, so a draw on another thread at the same time finds the slot
+ * empty and allocates its own; of the two, the larger is kept when they come back. Cells a draw does not
+ * fill keep earlier contents (zero when first allocated) and are never read (malum_vblur_sat_window). */
+typedef struct RvSatBuf {
+    size_t cap; /* bytes of data */
+    size_t pad; /* keeps data 16-byte aligned */
+    float data[];
+} RvSatBuf;
+static RvSatBuf *gRvSatCache;
+
+static RvSatBuf *rv_sat_take(size_t bytes) {
+    RvSatBuf *b = __atomic_exchange_n(&gRvSatCache, NULL, __ATOMIC_ACQUIRE);
+    if (b && b->cap >= bytes) return b;
+    free(b);
+    b = (RvSatBuf *)calloc(1, sizeof(RvSatBuf) + bytes);
+    if (b) b->cap = bytes;
+    return b;
+}
+
+static void rv_sat_release(RvRaster *R) {
+    RvSatBuf *b = R->satBuf;
+    R->satBuf = NULL;
+    R->sat = NULL;
+    if (!b) return;
+    RvSatBuf *old = __atomic_exchange_n(&gRvSatCache, b, __ATOMIC_ACQ_REL);
+    /* this thread owns old now; put it back instead if it is the larger one */
+    if (old && old->cap > b->cap) old = __atomic_exchange_n(&gRvSatCache, old, __ATOMIC_ACQ_REL);
+    free(old);
+}
+
+static uint32_t gRvSatMisses; /* rv_vblur_box reads outside the filled window (must stay 0) */
 static void rv_vblur_box(const RvRaster *R, float u, float v, float r, float o[4]) {
     o[0] = o[1] = o[2] = o[3] = 0.0f;
     if (!R->sat) return;
     int W = R->satW, H = R->satH;
     float x = R->t0.normalized ? u * (float)W : u, y = R->t0.normalized ? v * (float)H : v;
-    float rp = r < 2.0f ? r * 0.5f + 1.0f : r;
-    float hw = rp <= 1.0f ? 0.5f : 1.5f * rp;
+    float hw = malum_vblur_half_width(r);
     int x0 = (int)__builtin_floorf(x - hw + 0.5f), x1 = (int)__builtin_floorf(x + hw - 0.5f);
     int y0 = (int)__builtin_floorf(y - hw + 0.5f), y1 = (int)__builtin_floorf(y + hw - 0.5f);
     if (x1 < x0) x1 = x0;
@@ -2825,6 +2861,8 @@ static void rv_vblur_box(const RvRaster *R, float u, float v, float r, float o[4
     x1 = x1 < 0 ? 0 : (x1 >= W ? W - 1 : x1);
     y0 = y0 < 0 ? 0 : (y0 >= H ? H - 1 : y0);
     y1 = y1 < 0 ? 0 : (y1 >= H ? H - 1 : y1);
+    if (x0 < R->satX0 || x1 + 1 > R->satX1 || y0 < R->satY0 || y1 + 1 > R->satY1)
+        __atomic_fetch_add(&gRvSatMisses, 1u, __ATOMIC_RELAXED);
     size_t pw = (size_t)W + 1;
     const float *a = R->sat + ((size_t)y0 * pw + (size_t)x0) * 4,
                 *b = R->sat + ((size_t)y0 * pw + (size_t)x1 + 1) * 4;
@@ -8883,27 +8921,45 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                        (unsigned long)R.t1.pf);
             }
             rv_tex_sync_for_cpu(tex0);
-            /* summed-area table of the source level 0 (premultiplied RGBA as floats) */
+            /* summed-area table of the source level 0 (premultiplied RGBA as floats), in the full
+             * (W + 1) x (H + 1) layout both paths address; only the cells this draw can read are filled,
+             * with the values a full build gives them */
             int W = R.t0.w, H = R.t0.h;
-            R.sat = (W > 0 && H > 0 && (size_t)W * (size_t)H <= (size_t)4096 * 2048)
-                        ? (float *)malloc((size_t)(W + 1) * (size_t)(H + 1) * 4u * sizeof(float))
-                        : NULL;
-            if (R.sat) {
+            R.satBuf = (W > 0 && H > 0 && (size_t)W * (size_t)H <= (size_t)4096 * 2048)
+                           ? rv_sat_take((size_t)(W + 1) * (size_t)(H + 1) * 4u * sizeof(float))
+                           : NULL;
+            if (R.satBuf) {
+                R.sat = R.satBuf->data;
                 R.satW = W;
                 R.satH = H;
-                size_t pw = (size_t)W + 1;
-                malum_integral(R.sat, R.t0.base, R.t0.len, R.t0.pitch, W, H, R.t0.pf == 115u);
+                const MalumSatWindow win =
+                    rv_off_word("satfull")
+                        ? (MalumSatWindow){0, 0, W, H}
+                        : malum_vblur_sat_window(&verts[0].x, sizeof(*verts) / sizeof(float), vok, cnt,
+                                                 pt == 3u, R.clipX0, R.clipY0, R.clipX1, R.clipY1, W, H,
+                                                 R.t0.normalized > 0, R.vb);
+                R.satX0 = win.x0;
+                R.satY0 = win.y0;
+                R.satX1 = win.x1;
+                R.satY1 = win.y1;
+                if (win.x0 <= win.x1 && win.y0 <= win.y1)
+                    malum_integral_rect(R.sat, R.t0.base, R.t0.len, R.t0.pitch, W, H, R.t0.pf == 115u, win.x0,
+                                        win.y0, win.x1, win.y1);
                 if (sRvDbgAll || traceBlur) {
-                    // Report aggregate coverage without logging pixel values.
-                    const float *last = R.sat + (size_t)H * pw * 4;
-                    int lo = W, hi = 0;
-                    for (int x = 0; x < W; ++x) {
-                        if (last[(x + 1) * 4 + 3] > last[x * 4 + 3]) {
-                            if (x < lo) lo = x;
-                            hi = x + 1;
+                    RV_LOG("  backdrop table cells=[%d,%d..%d,%d] of %dx%d", win.x0, win.y0, win.x1, win.y1,
+                           W + 1, H + 1);
+                    if (win.y1 == H && win.x0 < win.x1) {
+                        // Report aggregate coverage without logging pixel values.
+                        const float *last = R.sat + (size_t)H * ((size_t)W + 1) * 4;
+                        int lo = W, hi = 0;
+                        for (int x = win.x0; x < win.x1; ++x) {
+                            if (last[(x + 1) * 4 + 3] > last[x * 4 + 3]) {
+                                if (x < lo) lo = x;
+                                hi = x + 1;
+                            }
                         }
+                        RV_LOG("  backdrop alpha columns=[%d,%d)", hi ? lo : 0, hi);
                     }
-                    RV_LOG("  backdrop alpha columns=[%d,%d)", hi ? lo : 0, hi);
                 }
             } else
                 vbOk = 0;
@@ -9101,7 +9157,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     if (gpuDraw) {
         if (verts != stackVerts) free(verts);
         if (vok != stackOk) free(vok);
-        if (R.sat) free(R.sat);
+        rv_sat_release(&R);
         gRvStatTicks += mach_absolute_time() - t0Ticks;
         return YES;
     }
@@ -9111,7 +9167,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
          * why the GPU declined) */
         if (verts != stackVerts) free(verts);
         if (vok != stackOk) free(vok);
-        if (R.sat) free(R.sat);
+        rv_sat_release(&R);
         ++gRvStatSkips;
         rv_note_skip(pso, "(ycc-gpu-declined)", _colorTex->_width, _colorTex->_height);
         return YES;
@@ -9139,7 +9195,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             }
             if (verts != stackVerts) free(verts);
             if (vok != stackOk) free(vok);
-            if (R.sat) free(R.sat);
+            rv_sat_release(&R);
             ++gRvStatSkips;
             rv_note_skip(pso, "(cpu-tex-format)", _colorTex->_width, _colorTex->_height);
             return YES;
@@ -9164,9 +9220,17 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             }
         }
     }
+    if (R.sat && __atomic_load_n(&gRvSatMisses, __ATOMIC_RELAXED)) {
+        static int sSatMissReported = 0;
+        if (!sSatMissReported) {
+            sSatMissReported = 1;
+            malum_public_log(
+                "CPU rasteriser: variable blur read summed-area cells outside the window it filled");
+        }
+    }
     if (verts != stackVerts) free(verts);
     if (vok != stackOk) free(vok);
-    if (R.sat) free(R.sat);
+    rv_sat_release(&R);
     if (tris && R.pixels) {
         rv_cs_mark(_colorTex->_contents, 0); /* now holds content we produced */
         rv_tex_mark_cpu_wrote(_colorTex);
