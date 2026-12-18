@@ -8,6 +8,7 @@
 
 #include "nvme_bcm2712.hpp"
 #include "boot_device.hpp"
+#include "nvme_host_memory.hpp"
 #include "nvme_smart_uc.hpp"
 #include "led_bcm2712.hpp"
 #include "malum_platform.hpp"
@@ -107,6 +108,25 @@ struct QueuePair {
     uint8_t cq_phase;
 };
 
+/* Host memory buffer chunks stay allocated for the life of the driver (heap, inside
+ * NvmeDriver: ~6 KiB, no static RW). Free them only while the controller is not using them. */
+struct HostMemory {
+    platform::UncachedDmaRegion list;
+    platform::DeviceDmaRegion chunks[hmb::kMaxEntries];
+    uint32_t count;
+    uint64_t bytes;
+    bool enabled;
+
+    void release() noexcept {
+        for (uint32_t i = 0; i < count; ++i)
+            chunks[i].release();
+        list.release();
+        count = 0u;
+        bytes = 0ULL;
+        enabled = false;
+    }
+};
+
 struct NvmeDriver {
     bool online;
     bool needs_reset; /* a command timed out or completed out of order: queues are out of sync */
@@ -119,6 +139,7 @@ struct NvmeDriver {
     QueuePair io_q;
     platform::UncachedDmaRegion scratch_dma;
     platform::UncachedDmaRegion prp_list_dma;
+    HostMemory hmb;
     ControllerInfo info;
     uint8_t controller_id[smart::kIdentifySize];
     uint8_t namespace_id[smart::kIdentifySize];
@@ -213,6 +234,8 @@ void cleanup_driver(NvmeDriver *drv) noexcept {
     release_queue_pair(drv->admin_q);
     drv->prp_list_dma.release();
     drv->scratch_dma.release();
+    /* Callers clean up only before the buffer is offered to the controller. */
+    if (!drv->hmb.enabled) drv->hmb.release();
     if (drv->lock) {
         kpi_IOLockFree(drv->lock);
         drv->lock = nullptr;
@@ -317,10 +340,76 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     return true;
 }
 
+/* Offer the allocated host memory buffer (Set Features 0Dh). After a controller reset, MR tells
+ * the controller that the same buffer returns with its contents intact. */
+bool enable_host_memory(NvmeDriver &d, bool returning) noexcept {
+    auto &h = d.hmb;
+    if (!h.count) return false;
+    NvmeSqe cmd{};
+    cmd.opc = kAdminSetFeatures;
+    cmd.cdw10 = hmb::kFeatureId;
+    cmd.cdw11 = hmb::kEnable | (returning ? hmb::kReturn : 0u);
+    cmd.cdw12 = static_cast<uint32_t>(h.bytes / hmb::kPageSize); /* HSIZE */
+    const uint64_t list = platform::phys_to_bcm2712_dma(h.list.phys);
+    cmd.cdw13 = static_cast<uint32_t>(list);
+    cmd.cdw14 = static_cast<uint32_t>(list >> 32);
+    cmd.cdw15 = h.count; /* HMDLEC */
+    h.enabled = submit_sync_cmd(d, d.admin_q, cmd, 1000000ULL);
+    return h.enabled;
+}
+
+/* Allocate up to the planned size in the largest chunks available, halving the chunk size when
+ * contiguous memory runs short. Boot-arg pi5_nvme_hmb_mb=<MiB> changes the 128 MiB cap; 0 = off. */
+void setup_host_memory(NvmeDriver &d) noexcept {
+    const auto &info = d.info;
+    uint32_t cap_mb = static_cast<uint32_t>(hmb::kDefaultCapBytes >> 20);
+    (void)kpi_PE_parse_boot_argn("pi5_nvme_hmb_mb", &cap_mb, sizeof(cap_mb));
+    const auto plan = hmb::plan(info.hmpre_pages, info.hmmin_pages, info.hmminds_pages, info.hmmaxd,
+                                uint64_t(cap_mb) << 20);
+    if (!plan.target) {
+        if (info.hmpre_pages)
+            klog("[PI5-NVME] HMB not offered (preferred %u pages, minimum %u, cap %u MiB)\n",
+                 info.hmpre_pages, info.hmmin_pages, cap_mb);
+        return;
+    }
+    auto &h = d.hmb;
+    if (!h.list.alloc(hmb::kPageSize, hmb::kPageSize)) return;
+    auto *entries = h.list.as<volatile hmb::Entry>();
+    for (uint64_t chunk = plan.largest; chunk >= plan.smallest; chunk /= 2u) {
+        while (h.bytes < plan.target && h.count < plan.entries) {
+            const uint64_t remaining = plan.target - h.bytes;
+            const uint64_t size = remaining < chunk ? remaining : chunk;
+            if (size < plan.smallest) break;
+            auto &region = h.chunks[h.count];
+            if (!region.alloc(static_cast<size_t>(size), hmb::kPageSize)) break;
+            entries[h.count].address = platform::phys_to_bcm2712_dma(region.phys);
+            entries[h.count].pages = static_cast<uint32_t>(size / hmb::kPageSize);
+            entries[h.count].reserved = 0u;
+            h.bytes += size;
+            ++h.count;
+        }
+        if (h.bytes >= plan.target || hmb::usable(h.bytes, plan)) break;
+        for (uint32_t i = 0; i < h.count; ++i)
+            h.chunks[i].release();
+        h.count = 0u;
+        h.bytes = 0ULL;
+    }
+    platform::dsb_st();
+    if (!hmb::usable(h.bytes, plan) || !enable_host_memory(d, false)) {
+        klog("[PI5-NVME] HMB unavailable (%llu of %llu MiB allocated)\n", h.bytes >> 20, plan.target >> 20);
+        h.release();
+        return;
+    }
+    d.info.hmb_bytes = h.bytes;
+    klog("[PI5-NVME] HMB enabled: %llu MiB in %u descriptors (preferred %llu MiB)\n", h.bytes >> 20, h.count,
+         (uint64_t(info.hmpre_pages) * hmb::kPageSize) >> 20);
+}
+
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     ++d.resets;
     klog("[PI5-NVME] Controller timeout/CFS detected; executing reset recovery #%u\n", d.resets);
-    const bool ok = enable_controller_and_create_ioq(d);
+    /* A controller reset disables the host memory buffer. Return the same one. */
+    const bool ok = enable_controller_and_create_ioq(d) && (!d.hmb.count || enable_host_memory(d, true));
     if (!ok) {
         d.online = false;
         d.info.online = false;
@@ -367,6 +456,8 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     const uint8_t mdts = ctrl[77u];
     d.info.hmpre_pages = read_le32(ctrl + 272u);
     d.info.hmmin_pages = read_le32(ctrl + 276u);
+    d.info.hmminds_pages = read_le32(ctrl + 332u);
+    d.info.hmmaxd = read_le16(ctrl + 336u);
     const uint16_t oncs = read_le16(ctrl + 520u);
     const uint8_t vwc = ctrl[525u];
     d.info.supports_trim = (oncs & (1u << 2)) != 0u;
@@ -911,17 +1002,20 @@ bool register_nvme() noexcept {
         cleanup_driver(drv);
         return false;
     }
+    setup_host_memory(*drv);
 
     drv->online = true;
     drv->info.online = true;
     g_nvme = drv;
 
-    klog("[PI5-NVME] Online! PCIe1 Gen%u x%u %04x:%04x '%s' fw=%s %llu blks x %uB (%llu MiB) TRIM=%u HMB=%u "
+    klog("[PI5-NVME] Online! PCIe1 Gen%u x%u %04x:%04x '%s' fw=%s %llu blks x %uB (%llu MiB) TRIM=%u "
+         "HMB=%u/%u "
          "SMART=%u temp=%uC\n",
          drv->info.pcie_gen, drv->info.pcie_width, drv->info.vendor_id, drv->info.device_id, drv->info.model,
          drv->info.firmware, drv->info.total_blocks, drv->info.sector_bytes,
          (drv->info.total_blocks * drv->info.sector_bytes) >> 20, drv->info.supports_trim ? 1u : 0u,
-         drv->info.hmpre_pages, drv->info.smart.valid ? 1u : 0u,
+         static_cast<uint32_t>(drv->info.hmb_bytes / hmb::kPageSize), drv->info.hmpre_pages,
+         drv->info.smart.valid ? 1u : 0u,
          drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u);
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -958,6 +1052,7 @@ bool register_nvme() noexcept {
     kpi_IORegistryEntry_setPropStr(prov, "Firmware Revision", drv->info.firmware);
     kpi_IORegistryEntry_setPropU64(prov, "PCIeLinkGen", drv->info.pcie_gen, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "HMBPreferredPages", drv->info.hmpre_pages, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "HMBAllocatedPages", drv->info.hmb_bytes / hmb::kPageSize, 32u);
     publish_smart_props(prov, drv->info.smart);
     if (drv->info.smart.valid) g_smart_policy.mark_refreshed(static_cast<uint32_t>(now_usec() / 1000u));
 

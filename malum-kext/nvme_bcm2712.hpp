@@ -24,6 +24,9 @@ struct ControllerInfo {
     uint32_t max_transfer_bytes;
     uint32_t hmpre_pages;
     uint32_t hmmin_pages;
+    uint32_t hmminds_pages;
+    uint16_t hmmaxd;
+    uint64_t hmb_bytes; /* host memory buffer actually enabled */
     bool supports_trim;
     bool supports_vwc;
     char model[41];
