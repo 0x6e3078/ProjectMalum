@@ -1,25 +1,23 @@
-# Malum Metal on VideoCore VII
+# malum-metal
 
-This branch targets Raspberry Pi 5 (BCM2712, V3D 7.1) and the macOS 27.2.1
-`26B131` vma2 kernel. Build the kernel, device tree and plug-in at the same
-revision. A new plug-in checks the accelerator and the six-word queue reply
-before opening the device. An older image can publish the same service name
-but lack the queue or interpret framebuffer metadata differently.
+The Metal driver plug-in, `RavynV3DMetal.bundle`, for the Pi 5's V3D 7.1 GPU (BCM2712) on the macOS 27.2.1
+`26B131` vma2 kernel.
 
-## Build the plug-in
+Build the kernel, device tree and plug-in from the same revision. An older image can publish the same service
+name without the queue, or read framebuffer metadata differently. The plug-in checks for the accelerator and
+the six-word queue reply before it opens the device.
 
-Use an Apple silicon Mac and a checkout path without whitespace. The build uses
-Xcode's SDK, Metal and signing tools. The tested host versions are Xcode 27.2,
-Homebrew LLVM and LLD 23.1.7, Meson 1.12.1 and Ninja 1.13.2. Install Mako,
-packaging and PyYAML for Meson's Python or provide them under
-`$MALUM_GRAPHICS_INPUTS/pydeps`. The build uses Homebrew's arm64 prefix by
-default. Set `LLVM_CONFIG`, `MALUM_CLANG` and `MALUM_LD64_LLD` to the corresponding
-executables for a different prefix.
+## Building the plug-in
 
-From the repository root, put [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz)
-in `build/downloads/` or set the input directory below. [mesa/build.sh](mesa/build.sh)
-checks its SHA-256 before extraction and applies the V3D patches under
-`build/graphics/`. Check [the notices](../THIRD_PARTY_NOTICES.md) for provenance.
+You need an Apple silicon Mac with Xcode (the build uses its SDK, Metal and signing tools) and a checkout path
+with no spaces in it. It's tested with Xcode 27.2, Homebrew LLVM and LLD 23.1.7, Meson 1.12.1 and Ninja 1.13.2.
+Meson's Python needs Mako, packaging and PyYAML, or you can put them under `$MALUM_GRAPHICS_INPUTS/pydeps`.
+The build looks in Homebrew's arm64 prefix by default. If yours lives elsewhere, set `LLVM_CONFIG`,
+`MALUM_CLANG` and `MALUM_LD64_LLD` to your `llvm-config`, `clang` and `ld64.lld`.
+
+From the repo root, put [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) in `build/downloads/`,
+or set the input directory below. [mesa/build.sh](mesa/build.sh) checks its SHA-256 before extracting it and
+applies the V3D patches under `build/graphics/`. [The notices](../THIRD_PARTY_NOTICES.md) say where each piece comes from.
 
 ```bash
 export MALUM_GRAPHICS_INPUTS="$PWD/build/downloads"
@@ -30,52 +28,45 @@ codesign --verify --strict --all-architectures "$bundle"
 xcrun lipo -archs "$binary"
 ```
 
-The build links the AIR translator and Mesa into the plug-in. It prepares the
-arm64e chained fixups from the arm64 image, signs the combined bundle including
-its metadata and notices, and prints both final CDHashes. The target uses
-Malum's translated arm64e environment. The linker's minimum deployment version
-does not establish support for older macOS releases.
+The build links the AIR translator and Mesa into the plug-in, prepares the arm64e chained fixups from the arm64
+image, signs the whole bundle (metadata and notices included) and prints both final CDHashes. It's built for Malum's
+translated arm64e environment. Don't read the linker's minimum deployment version as support for older macOS
+releases.
 
-## Pair with the image
+## Pairing it with the image
 
-Follow [the kernel build](../malum-kext/README.md) and [packing steps](../malum-xlate/README.md).
-The packer registers the V3D HUB and CORE interrupts. Use the plural
-`--trustcaches` with `--extra-bins "$binary"` and check for both final CDHashes
-in the packer output. Append the path to the comma-separated list when other
-executables are already present. Repack after changing or re-signing the plug-in.
+Do the [kernel build](../malum-kext/README.md) and the [packing steps](../malum-xlate/README.md). The packer
+registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with `--extra-bins "$binary"`, and
+check that both final CDHashes show up in the packer output. If other executables are already listed, append
+the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
 
-Stage the entire signed bundle at `/Library/GPUBundles/RavynV3DMetal.bundle`
-on the target Data volume. Check for an older copy under
-`/System/Library/Extensions` before testing. Keep a working image and its
-matching bundle together for rollback. The historical Gallium experiments in
-`air/`, `drm-xnu/` and `rwa/` are outside the build. Do not start `malum_gpud`.
+Copy the whole signed bundle to `/Library/GPUBundles/RavynV3DMetal.bundle` on the target's Data volume. Before
+testing, make sure there's no older copy under `/System/Library/Extensions`. Keep a working image and its
+matching bundle together so you can roll back.
+
+The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the build. Don't start `malum_gpud`.
 
 ## Render and display path
 
-- [MalumV3DMetal.m](MalumV3DMetal.m) implements the device, resources, command
-  buffers and encoders. [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM
-  bitcode through Mesa NIR to V3D. [Fixed programs](shaders/) have 29 pinned
-  hashes. The generator verifies each program before use.
-- [The renderer](renderer/) and [compositor](compositor/) issue V3D commands
-  through [the shared user-client ABI](../malum-kext/v3d_jobs.h). CPU image
-  operations and specialized desktop draws remain in some paths. The original
-  fixed-function application demo path is experimental and uses
-  `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic
-  libraries are unsupported. Some QuartzCore effects can be missing when
-  their kernels cannot execute. Unsupported private selectors may still fail.
+- [MalumV3DMetal.m](MalumV3DMetal.m) has the device, resources, command buffers and encoders.
+  [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
+  [Fixed programs](shaders/): 29 pinned hashes, each checked by the generator before use.
+- [The renderer](renderer/) and [compositor](compositor/) send V3D commands through
+  [the shared user-client ABI](../malum-kext/v3d_jobs.h). A few paths still fall back to CPU image operations
+  and special-cased desktop draws. The original fixed-function app demo path is experimental and needs
+  `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic libraries aren't supported.
+  QuartzCore effects whose kernels can't run go missing. Unsupported private selectors can still fail.
 - WindowServer negotiates display-directed swaps with `RavynV3DAccelerator`.
-  [The display driver](../malum-kext/display_bcm2712.cpp) handles HDMI timing,
-  hot-plug, independent outputs, scanout and the HVS cursor. Keep the default
-  `malum_dual_hdmi=1` for this path even with one monitor. Selector 9 reports
-  generation, width, height, pitch and size. Recheck the generation after
-  mapping. A buffer snapshot can differ from the currently displayed plane.
+  [The display driver](../malum-kext/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
+  scanout and the HVS cursor. Leave `malum_dual_hdmi=1` (the default) for this path, even with one monitor.
+  Selector 9 reports generation, width, height, pitch and size. Check the generation again after mapping: a
+  buffer snapshot can differ from the plane on screen.
 
 ## Verification
 
-Run the following after building. The AIR and Metal tests need Metal compiler service
-access. The final suite also needs the locally supplied Core Image stitchable shader fixture
-`$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`. Keep that fixture
-outside the repository.
+Run these after building. The AIR and Metal tests need access to the Metal compiler service. The last suite
+also needs a Core Image stitchable shader fixture you have to provide yourself,
+`$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`. Keep it out of the repo.
 
 ```bash
 python3 -m unittest discover -s tests -p test_graphics_drivers.py
@@ -86,14 +77,16 @@ bash tests/air.sh
 bash tests/metal.sh "$binary"
 ```
 
-The offline checks exercise command encoding, layout and error handling,
-including cold and warm shader caches. The AIR checks use LLVM's `llvm-as`,
-compile a fragment with two different resource layouts to V3D instructions,
-compare reflection and function constants to Metal and compare copy and fill
-kernels with blits on the Mac GPU. The signed-bundle tests load the arm64
-slice on the Mac. Hardware execution and arm64e loading still need a Pi.
-For an authorized bench target build the probes on the Mac and include their
-signed executables in the target trust cache.
+The offline checks cover command encoding, layout and error handling, with cold and warm shader caches. The AIR
+checks use LLVM's `llvm-as`, compile a fragment shader with two different resource layouts to V3D
+instructions, compare reflection and function constants against Metal, and compare copy and fill kernels with
+blits on the Mac GPU. The signed-bundle tests load the arm64 slice on the Mac. Running on the GPU and loading
+the arm64e slice still need a Pi.
+
+### On the Pi
+
+For an authorized bench target, build the probes on the Mac and put their signed executables in the target's
+trust cache.
 
 ```bash
 bash tests/pi/build-fixed.sh
@@ -101,16 +94,15 @@ xcrun clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOK
     tests/pi/queue.m -o build/tests/queue
 ```
 
-Run `probe` from `build/tests/fixed/`, then `queue` and `queue --dots` on
-the target. Check returned pixels and compute results, completion status and
-timeouts. Exercise mode changes, cursor clipping, unplug and reconnect on both
-ports, and independent swaps on two displays. Record UART output and boot ID.
+On the target, run `probe` from `build/tests/fixed/`, then `queue` and `queue --dots`. Check the returned
+pixels and compute results, completion status and timeouts. Try mode changes, cursor clipping, unplugging and
+reconnecting on both ports, and independent swaps across two displays. Save the UART output and the boot ID.
 
-For desktop measurements, record `ioreg -r -c RavynV3DAccelerator -l` before
-and after a timed window drag. Use the change in `MalumPrimaryFlipsConfirmed`
-under `PerformanceStatistics` divided by elapsed seconds for the confirmed
-primary flip rate. Record armed, uncertain and failed swaps separately. Check
-the displayed content for stale frames, blur, color or cursor errors. Report
-end-to-end application FPS separately. Compare the same board, firmware, clocks,
-temperature, throttling, resolution, workload and warmup on each build.
-Keep raw samples and record cold and warm runs separately.
+### Desktop measurements
+
+Grab `ioreg -r -c RavynV3DAccelerator -l` before and after a timed window drag. The confirmed primary flip
+rate is the change in `MalumPrimaryFlipsConfirmed` (under `PerformanceStatistics`) divided by the elapsed
+seconds. Count armed, uncertain and failed swaps separately, and look at the screen for stale frames, blur,
+color or cursor errors. App FPS end to end is a separate number. When comparing builds, keep the board,
+firmware, clocks, temperature, throttling, resolution, workload and warmup the same. Keep the raw samples, and
+log cold and warm runs separately.
