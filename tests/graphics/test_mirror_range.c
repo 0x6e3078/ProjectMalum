@@ -96,11 +96,42 @@ static void check_indices(void) {
     assert(!malum_base_vertex(0, 0xffffffffu, 1, &kmin, &kmax));
 }
 
+// The pointer bound: exact ceilings, and no bound when the sum overflows or reaches 2^limit.
+static void check_affine(void) {
+    uint64_t e;
+    // std_vert-like: a float4x4 per instance, 64 * I + 64
+    assert(malum_affine_end(64, 0, 64, 0, 32, 1000, 3, &e) && e == 256);
+    // (16 * V + c) / 16 rounds up
+    assert(malum_affine_end(15, 16, 0, 4, 32, 9, 0, &e) && e == 10);
+    assert(malum_affine_end(16, 16, 0, 4, 32, 9, 0, &e) && e == 10);
+    assert(malum_affine_end(17, 16, 0, 4, 32, 9, 0, &e) && e == 11);
+    assert(malum_affine_end(0, 0, 0, 0, 64, 0, 0, &e) && e == 0);
+    // at the shader's wrap limit there is no bound
+    assert(!malum_affine_end(0, 16, 0, 0, 32, 0x10000000u, 0, &e));
+    assert(malum_affine_end(0, 16, 0, 0, 32, 0x0fffffffu, 0, &e) && e == 0xfffffff0u);
+    assert(!malum_affine_end(UINT64_MAX, 1, 0, 0, 64, 1, 0, &e));
+    assert(!malum_affine_end(0, UINT64_MAX, 0, 0, 64, 2, 0, &e));
+    assert(!malum_affine_end(0, 0, 2, 0, 64, 0, UINT64_MAX, &e));
+    assert(!malum_affine_end(1, 0, 0, 64, 64, 0, 0, &e));
+    // brute force against the definition
+    uint32_t s = 7;
+    for (unsigned n = 0; n < 20000; ++n) {
+        const uint64_t c = next(&s) % 5000, v = next(&s) % 300, i = next(&s) % 300;
+        const unsigned sh = next(&s) % 9, lim = 10 + next(&s) % 20;
+        const uint64_t V = next(&s) % 400, I = next(&s) % 400;
+        const uint64_t num = c + v * V + i * I;
+        const int ok = malum_affine_end(c, v, i, sh, lim, V, I, &e);
+        assert(ok == (num < (1ull << lim)));
+        if (ok) assert(e * (1ull << sh) >= num && (e == 0 || (e - 1) * (1ull << sh) < num));
+    }
+}
+
 int main(void) {
     check_fetch();
     check_args();
     check_union();
     check_indices();
-    puts("PASS mirror ranges: fetch extents, argument sizes, unions, index bounds");
+    check_affine();
+    puts("PASS mirror ranges: fetch extents, argument sizes, unions, index bounds, pointer bounds");
     return 0;
 }

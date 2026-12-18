@@ -63,6 +63,22 @@ static inline MalumByteRange malum_fetch_range(uint64_t offset, uint64_t stride,
     return malum_range_clip(first, last, len);
 }
 
+// The end of what a pointer argument's loads read from the binding offset:
+// ceil((c + v * V + i * I) / 2^shift), for a vertex index of at most V and an
+// instance index (and base instance) of at most I. Returns 0 when the sum
+// overflows or is not below 2^limit (a limit of 64 or more has none), where
+// the shader's own arithmetic could have wrapped.
+static inline int malum_affine_end(uint64_t c, uint64_t v, uint64_t i, unsigned shift, unsigned limit,
+                                   uint64_t V, uint64_t I, uint64_t *end) {
+    uint64_t a, b, n;
+    if (shift >= 64 || __builtin_mul_overflow(v, V, &a) || __builtin_mul_overflow(i, I, &b) ||
+        __builtin_add_overflow(c, a, &n) || __builtin_add_overflow(n, b, &n))
+        return 0;
+    if (limit < 64 && (n >> limit)) return 0;
+    *end = (n >> shift) + ((n & ((1ull << shift) - 1)) != 0);
+    return 1;
+}
+
 // Smallest and largest of 'count' indices of isz (2 or 4) bytes. With
 // restart, the strip restart value (all ones) is not a vertex and is skipped.
 // Returns 0 when no index names a vertex.

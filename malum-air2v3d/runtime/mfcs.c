@@ -4883,7 +4883,202 @@ static uint8_t rp_stencil_op(uint8_t op) {
     return op == 0 ? MF_STENCIL_KEEP : op == 1 ? MF_STENCIL_ZERO : op;
 }
 
+/* An upper bound of an unsigned integer value in a shader: (c + v * V + i * I) / 2^sh, V at
+ * least every vertex index of the draw, I at least every instance index and the base instance.
+ * lim: the value's computation does not wrap while c + v * V + i * I < 2^lim (rp_aff_of keeps
+ * every operand's numerator at most its result's, so that one check covers all of them). */
+struct rp_aff {
+    uint64_t c, v, i;
+    uint8_t sh, lim, ok;
+};
+#define RP_AFF_MAX (1ull << 48)
+
+static struct rp_aff rp_aff_k(uint64_t c) {
+    return (struct rp_aff){.c = c, .lim = 64, .ok = c < RP_AFF_MAX};
+}
+
+/* a bound that does not depend on the draw, and whose computation cannot have wrapped */
+static bool rp_aff_is_const(struct rp_aff a) {
+    return a.ok && !a.v && !a.i && (a.lim >= 64 || !(a.c >> a.lim));
+}
+
+/* numerators times m */
+static struct rp_aff rp_aff_mul(struct rp_aff a, uint64_t m) {
+    if (!a.ok) return a;
+    if (!m) return rp_aff_k(0);
+    if (a.c >= RP_AFF_MAX / m || a.v >= RP_AFF_MAX / m || a.i >= RP_AFF_MAX / m) a.ok = 0;
+    a.c *= m;
+    a.v *= m;
+    a.i *= m;
+    return a;
+}
+
+/* the same bound with denominator 2^sh (sh >= a.sh) */
+static struct rp_aff rp_aff_align(struct rp_aff a, unsigned sh) {
+    if (!a.ok || sh == a.sh) return a;
+    if (sh - a.sh >= 48) return (struct rp_aff){0};
+    a = rp_aff_mul(a, 1ull << (sh - a.sh));
+    a.sh = (uint8_t)sh;
+    return a;
+}
+
+static struct rp_aff rp_aff_add(struct rp_aff a, struct rp_aff b, bool max) {
+    if (!a.ok || !b.ok) return (struct rp_aff){0};
+    const unsigned sh = a.sh > b.sh ? a.sh : b.sh;
+    a = rp_aff_align(a, sh);
+    b = rp_aff_align(b, sh);
+    if (!a.ok || !b.ok) return (struct rp_aff){0};
+    struct rp_aff r = {.sh = (uint8_t)sh, .lim = a.lim < b.lim ? a.lim : b.lim, .ok = 1};
+    r.c = max ? (a.c > b.c ? a.c : b.c) : a.c + b.c;
+    r.v = max ? (a.v > b.v ? a.v : b.v) : a.v + b.v;
+    r.i = max ? (a.i > b.i ? a.i : b.i) : a.i + b.i;
+    if (r.c >= RP_AFF_MAX || r.v >= RP_AFF_MAX || r.i >= RP_AFF_MAX) r.ok = 0;
+    return r;
+}
+
+/* The bound of s. Only operations that cannot make an unsigned value larger than the bound of
+ * their operands are followed; anything else (a load from memory, a subtraction, a phi, ...)
+ * has no bound. */
+static struct rp_aff rp_aff_of(nir_scalar s, unsigned depth) {
+    const struct rp_aff none = {0};
+    if (depth > 48) return none;
+    if (nir_scalar_is_const(s)) return rp_aff_k(nir_scalar_as_uint(s));
+    if (nir_scalar_is_intrinsic(s)) {
+        switch (nir_scalar_intrinsic_op(s)) {
+        case nir_intrinsic_load_vertex_id:
+            return (struct rp_aff){.v = 1, .lim = 64, .ok = 1};
+        case nir_intrinsic_load_instance_id:
+        case nir_intrinsic_load_base_instance:
+            return (struct rp_aff){.i = 1, .lim = 64, .ok = 1};
+        default:
+            return none;
+        }
+    }
+    if (!nir_scalar_is_alu(s)) return none;
+    const nir_op op = nir_scalar_alu_op(s);
+    const unsigned bits = s.def->bit_size;
+    struct rp_aff r;
+    switch (op) {
+    case nir_op_iadd:
+    case nir_op_ior: /* a | b <= a + b, a ^ b <= a + b */
+    case nir_op_ixor:
+        r = rp_aff_add(rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1),
+                       rp_aff_of(nir_scalar_chase_alu_src(s, 1), depth + 1), false);
+        break;
+    case nir_op_bcsel:
+        r = rp_aff_add(rp_aff_of(nir_scalar_chase_alu_src(s, 1), depth + 1),
+                       rp_aff_of(nir_scalar_chase_alu_src(s, 2), depth + 1), true);
+        break;
+    case nir_op_imul: {
+        struct rp_aff a = rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1);
+        struct rp_aff b = rp_aff_of(nir_scalar_chase_alu_src(s, 1), depth + 1);
+        if (rp_aff_is_const(a)) {
+            const struct rp_aff t = a;
+            a = b;
+            b = t;
+        }
+        if (!a.ok || !rp_aff_is_const(b)) return none;
+        /* times at most ceil(b) */
+        r = rp_aff_mul(a, (b.c + (1ull << b.sh) - 1) >> b.sh);
+        break;
+    }
+    case nir_op_ishl: {
+        const nir_scalar k = nir_scalar_chase_alu_src(s, 1);
+        if (!nir_scalar_is_const(k)) return none;
+        r = rp_aff_mul(rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1),
+                       1ull << (nir_scalar_as_uint(k) & (bits - 1)));
+        break;
+    }
+    case nir_op_ushr:
+    case nir_op_ishr: {
+        const nir_scalar k = nir_scalar_chase_alu_src(s, 1);
+        if (!nir_scalar_is_const(k)) return none;
+        r = rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1);
+        const unsigned n = (unsigned)(nir_scalar_as_uint(k) & (bits - 1));
+        if (!r.ok || r.sh + n > 48) return none;
+        r.sh = (uint8_t)(r.sh + n);
+        /* an arithmetic shift of a value below 2^(bits-1) is the logical one */
+        if (op == nir_op_ishr && r.lim > bits - 1) r.lim = (uint8_t)(bits - 1);
+        break;
+    }
+    case nir_op_iand:
+    case nir_op_umin: {
+        /* at most either operand: a constant one if there is one */
+        struct rp_aff a = rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1);
+        struct rp_aff b = rp_aff_of(nir_scalar_chase_alu_src(s, 1), depth + 1);
+        if (rp_aff_is_const(b)) return b;
+        if (rp_aff_is_const(a)) return a;
+        r = a.ok ? a : b;
+        break;
+    }
+    case nir_op_u2u32:
+    case nir_op_u2u64:
+    case nir_op_i2i32:
+    case nir_op_i2i64: {
+        /* zero extension keeps the value, sign extension one below 2^(source bits - 1), narrowing
+         * one below 2^bits (the lim below) */
+        const nir_scalar src = nir_scalar_chase_alu_src(s, 0);
+        const unsigned sbits = src.def->bit_size;
+        r = rp_aff_of(src, depth + 1);
+        if ((op == nir_op_i2i32 || op == nir_op_i2i64) && sbits < bits && r.ok && r.lim > sbits - 1)
+            r.lim = (uint8_t)(sbits - 1);
+        break;
+    }
+    default:
+        return none;
+    }
+    if (r.ok && bits < r.lim) r.lim = (uint8_t)bits;
+    return r;
+}
+
+/* For each [[buffer(n)]] slot of a stage, a bound of the bytes its loads read from the binding's
+ * offset (load_ubo: the translation's buffer arguments in graphics stages, rp_bind_stage), set in
+ * ok_mask when every load of it has one. A load from a slot picked at run time, or a memory access
+ * of another kind, leaves every slot unbounded. A slot nothing loads from reads nothing. */
+static void rp_scan_buffer_bounds(nir_shader *s, uint32_t *ok_mask, struct rp_aff *bound) {
+    uint32_t seen = 0, bad = 0;
+    bool all_bad = false;
+    nir_foreach_function_impl(impl, s){nir_foreach_block(block, impl){
+        nir_foreach_instr(instr, block){if (instr->type != nir_instr_type_intrinsic) continue;
+    nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+    const char *nm = nir_intrinsic_infos[in->intrinsic].name;
+    if (in->intrinsic != nir_intrinsic_load_ubo) {
+        if (nm && (strstr(nm, "ubo") || strstr(nm, "ssbo") || strstr(nm, "global"))) all_bad = true;
+        continue;
+    }
+    if (!nir_src_is_const(in->src[0])) {
+        all_bad = true;
+        continue;
+    }
+    const uint64_t idx = nir_src_as_uint(in->src[0]);
+    if (idx >= MFCS_MAX_BUFFERS) continue;
+    const uint32_t bit = 1u << idx;
+    struct rp_aff f = rp_aff_of(nir_scalar_chase_movs(nir_get_scalar(in->src[1].ssa, 0)), 0);
+    const uint64_t bytes = (uint64_t)in->def.num_components * (in->def.bit_size / 8u);
+    f = rp_aff_add(f, rp_aff_k(bytes), false);
+    if (!f.ok) {
+        bad |= bit;
+        continue;
+    }
+    bound[idx] = (seen & bit) ? rp_aff_add(bound[idx], f, true) : f;
+    seen |= bit;
+    if (!bound[idx].ok) bad |= bit;
+}
+}
+}
+*ok_mask = 0;
+if (all_bad) return;
+for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
+    if (bad & (1u << i)) continue;
+    if (!(seen & (1u << i))) bound[i] = rp_aff_k(0);
+    *ok_mask |= 1u << i;
+}
+}
+
 struct rp_stage {
+    /* pointer buffer arguments with a bound (rp_scan_buffer_bounds) */
+    uint32_t ptr_ok_mask;
+    struct rp_aff ptr[MFCS_MAX_BUFFERS];
     bool read_only;
     nir_shader *tmpl;
     struct blob packed;
@@ -5338,6 +5533,8 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     p->fs.read_only = !p->fs.tmpl->info.writes_memory;
     rp_scan_textures(p->vs.tmpl, &p->vs.tex_mask, &p->vs.smp_mask);
     rp_scan_textures(p->fs.tmpl, &p->fs.tex_mask, &p->fs.smp_mask);
+    rp_scan_buffer_bounds(p->vs.tmpl, &p->vs.ptr_ok_mask, p->vs.ptr);
+    rp_scan_buffer_bounds(p->fs.tmpl, &p->fs.ptr_ok_mask, p->fs.ptr);
     rp_scan_tmu(p->fs.tmpl, &p->fs.tmu_tex_mask, &p->fs.tmu_smp_mask, p->fs.tmu_tex_smp);
     logf_("mfrp: pipeline %s: VS %u / FS %u LLVM instructions, %u varyings, RTs %u, buffers vs 0x%x fs 0x%x, "
           "textures vs 0x%x fs 0x%x, fb fetch 0x%x, attributes %u (AIR translated in %llu ms)",
@@ -6417,6 +6614,17 @@ int mfrp_buffer_reads(const struct mfrp_draw_state *st, unsigned stage, unsigned
         r->arg_end = size ? size : UINT64_MAX;
         /* rp_cover_draw reads this float4x4 for the draw's bounds */
         if (!stage && slot == 2 && p->qc_fixed_position && r->arg_end < 64) r->arg_end = 64;
+        if (!size && (rs->ptr_ok_mask & (1u << slot))) {
+            struct rp_aff a0 = rs->ptr[slot];
+            if (!stage && slot == 2 && p->qc_fixed_position) a0 = rp_aff_add(a0, rp_aff_k(64), true);
+            const struct rp_aff *a = &a0;
+            r->ptr_bounded = a0.ok;
+            r->ptr_c = a->c;
+            r->ptr_v = a->v;
+            r->ptr_i = a->i;
+            r->ptr_shift = a->sh;
+            r->ptr_limit = a->lim;
+        }
     }
     if (stage) return 1;
     bool fetched = false;
