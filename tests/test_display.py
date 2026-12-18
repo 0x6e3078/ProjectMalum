@@ -28,6 +28,7 @@ class TestDisplay(unittest.TestCase):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
+                "-pthread",
                 "-I",
                 str(KEXT),
                 str(TESTS / "display_driver.cpp"),
@@ -77,6 +78,9 @@ class TestDisplay(unittest.TestCase):
 
     def test_display_modes_hidpi(self):
         self.run_case("display_modes_hidpi")
+
+    def test_notify_table_locking(self):
+        self.run_case("notify_table_locking")
 
 
 if __name__ == "__main__":

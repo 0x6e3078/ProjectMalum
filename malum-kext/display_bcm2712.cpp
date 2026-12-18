@@ -479,13 +479,19 @@ void notify_forget(void *uc) noexcept {
  * notification type it listens to. Accepted ports belong to the table until replaced or the
  * client goes away; a refused port is released by MIG. */
 IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, uint32_t) noexcept {
+    auto *st = uc_state(self);
+    if (!st->lock) return kIOReturnNotOpen;
     if (!g_notify_lock) return kIOReturnNotReady;
     void *old = nullptr;
+    /* Same order as SetNotify (st->lock, then g_notify_lock). Once clientClose or the destructor
+     * has marked the client closed and dropped its ports, nothing can be registered again. */
+    kpi_IOLockLock(st->lock);
     kpi_IOLockLock(g_notify_lock);
-    const IOReturn rc = g_notify.register_port(self, type, port, [&](void *p) { old = p; });
+    const IOReturn rc = g_notify.register_port_if_open(st->closed, self, type, port, [&](void *p) { old = p; });
     const bool log = g_notify_logs < 24u;
     if (log) ++g_notify_logs;
     kpi_IOLockUnlock(g_notify_lock);
+    kpi_IOLockUnlock(st->lock);
     if (old) release_port(old);
     if (log) {
         klog("[malum:hotplug] IOMFB client 0x%llx: notification port type %u %s (rc=0x%x)\n",
@@ -1254,7 +1260,6 @@ bool set_display_blank(const DisplayState &d, bool blank) noexcept {
 void mfb_uc_dtor_d1(void *self) noexcept {
     auto *st = uc_state(self);
     auto &d = st->display ? *st->display : g_primary;
-    notify_forget(self);
     if (IOLock *lk = st->lock) {
         kpi_IOLockLock(lk);
         st->closed = true;
@@ -1262,8 +1267,13 @@ void mfb_uc_dtor_d1(void *self) noexcept {
             st->powered = true;
             (void)set_display_blank(d, false);
         }
-        st->lock = nullptr;
         kpi_IOLockUnlock(lk);
+    }
+    // After `closed`: a racing registerNotificationPort either got in before (dropped here)
+    // or sees the client closed.
+    notify_forget(self);
+    if (IOLock *lk = st->lock) {
+        st->lock = nullptr;
         kpi_IOLockFree(lk);
     }
     if (g_mfb_uc_base_dtor) g_mfb_uc_base_dtor(self);
@@ -1289,7 +1299,6 @@ bool mfb_uc_initWithTask4(void *self, task_t task, void *security, uint32_t type
 IOReturn mfb_uc_clientClose(void *self) noexcept {
     auto *st = uc_state(self);
     auto &d = st->display ? *st->display : g_primary;
-    notify_forget(self);
     if (st->lock) {
         kpi_IOLockLock(st->lock);
         st->closed = true;
@@ -1302,6 +1311,7 @@ IOReturn mfb_uc_clientClose(void *self) noexcept {
         }
         kpi_IOLockUnlock(st->lock);
     }
+    notify_forget(self); // after `closed`, see mfb_uc_registerNotificationPort
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }

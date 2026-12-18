@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "display_hotplug.hpp"
@@ -416,6 +419,60 @@ void test_display_modes_hidpi() {
 
 } // namespace
 
+void test_notify_table_locking() {
+    struct MockPort {
+        std::atomic<bool> alive{true};
+    };
+
+    // A closed client is never inserted into the NotifyTable.
+    hotplug::NotifyTable<MockPort> tbl{};
+    MockPort p0{};
+    int uc0 = 1;
+    CHECK(tbl.register_port_if_open(true, &uc0, hotplug::kNotifyHotPlug, &p0, [](MockPort *) {}) ==
+          hotplug::kRetNotOpen);
+    CHECK(tbl.find(&uc0) == nullptr);
+
+    // Hot-plug delivery under the table lock vs. client close: never a released port.
+    std::mutex notify_mtx;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> uaf_detected{false};
+    std::thread sender([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> lk(notify_mtx);
+            (void)tbl.for_each_hotplug([&](hotplug::NotifyClient<MockPort> &e) {
+                auto *port = reinterpret_cast<MockPort *>(static_cast<uintptr_t>(e.hotplug_ref[0]));
+                if (!port || !port->alive.load(std::memory_order_acquire))
+                    uaf_detected.store(true, std::memory_order_release);
+            });
+        }
+    });
+    for (int iter = 0; iter < 500; ++iter) {
+        auto *port = new MockPort{};
+        int client_token = iter + 1;
+        {
+            std::lock_guard<std::mutex> lk(notify_mtx);
+            CHECK(tbl.register_port_if_open(false, &client_token, hotplug::kNotifyHotPlug, port,
+                                            [](MockPort *) {}) == hotplug::kRetSuccess);
+            CHECK(tbl.set_notify(&client_token, 0x1000u, 0x2000u, hotplug::kNotifyHotPlug,
+                                 [](MockPort *p, uint64_t, uint64_t, uint64_t out[8]) {
+                                     out[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+                                 }) == hotplug::kRetSuccess);
+        }
+        std::this_thread::yield();
+        MockPort *dropped = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(notify_mtx);
+            tbl.remove(&client_token, [&](MockPort *p) { dropped = p; });
+        }
+        CHECK(dropped == port);
+        dropped->alive.store(false, std::memory_order_release);
+        delete dropped;
+    }
+    stop.store(true, std::memory_order_release);
+    sender.join();
+    CHECK(!uaf_detected.load(std::memory_order_acquire));
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <case>\n", argv[0]);
@@ -432,6 +489,8 @@ int main(int argc, char **argv) {
         test_scanout_and_cursor();
     } else if (std::strcmp(c, "display_modes_hidpi") == 0) {
         test_display_modes_hidpi();
+    } else if (std::strcmp(c, "notify_table_locking") == 0) {
+        test_notify_table_locking();
     } else {
         std::fprintf(stderr, "unknown case: %s\n", c);
         return 2;
