@@ -352,6 +352,10 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     /* 3. FEAT_SHA3: EOR3 / BCAX / RAX1 / XAR on the saved NEON context (el0_translate.h). */
     if ((w & 0xff000000u) == 0xce000000u && sha3_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
 
+    /* 4. FEAT_FRINTTS: FRINT32Z/32X/64Z/64X, scalar and vector (el0_translate.h). JavaScriptCore emits
+     *    these in JIT code; the first one seen was frint32z from a DOMTimer callback on a Safari page. */
+    if (frint_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+
     /* SMP race guard: another core may have just finished Tier-1 page rewriting
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,

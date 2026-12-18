@@ -126,6 +126,131 @@ static inline int sha3_emulate(arm_saved_state64_t *ss, uint32_t w) {
     return SHIM_HANDLED;
 }
 
+/* FEAT_FRINTTS (ARMv8.5), scalar and vector: FRINT32Z / FRINT32X / FRINT64Z / FRINT64X Sd|Dd, Sn|Dn
+ *   0001_1110_0t_1_0100_oo_10000_nnnnn_ddddd   (mask 0xff3e7c00, match 0x1e284000)
+ *   t (bit 22): 0 single, 1 double. oo (16:15): bit 15 set = X (FPCR rounding mode), clear = Z (toward
+ *   zero); bit 16 set = 64-bit integer range, clear = 32-bit.
+ * JavaScriptCore's arm64e JIT emits these unconditionally (every Apple core has them); the A76 does not.
+ * Rounds to an integral value; NaN, infinity and results outside the 32/64-bit integer range give -2^31 or -2^63
+ * and set FPSR.IOC. FRINT*X sets FPSR.IXC when the result differs from the input.
+ * Integer-only: the shim is built with -mgeneral-regs-only. */
+#define CTX_FPSR_OFF 0x340u
+#define CTX_FPCR_OFF 0x344u
+
+/* Round the IEEE value b (fb fraction bits, eb exponent bits) to an integral value of the same format.
+ * lim: 31 or 63. rmode: FPCR.RMode (0 nearest-even, 1 +inf, 2 -inf, 3 zero). *flags gets IOC (bit 0) and
+ * IXC (bit 4) as the instruction would raise them (IXC only meaningful for the X forms). */
+static inline uint64_t frint_core(uint64_t b, uint32_t fb, uint32_t eb, uint32_t lim, uint32_t rmode,
+                                  uint32_t *flags) {
+    const uint64_t one = 1u;
+    const uint32_t tb = 1u + eb + fb;
+    const uint64_t sign = (b >> (tb - 1u)) & 1u;
+    const uint64_t emax = (one << eb) - 1u;
+    const int64_t bias = (int64_t)((one << (eb - 1u)) - 1u);
+    const uint64_t ef = (b >> fb) & emax;
+    const uint64_t frac = b & ((one << fb) - 1u);
+    const uint64_t minv = (one << (tb - 1u)) | ((uint64_t)(bias + (int64_t)lim) << fb); /* -2^lim */
+    *flags = 0u;
+    if (ef == emax) {
+        *flags = 1u; /* NaN or infinity */
+        return minv;
+    }
+    const int64_t e = (int64_t)ef - bias;
+    const uint64_t mant = (ef ? (one << fb) : 0u) | frac;
+    if (e >= (int64_t)fb) {
+        /* already integral; only the range can fail. -2^lim itself is in range. */
+        if (e > (int64_t)lim || (e == (int64_t)lim && !(sign && frac == 0u))) {
+            *flags = 1u;
+            return minv;
+        }
+        return b;
+    }
+    uint64_t ip = 0u;
+    int up = 0;
+    int inexact = 0;
+    if (e < 0) {
+        inexact = mant != 0u;
+        if (rmode == 0u)
+            up = (e == -1) && (frac != 0u); /* above one half; exactly one half goes to even 0 */
+        else if (rmode == 1u)
+            up = inexact && !sign;
+        else if (rmode == 2u)
+            up = inexact && sign;
+    } else {
+        const uint32_t shift = fb - (uint32_t)e; /* 1..fb */
+        const uint64_t rem = mant & ((one << shift) - 1u);
+        const uint64_t half = one << (shift - 1u);
+        ip = mant >> shift;
+        inexact = rem != 0u;
+        if (rmode == 0u)
+            up = (rem > half) || (rem == half && (ip & 1u));
+        else if (rmode == 1u)
+            up = inexact && !sign;
+        else if (rmode == 2u)
+            up = inexact && sign;
+    }
+    ip += (uint64_t)up;
+    if ((!sign && ip > (one << lim) - 1u) || (sign && ip > (one << lim))) {
+        *flags = 1u;
+        return minv;
+    }
+    if (inexact) *flags = 0x10u;
+    if (ip == 0u) return sign << (tb - 1u); /* keeps the sign of zero */
+    const uint32_t p = 63u - (uint32_t)__builtin_clzll(ip);
+    const uint64_t rf = (ip << (fb - p)) & ((one << fb) - 1u);
+    return (sign << (tb - 1u)) | ((uint64_t)((int64_t)p + bias) << fb) | rf;
+}
+
+static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
+    /* scalar: 0001_1110_0t_1_0100_oo_10000_nnnnn_ddddd  (mask 0xff3e7c00, match 0x1e284000)
+     *   t (bit 22) double, oo (16:15): bit 15 X, bit 16 64-bit range.
+     * vector: 0QU0_1110_0s_1_0000_1111_b_10_nnnnn_ddddd (mask 0x9fbfec00, match 0x0e21e800)
+     *   Q (30) 128-bit, U (29) X, s (22) 64-bit lanes, b (12) 64-bit range. s=1 with Q=0 is reserved. */
+    uint32_t dbl, xform, lim, lanes;
+    if ((w & 0xff3e7c00u) == 0x1e284000u) {
+        dbl = (w >> 22) & 1u;
+        xform = (w >> 15) & 1u;
+        lim = ((w >> 16) & 1u) ? 63u : 31u;
+        lanes = 0u; /* scalar */
+    } else if ((w & 0x9fbfec00u) == 0x0e21e800u) {
+        uint32_t q = (w >> 30) & 1u;
+        dbl = (w >> 22) & 1u;
+        xform = (w >> 29) & 1u;
+        lim = ((w >> 12) & 1u) ? 63u : 31u;
+        if (dbl && !q) return SHIM_UNHANDLED;
+        lanes = (dbl || !q) ? 2u : 4u;
+    } else {
+        return SHIM_UNHANDLED;
+    }
+    if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
+    volatile uint32_t *fpsr = (volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF);
+    const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);
+    const uint32_t rmode = xform ? ((fpcr >> 22) & 3u) : 3u;
+    uint64_t v[2], r[2] = {0u, 0u};
+    uint32_t fl = 0u, f1 = 0u;
+    read_qreg(ss, (w >> 5) & 31u, v);
+    if (lanes == 0u) {
+        r[0] = dbl ? frint_core(v[0], 52u, 11u, lim, rmode, &fl)
+                   : frint_core(v[0] & 0xffffffffu, 23u, 8u, lim, rmode, &fl);
+    } else if (dbl) {
+        for (uint32_t i = 0; i < 2u; ++i) {
+            r[i] = frint_core(v[i], 52u, 11u, lim, rmode, &f1);
+            fl |= f1;
+        }
+    } else {
+        for (uint32_t i = 0; i < lanes; ++i) {
+            uint64_t e = (v[i >> 1] >> (32u * (i & 1u))) & 0xffffffffu;
+            r[i >> 1] |= frint_core(e, 23u, 8u, lim, rmode, &f1) << (32u * (i & 1u));
+            fl |= f1;
+        }
+    }
+    if (!xform) fl &= 1u;       /* the Z forms only report invalid */
+    write_qreg(ss, w & 31u, r); /* scalar and 64-bit vector forms zero the rest of Vd */
+    *fpsr |= fl;
+    ss->pc += 4ULL;
+    return SHIM_HANDLED;
+}
+
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
     /* RETAA (0xd65f0bff) / RETAB (0xd65f0fff) -> RET (0xd65f03c0) */
     if (w == 0xd65f0bffu || w == 0xd65f0fffu) {
