@@ -15,6 +15,7 @@
 
 #include "xhci_rp1.hpp"
 #include "eth_rp1_macb.hpp"
+#include "dwc3_quirks.hpp"
 #include "malum_platform.hpp"
 #include "usb_protocol.hpp"
 #include "usb_bulk_storage.hpp"
@@ -1689,14 +1690,21 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
         return false;
     }
 
-    /* Configure Synopsys DWC3 global registers (rp1.dtsi: host mode + axi-pipe-limit=8) */
+    /* Configure Synopsys DWC3 global registers (rp1.dtsi: host mode + axi-pipe-limit=8).
+     * malum_usb_quirks=0 restores the earlier values exactly (pipe field 8, no quirk bits). */
+    uint32_t quirks_arg = 1u;
+    kpi_PE_parse_boot_argn("malum_usb_quirks", &quirks_arg, sizeof(quirks_arg));
+    const bool quirks = quirks_arg != 0u;
     const uint32_t snpsid = hc.mmio.rd32(kDwc3Gsnpsid);
     if ((snpsid >> 16) == 0x5533u || (snpsid >> 16) == 0x3331u) {
         uint32_t gctl = hc.mmio.rd32(kDwc3Gctl);
         gctl = (gctl & ~(3u << 12)) | (1u << 12); /* PRTCAPDIR = Host */
         hc.mmio.wr32(kDwc3Gctl, gctl);
         hc.mmio.wr32(kDwc3Gsbuscfg0, (hc.mmio.rd32(kDwc3Gsbuscfg0) & ~0xFFu) | 0x0Eu);
-        hc.mmio.wr32(kDwc3Gsbuscfg1, (hc.mmio.rd32(kDwc3Gsbuscfg1) & ~0xF00u) | (8u << 8));
+        /* The field holds the limit minus one: the DT's limit of 8 is written as 7. */
+        const uint32_t bus1 = hc.mmio.rd32(kDwc3Gsbuscfg1);
+        hc.mmio.wr32(kDwc3Gsbuscfg1, quirks ? dwc3::gsbuscfg1_with_pipe_limit(bus1, dwc3::kAxiPipeLimit)
+                                            : ((bus1 & ~0xF00u) | (dwc3::kLegacyPipeField << 8)));
     }
 
     const uint32_t hcs1 = hc.mmio.rd32(kCapHcsParams1);
@@ -1719,6 +1727,25 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     for (uint32_t i = 0; i < 500u; ++i) {
         if ((op_rd32(hc, kOpUsbCmd) & (1u << 1)) == 0u && (op_rd32(hc, kOpUsbSts) & (1u << 11)) == 0u) break;
         udelay(1000u);
+    }
+
+    /* Pi 5 DT quirk bits (dwc3_quirks.hpp), applied after HCRST and before Run/Stop so they hold
+     * whether or not the reset touches the global block. DWC_usb3 only: the GTXTHRCFG layout
+     * differs on DWC_usb31/32. The log shows the read-back so a missing bit is visible. */
+    if (quirks && dwc3::is_dwc_usb3(snpsid)) {
+        const uint32_t bus1_was = hc.mmio.rd32(dwc3::kGsbuscfg1);
+        hc.mmio.wr32(dwc3::kGsbuscfg1, dwc3::gsbuscfg1_with_pipe_limit(bus1_was, dwc3::kAxiPipeLimit));
+        hc.mmio.wr32(dwc3::kGtxthrcfg, dwc3::gtxthrcfg_host(hc.mmio.rd32(dwc3::kGtxthrcfg)));
+        hc.mmio.wr32(dwc3::kGusb3pipectl0, dwc3::pipectl_with_quirks(hc.mmio.rd32(dwc3::kGusb3pipectl0)));
+        if (dwc3::has_guctl1(snpsid))
+            hc.mmio.wr32(dwc3::kGuctl1, dwc3::guctl1_with_quirks(hc.mmio.rd32(dwc3::kGuctl1)));
+        klog("[RAVYN-USB] xHCI%u DWC3 quirks: GSBUSCFG1 0x%08x->0x%08x GTXTHRCFG=0x%08x GUCTL1=0x%08x "
+             "GUSB3PIPECTL0=0x%08x\n",
+             idx, bus1_was, hc.mmio.rd32(dwc3::kGsbuscfg1), hc.mmio.rd32(dwc3::kGtxthrcfg),
+             hc.mmio.rd32(dwc3::kGuctl1), hc.mmio.rd32(dwc3::kGusb3pipectl0));
+    } else {
+        klog("[RAVYN-USB] xHCI%u DWC3 quirks skipped (%s, GSNPSID=0x%08x)\n", idx,
+             quirks ? "not DWC_usb3" : "malum_usb_quirks=0", snpsid);
     }
 
     /* Allocate uncached DMA rings & device tables */
