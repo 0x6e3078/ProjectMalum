@@ -12,8 +12,9 @@ inline bool copy_boot_frame(scanout::Image source, scanout::Canvas target) noexc
     const auto w = source.width < target.width ? source.width : target.width;
     const auto h = source.height < target.height ? source.height : target.height;
     const auto centered = [w, h](uint32_t width, uint32_t height) {
-        return scanout::Rect{static_cast<int32_t>(width / 2 - w / 2), static_cast<int32_t>(height / 2 - h / 2),
-                             static_cast<int32_t>(w), static_cast<int32_t>(h)};
+        return scanout::Rect{static_cast<int32_t>(width / 2 - w / 2),
+                             static_cast<int32_t>(height / 2 - h / 2), static_cast<int32_t>(w),
+                             static_cast<int32_t>(h)};
     };
     return target.draw(source, centered(source.width, source.height), centered(target.width, target.height),
                        true);

@@ -259,7 +259,8 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     storage.images[(slot - slot_a) / kListWords] = storage.current;
     // The HVS scales the original bitmap; the plane keeps the sampling phase when clipped.
     const auto address = d.cursor_memory.phys + storage.current * cursor::bank_bytes;
-    const cursor::Plane pointer(d.pointer, d.fb.width, d.fb.height, address, d.hvs_primary[0], d.port, filter);
+    const cursor::Plane pointer(d.pointer, d.fb.width, d.fb.height, address, d.hvs_primary[0], d.port,
+                                filter);
     const uint32_t overlay = base + 4 * desktop.size;
     for (unsigned i = 0; i < pointer.size; ++i)
         g_hvs.wr32(overlay + 4 * i, pointer.words[i]);
@@ -353,7 +354,8 @@ void hvs_cursor_init(DisplayState &d) noexcept {
     // Every write below goes to display-list RAM. Never touch it on a stopped pipeline.
     if (!hvs_channel_live(d.hvs_ch)) {
         if (g_prov_instance)
-            kpi_IORegistryEntry_setPropU64(static_cast<IOService *>(g_prov_instance), "MalumHvsFail", 3u, 32u);
+            kpi_IORegistryEntry_setPropU64(static_cast<IOService *>(g_prov_instance), "MalumHvsFail", 3u,
+                                           32u);
         klog("[malum:hvs] ch%u is not scanning out (status=0x%08x): no HVS lists, HW cursor disabled\n",
              d.hvs_ch, g_hvs.rd32(hvs_status_reg(d.hvs_ch)));
         return;
@@ -488,7 +490,8 @@ IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, 
      * has marked the client closed and dropped its ports, nothing can be registered again. */
     kpi_IOLockLock(st->lock);
     kpi_IOLockLock(g_notify_lock);
-    const IOReturn rc = g_notify.register_port_if_open(st->closed, self, type, port, [&](void *p) { old = p; });
+    const IOReturn rc =
+        g_notify.register_port_if_open(st->closed, self, type, port, [&](void *p) { old = p; });
     const bool log = g_notify_logs < 24u;
     if (log) ++g_notify_logs;
     kpi_IOLockUnlock(g_notify_lock);
@@ -2413,8 +2416,8 @@ bool register_display() noexcept {
         boot_hdmi_scanout(ddc_port ^ 1u, other) && other.fb.stride * other.fb.height <= other.fb.size &&
         mbox::read_ddc_edid_on_port(ddc_port ^ 1u, g_primary.edid_raw, &g_primary.edid_len) &&
         mbox::parse_edid_full(g_primary.edid_raw, g_primary.edid_len, g_primary.edid_mode)) {
-        if (IOMemoryDescriptor *md =
-                kpi_IOMemoryDescriptor_withPhysicalAddress(other.fb.phys_addr, other.fb.size, kIODirectionInOut)) {
+        if (IOMemoryDescriptor *md = kpi_IOMemoryDescriptor_withPhysicalAddress(
+                other.fb.phys_addr, other.fb.size, kIODirectionInOut)) {
             if (g_primary.fb_md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(g_primary.fb_md));
             g_primary.fb_md = md;
             g_primary.fb = other.fb;
@@ -3095,8 +3098,8 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
             } else {
                 // A newer picture is being drawn into the back buffer. Do not write an older one over it.
                 // If it is this very picture, remember the swap: direct_finish() presents it.
-                const bool early = d.direct_state == 1u && d.direct_sid == sid && d.direct_index == back.index &&
-                                   d.direct_gen == d.fb_phys_gen;
+                const bool early = d.direct_state == 1u && d.direct_sid == sid &&
+                                   d.direct_index == back.index && d.direct_gen == d.fb_phys_gen;
                 if (early) d.direct_swapped = true;
                 d.conversions.held_swap(early);
                 ++d.direct_skips;

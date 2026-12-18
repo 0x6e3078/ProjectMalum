@@ -70,8 +70,8 @@ struct Plane {
     uint32_t words[limit];
     unsigned size = 0;
 
-    void compose(uint32_t control, uint32_t position, uint32_t alpha, Axis x, Axis y, uint32_t ptr0, uint32_t ptr1,
-                 uint32_t pitch, unsigned lines, unsigned filter_address) noexcept {
+    void compose(uint32_t control, uint32_t position, uint32_t alpha, Axis x, Axis y, uint32_t ptr0,
+                 uint32_t ptr1, uint32_t pitch, unsigned lines, unsigned filter_address) noexcept {
         const auto h = x.filter, v = y.filter;
         const bool scaled = h != Filter::Identity || v != Filter::Identity;
         const auto field = mode(h, v);

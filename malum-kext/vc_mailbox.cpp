@@ -518,13 +518,13 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
 
-    out.phys_addr      = pa;
-    out.size           = fb_size;
-    out.width          = w;
-    out.height         = h;
+    out.phys_addr = pa;
+    out.size = fb_size;
+    out.width = w;
+    out.height = h;
     out.virtual_height = req[11] ? req[11] : out.height;
-    out.pitch          = pitch;
-    out.depth          = depth;
+    out.pitch = pitch;
+    out.depth = depth;
     return true;
 }
 

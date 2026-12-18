@@ -203,8 +203,8 @@ struct Snapshot {
         const auto &source = update.source;
         const auto &destination = update.destination;
         bool changed = width != source.width || height != source.height;
-        const bool moved = rect.x != destination.x || rect.y != destination.y || rect.width != destination.width ||
-                           rect.height != destination.height;
+        const bool moved = rect.x != destination.x || rect.y != destination.y ||
+                           rect.width != destination.width || rect.height != destination.height;
         width = source.width;
         height = source.height;
         rect = destination;
@@ -259,8 +259,8 @@ constexpr Span span(unsigned input, unsigned output, unsigned skip, unsigned vis
 }
 
 struct Plane : hvs::Plane {
-    Plane(const Snapshot &image, uint32_t width, uint32_t height, uint64_t address, uint32_t control, unsigned port,
-          unsigned filter_address) noexcept {
+    Plane(const Snapshot &image, uint32_t width, uint32_t height, uint64_t address, uint32_t control,
+          unsigned port, unsigned filter_address) noexcept {
         const auto rect = image.rect;
         const int64_t x = rect.x, y = rect.y;
         const int64_t left = x < 0 ? 0 : x, top = y < 0 ? 0 : y;
@@ -275,8 +275,8 @@ struct Plane : hvs::Plane {
         const unsigned pitch = row_bytes(static_cast<unsigned>(image.width));
         address += static_cast<uint64_t>(down.offset) * pitch + across.offset * 4u;
         // The two desktop prefetch windows precede the two cursor windows.
-        const uint32_t ptr0 =
-            ((512u + port * 256u) << 16) | ((15u - port) << 10) | static_cast<uint32_t>((address >> 32) & 255u);
+        const uint32_t ptr0 = ((512u + port * 256u) << 16) | ((15u - port) << 10) |
+                              static_cast<uint32_t>((address >> 32) & 255u);
         compose(control & ~(3u << 18), static_cast<uint32_t>(top << 16 | left), 0x2000fff0u, across.axis,
                 down.axis, ptr0, static_cast<uint32_t>(address), pitch,
                 port * hvs::port_lines + hvs::desktop_lines, filter_address);
