@@ -177,15 +177,29 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     if ((pc & 3ULL) != 0ULL) return 1;
 
     uint64_t par = el0_read_par(pc);
+    int xo = 0;
     if (par & 1ULL) {
         /* The fetch that trapped succeeded, so the page was mapped then. Another core can unmap it
          * or clear its access flag (page aging under memory pressure) before this lookup. Re-execute:
-         * the fetch faults the page back in and traps here again. Only a permission fault (code the
-         * thread can execute but not read) keeps the old SIGILL. PAR_EL1.FST[6:1]: 0b0001xx
-         * translation, 0b0010xx access flag, 0b0011xx permission. Logged as insn=0xdead00<FST>. */
+         * the fetch faults the page back in and traps here again. PAR_EL1.FST[6:1]: 0b0001xx
+         * translation, 0b0010xx access flag, 0b0011xx permission. Logged as insn=0xdead00<FST>.
+         *
+         * A permission fault means code the thread can execute but not read: an execute-only page.
+         * JavaScriptCore maps its JIT region that way (--x), and its code is full of RETAB/PACIBSP.
+         * EL0 can't read the word but EL1 can, so look it up as EL1 and carry on with xo set. */
         uint32_t fst = (uint32_t)(par >> 1) & 0x3fu;
-        shim_log_unhandled(pc, 0xdead0000u | fst, par);
-        return ((fst >> 2) == 1u || (fst >> 2) == 2u) ? 0 : 1;
+        if ((fst >> 2) == 3u) {
+            uint64_t par1 = 1;
+            __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par1) : "r"(pc) : "memory");
+            if ((par1 & 1ULL) == 0ULL) {
+                par = par1;
+                xo = 1;
+            }
+        }
+        if (!xo) {
+            shim_log_unhandled(pc, 0xdead0000u | fst, par);
+            return ((fst >> 2) == 1u || (fst >> 2) == 2u) ? 0 : 1;
+        }
     }
     uint64_t pa = (par & 0x0000fffffffff000ULL) | (pc & 0xfffULL);
 
@@ -200,6 +214,19 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
 
     /* === TIER 1: 1-to-1 in-place rewrite of the entire 16 KiB code page === */
     if (tier1_rewrite_word(w, &repl)) {
+        if (xo) {
+            /* Execute-only (JIT) page: rewrite only the word that trapped. It was just executed, so it
+             * is an instruction; the rest of the page can hold literal pools that merely look like one. */
+            uint64_t par_w = 1;
+            __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
+            if (par_w & 1ULL) {
+                if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
+                return tier1_emulate(ss, repl);
+            }
+            *(volatile uint32_t *)kva = repl;
+            __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+            return 0;
+        }
         /* Verify kernel direct map is writable before modifying */
         uint64_t kva_page = kva & ~0x3fffULL;
         uint64_t par_w = 1;
