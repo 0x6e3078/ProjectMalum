@@ -2389,6 +2389,47 @@ bool register_display() noexcept {
     g_primary.port = ddc_port;
     g_primary.firmware_index = 0u;
     if (firmware_port_known) capture_boot_hdmi_scanouts(static_cast<uint32_t>(firmware_port));
+    /* Without a mode setter the kext cannot light a port itself, so the desktop must go where a
+     * monitor is. If the firmware's display 0 has none (forced hot-plug, no EDID) but the other
+     * port scans out a firmware buffer to a monitor that answers DDC, make that port primary and
+     * move the console there. The monitor-less port then has no EDID and is not registered. */
+    BootHdmiScanout other;
+    if (firmware_port_known && !g_primary.has_edid && !hdmi_kms::is_supported() &&
+        boot_hdmi_scanout(ddc_port ^ 1u, other) && other.fb.stride * other.fb.height <= other.fb.size &&
+        mbox::read_ddc_edid_on_port(ddc_port ^ 1u, g_primary.edid_raw, &g_primary.edid_len) &&
+        mbox::parse_edid_full(g_primary.edid_raw, g_primary.edid_len, g_primary.edid_mode)) {
+        if (IOMemoryDescriptor *md =
+                kpi_IOMemoryDescriptor_withPhysicalAddress(other.fb.phys_addr, other.fb.size, kIODirectionInOut)) {
+            if (g_primary.fb_md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(g_primary.fb_md));
+            g_primary.fb_md = md;
+            g_primary.fb = other.fb;
+            g_primary.fb_frame_bytes = other.fb.stride * other.fb.height;
+            g_primary.fb_double_buffered = false;
+            g_primary.fb_back_idx = 0u;
+            g_primary.has_edid = true;
+            ddc_port ^= 1u;
+            g_primary.port = ddc_port;
+            g_primary.firmware_index = other.firmware_index;
+            edid_src = ddc_port ? "ddc1" : "ddc0";
+            mem_zero(&vid, sizeof(vid));
+            vid.v_baseAddr = static_cast<unsigned long>(other.fb.phys_addr);
+            vid.v_rowBytes = other.fb.stride;
+            vid.v_width = other.fb.width;
+            vid.v_height = other.fb.height;
+            vid.v_depth = 32ul;
+            vid.v_display = 1ul;
+            vid.v_length = other.fb.size;
+            auto console = vid; // physical address after VM startup: bit 0 set
+            console.v_baseAddr |= 1ul;
+            kpi_IOPlatformExpert_setConsoleInfo(platform, &console, kPEGraphicsMode);
+            kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "height", vid.v_height, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "stride", vid.v_rowBytes, 32u);
+            klog("[malum:disp] firmware display 0 has no monitor: desktop on HDMI%u '%s' %ux%u pa=0x%llx\n",
+                 ddc_port, g_primary.edid_mode.monitor_name[0] ? g_primary.edid_mode.monitor_name : "HDMI",
+                 other.fb.width, other.fb.height, static_cast<unsigned long long>(other.fb.phys_addr));
+        }
+    }
     BootHdmiScanout secondary;
     if (firmware_port_known && boot_hdmi_scanout(ddc_port ^ 1u, secondary)) {
         auto &d = g_secondary;
