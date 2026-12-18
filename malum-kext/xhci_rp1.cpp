@@ -17,7 +17,7 @@
 #include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
 #include "usb_protocol.hpp"
-#include "usb_storage_rp1.hpp"
+#include "usb_bulk_storage.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::xhci {
@@ -191,6 +191,7 @@ struct DmaBuffer {
 };
 
 struct BulkTransportCtx {
+    usb_stor::bot::Probe probe; /* TEST UNIT READY polling, resumed by xhci_worker_thread */
     bool active;
     uint8_t hc_idx;
     uint8_t slot_id;
@@ -315,6 +316,14 @@ bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
         return true;
     }
     return false;
+}
+
+/* Every exit of a bulk transport ends any readiness probe still pending on it (Pectin release_bulk_memory). */
+void release_bulk_memory(BulkTransportCtx &b) noexcept {
+    b.probe.cancel();
+    free_dma_page(b.in_ring);
+    free_dma_page(b.out_ring);
+    free_dma_buffer(b.xfer_buf);
 }
 
 /* =========================================================================
@@ -1182,9 +1191,7 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         BulkTransportCtx &b = g_usb->bulk[i];
         if (b.active && b.hc_idx == hc.idx && b.slot_id == slot_id) {
             b.active = false;
-            free_dma_page(b.in_ring);
-            free_dma_page(b.out_ring);
-            free_dma_buffer(b.xfer_buf);
+            release_bulk_memory(b);
         }
     }
     free_dma_page(hc.dev_ctx[slot_id]);
@@ -1580,25 +1587,20 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 scfg.slot_id = slot_id;
                 scfg.proto = msc_proto;
                 scfg.is_superspeed = (speed >= 4u);
-                /* Unlock hc.lock across attach_bot_device because SCSI INQUIRY calls xhci_bulk_xfer() */
+                /* SCSI commands call xhci_bulk_xfer(), which takes hc.lock. A unit that is not ready yet stays
+                 * attached with its probe pending; xhci_worker_thread resumes it. */
                 kpi_IOLockUnlock(hc.lock);
-                const bool attached = usb_stor::attach_bot_device(scfg);
+                const bool attached = b->probe.start(scfg);
                 kpi_IOLockLock(hc.lock);
                 if (!attached) {
                     b->active = false;
-                    free_dma_page(b->in_ring);
-                    free_dma_page(b->out_ring);
-                    free_dma_buffer(b->xfer_buf);
+                    release_bulk_memory(*b);
                 }
             } else {
-                free_dma_page(b->in_ring);
-                free_dma_page(b->out_ring);
-                free_dma_buffer(b->xfer_buf);
+                release_bulk_memory(*b);
             }
         } else if (b) {
-            free_dma_page(b->in_ring);
-            free_dma_page(b->out_ring);
-            free_dma_buffer(b->xfer_buf);
+            release_bulk_memory(*b);
         }
     }
 }
@@ -1658,6 +1660,14 @@ void xhci_worker_thread(void *) {
                 }
                 hid_watchdog_locked(hc);
             }
+        }
+        /* 3. Resume USB storage units still becoming ready, outside hc.lock (their SCSI commands take it). */
+        const uint64_t now = now_usec();
+        for (auto &b : g_usb->bulk) {
+            if (!b.active || !b.probe.readiness.due(now) || b.probe.resume()) continue;
+            platform::ScopedIoLock guard(g_usb->hc[b.hc_idx].lock);
+            b.active = false;
+            release_bulk_memory(b);
         }
         tick++;
         kpi_IOSleep(any_event ? 1u : 4u);
