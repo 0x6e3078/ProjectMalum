@@ -75,7 +75,7 @@ class TestEligible(unittest.TestCase):
         }
         for reason, disk in cases.items():
             self.assertEqual(drv.eligible(disk, "disk4", set()), reason)
-        self.assertEqual(drv.eligible(info(), "disk4", {"disk4"}), "holds the running macOS or a source file")
+        self.assertEqual(drv.eligible(info(), "disk4", {"disk4"}), "holds the running system or a source file")
         self.assertEqual(drv.eligible(info(BusProtocol="Disk Image"), "disk4", set()), "not a physical disk")
         self.assertEqual(drv.eligible(info(DeviceIdentifier="disk4s1"), "disk4s1", set()), "not a whole disk")
         # An internal SD reader whose card is the OS medium is still internal.
@@ -99,7 +99,7 @@ class TestListDrives(unittest.TestCase):
         self.assertEqual(drives[0].model, "SanDisk Extreme")
         self.assertEqual(drives[0].volumes, ("OLD",))
         self.assertIn("64.0 GB", drives[0].label)
-        self.assertEqual(dict(refused), {"disk0": "holds the running macOS or a source file",
+        self.assertEqual(dict(refused), {"disk0": "holds the running system or a source file",
                                          "disk6": "not a physical disk", "disk7": "smaller than 32 GB"})
 
     def test_protects_the_disk_behind_a_source_path(self) -> None:
@@ -108,7 +108,7 @@ class TestListDrives(unittest.TestCase):
             with mock.patch.object(drv, "volume_device", str):
                 drives, refused = drv.list_drives([Path(tmp) / "not-yet/ipsw"], self.fake)
         self.assertEqual([d.name for d in drives], ["disk5"])
-        self.assertEqual(dict(refused)["disk4"], "holds the running macOS or a source file")
+        self.assertEqual(dict(refused)["disk4"], "holds the running system or a source file")
 
     def test_test_mode_lists_only_images(self) -> None:
         with mock.patch.dict(os.environ, {drv.TEST_IMAGES_ENV: "1"}):

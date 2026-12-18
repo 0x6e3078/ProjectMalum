@@ -76,6 +76,32 @@ def assign_xart(image: Path, volume: UUID, offset: int = 0, length: int | None =
     return len(updates)
 
 
+def volume_roles(image: Path, offset: int, length: int) -> dict:
+    """{volume name: sorted roles} from the valid volume superblocks of a container, read-only.
+
+    Every checkpoint copy is looked at, so a volume whose copies disagree lists more than one role.
+    """
+    found: dict = {}
+    if offset % mmap.ALLOCATIONGRANULARITY:
+        raise ValueError(f"container offset {offset:#x} is not page aligned")
+    with image.open("rb") as f, mmap.mmap(f.fileno(), length, offset=offset, access=mmap.ACCESS_READ) as raw:
+        if raw[32:36] != b"NXSB":
+            raise ValueError("no APFS container at the given offset")
+        pos = raw.find(b"APSB")
+        while pos >= 0:
+            start = pos - 32
+            pos = raw.find(b"APSB", pos + 4)
+            if start % BLOCK:
+                continue
+            block = raw[start:start + BLOCK]
+            if block[:8] != checksum(block):
+                continue
+            name = block[NAME_OFFSET:NAME_OFFSET + 256].split(b"\0")[0].decode("utf-8", "replace")
+            roles = found.setdefault(name, set())
+            roles.add(struct.unpack_from("<H", block, ROLE_OFFSET)[0])
+    return {name: sorted(roles) for name, roles in found.items()}
+
+
 def checkpoint_ranges(container: bytes) -> list[tuple[int, int]]:
     """Byte ranges of the checkpoint descriptor and data areas, relative to the container.
 

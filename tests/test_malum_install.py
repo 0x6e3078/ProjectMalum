@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -93,8 +94,10 @@ class TestOptions(unittest.TestCase):
             args = mi.build_parser().parse_args(["--account", "cam", "--password-file", str(pw)])
             self.assertEqual(mi.read_password(args), "secret one")
             pw.write_text("")
-            with self.assertRaises(ValueError):
+            with self.assertRaises(mi.InstallError) as caught:
                 mi.read_password(args)
+            self.assertEqual(caught.exception.code, 2)
+            self.assertNotIn("secret", str(caught.exception))
 
     def test_option_conflicts_stop_before_anything_runs(self) -> None:
         p = mi.build_parser()
@@ -108,6 +111,17 @@ class TestOptions(unittest.TestCase):
     def test_refuses_non_mac_hosts(self) -> None:
         with mock.patch("platform.system", return_value="Linux"), self.assertRaisesRegex(mi.InstallError, "Apple"):
             mi.check_host()
+
+    def test_password_from_stdin(self) -> None:
+        args = mi.build_parser().parse_args(["--account", "cam", "--password-file", "-"])
+        with mock.patch("sys.stdin", io.StringIO("from stdin\nrest\n")):
+            self.assertEqual(mi.read_password(args), "from stdin")
+
+    def test_non_interactive_build_command_uses_sudo_n(self) -> None:
+        args = mi.build_parser().parse_args(["--out", "x.img"])
+        args.cache, args.interactive = Path("/cache"), False
+        cmd = mi.build_command(args, Path("/x.img"), "1", Path("/b"), Path("/w"), None)
+        self.assertEqual(cmd[:3], ["/usr/bin/sudo", "-n", "--"])
 
 
 if __name__ == "__main__":
