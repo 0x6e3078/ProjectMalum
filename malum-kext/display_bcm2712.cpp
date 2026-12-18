@@ -2757,17 +2757,49 @@ void scanout_arm_locked(DisplayState &d, uint32_t idx, Raster layout = {}) noexc
     d.scan_pending = true;
 }
 
+/* Give up flipping for good. Every single-buffer writer (the TFU present, the software swap path,
+ * the console) draws into buffer 0, so buffer 0 must be on screen again, with the newest frame. */
+void scanout_single_locked(DisplayState &d) noexcept {
+    d.scan_broken = true;
+    if (d.scan_front != 0u && d.scan1.valid() && d.fb_pixels) {
+        const size_t bytes = static_cast<size_t>(d.fb.stride) * d.fb.height;
+        mem_copy(d.fb_pixels, reinterpret_cast<const void *>(d.scan1.uncached_va), bytes);
+        cpu_cache_clean_inv(d.fb_pixels, bytes);
+        scanout_arm_locked(d, 0u);
+    }
+    d.scan_stats.settle();
+    d.scan_pending = false;
+}
+
 bool scanout_setup(DisplayState &d) noexcept {
     if (d.scan_broken) return false;
     // Readiness first, also for a scan1 preallocated at boot: a buffer alone does not make a
     // flippable output (no lock, no armed HVS list, or a framebuffer it cannot hold).
     if (!d.hvs_cursor_ready && d.fb.phys_addr != 0ULL) hvs_cursor_init(d);
+    // The primary plane must scan the buffer in front. That is buffer 1 after every other flip,
+    // so comparing it with buffer 0 alone broke two-buffer scanout on the second acquire.
+    bool plane = false;
+    uint32_t front = 0u, address = 0u;
+    if (d.fb_lock) {
+        kpi_IOLockLock(d.fb_lock);
+        front = d.scan_front;
+        address = d.hvs_primary[6];
+        plane = scanout::plane_on_front(address, front, d.fb.phys_addr, d.scan1.valid() ? d.scan1.phys : 0u);
+        kpi_IOLockUnlock(d.fb_lock);
+    }
     if (!d.hvs_cursor_ready || !d.cursor_memory.valid() || d.fb_double_buffered || !d.fb_lock ||
-        !d.fb_pixels || d.fb.phys_addr == 0ULL ||
-        (d.hvs_primary[6] & 0x3FFFFFFFu) != static_cast<uint32_t>(d.fb.phys_addr & 0x3FFFFFFFu)) {
-        d.scan_broken = true;
-        klog("[malum:scanout] two-buffer scanout unavailable (hvs=%u cursor=%u fwdbl=%u)\n",
-             d.hvs_cursor_ready ? 1u : 0u, d.cursor_memory.valid() ? 1u : 0u, d.fb_double_buffered ? 1u : 0u);
+        !d.fb_pixels || d.fb.phys_addr == 0ULL || !plane) {
+        if (d.fb_lock) {
+            kpi_IOLockLock(d.fb_lock);
+            scanout_single_locked(d);
+            kpi_IOLockUnlock(d.fb_lock);
+        } else {
+            d.scan_broken = true;
+        }
+        klog("[malum:scanout] two-buffer scanout unavailable (hvs=%u cursor=%u fwdbl=%u plane=%u front=%u "
+             "w6=0x%08x)\n",
+             d.hvs_cursor_ready ? 1u : 0u, d.cursor_memory.valid() ? 1u : 0u, d.fb_double_buffered ? 1u : 0u,
+             plane ? 1u : 0u, front, address);
         return false;
     }
     kpi_IOLockLock(d.fb_lock);
@@ -2846,15 +2878,7 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
             /* HVS6 did not take over an armed list within the timeout (it normally takes one frame):
              * give up on flipping for good and scan out buffer 0 again */
             const uint32_t front = d.scan_front;
-            d.scan_broken = true;
-            if (front != 0u) {
-                mem_copy(d.fb_pixels, reinterpret_cast<const void *>(d.scan1.uncached_va),
-                         static_cast<size_t>(d.fb.stride) * d.fb.height);
-                cpu_cache_clean_inv(d.fb_pixels, static_cast<size_t>(d.fb.stride) * d.fb.height);
-                scanout_arm_locked(d, 0u);
-            }
-            d.scan_stats.settle();
-            d.scan_pending = false;
+            scanout_single_locked(d);
             kpi_IOLockUnlock(d.fb_lock);
             klog("[malum:scanout] flip to buffer %u not taken over in %llu us (frcnt %u -> %u): single "
                  "buffer\n",
