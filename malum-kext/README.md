@@ -10,7 +10,6 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `v3d71_hw.cpp/.hpp` | VideoCore VII (V3D 7.1) GPU: page tables, buffer allocation, IOSurface imports, queued CLE, TFU and CSD jobs, IRQ completion and recovery. |
 | `malum_v3d_service.cpp/.hpp`, [v3d_jobs.h](v3d_jobs.h) | `RavynV3DAccelerator`: the request layouts shared with Metal, completion sequences, queue stats and scanout ownership. Selector 9 returns a framebuffer generation in word zero. |
 | `display_bcm2712.cpp`, `display_edid.cpp`, `hdmi_kms_bcm2712.cpp` | HDMI display: IOMobileFramebuffer, EDID and CEA timings, hot-plug, independent HDMI outputs, HVS cursor and direct scanout. Only display planes can use the larger 4096 × 2160 × 4 DMA allocation limit. |
-| `hdmi_audio_bcm2712.cpp/.hpp`, `hdmi_audio_format.hpp`, `hdmi_audio_iokit.cpp` | HDMI audio through `IOAudioFamily`: HDMI0/HDMI1 MAI audio, a DMA40 channel 10 ring, Audio InfoFrames, and an `IOAudioDevice`/`IOAudioEngine` (`RavynBCM2712HDMIAudio`) for CoreAudio stereo LPCM output. Off unless `malum_hdmi_audio=1`. |
 | `sdhci_bcm2712.cpp/.hpp` | SD card (SDHCI / eMMC2). An `IOBlockStorageDevice` subclass for the microSDXC holding the APFS root (`Macintosh HD` + `Data` volume group + System Cryptex). |
 | `nvme_bcm2712.cpp/.hpp`, `nvme_smart.hpp`, `nvme_smart_uc.cpp/.hpp` | NVMe 1.4+ on PCIe1 as an `IOBlockStorageDevice`: 64-bit PRP DMA, TRIM/DSM, CSTS.CFS reset recovery, periodic SMART telemetry in the IORegistry. There's also an `IOUserClient` for `NVMeSMARTLib.plugin` (client type 12, selectors 0/1/5/18, `copyout` checked). |
 | `pcie_bcm2712.cpp/.hpp` | PCIe1 root complex bring-up for the external PCIe connector when the bootloader left it down: resets, windows, 54 MHz PHY setup, PERST# and link training, then BAR0 assignment. It follows the BCM2712 path of Linux `pcie-brcmstb.c` (raspberrypi/linux rpi-6.12.y). The generation comes from `pi5_pcie_gen=1..3`, else `dtparam=pciex1_gen`, else Gen 2. |
@@ -84,7 +83,7 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `pi5_v3d_d4` | `1` | Skips redundant cache maintenance for buffers with no CPU mapping. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
-| `malum_hdmi_audio` | `0` | `1` turns on the BCM2712 HDMI audio `IOAudioFamily` stereo output driver (`RavynBCM2712HDMIAudio`). |
+| `malum_hdmi_audio` | `0` | Does nothing for now. HDMI audio was removed while it's reimplemented, and `1` only logs that it isn't built. |
 | `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. |
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |
 | `pi5_hdmi_probe` | `0` | Logs HDMI hardware state at startup. |

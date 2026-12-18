@@ -29,11 +29,13 @@ you care about.
   apps are hit and miss.
 - Real-time clock, fan control, the power button (hold it about 2.5 s for the shut-down dialog), and thermal
   sensors.
-- Opt-in, less tested: Wi-Fi (about 2 MB/s, or `malum_wifi=native` for the real Wi-Fi menu), Bluetooth
-  (`malum_bt=1`) and HDMI audio (`malum_hdmi_audio=1`).
+- Opt-in, less tested: Wi-Fi (about 2 MB/s, or `malum_wifi=native` for the real Wi-Fi menu) and Bluetooth
+  (`malum_bt=1`).
 
 ## Known problems
 
+- No sound. HDMI audio was removed for now while it's reimplemented. Until it's back, videos with sound in
+  Safari (YouTube included) won't play.
 - Glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not at all on the GPU path.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
@@ -132,7 +134,7 @@ Mesa's V3D compiler and packet headers are used under their MIT license; see
 Malum started as a ravynOS bring-up lab. *Malum* is Latin for apple.
 
 Cosmo's [Pectin](https://github.com/Cosmo/pectin) is where a lot of the newer driver work started, and it's
-ported here with Cosmo's permission. Bluetooth, HDMI audio, the native Wi-Fi menu and the 40-pin header
+ported here with Cosmo's permission. Bluetooth, the native Wi-Fi menu and the 40-pin header
 drivers all came from there, along with CM5 and Pi 500+ support, the CPU frequency governor and most of the
 sensor work.
 
