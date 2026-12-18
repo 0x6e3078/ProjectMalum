@@ -161,7 +161,7 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             t0 = ravyn::now_usec();
             stages.apple_usb = ravyn::apple_usb::selected();
             if (stages.apple_usb) {
-                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple)\n");
+                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple*)\n");
             } else {
                 ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
                 stages.usb = ravyn::xhci::register_usb();

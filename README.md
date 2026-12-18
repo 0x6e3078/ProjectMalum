@@ -47,8 +47,10 @@
   user-space supplicant (`malum-kext/tools/malum-wifi.c`), and data over `en1`. Throughput is about 2 MB/s so far.
 - **Apple's own USB stack (opt-in).** Build with `build_malum_kext.py --apple-usb` and boot with
   `malum_usb=apple`, and Apple's `AppleUSBXHCIPCI` drives the RP1 USB controllers instead of our driver, so
-  devices go through the same drivers as on a real Mac. So far it has only been tested with a full-speed
-  keyboard and mouse. Our own xHCI driver stays the default until storage, hubs and USB 3 are tested. See
+  devices go through the same drivers as on a real Mac. On Malum it has only been tested with a full-speed
+  keyboard and mouse. It now takes real RP1 MSI-X interrupts (ported from Pectin, where Cosmo runs USB
+  drives and boots through it); `malum_usb=apple-poll` keeps the older polled path. Our own xHCI driver stays
+  the default until storage, hubs and USB 3 are tested here. See
   [`docs/APPLE-USB-STACK.md`](docs/APPLE-USB-STACK.md).
 - **RTC floor** for boards without the RTC battery, so the clock never starts in 1970.
 
