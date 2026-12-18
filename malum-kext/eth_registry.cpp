@@ -44,6 +44,32 @@ OSObject *alloc_null(const OSMetaClass *) noexcept {
 }
 void dtor_noop(void *) noexcept {}
 
+bool set_mac_property(void *service, const uint8_t mac[6]) noexcept {
+    OSData *data = kpi_OSData_withBytes(mac, 6u);
+    if (!data) return false;
+    const bool ok =
+        kpi_IORegistryEntry_setPropObj(service, "IOMACAddress", reinterpret_cast<OSObject *>(data));
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(data));
+    return ok;
+}
+
+/* IOMediumDictionary {"1000baseT": {"Speed": 1e9}} so System Information has a medium to show
+ * for the stub controller. */
+void set_medium_dict(void *service) noexcept {
+    OSObject *media = kpi_OSDictionary_withCapacity(1u);
+    if (!media) return;
+    if (OSObject *m1000 = kpi_OSDictionary_withCapacity(1u)) {
+        if (OSObject *speed = kpi_OSNumber_withNumber(1000000000ULL, 64u)) {
+            kpi_OSDictionary_setObject(m1000, "Speed", speed);
+            kpi_OSObject_release(speed);
+        }
+        kpi_OSDictionary_setObject(media, "1000baseT", m1000);
+        kpi_OSObject_release(m1000);
+    }
+    kpi_IORegistryEntry_setPropObj(service, "IOMediumDictionary", media);
+    kpi_OSObject_release(media);
+}
+
 } // namespace
 
 void register_timesync_ethernet_stub() noexcept {
@@ -73,7 +99,7 @@ void register_timesync_ethernet_stub() noexcept {
     if (!g_eth_ctrl_vptr || !g_eth_if_vptr || !g_eth_ctrl_instance || !g_eth_if_instance) return;
 
     uint8_t mac[6] = {};
-    OSData *mac_data = mbox::get_board_mac(mac) ? kpi_OSData_withBytes(mac, 6u) : nullptr;
+    const bool have_mac = board_mac(mac);
 
     mem_zero(g_eth_ctrl_instance, kProvInstanceSize);
     set_vslot(g_eth_ctrl_vptr, kpi::kSlotDtorD1, dtor_noop);
@@ -86,11 +112,11 @@ void register_timesync_ethernet_stub() noexcept {
     if (!kpi_IOService_init(ctrl, nullptr)) return;
     kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
     kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
-    if (mac_data)
-        kpi_IORegistryEntry_setPropObj(ctrl, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
+    if (have_mac) (void)set_mac_property(ctrl, mac);
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
+    set_medium_dict(ctrl);
     if (!kpi_IOService_attach(ctrl, resources)) return;
     kpi_IOService_start(ctrl, resources);
     kpi_IOService_registerService(ctrl, 0u);
@@ -105,10 +131,20 @@ void register_timesync_ethernet_stub() noexcept {
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetNamePrefix, eth_if_getNamePrefix);
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetUnitNumber, eth_if_getUnitNumber);
     set_vslot(g_eth_if_vptr, kpi::kSlotEthGetIfnet, eth_if_getIfnet);
-    /* IONetworkInterface::serializeProperties reads the interface's private state (MTU, flags, ...), which a
-     * stub that never ran IONetworkInterface::init leaves NULL: any registry dump (system_profiler, ioreg -l)
-     * panicked in getMaxTransferUnit. Serialize it like a plain IOService; the values are set as properties. */
-    g_eth_if_vptr[kpi::kSlotSerializeProperties] = kpi_vtable_IOService[2u + kpi::kSlotSerializeProperties];
+    /* The stub never runs IONetworkInterface::init, so its private state (_ifp, _clientSet, _lock, MTU,
+     * flags) stays NULL. IONetworkInterface's overrides of IOService methods read it: serializeProperties
+     * panicked any registry dump (system_profiler, ioreg -l) in getMaxTransferUnit, and handleOpen/Close,
+     * message, newUserClient, the power calls and free would do the same. Use IOService's implementation
+     * for every slot in the IOService range (entries start 2 past the ZTV header), then put back the three
+     * stub overrides that live in that range. The interface values are set as properties. */
+    const uint32_t svc_slots = kpi::kVtableSlotsIOService < kpi::kVtableSlotsIOEthernetInterface
+                                   ? kpi::kVtableSlotsIOService
+                                   : kpi::kVtableSlotsIOEthernetInterface;
+    for (uint32_t i = 0u; i < svc_slots; ++i)
+        g_eth_if_vptr[i] = kpi_vtable_IOService[2u + i];
+    set_vslot(g_eth_if_vptr, kpi::kSlotDtorD1, dtor_noop);
+    set_vslot(g_eth_if_vptr, kpi::kSlotDtorD0, dtor_noop);
+    set_vslot(g_eth_if_vptr, kpi::kSlotGetMetaClass, eth_if_getMetaClass);
     auto *eth = static_cast<IOService *>(g_eth_if_instance);
     kpi_IOEthernetInterface_ctor(eth, g_eth_if_meta.as_meta());
     install_vptr(eth, g_eth_if_vptr);
@@ -117,13 +153,11 @@ void register_timesync_ethernet_stub() noexcept {
     kpi_IORegistryEntry_setName(eth, "en0", nullptr);
     kpi_IORegistryEntry_setPropStr(eth, "IOClass", "RavynPi5EthernetStub");
     kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
+    kpi_IORegistryEntry_setPropStr(eth, "IOInterfaceNamePrefix", eth_if_getNamePrefix(eth));
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceType", 6ULL, 32u);
     kpi_IORegistryEntry_setPropU64(eth, "IOMaxTransferUnit", 1500ULL, 32u);
-    if (mac_data) {
-        kpi_IORegistryEntry_setPropObj(eth, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(mac_data));
-    }
+    if (have_mac) (void)set_mac_property(eth, mac);
     kpi_IORegistryEntry_setPropBool(eth, "IOBuiltin", true);
     if (!kpi_IOService_attach(eth, ctrl)) return;
     kpi_IOService_start(eth, ctrl);
@@ -131,6 +165,13 @@ void register_timesync_ethernet_stub() noexcept {
     klog("[RAVYN-ETH] Registered IOEthernetInterface stub (MAC %02x:%02x:%02x:%02x:%02x:%02x) for "
          "IOTimeSyncClockManager\n",
          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept {
+    if (!mac || !g_eth_ctrl_instance || !g_eth_if_instance) return;
+    const bool ctrl_ok = set_mac_property(g_eth_ctrl_instance, mac);
+    const bool if_ok = set_mac_property(g_eth_if_instance, mac);
+    klog("[RAVYN-ETH] TimeSync en0 stub MAC updated (controller=%u interface=%u)\n", ctrl_ok, if_ok);
 }
 
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept {

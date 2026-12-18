@@ -33,7 +33,17 @@ inline constexpr uint32_t kBootModeHttp = 7u;
 inline constexpr uint8_t kGptByteOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 inline constexpr char kPartUuidToken[] = "root=PARTUUID=";
 
-enum NodeKind : uint8_t { kOther = 0, kRoot, kChosen, kBootloader, kBootloaderUsb, kPower, kAxi, kPcie1 };
+enum NodeKind : uint8_t {
+    kOther = 0,
+    kRoot,
+    kChosen,
+    kBootloader,
+    kBootloaderUsb,
+    kPower,
+    kAxi,
+    kPcie1,
+    kEth
+};
 
 /* max-link-speed is one big-endian cell. Out-of-range values mean "not given". */
 inline constexpr uint8_t kGenCells[][4] = {
@@ -68,6 +78,8 @@ struct State {
     char text[37];         /* upper-case, as IOGUIDPartitionScheme publishes "UUID" */
     uint32_t record_hits;  /* disks published pre-root because they hold the partition */
     uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
+    bool have_eth_mac;     /* ethernet@100000 carried local-mac-address / mac-address */
+    uint8_t eth_mac[6];
 };
 State g{};
 
@@ -224,6 +236,14 @@ void take_prop(NodeKind kind, const char *name, const uint8_t *val, uint32_t len
             g.usb_lun = be32(val);
     } else if (kind == kPcie1 && str_eq(name, "max-link-speed")) {
         g.pcie1_speed = pcie_link_speed_cell(val, len);
+    } else if (kind == kEth && len == 6u &&
+               (str_eq(name, "local-mac-address") || str_eq(name, "mac-address"))) {
+        /* The firmware patches the board MAC in here on every Pi 5 / CM5 EEPROM, including
+         * releases without the GET_BOARD_MAC_ADDRESS mailbox tag. First one found wins. */
+        if (!g.have_eth_mac) {
+            mem_copy(g.eth_mac, val, sizeof(g.eth_mac));
+            g.have_eth_mac = true;
+        }
     }
 }
 
@@ -274,6 +294,8 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
                 kind = kAxi;
             else if (parent == kAxi && str_eq(n, "pcie@1000110000"))
                 kind = kPcie1;
+            else if (str_eq(n, "ethernet@100000")) /* /axi/pcie@1000120000/rp1/ethernet@100000 */
+                kind = kEth;
             kinds[depth++] = kind;
         } else if (tok == kFdtEndNode) {
             if (depth == 0u) return "unbalanced FDT node end";
@@ -568,6 +590,12 @@ Transport boot_transport() noexcept {
 
 uint32_t pcie1_link_speed() noexcept {
     return g.pcie1_speed;
+}
+
+bool ethernet_mac(uint8_t out_mac[6]) noexcept {
+    if (!out_mac || !g.fdt_ok || !g.have_eth_mac) return false;
+    mem_copy(out_mac, g.eth_mac, sizeof(g.eth_mac));
+    return true;
 }
 
 bool entry_is_recorded_root(const uint8_t *e) noexcept {

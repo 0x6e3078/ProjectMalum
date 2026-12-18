@@ -50,6 +50,10 @@ Transport boot_transport() noexcept;
  * (FDT unread, malum_bootdev=0, or an out-of-range value). From Pectin PR #10 by Jeff Geerling. */
 uint32_t pcie1_link_speed() noexcept;
 
+/* Board MAC the firmware wrote into ethernet@100000 (local-mac-address, else mac-address) in its
+ * FDT. False when the tree was not read (malum_bootdev=0) or had neither property. From Pectin. */
+bool ethernet_mac(uint8_t out_mac[6]) noexcept;
+
 /* One big-endian cell 1..3, else 0 ("not given"). */
 constexpr uint32_t pcie_link_speed_cell(const uint8_t *cell, uint32_t size) noexcept {
     if (!cell || size != 4u) return 0u;
