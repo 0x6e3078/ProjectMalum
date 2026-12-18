@@ -204,6 +204,30 @@ inline uint32_t hvs_dl_reg(uint32_t ch) noexcept {
     return g_hvs_d0 ? (0x11cu + ch * 0x40u) : (0x48u + ch * 0x20u);
 }
 
+/* SCALER6_DISPX_STATUS: MODE (bits 14:13, 0 = disabled) and FRCNT (bits 21:16). */
+inline bool hvs_status_disabled(uint32_t status) noexcept {
+    return ((status >> 13) & 3u) == 0u;
+}
+
+/* Does the HVS6 actually run this channel's display pipeline? Display-list RAM may only be
+ * written then. When the firmware finds no monitor at all ("hotplug 0" on both ports) it can
+ * leave a channel enabled in CTRL0 while STATUS reads MODE=disabled with a frozen frame
+ * counter. A store into display-list RAM in that state never completes (the CPU stalls in
+ * the dsb after the store, with no abort). So: enabled, not disabled, and FRCNT must move
+ * within ~3 frames at 24 Hz. Costs up to 120 ms, once per cursor setup. */
+bool hvs_channel_live(uint32_t ch) noexcept {
+    if (!g_hvs.valid() || ch >= 3u || (g_hvs.rd32(hvs_ctrl0_reg(ch)) & (1u << 31)) == 0u) return false;
+    const uint32_t first = g_hvs.rd32(hvs_status_reg(ch));
+    if (hvs_status_disabled(first)) return false;
+    for (uint32_t i = 0; i < 12u; ++i) {
+        kpi_IOSleep(10u);
+        const uint32_t now = g_hvs.rd32(hvs_status_reg(ch));
+        if (hvs_status_disabled(now)) return false;
+        if (((now ^ first) >> 16) & 0x3fu) return true;
+    }
+    return false;
+}
+
 void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     if (!d.hvs_cursor_ready || !d.cursor_memory.valid()) return;
     // Do not write either the active list or the next list armed for vblank.
@@ -320,6 +344,14 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         }
         klog("[malum:hvs] No active C0 channel matched FB pa=0x%llx; HW cursor disabled\n",
              static_cast<unsigned long long>(d.fb.phys_addr));
+        return;
+    }
+    // Every write below goes to display-list RAM. Never touch it on a stopped pipeline.
+    if (!hvs_channel_live(d.hvs_ch)) {
+        if (g_prov_instance)
+            kpi_IORegistryEntry_setPropU64(static_cast<IOService *>(g_prov_instance), "MalumHvsFail", 3u, 32u);
+        klog("[malum:hvs] ch%u is not scanning out (status=0x%08x): no HVS lists, HW cursor disabled\n",
+             d.hvs_ch, g_hvs.rd32(hvs_status_reg(d.hvs_ch)));
         return;
     }
     if (d.cursor_memory.valid()) {
@@ -3365,16 +3397,19 @@ bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
     return true;
 }
 
-/* Is a firmware HDMI output still running? (Some HVS6 display channel enabled: ctrl0 bit 31; on
- * the boots where the firmware found no monitor all channels read ctrl0=0.) Only the verified C0
- * layout is read; otherwise the answer is "running" and nothing changes. */
+/* Is a firmware HDMI output still running? (Some HVS6 display channel enabled in ctrl0 bit 31
+ * and not reporting MODE=disabled. With no monitor the firmware leaves either ctrl0=0 or an
+ * enabled channel whose status is disabled and frozen.) Only the verified C0/D0 layouts are
+ * read; otherwise the answer is "running" and nothing changes. */
 bool hvs_output_running() noexcept {
     if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return true;
     const uint32_t vid = g_hvs.rd32(0x00u) & 0xFFu;
     if (vid != 0x53u && vid != 0x54u) return true;
     g_hvs_d0 = (vid == 0x54u);
     for (uint32_t ch = 0; ch < 3u; ++ch) {
-        if ((g_hvs.rd32(hvs_ctrl0_reg(ch)) & (1u << 31)) != 0u) return true;
+        if ((g_hvs.rd32(hvs_ctrl0_reg(ch)) & (1u << 31)) != 0u &&
+            !hvs_status_disabled(g_hvs.rd32(hvs_status_reg(ch))))
+            return true;
     }
     return false;
 }
