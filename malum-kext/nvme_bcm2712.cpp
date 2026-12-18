@@ -682,6 +682,75 @@ IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
     return blk_doSynchronizeCache(self);
 }
 
+/* =========================================================================
+ * TRIM: Dataset Management, Deallocate. IOBlockStorageDriver calls doUnmap
+ * only when the device publishes IOStorageFeatures { Unmap = true }.
+ * ========================================================================= */
+struct IOBlockStorageDeviceExtent {
+    uint64_t blockStart;
+    uint64_t blockCount;
+};
+
+/* One DSM range covers at most 2^32-1 blocks; one 4 KiB scratch page holds 256 ranges. */
+inline constexpr uint32_t kDsmMaxRanges = kPrpPageSize / sizeof(NvmeDsmRange);
+inline constexpr uint64_t kDsmMaxRangeBlocks = 0xFFFFFFFFULL;
+
+/* Deallocate the `count` ranges already written to scratch_dma. Caller holds the lock. */
+bool dsm_deallocate_locked(NvmeDriver &d, uint32_t count) noexcept {
+    if (count == 0u || count > kDsmMaxRanges) return false;
+    platform::dsb_st();
+    NvmeSqe dsm{};
+    dsm.opc = kIoDsm;
+    dsm.nsid = 1u;
+    dsm.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+    dsm.cdw10 = count - 1u; /* NR is 0's based */
+    dsm.cdw11 = (1u << 2);  /* AD: attribute - deallocate */
+    const bool ok = submit_io_cmd_locked(d, dsm, 5000000ULL);
+    if (ok) ++d.trim_ops;
+    return ok;
+}
+
+/* Pack every extent into as few DSM commands as possible (Pectin issues one per extent). */
+IOReturn blk_doUnmap(void *, IOBlockStorageDeviceExtent *extents, uint32_t extentsCount, uint32_t) noexcept {
+    if (!g_nvme || !g_nvme->online) return kIOReturnNotReady;
+    if (!g_nvme->info.supports_trim) return kIOReturnUnsupported;
+    if (!extents || extentsCount == 0u) return kIOReturnSuccess;
+    const uint64_t total = g_nvme->info.total_blocks;
+    for (uint32_t i = 0u; i < extentsCount; ++i) {
+        const uint64_t start = extents[i].blockStart;
+        const uint64_t count = extents[i].blockCount;
+        if (start >= total || count > total - start) return kIOReturnBadArgument;
+    }
+
+    platform::ScopedIoLock guard(g_nvme->lock);
+    auto *ranges = g_nvme->scratch_dma.as<volatile NvmeDsmRange>();
+    uint32_t used = 0u;
+    for (uint32_t i = 0u; i < extentsCount; ++i) {
+        uint64_t lba = extents[i].blockStart;
+        uint64_t left = extents[i].blockCount;
+        while (left > 0ULL) {
+            const uint64_t n = left > kDsmMaxRangeBlocks ? kDsmMaxRangeBlocks : left;
+            ranges[used].cattr = 0u;
+            ranges[used].nlb = static_cast<uint32_t>(n); /* range length is not 0's based */
+            ranges[used].slba = lba;
+            ++used;
+            lba += n;
+            left -= n;
+            if (used == kDsmMaxRanges) {
+                if (!dsm_deallocate_locked(*g_nvme, used)) return kIOReturnIOError;
+                used = 0u;
+            }
+        }
+    }
+    if (used && !dsm_deallocate_locked(*g_nvme, used)) return kIOReturnIOError;
+    return kIOReturnSuccess;
+}
+
+IOReturn blk_doDiscard(void *self, uint64_t block, uint64_t nblks) noexcept {
+    IOBlockStorageDeviceExtent extent{block, nblks};
+    return blk_doUnmap(self, &extent, 1u, 0u);
+}
+
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
     if (!g_nvme || !g_nvme->online || !buffer) return kIOReturnBadArgument;
@@ -766,26 +835,8 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept {
 }
 
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
-    if (!g_nvme || !g_nvme->online || !g_nvme->info.supports_trim || block_count == 0u) return false;
-    if (start_lba >= g_nvme->info.total_blocks || block_count > (g_nvme->info.total_blocks - start_lba)) {
-        return false;
-    }
-    platform::ScopedIoLock guard(g_nvme->lock);
-    auto *rng = g_nvme->scratch_dma.as<NvmeDsmRange>();
-    rng->cattr = 0u;
-    rng->nlb = block_count;
-    rng->slba = start_lba;
-    platform::dsb_st();
-
-    NvmeSqe dsm{};
-    dsm.opc = kIoDsm;
-    dsm.nsid = 1u;
-    dsm.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
-    dsm.cdw10 = 0u;
-    dsm.cdw11 = (1u << 2);
-    const bool ok = submit_io_cmd_locked(*g_nvme, dsm, 5000000ULL);
-    if (ok) ++g_nvme->trim_ops;
-    return ok;
+    if (block_count == 0u) return false;
+    return blk_doDiscard(nullptr, start_lba, block_count) == kIOReturnSuccess;
 }
 
 bool register_nvme() noexcept {
@@ -935,6 +986,8 @@ bool register_nvme() noexcept {
     set_vslot(g_blk_vptr, kpi::kSlotBlkSetWriteCacheState, blk_setWriteCache);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoAsyncReadWrite, blk_doAsyncReadWrite);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoSynchronize, blk_doSynchronize);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoDiscard, blk_doDiscard);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoUnmap, blk_doUnmap);
 
     auto *blk = static_cast<IOService *>(g_blk_inst);
     kpi_IOBlockStorageDevice_ctor(blk, g_blk_meta.as_meta());
@@ -944,6 +997,15 @@ bool register_nvme() noexcept {
     kpi_IORegistryEntry_setName(blk, "RavynPi5NVMe", nullptr);
     storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
                                  "Solid State", "PCI-Express", "Internal"});
+    /* IOBlockStorageDriver copies these at start: Unmap routes APFS TRIM to doUnmap. */
+    if (OSObject *feat = kpi_OSDictionary_withCapacity(2u)) {
+        if (OSObject *unmap = kpi_OSBoolean_withBoolean(drv->info.supports_trim))
+            kpi_OSDictionary_setObject(feat, "Unmap", unmap); /* OSBoolean singletons: no release */
+        if (OSObject *barrier = kpi_OSBoolean_withBoolean(true))
+            kpi_OSDictionary_setObject(feat, "Barrier", barrier);
+        kpi_IORegistryEntry_setPropObj(blk, "IOStorageFeatures", feat);
+        kpi_OSObject_release(feat);
+    }
     if (drv->info.smart.valid) {
         const smart::Backend backend{
             drv,
