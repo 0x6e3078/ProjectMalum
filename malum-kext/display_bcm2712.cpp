@@ -129,6 +129,7 @@ struct DisplayState {
     /* a surface whose picture WindowServer draws straight into the back buffer (present_lock) */
     uint32_t direct_state = 0u; /* 0 none, 1 being drawn, 2 handed over, waiting for its swap,
                                     * 3 swapped, shown as soon as its GPU job is done */
+    bool direct_swapped = false; /* its swap came while it was still being drawn (state 1) */
     uint64_t direct_seq = 0ULL; /* that job (uAPI v2 seqno), 0: done already */
     ConversionHistory conversions{};
     uint32_t direct_sid = 0u;
@@ -3089,8 +3090,11 @@ IOReturn present_display_swap(MfbUcState *st, uint32_t sid) noexcept {
                 }
             } else {
                 // A newer picture is being drawn into the back buffer. Do not write an older one over it.
-                d.conversions.held_swap(d.direct_state == 1u && d.direct_sid == sid &&
-                                        d.direct_index == back.index && d.direct_gen == d.fb_phys_gen);
+                // If it is this very picture, remember the swap: direct_finish() presents it.
+                const bool early = d.direct_state == 1u && d.direct_sid == sid && d.direct_index == back.index &&
+                                   d.direct_gen == d.fb_phys_gen;
+                if (early) d.direct_swapped = true;
+                d.conversions.held_swap(early);
                 ++d.direct_skips;
                 ret = kIOReturnSuccess;
             }
@@ -3293,6 +3297,7 @@ ScanoutResult direct_acquire(task_t task, uintptr_t owner, uint32_t sid, uint32_
         r = scanout_acquire_for_display(d, owner, 45000u, out);
         if (r == ScanoutResult::kOk) {
             d.direct_state = 1u;
+            d.direct_swapped = false;
             d.direct_sid = sid;
             d.direct_index = out.index;
             d.direct_gen = gen;
@@ -3326,6 +3331,16 @@ bool direct_finish(task_t task, uintptr_t owner, uint32_t sid, uint32_t index, b
         d.direct_state = drawn ? 2u : 0u;
         __atomic_store_n(&d.direct_seq, drawn ? seqno : 0ULL, __ATOMIC_SEQ_CST);
         d.direct_time = now_usec();
+        if (drawn && d.direct_swapped) {
+            // Its swap was accepted while it was drawn: present it now, or when its GPU job is
+            // done (direct_job_done handles state 3), as present_display_swap would have.
+            const int job = direct_job_locked(d);
+            if (job == 0)
+                d.direct_state = 3u;
+            else
+                direct_show_locked(d, job > 0);
+        }
+        d.direct_swapped = false;
     }
     kpi_IOLockUnlock(d.present_lock);
     return ok;
