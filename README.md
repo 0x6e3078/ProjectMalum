@@ -8,7 +8,7 @@ You get the desktop over HDMI with a USB keyboard and mouse, Ethernet, and a Met
 GPU. Plenty is still broken (list below). Read the [security section](#security) before putting it on anything
 you care about.
 
-[Roadmap](ROADMAP.md) · [Porting guide](docs/MACOS-27-PI5-PORTING-GUIDE.md) · [Sponsor](https://github.com/sponsors/Cam396)
+[Roadmap](ROADMAP.md) · [Porting guide](docs/MACOS-27-PI5-PORTING-GUIDE.md) · [Pectin](https://github.com/Cosmo/pectin) (Cosmo's experiments repo) · [Sponsor](https://github.com/sponsors/Cam396)
 
 ![macOS 27.2.1 desktop on a Raspberry Pi 5](docs/assets/pi5-macos27-desktop.png)
 
