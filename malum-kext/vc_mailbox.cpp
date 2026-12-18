@@ -505,7 +505,13 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
     const uint32_t fb_size  = req[29];
     const uint32_t pitch    = req[33];
     const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
-    if (pa == 0ULL || fb_size == 0u || pitch == 0u) {
+    const uint32_t w = req[5] ? req[5] : width;
+    const uint32_t h = req[6] ? req[6] : height;
+    /* A Pi 500+ at 1080p echoed depth 32 with a 16-bit pitch (Pectin 6c8b2e9): check the echoed
+     * depth, the pitch and that the rows fit the allocation before anyone draws into it. */
+    if (pa == 0ULL || fb_size == 0u || pitch == 0u || req[20] != depth || (pitch & 3u) != 0u ||
+        static_cast<uint64_t>(pitch) * 8u < static_cast<uint64_t>(w) * depth ||
+        static_cast<uint64_t>(pitch) * h > fb_size) {
         if (double_buffer) {
             return alloc_framebuffer(width, height, depth, out, false);
         }
@@ -514,11 +520,11 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
 
     out.phys_addr      = pa;
     out.size           = fb_size;
-    out.width          = req[5] ? req[5] : width;
-    out.height         = req[6] ? req[6] : height;
+    out.width          = w;
+    out.height         = h;
     out.virtual_height = req[11] ? req[11] : out.height;
     out.pitch          = pitch;
-    out.depth          = req[20] ? req[20] : depth;
+    out.depth          = depth;
     return true;
 }
 
