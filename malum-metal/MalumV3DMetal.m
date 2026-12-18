@@ -1608,6 +1608,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
 
 @interface RavynV3DMTLDevice : _MTLDevice {
     __weak id _wrapper;
+    BOOL _allowLibrariesFromOtherPlatforms;
 }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port;
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts;
@@ -13452,6 +13453,15 @@ typedef struct {
 @implementation RavynV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
+}
+/* MTLAddDevice sends these to every new device in a process that runs code built for another platform
+ * (Maps is one), so that libraries for that platform can be loaded. Without them Maps aborts on an
+ * unrecognized selector while registering the device. Our compiler takes AIR from any platform. */
+- (BOOL)allowLibrariesFromOtherPlatforms {
+    return _allowLibrariesFromOtherPlatforms;
+}
+- (void)setAllowLibrariesFromOtherPlatforms:(BOOL)allow {
+    _allowLibrariesFromOtherPlatforms = allow;
 }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port { return [self initWithAcceleratorPort:port options:0]; }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts {
