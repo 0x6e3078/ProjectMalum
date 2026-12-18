@@ -54,7 +54,8 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_sdhci_no_uhs` | `0` | Set to `1` to skip the 1.8 V UHS pass and use 3.3 V. |
 | `ravyn_sdhci_no_dma` | `0` | Set to `1` to use programmed I/O for SD transfers. |
 | `malum_sd_bench` | `1` | Set to `0` to skip the 8 MiB sequential read benchmark during SD init. |
-| `malum_sd_removable` | `0` | Set to `1` to report the microSD slot as removable/ejectable and log `gio_aon[5]` insert/remove transitions (no hot re-init). |
+| `malum_sd_removable` | `0` | Set to `1` to report the startup microSD as removable/ejectable and log `gio_aon[5]` insert/remove transitions (presence only; the startup card is never re-initialized). |
+| `malum_sd_hotplug` | `1` | When the startup disk is not on the SD card: after root, watch SD_CDET_N (pull-up applied on `aon_gpio5`), initialize and publish an inserted card, unpublish it and power the slot off on removal, and support Eject. Hot-inserted cards follow `ravyn_sdhci_rw` (read-only by default). `0` disables it. |
 | `ravyn_gpt_repair` | `0` | **Writes SD sectors 0 and 1** independently of `ravyn_sdhci_rw`. Set to `1` only for recovery of missing protective MBR and primary GPT signatures using a valid backup header. |
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. Without it, `dtparam=pciex1_gen=<1..3>` in `config.txt` (firmware FDT `max-link-speed`) applies; Gen 2 otherwise. When the firmware already trained the link (NVMe boot), its speed is kept. |
 | `pi5_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer offered to DRAM-less controllers (never more than the controller's HMPRE). `0` disables it. `HMBPreferredPages`/`HMBAllocatedPages` on `RavynPi5NVMeController` show the request and the allocation. |
