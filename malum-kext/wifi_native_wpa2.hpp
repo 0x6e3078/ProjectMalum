@@ -76,6 +76,43 @@ class Wpa2Supplicant {
     uint32_t nonce_counter_ = 0;
 };
 
+struct PendingEapolReply {
+    bool active;
+    uint8_t frame[Wpa2Supplicant::kMaxReplyBytes];
+    size_t frame_len;
+    Wpa2Supplicant::Action action;
+    uint8_t tk[sizeof(Wpa2Supplicant::Result::tk)];
+    uint8_t gtk[sizeof(Wpa2Supplicant::Result::gtk)];
+    uint8_t rsc[6];
+    uint8_t gtk_index;
+    bool have_gtk;
+    unsigned attempts;
+};
+
+static_assert(sizeof(PendingEapolReply::tk) == sizeof(Wpa2Supplicant::Result::tk));
+static_assert(sizeof(PendingEapolReply::gtk) == sizeof(Wpa2Supplicant::Result::gtk));
+static_assert(sizeof(PendingEapolReply::rsc) <= sizeof(Wpa2Supplicant::Result::rsc));
+static_assert(sizeof(PendingEapolReply::frame) == sizeof(Wpa2Supplicant::Result::reply));
+
+inline bool stage_pending_eapol(PendingEapolReply &p, const Wpa2Supplicant::Result &res) noexcept {
+    if (res.reply_len > sizeof(p.frame)) return false;
+    p.active = true;
+    for (size_t i = 0; i < res.reply_len; ++i)
+        p.frame[i] = res.reply[i];
+    p.frame_len = res.reply_len;
+    p.action = res.action;
+    for (size_t i = 0; i < sizeof(p.tk); ++i)
+        p.tk[i] = res.tk[i];
+    for (size_t i = 0; i < sizeof(p.gtk); ++i)
+        p.gtk[i] = res.gtk[i];
+    for (size_t i = 0; i < sizeof(p.rsc); ++i)
+        p.rsc[i] = res.rsc[i];
+    p.gtk_index = res.gtk_index;
+    p.have_gtk = res.have_gtk;
+    p.attempts = 0;
+    return true;
+}
+
 bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
 
 } // namespace ravyn::wifi_native::native

@@ -2,6 +2,7 @@
 #include "wifi_native_scan_worker.hpp"
 #include "wifi_native_channels.hpp"
 #include "wifi_native_wcl_join.hpp"
+#include "wifi_native_wpa2.hpp"
 
 #include <array>
 #include <cstdio>
@@ -269,11 +270,45 @@ void test_beacon_events() {
 
 } // namespace
 
+void test_stage_pending_eapol_bounds() {
+    auto *res = new Wpa2Supplicant::Result{};
+    res->action = Wpa2Supplicant::Action::InstallPtkGtkAndSendM4;
+    res->reply_len = Wpa2Supplicant::kMaxReplyBytes;
+    for (size_t i = 0; i < res->reply_len; ++i)
+        res->reply[i] = static_cast<uint8_t>((i * 7u + 3u) & 0xffu);
+    for (size_t i = 0; i < sizeof(res->tk); ++i)
+        res->tk[i] = static_cast<uint8_t>(0x10u + i);
+    for (size_t i = 0; i < sizeof(res->gtk); ++i)
+        res->gtk[i] = static_cast<uint8_t>(0xa0u + i);
+    for (size_t i = 0; i < sizeof(res->rsc); ++i)
+        res->rsc[i] = static_cast<uint8_t>(0x50u + i);
+    res->gtk_index = 2u;
+    res->have_gtk = true;
+
+    PendingEapolReply p{};
+    CHECK(stage_pending_eapol(p, *res));
+    CHECK(p.active);
+    CHECK(p.action == Wpa2Supplicant::Action::InstallPtkGtkAndSendM4);
+    CHECK(p.frame_len == res->reply_len);
+    CHECK(std::memcmp(p.frame, res->reply, res->reply_len) == 0);
+    CHECK(std::memcmp(p.tk, res->tk, sizeof(p.tk)) == 0);
+    CHECK(std::memcmp(p.gtk, res->gtk, sizeof(p.gtk)) == 0);
+    CHECK(std::memcmp(p.rsc, res->rsc, sizeof(p.rsc)) == 0);
+    CHECK(p.gtk_index == 2u && p.have_gtk && p.attempts == 0u);
+
+    res->reply_len = Wpa2Supplicant::kMaxReplyBytes + 1u;
+    PendingEapolReply p_bad{};
+    CHECK(!stage_pending_eapol(p_bad, *res));
+    CHECK(!p_bad.active);
+    delete res;
+}
+
 int main() {
     test_firmware_channel_inventory();
     test_scan_request();
     test_targeted_firmware_scan();
     test_join_request();
     test_beacon_events();
+    test_stage_pending_eapol_bounds();
     std::puts("PASS: firmware channel inventory, 26B131 channel filters, native WCL scan requests, WPA2/WPA3 join candidates, chip-to-WCL beacon translation and completion ordering");
 }
