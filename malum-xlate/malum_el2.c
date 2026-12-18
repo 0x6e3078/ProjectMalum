@@ -4,7 +4,7 @@
  *   - HCR_EL2.VM = 0 ALWAYS (zero Stage-2 overhead; native EL1 16 KiB hardware MMU).
  *   - On BCM2712 (TARGET_PI5), GIC-400 occasionally stops asserting physical nIRQ after early
  *     boot even while PPI 27 (ARM Virtual Timer) or an SGI is pending in GICC_HPPIR.
- *     We trap EL1 WFI/WFE (HCR_EL2.TWI|TWE) per-CPU and, when EL1 IRQs are unmasked and
+ *     We trap EL1 WFI (HCR_EL2.TWI; WFE is not trapped) per-CPU and, when EL1 IRQs are unmasked and
  *     ISR_EL1.I == 0 with a real pending PPI 27 or SGI in GIC-400, pulse HCR_EL2.IMO|VI
  *     so EL1 enters its native sleh_irq handler. EL1 clears IMO|VI via HVC 0x77770007 on
  *     sleh_irq entry (or EL2 clears it immediately if a physical IRQ arrives first).
@@ -162,11 +162,15 @@ static void el2_handle_wfx(TrapFrame *tf, uint32_t iss) {
     }
 
     const int is_wfe = ((iss & 1u) != 0u);
-    const int is_idle_wfe = ((tf->spsr & 0xFu) != 0u) && ((tf->spsr & 0x80u) != 0u);
+    if (is_wfe) {
+        /* Never stall WFE (EL0 locks or EL1 spinlocks with DAIF.I=1) in EL2, and never
+         * inject IMO|VI on an IRQ-masked WFE spinlock. */
+        return;
+    }
     uint64_t freq = read_cntfrq();
     uint64_t start = read_cntpct();
-    /* 0 us for EL0/IRQ-enabled WFE locks, 5 us for EL1 IRQ-masked WFE, 2 ms for WFI */
-    uint64_t limit = !is_wfe ? (freq / 500ULL) : (is_idle_wfe ? (freq / 200000ULL) : 0ULL);
+    /* Cap WFI (machine_idle) poll window to 2 ms; return immediately on real or relayed IRQ. */
+    uint64_t limit = freq / 500ULL;
 
     do {
         if ((read_isr_el1() & 0x80ULL) != 0ULL) {
@@ -179,7 +183,6 @@ static void el2_handle_wfx(TrapFrame *tf, uint32_t iss) {
                              :: "r"(g_relay_hcr[cpu] | HCR_IMO | HCR_VI) : "memory");
             return;
         }
-        if (limit == 0ULL) return;
         __asm__ volatile("yield");
     } while ((read_cntpct() - start) < limit);
 }
@@ -201,9 +204,11 @@ static void el2_setup_cpu(uint64_t cpu_id) {
         for (;;)
             __asm__ volatile("wfe");
     }
-    /* Trap WFI & WFE so machine_idle() WFE relays GIC-400 IRQs, while el2_handle_wfx()
-     * fast-paths EL0/IRQ-enabled WFE (0 us) and caps EL1 IRQ-masked WFE to 5 us! */
-    hcr |= HCR_TWI | HCR_TWE; /* HCR_EL2.VM remains 0 ALWAYS */
+    /* Trap WFI (machine_idle) only; do NOT trap WFE (HCR_TWE).
+     * XNU machine_idle() executes WFI, while WFE is used by EL1 spinlocks (with DAIF.I=1)
+     * and EL0 os_unfair_lock/pthread_mutex. Trapping WFE caused a 5 us stall on every
+     * contended kernel spinlock and trapped every userland WFE into EL2. */
+    hcr |= HCR_TWI; /* HCR_EL2.VM remains 0 ALWAYS */
 #endif
     if (cpu_id < MAX_CPUS) {
         g_relay_hcr[cpu_id] = hcr;
