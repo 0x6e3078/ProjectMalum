@@ -303,6 +303,7 @@ inline constexpr int32_t kRetSuccess = 0;
 inline constexpr int32_t kRetBadArgument = static_cast<int32_t>(0xe00002c2u);
 inline constexpr int32_t kRetNoResources = static_cast<int32_t>(0xe00002beu);
 inline constexpr int32_t kRetNotReady = static_cast<int32_t>(0xe00002d8u);
+inline constexpr int32_t kRetNotOpen = static_cast<int32_t>(0xe00002cdu);
 
 template <typename Port> struct NotifyClient {
     const void *uc;
@@ -333,6 +334,14 @@ template <typename Port> struct NotifyTable {
             }
         }
         return nullptr;
+    }
+
+    /* The caller holds the client's lock, so `closed` cannot change before the port is in. */
+    template <typename Release>
+    int32_t register_port_if_open(bool closed, const void *uc, uint32_t type, Port *port,
+                                  Release release) noexcept {
+        if (closed) return kRetNotOpen;
+        return register_port(uc, type, port, release);
     }
 
     template <typename Release>

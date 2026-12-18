@@ -2299,7 +2299,12 @@ static void pclear_check_draw_locked(const struct mfws_surface *dst, const struc
     if (hit) pclear_submit_locked();
 }
 
+/* seqno of the job the latest submit_batch_locked() call queued; 0 if that call queued none
+ * (empty batch, clear folded into the held clear, encoding or submission failure) */
+static uint64_t g_submitted_seq;
+
 static bool submit_batch_locked(bool wait_all) {
+    g_submitted_seq = 0;
     if (!wait_all && g_batch.active && g_batch.draws == 0 && g_batch.job.load == MF_LOAD_CLEAR &&
         !g_pclear.active && !g_pclear_submitting && g_batch.dst.handle && !mfws_off("clearfold")) {
         g_pclear.active = true;
@@ -2366,6 +2371,7 @@ static bool submit_batch_locked(bool wait_all) {
                             struct sub_slot *sl = &g_slots[g_cur_slot];
                             sl->pending = true;
                             sl->seqno = seq;
+                            g_submitted_seq = seq;
                             sl->need_post_sync = need_post;
                             sl->dst_bo = g_batch.dst_bo;
                             sl->used_big_cache = used_big;
@@ -3777,9 +3783,11 @@ uint64_t mfws_submit_nowait(void) {
     uint64_t seq = 0;
     pthread_mutex_lock(&g_lock);
     if (!g_dead && has_async_v2() && g_batch.active && !g_pclear.active) {
+        /* Only the job this call queued may stand for the caller's picture. The previous slot
+         * can hold an unrelated job when this batch was empty, folded into the held clear or
+         * failed; 0 makes the caller flush synchronously instead. */
         submit_batch_locked(false);
-        const struct sub_slot *sl = &g_slots[(g_cur_slot + NSUB - 1) % NSUB];
-        if (!g_dead && !g_pclear.active && sl->pending) seq = sl->seqno;
+        if (!g_dead && !g_pclear.active) seq = g_submitted_seq;
     }
     pthread_mutex_unlock(&g_lock);
     return seq;
