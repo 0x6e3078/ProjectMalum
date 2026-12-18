@@ -817,7 +817,12 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
         } else if (!strcmp(kind, "air.buffer")) {
             int as = md_find(ops, n, "air.address_space");
-            const int64_t space = as >= 0 ? md_int(ops[as + 1], 0) : -1;
+            /* older AIR (e.g. the iOS Simulator's runtime libraries) leaves air.address_space
+             * out; the pointer type carries the same address space */
+            const int64_t space = as >= 0 ? md_int(ops[as + 1], 0)
+                                  : LLVMGetTypeKind(ty) == LLVMPointerTypeKind
+                                      ? (int64_t)LLVMGetPointerAddressSpace(ty)
+                                      : -1;
             /* constant buffers (addrspace 2) become UBOs; device buffers (addrspace 1)
           * become SSBOs in compute kernels (read+write) or UBOs in graphics stages;
           * threadgroup buffers (addrspace 3) map to compute shared memory. */
