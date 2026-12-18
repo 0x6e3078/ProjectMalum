@@ -255,6 +255,9 @@ static void prepare_nir(nir_shader *nir) {
         NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(nir),
                  nir_var_shader_out);
         NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+        /* Output temporaries can copy an entire clip-distance array. SSA
+       * promotion needs the individual element copies. */
+        NIR_PASS(_, nir, nir_split_var_copies);
     }
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
     NIR_PASS(_, nir, nir_lower_system_values);
@@ -1310,6 +1313,8 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
         }
     }
     fk.is_points = ms && ms->points;
+    /* Mesa lowers the enabled clip planes to interpolated inputs and discards. */
+    fk.ucp_enables = ms ? (1u << ms->clip_distances) - 1 : 0;
     if (ms && ms->msaa) {
         /* 4x passes (nir_to_vir.c): TLB colour writes go to the covered samples, [[sample_id]] /
        * sample interpolation / interpolate-at-sample use the sample offsets, alpha to coverage
@@ -1318,7 +1323,8 @@ static bool fs_stage(struct mf_device *dev, nir_shader *fs, uint32_t num_vattrs,
         fk.sample_alpha_to_coverage = ms->alpha_to_coverage;
     }
     fk.sample_alpha_to_one = a2one_tlb;
-    if (inputs_cb) {
+    /* Clip inputs are added during compilation, after input prediction. */
+    if (inputs_cb && !fk.ucp_enables) {
         struct mf_fs_inputs in;
         fs_predict_inputs(fs, &fk, &in);
         inputs_cb(cb_ctx, &in);

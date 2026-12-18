@@ -1077,6 +1077,8 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
         switch (in) {
         case MFWS_IN_XRG:
             return nir_vec4(b, nir_channel(b, t, 0), nir_channel(b, t, 1), nir_channel(b, t, 2), one);
+        case MFWS_IN_SXR:
+            return nir_vec4(b, nir_channel(b, t, 1), nir_channel(b, t, 0), nir_channel(b, t, 3), one);
         case MFWS_IN_AAAA:
             return splat(b, nir_channel(b, t, 3));
         case MFWS_IN_RRRR:
