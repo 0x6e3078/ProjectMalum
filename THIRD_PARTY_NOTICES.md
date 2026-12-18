@@ -48,6 +48,7 @@ and both projects' MIT notices.
    - Pinned base commit: `60aa4ff4b16a54ef8cc1a9ea656b8a827b3419b7` (`darwin`)
    - License: Apple Public Source License 2.0 (`APSL-2.0`) and component open-source licenses present in the upstream tree (`bsd/`, `osfmk/`, `iokit/`, `libkern/`, `Kernel/Extensions/`, `Developer/`).
    - Exported x86-64/ARM64 patches in `patches/` and `arm64/docs/` derived from this tree remain subject to those upstream component licenses.
+   - `tools/prepare-mac-v80-backport.py` is a legacy x86-64 Monterey generator that is not used by the Pi 5 build. It embeds a header template and source fragments derived from XNU `security/mac_policy.h`, `mac_base.c` and `mac_internal.h` (Copyright Apple Inc., with FreeBSD TrustedBSD MAC Framework portions). The script and its output, `patches/monterey-mac-v80-initial.patch`, are under `APSL-2.0`, as its header states.
 
 2. **ravynOS EFI Loader / EDK2 (`src/efiloader`, branch `macos-bringup`)**
    - Upstream repository: `https://github.com/ravynsoft/efiloader.git`

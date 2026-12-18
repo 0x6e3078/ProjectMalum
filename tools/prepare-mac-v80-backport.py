@@ -1,3 +1,10 @@
+# SPDX-License-Identifier: APSL-2.0
+# Legacy x86-64 Monterey (ravynOS) bring-up generator. Nothing in the Raspberry Pi 5
+# build uses it. Its header template and the source fragments it inserts are derived
+# from Apple XNU security/mac_policy.h, mac_base.c and mac_internal.h (APSL-2.0,
+# Copyright Apple Inc., with FreeBSD TrustedBSD MAC Framework portions). This file and
+# its output, patches/monterey-mac-v80-initial.patch, are under APSL-2.0, not the
+# repository's MIT license. See THIRD_PARTY_NOTICES.md.
 from pathlib import Path
 import json,re,hashlib,shutil,subprocess
 r=Path("/mnt/build/ravynOS");x=r/"src/ravynos/Kernel/xnu"
