@@ -164,7 +164,7 @@ class TestWifiNative(unittest.TestCase):
         flags = ["-std=c++20", "-ffreestanding", "-nostdlib", "-fno-builtin", "-fno-exceptions", "-fno-rtti"]
         flags += ["-Wall", "-Wextra", "-Werror", "-c", "-o", os.devnull, "-x", "c++"]
         if "clang" in Path(cxx).name:
-            flags += ["--target=aarch64-none-elf", "-mgeneral-regs-only"]
+            flags += ["--target=aarch64-none-elf", "-nostdinc++", "-mgeneral-regs-only"]
         snippet = (
             '#include "wifi_boot_firmware.hpp"\n'
             '#include "wifi_io80211_26b131.hpp"\n'

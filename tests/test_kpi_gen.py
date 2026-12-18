@@ -150,6 +150,36 @@ class TestGenVma2Kpi(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("--compile-only", proc.stderr)
 
+    def test_build_malum_kext_never_uses_x18(self) -> None:
+        import re
+        import shutil
+
+        objdump = shutil.which("llvm-objdump")
+        if not shutil.which("clang++") or not objdump:
+            self.skipTest("clang++ or llvm-objdump not installed")
+        with tempfile.TemporaryDirectory() as td:
+            build_dir = Path(td)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "malum-kext" / "build_malum_kext.py"),
+                    "--synthetic-kpi",
+                    "--compile-only",
+                    "--build-dir",
+                    str(build_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            disasm = subprocess.check_output(
+                [objdump, "-d", str(build_dir / "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf")],
+                text=True,
+            )
+            x18_hits = [ln for ln in disasm.splitlines() if re.search(r"\b[xw]18\b", ln)]
+            self.assertEqual(x18_hits, [], f"unexpected x18/w18 instructions: {x18_hits[:5]}")
+
 
 def chained_image(fmt: int, vtable: list[int]) -> bytes:
     """Mach-O header + LC_DYLD_CHAINED_FIXUPS (one segment) + vtable at offset 0x200."""
