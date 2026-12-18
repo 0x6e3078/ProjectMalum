@@ -24,14 +24,8 @@ import zlib
 from pathlib import Path
 from typing import Dict, Tuple
 
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    PublicFormat,
-    load_pem_private_key,
-)
+# cryptography is imported where it is used, so malum_install.py can reuse the HPKE key schedule
+# and the WKMS parser on a stock macOS Python (it does ECDH and AES with the system tools).
 
 IPSW_URL = (
     "https://updates.cdn-apple.com/2026FallFCS/"
@@ -95,8 +89,8 @@ def aea_hmac(key: bytes, data: bytes, salt: bytes = b"") -> bytes:
     return mac.digest()
 
 
-def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
-    """Parse AEA auth_data TLV and unwrap the 32-byte symmetric key via Apple's public FCS key."""
+def wkms_fields(auth_data: bytes) -> Tuple[str, bytes, bytes]:
+    """(FCS key URL, HPKE encapsulated key, wrapped key) from AEA auth_data."""
     pos = 0
     kv: Dict[str, bytes] = {}
     while pos + 4 <= len(auth_data):
@@ -111,18 +105,19 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
 
     fcs_url = kv["com.apple.wkms.fcs-key-url"].decode("utf-8").strip("\x00")
     fcs_resp = json.loads(kv["com.apple.wkms.fcs-response"].decode("utf-8"))
+    return fcs_url, base64.b64decode(fcs_resp["enc-request"]), base64.b64decode(fcs_resp["wrapped-key"])
 
+
+def fetch_fcs_key(fcs_url: str) -> bytes:
+    if not fcs_url.startswith("https://"):
+        raise ValueError(f"refusing non-HTTPS FCS key URL {fcs_url!r}")
     req = urllib.request.Request(fcs_url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=30) as resp:
-        priv = load_pem_private_key(resp.read(), password=None)
+        return resp.read()
 
-    pub_raw = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-    enc_req = base64.b64decode(fcs_resp["enc-request"])
-    wrapped = base64.b64decode(fcs_resp["wrapped-key"])
 
-    ephem_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), enc_req)
-    shared = priv.exchange(ec.ECDH(), ephem_pub)
-
+def hpke_key_nonce(shared: bytes, enc_req: bytes, pub_raw: bytes) -> Tuple[bytes, bytes]:
+    """RFC 9180 base-mode key schedule for DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM."""
     kem_suite = b"KEM\x00\x10"
     eae_prk = hkdf_extract(b"", b"HPKE-v1" + kem_suite + b"eae_prk" + shared)
     ss = hkdf_expand(
@@ -139,6 +134,21 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
     secret = hkdf_extract(ss, b"HPKE-v1" + hpke_suite + b"secret")
     hpke_key = hkdf_expand(secret, struct.pack(">H", 32) + b"HPKE-v1" + hpke_suite + b"key" + ks_ctx, 32)
     hpke_nonce = hkdf_expand(secret, struct.pack(">H", 12) + b"HPKE-v1" + hpke_suite + b"base_nonce" + ks_ctx, 12)
+    return hpke_key, hpke_nonce
+
+
+def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
+    """Parse AEA auth_data TLV and unwrap the 32-byte symmetric key via Apple's public FCS key."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
+
+    fcs_url, enc_req, wrapped = wkms_fields(auth_data)
+    priv = load_pem_private_key(fetch_fcs_key(fcs_url), password=None)
+    pub_raw = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    ephem_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), enc_req)
+    shared = priv.exchange(ec.ECDH(), ephem_pub)
+    hpke_key, hpke_nonce = hpke_key_nonce(shared, enc_req, pub_raw)
     return AESGCM(hpke_key).decrypt(hpke_nonce, wrapped, b"")
 
 
@@ -173,6 +183,8 @@ class LzfseDecoder:
 # AEA Profile 1 Streaming Decryptor (HMAC-verified)
 # ---------------------------------------------------------------------------
 def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     if dst_path.exists() and dst_path.stat().st_size > 0:
         print(f"[AEA-CACHED] {dst_path.name} ({dst_path.stat().st_size / (1024*1024):.1f} MiB)", flush=True)
         return

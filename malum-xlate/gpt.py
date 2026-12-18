@@ -30,6 +30,27 @@ def _write_header(f: BinaryIO, hdr: list, entries_crc: int) -> None:
     f.write(HEADER.pack(*hdr))
 
 
+def partitions(f: BinaryIO) -> list[dict]:
+    """Used entries of a verified primary GPT, in table order; GUIDs as upper-case UUID strings."""
+    primary = _read_header(f, 1)
+    f.seek(primary[10] * SECTOR)
+    table = f.read(primary[11] * ENTRY.size)
+    if zlib.crc32(table) != primary[13]:
+        raise ValueError("GPT partition entry CRC mismatch")
+    found = []
+    for i in range(primary[11]):
+        kind, guid, first, last, _attrs, name = ENTRY.unpack_from(table, i * ENTRY.size)
+        if any(kind):
+            found.append({"index": i + 1, "type": str(uuid.UUID(bytes_le=kind)).upper(),
+                          "guid": str(uuid.UUID(bytes_le=guid)).upper(), "first_lba": first, "last_lba": last,
+                          "name": name.decode("utf-16-le").rstrip("\0")})
+    return found
+
+
+def disk_guid(f: BinaryIO) -> str:
+    return str(uuid.UUID(bytes_le=_read_header(f, 1)[9])).upper()
+
+
 def add_partition(f: BinaryIO, size_bytes: int, type_guid: str, name: str,
                   align_bytes: int = 1 << 20, unique_guid: uuid.UUID | None = None) -> tuple[int, int]:
     """Add a partition that ends at the last usable LBA; returns its (first, last) LBA."""

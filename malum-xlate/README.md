@@ -190,6 +190,11 @@ Fletcher-64 at the firmware's load address and after its copy, and prints where 
 
 ## Full macOS on the NVMe SSD
 
+To write an SD card, USB drive or NVMe drive from a Mac in one command, use `malum-install`
+([docs/INSTALL.md](../docs/INSTALL.md)). It runs `build_nvme_image.py` with `--boot-dir`, so the drive
+gets its own BOOT partition with `cmdline.txt` `root=PARTUUID=`, and it sets the xART role on the Mac.
+The steps below build the image by hand.
+
 On your Mac (needs Xcode's command line tools, `brew install lzfse` and Python's `cryptography` for `--decrypt`):
 
 ```bash
@@ -231,11 +236,19 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   has a fixed address alongside the DHCP one.
 - builds and installs `apfs_grow` and `apfs_grow_xart` (the second claims `com.apple.private.apfs.xart`) to
   `/usr/libexec`. `newfs_apfs` can't create the xART volume with its role (role 256 needs that entitlement),
-  so the volume is created role-less and the role is set once on the Pi (below).
+  so the volume is created role-less. After detaching the image, the build sets the role by editing the
+  xART volume superblock in the image file (`apfs_xart.py`, from Pectin), then checks both containers
+  with `diskutil verifyVolume`.
+- with `--boot-dir DIR`, formats the EFI partition as FAT32 `BOOT`, copies the files from `DIR` and
+  writes `cmdline.txt` with `root=PARTUUID=` of the APFS partition. The kext uses that line to find
+  root unless the kernel was packed with `--root-dev system`.
+- with `--account PLIST`, `--kcpassword FILE` and `--user-ssh-key KEY`, adds a pre-made administrator
+  (`malum_install.py` writes these files; see `macos_account.py`).
 
 Install the matching firmware and tryboot files as described above before the first NVMe boot.
-The xART role needs the Pi's kernel, so the first boot is a single-user pass. On the Pi, pack with `-s` and
-both tools' CDHashes:
+When the build prints `no single-user pass needed`, skip the rest of this section. With
+`--no-xart-role`, or if the build reports that System and Data are not grouped, the first boot is a
+single-user pass. On the Pi, pack with `-s` and both tools' CDHashes:
 
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \

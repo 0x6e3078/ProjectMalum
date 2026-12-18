@@ -1,0 +1,335 @@
+"""Fetch and verify the macOS 27.2.1 (26B131) IPSW and the images build_nvme_image.py needs.
+
+The release pins (URL, size, archive and manifest SHA-256, decrypted image SHA-256) are from
+Pectin (github.com/Cosmo/pectin, 093ac1c and 639afea) by Cosmo; used with permission.
+
+Runs on a stock macOS Python 3.9. AEA images are decrypted with /usr/bin/aea; the HPKE key unwrap
+uses /usr/bin/openssl for ECDH and AES, so the cryptography package is not needed.
+"""
+from __future__ import annotations
+
+import base64
+import fcntl
+import hashlib
+import json
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import fetch_macos27_rootfs as wkms
+
+BUILD = "26B131"
+VERSION = "27.2.1"
+IPSW_URL = wkms.IPSW_URL
+IPSW_NAME = IPSW_URL.rsplit("/", 1)[1]
+IPSW_BYTES = 25_595_954_706
+IPSW_DIGEST = "sha256:233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f"
+MANIFEST_SHA256 = "45be69d19a69efd09e7ccf75664e524117604dc8257a4e1a03e6462f952face2"
+IDENTITY = ("vma2macosap", "Customer Erase Install (IPSW)")
+# Manifest key -> (file build_nvme_image.py reads, digest of the decrypted image). AppOS is not
+# encrypted; None means the member is checked against the manifest's SHA-384.
+IMAGES = {
+    "OS": ("141-12228-174.dmg", "sha256:6a7a7d1e4ddf03760b976527e9ede8585dc4c1357ce5127e9079445d274efbc1"),
+    "Cryptex1,SystemOS": ("141-12293-176.dmg",
+                          "sha256:51af8c0b45364da2c0156bf552645ebbb453672f75686263c087c337bee299f9"),
+    "Cryptex1,AppOS": ("141-12233-179.dmg", None),
+}
+FIRMWARE_URL = "https://raw.githubusercontent.com/raspberrypi/firmware/65b6a5a78b5b8e9e9f1832ade0bb8749bca72c98/boot/"
+DTBS = {
+    "bcm2712-rpi-5-b.dtb": "5dc2627ac581eb9f82366bc28011e1e70a7da41a63a10ecca908ab2719766945",
+    "bcm2712d0-rpi-5-b.dtb": "5a44e1041339a04a037f4ee60213a586c6105cf23153b20398f880ec7e535d11",
+    "bcm2712-rpi-500.dtb": "8854aa3bd4d56803df588d7164ef9dace390e2e0f7222c40c45a7adc321090fb",
+    "bcm2712-rpi-cm5-cm5io.dtb": "a60798b1cbf0ba8ef206d499f10eacb004b63e9f5f181a64681349dd1e36ce83",
+    "bcm2712-rpi-cm5l-cm5io.dtb": "ff79a7889a5ede71d177e09caa0b5a0665dfc552eed83a3e93fec179f398874c",
+}
+P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+OPENSSL = "/usr/bin/openssl" if Path("/usr/bin/openssl").exists() else "openssl"
+CHUNK = 4 << 20
+
+
+class MediaError(Exception):
+    """A problem with downloaded or local media; the message says what to do next."""
+
+
+class Meter:
+    def __init__(self, label: str, total: int) -> None:
+        self.label, self.total, self.done = label, total, 0
+        self.started = self.last = time.monotonic()
+        self.tty = sys.stderr.isatty()
+
+    def add(self, count: int) -> None:
+        self.done += count
+        now = time.monotonic()
+        if now - self.last < (0.5 if self.tty else 15) and self.done < self.total:
+            return
+        self.last = now
+        rate = self.done / max(now - self.started, 1e-3)
+        eta = int((self.total - self.done) / rate) if rate else 0
+        print(f"\r{self.label}: {100 * self.done // max(self.total, 1):3d}%  {self.done / 1e9:.2f}/"
+              f"{self.total / 1e9:.2f} GB  {rate / 1e6:.0f} MB/s  ETA {eta // 60:02d}:{eta % 60:02d}",
+              end="\n" if self.done >= self.total or not self.tty else "", file=sys.stderr, flush=True)
+
+
+def digest_stream(stream, total: int, label: str, algorithm: str | None, consume=None) -> str:
+    """Copy stream to consume with a progress line; returns "<algorithm>:<hex>" ("" for None)."""
+    h, meter = hashlib.new(algorithm) if algorithm else None, Meter(label, total)
+    for chunk in iter(lambda: stream.read(CHUNK), b""):
+        if h:
+            h.update(chunk)
+        if consume:
+            consume(chunk)
+        meter.add(len(chunk))
+    if meter.done != total:
+        raise MediaError(f"{label}: expected {total} bytes, read {meter.done}")
+    return f"{algorithm}:{h.hexdigest()}" if h else ""
+
+
+def _stamp(path: Path) -> Path:
+    return path.with_name(path.name + ".verified")
+
+
+def _identity(path: Path, digest: str) -> dict:
+    st = path.stat()
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino, "digest": digest}
+
+
+def mark_verified(path: Path, digest: str) -> None:
+    _stamp(path).write_text(json.dumps(_identity(path, digest)))
+
+
+def verified(path: Path, digest: str, label: str) -> bool:
+    """True if path has this digest. A stamp next to the file skips rehashing an unchanged file."""
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        if json.loads(_stamp(path).read_text()) == _identity(path, digest):
+            return True
+    except (OSError, ValueError):
+        pass
+    with path.open("rb") as f:
+        actual = digest_stream(f, path.stat().st_size, f"Checking {label}", digest.split(":")[0])
+    if actual != digest:
+        return False
+    mark_verified(path, digest)
+    return True
+
+
+def publish(part: Path, final: Path, digest: str) -> None:
+    part.replace(final)
+    _stamp(part).unlink(missing_ok=True)
+    mark_verified(final, digest)
+
+
+class Lock:
+    """One installer per cache directory."""
+
+    def __init__(self, cache: Path) -> None:
+        cache.mkdir(parents=True, exist_ok=True)
+        self.file = (cache / "lock").open("a")
+
+    def __enter__(self) -> "Lock":
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MediaError(f"another malum-install is using {Path(self.file.name).parent}") from None
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.file.close()
+
+
+def ipsw_path(cache: Path) -> Path:
+    return cache / "ipsw" / IPSW_NAME
+
+
+def check_ipsw(path: Path) -> Path:
+    if not path.is_file() or path.stat().st_size != IPSW_BYTES:
+        raise MediaError(f"{path} is not the {IPSW_BYTES}-byte macOS {VERSION} ({BUILD}) IPSW")
+    if not verified(path, IPSW_DIGEST, "IPSW"):
+        raise MediaError(f"{path} has the wrong SHA-256. It was left in place; delete it or pick another copy")
+    return path
+
+
+def download_ipsw(cache: Path) -> Path:
+    """Download into the cache with curl, resuming a partial file, then verify."""
+    final = ipsw_path(cache)
+    if final.exists():
+        return check_ipsw(final)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    part = final.with_name(final.name + ".part")
+    if part.exists() and (part.is_symlink() or not part.is_file() or part.stat().st_size > IPSW_BYTES):
+        raise MediaError(f"{part} is not a partial download of this IPSW; delete it and run again")
+    need = IPSW_BYTES - (part.stat().st_size if part.exists() else 0)
+    free = shutil.disk_usage(final.parent).free
+    if need > free:
+        raise MediaError(f"{need / 1e9:.1f} GB more is needed in {final.parent}, {free / 1e9:.1f} GB is free")
+    if need:
+        print(f"Downloading macOS {VERSION} ({BUILD}), {need / 1e9:.1f} GB to go. Interrupting is safe; "
+              "the next run resumes.", flush=True)
+        r = subprocess.run(["/usr/bin/curl", "-q", "--fail", "--location", "--proto", "=https", "--retry", "5",
+                            "--continue-at", "-", "--output", str(part), IPSW_URL])
+        if r.returncode:
+            raise MediaError(f"the download stopped (curl exit {r.returncode}). Run the same command to resume")
+    if part.stat().st_size != IPSW_BYTES or not verified(part, IPSW_DIGEST, "IPSW"):
+        raise MediaError(f"{part} does not match the pinned SHA-256. Delete it and run again")
+    publish(part, final, IPSW_DIGEST)
+    return final
+
+
+def manifest_identity(archive: zipfile.ZipFile) -> dict:
+    data = archive.read("BuildManifest.plist")
+    if hashlib.sha256(data).hexdigest() != MANIFEST_SHA256:
+        raise MediaError("BuildManifest.plist does not match the pinned 26B131 manifest")
+    found = [i["Manifest"] for i in plistlib.loads(data)["BuildIdentities"]
+             if (i["Info"]["DeviceClass"], i["Info"]["Variant"]) == IDENTITY]
+    if len(found) != 1:
+        raise MediaError(f"expected one {IDENTITY} build identity, found {len(found)}")
+    return found[0]
+
+
+def _openssl(*args: str, data: bytes | None = None) -> bytes:
+    r = subprocess.run([OPENSSL, *args], input=data, capture_output=True)
+    if r.returncode:
+        raise MediaError(f"openssl {args[0]} failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def _ghash(h: bytes, ciphertext: bytes) -> int:
+    """GHASH (NIST SP 800-38D) over the ciphertext with empty additional data."""
+    def mul(x: int, y: int) -> int:
+        z, v = 0, y
+        for i in range(127, -1, -1):
+            if (x >> i) & 1:
+                z ^= v
+            v = (v >> 1) ^ (0xE1 << 120) if v & 1 else v >> 1
+        return z
+
+    hk = int.from_bytes(h, "big")
+    data = ciphertext + bytes(-len(ciphertext) % 16) + struct.pack(">QQ", 0, len(ciphertext) * 8)
+    y = 0
+    for i in range(0, len(data), 16):
+        y = mul(y ^ int.from_bytes(data[i:i + 16], "big"), hk)
+    return y
+
+
+def aes_gcm_open(key: bytes, nonce: bytes, sealed: bytes) -> bytes:
+    """AES-256-GCM decrypt of a short message (96-bit nonce, no AAD); raises on a bad tag."""
+    if len(key) != 32 or len(nonce) != 12 or len(sealed) < 16:
+        raise MediaError("bad AES-GCM parameters")
+    ciphertext, tag = sealed[:-16], sealed[-16:]
+    blocks = _openssl("enc", "-aes-256-ecb", "-nopad", "-K", key.hex(), data=bytes(16) + nonce + b"\0\0\0\1")
+    expect = _ghash(blocks[:16], ciphertext) ^ int.from_bytes(blocks[16:32], "big")
+    if expect.to_bytes(16, "big") != tag:
+        raise MediaError("the AEA key did not authenticate")
+    return _openssl("enc", "-d", "-aes-256-ctr", "-K", key.hex(), "-iv", (nonce + b"\0\0\0\2").hex(),
+                    data=ciphertext)
+
+
+def hpke_unwrap(private_pem: bytes, enc: bytes, wrapped: bytes) -> bytes:
+    if len(enc) != 65 or enc[0] != 4:
+        raise MediaError("unexpected HPKE encapsulated key")
+    with tempfile.TemporaryDirectory() as tmp:
+        priv, peer = Path(tmp, "fcs.pem"), Path(tmp, "enc.pem")
+        priv.write_bytes(private_pem)
+        der = base64.encodebytes(P256_SPKI_PREFIX + enc).decode()
+        peer.write_text(f"-----BEGIN PUBLIC KEY-----\n{der}-----END PUBLIC KEY-----\n")
+        spki = _openssl("pkey", "-in", str(priv), "-pubout", "-outform", "DER")
+        shared = _openssl("pkeyutl", "-derive", "-inkey", str(priv), "-peerkey", str(peer))
+    if not spki.startswith(P256_SPKI_PREFIX) or len(spki) != len(P256_SPKI_PREFIX) + 65 or len(shared) != 32:
+        raise MediaError("the FCS key is not a P-256 key")
+    key, nonce = wkms.hpke_key_nonce(shared, enc, spki[len(P256_SPKI_PREFIX):])
+    return aes_gcm_open(key, nonce, wrapped)
+
+
+def aea_key(header: bytes) -> bytes:
+    """Unwrap the AEA profile 1 symmetric key named by the archive's auth data."""
+    magic, profile, auth_len = struct.unpack_from("<4sII", header)
+    if magic != b"AEA1" or profile & 0xFFFFFF != 1 or len(header) < 12 + auth_len:
+        raise MediaError("not an AEA profile 1 archive")
+    url, enc, wrapped = wkms.wkms_fields(header[12:12 + auth_len])
+    return hpke_unwrap(wkms.fetch_fcs_key(url), enc, wrapped)
+
+
+def decrypt(src, total: int, key: bytes, out, label: str) -> str:
+    """Stream an AEA archive through /usr/bin/aea into out; returns the plaintext's SHA-256."""
+    proc = subprocess.Popen(["/usr/bin/aea", "decrypt", "-key-value", "base64:" + base64.b64encode(key).decode()],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    plain = hashlib.sha256()
+
+    def drain() -> None:
+        for chunk in iter(lambda: proc.stdout.read(CHUNK), b""):
+            plain.update(chunk)
+            out.write(chunk)
+
+    reader = threading.Thread(target=drain)
+    reader.start()
+    try:
+        digest_stream(src, total, f"Decrypting {label}", None, proc.stdin.write)
+    except BrokenPipeError:
+        pass
+    finally:
+        proc.stdin.close()
+        code = proc.wait()
+        reader.join()
+    if code:
+        raise MediaError(f"aea decrypt failed for {label} (exit {code}). Run again; the IPSW is kept")
+    return "sha256:" + plain.hexdigest()
+
+
+def extract_images(ipsw: Path, images: Path) -> dict:
+    """Write the OS, SystemOS and AppOS images into images/; returns {name: digest}."""
+    images.mkdir(parents=True, exist_ok=True)
+    result = {}
+    with zipfile.ZipFile(ipsw) as archive:
+        manifest = manifest_identity(archive)
+        for key, (name, pinned) in IMAGES.items():
+            info = archive.getinfo(manifest[key]["Info"]["Path"])
+            want = pinned or "sha384:" + manifest[key]["Digest"].hex()
+            out, part = images / name, images / (name + ".part")
+            if pinned and verified(out, want, name):
+                result[name] = want
+                continue
+            if not pinned and out.is_file() and _stamp(out).is_file() and \
+                    json.loads(_stamp(out).read_text()) == _identity(out, want):
+                result[name] = want
+                continue
+            free = shutil.disk_usage(images).free
+            if free < info.file_size * 1.1:
+                raise MediaError(f"{name} needs {info.file_size / 1e9:.1f} GB in {images}; {free / 1e9:.1f} GB is free")
+            with part.open("wb") as dst:
+                if pinned:
+                    with archive.open(info) as src:
+                        key_bytes = aea_key(src.read(1 << 16))
+                    with archive.open(info) as src:
+                        got = decrypt(src, info.file_size, key_bytes, dst, name)
+                else:
+                    with archive.open(info) as src:
+                        got = digest_stream(src, info.file_size, f"Extracting {name}", "sha384", dst.write)
+            if got != want:
+                part.unlink()
+                raise MediaError(f"{name} from the IPSW has digest {got}, expected {want}")
+            publish(part, out, want)
+            result[name] = want
+    return result
+
+
+def fetch_dtbs(directory: Path) -> list:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, sha in DTBS.items():
+        out, part = directory / name, directory / (name + ".part")
+        if verified(out, "sha256:" + sha, name):
+            continue
+        r = subprocess.run(["/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
+                            "-o", str(part), FIRMWARE_URL + name])
+        if r.returncode or not verified(part, "sha256:" + sha, name):
+            part.unlink(missing_ok=True)
+            raise MediaError(f"could not fetch a verified {name} from {FIRMWARE_URL}")
+        publish(part, out, "sha256:" + sha)
+    return sorted(DTBS)
