@@ -13756,7 +13756,15 @@ typedef struct {
      * Common2 and Common3 more than this device has (counting occlusion queries, indirect
      * command buffers): applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
-    return family == 3001 ? YES : NO;
+    if (family == 3001) return YES;
+    /* WindowServer: QuartzCore picks its renderer from Apple1..Apple4 when the context is made.
+     * Apple1 selects the half-precision shader variants the hand paths match ("Xhfcu",
+     * "Kbds_*Xh*"); Apple4 selects compute backdrop capture and blur instead of the fragment
+     * fallback, which takes about twice the render passes. QuartzCore uses none of the
+     * features these families imply that V3D lacks. "wsfam" in malum_off: Common1 only, as
+     * for applications (read when WindowServer starts). */
+    if (gIsWindowServer && family >= 1001 && family <= 1004 && !rv_off("wsfam")) return YES;
+    return NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this
  * device lacks (BC or PVRTC texture compression) */
