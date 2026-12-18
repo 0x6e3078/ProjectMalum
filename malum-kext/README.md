@@ -70,6 +70,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb_quirks` | `1` | Program the Pi 5 DT's DWC3 settings on both RP1 xHCIs: AXI pipe limit 8 (field 7), TX threshold 2 packets / burst 8, park mode off (SS/HS/FS-LS), enhanced FS NAK, no receiver detection in P3. `0` restores the earlier register values (pipe field 8, no quirk bits). |
 | `malum_eth_txkick` | `1` | RP1 Ethernet TX doorbell: read NCR back after each TSTART so the posted write reaches the GEM, and re-issue TSTART when the GEM sits idle with frames queued (counted in `EthTxRestarts` on `RavynPi5Status`). `0` restores the bare TSTART write. |
+| `malum_pcie2_diag` | `1` | Log the PCIe2 (RP1 link) root-complex control, timeout, link and AER registers before and after the RP1 drivers start (`[RAVYN-PCIE2]` lines). Reads only. `0` skips it. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |
 | `pi5_v3d_irq` | `1` | Enable V3D hub and core interrupts from the packed device tree. |
 | `pi5_v3d_irq_spin` | `200` | Initial spin before waiting for an interrupt, in microseconds. |

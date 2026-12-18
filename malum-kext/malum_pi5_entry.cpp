@@ -22,6 +22,7 @@
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
 #include "header_rp1.hpp"
+#include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
@@ -149,6 +150,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.display = ravyn::display::register_display();
             const uint32_t ms_disp = elapsed_ms(t0);
 
+            /* Read-only PCIe2 (RP1 link) state as firmware left it, before the RP1 drivers start. */
+            ravyn::pcie2diag::log_state("before RP1 drivers");
+
             t0 = ravyn::now_usec();
             ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
             stages.ethernet = ravyn::eth::register_ethernet();
@@ -198,6 +202,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
                 stages.hdmi_audio = ravyn::hdmi_audio::register_device();
             }
+            /* Same registers again: anything latched during RP1 bring-up shows up here. */
+            ravyn::pcie2diag::log_state("after RP1 drivers");
             /* Last, so every driver it quiesces at halt/restart already exists. */
             ravyn::shutdown::register_quiesce();
 
