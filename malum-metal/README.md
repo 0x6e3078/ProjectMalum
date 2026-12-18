@@ -44,6 +44,10 @@ Copy the whole signed bundle to `/Library/GPUBundles/RavynV3DMetal.bundle` on th
 testing, make sure there's no older copy under `/System/Library/Extensions`. Keep a working image and its
 matching bundle together so you can roll back.
 
+To see which copy WindowServer actually loaded, run
+`sudo vmmap $(pgrep -x WindowServer) | grep RavynV3DMetal.bundle` and `md5` the path it prints. A stale bundle
+from an older install shows up as a white, zoomed or wrong-colour desktop.
+
 The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the build. Don't start `malum_gpud`.
 
 ## Render and display path
