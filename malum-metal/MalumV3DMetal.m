@@ -1361,11 +1361,35 @@ static int malum_present_rank(MalumV3DTexture *t) {
     if (!gIsWindowServer) return r;
     if (!t || !t->_iosurface || !t->_contents || t->_width < 640 || t->_height < 400) return r;
     const int kind = malum_surface_kind(t);
-    /* Always accept WindowServer's real "CA Framebuffer" swapchain surfaces — even at
-     * macOS-synthesized scaled/HiDPI sizes like 1920x810 or 3072x1296. */
+    /* WindowServer's "CA Framebuffer" swapchain surfaces are accepted at scaled/HiDPI sizes, but only
+     * when they have the display's (or the logical canvas') shape. A CA Framebuffer of another shape
+     * (seen: 920x436 BGRA8) is not the desktop, and stretching it over the screen showed a white,
+     * zoomed-in picture. */
     if (kind == 1) {
         NSUInteger bpp = malum_bpp(t->_pixelFormat);
-        if (bpp == 4 || bpp == 8) return (r > 0) ? r : 2;
+        if (bpp == 4 || bpp == 8) {
+            if (r > 0) return r;
+            const uint64_t w = t->_width, h = t->_height;
+            const uint64_t dw = gDisplay.mode.width, dh = gDisplay.mode.height;
+            const uint64_t cw = gMalumCanvasW, ch = gMalumCanvasH;
+            /* aspect within 1%: |w*dh - h*dw| * 100 <= h*dw */
+            const int disp_shape =
+                dw && dh && (w * dh > h * dw ? w * dh - h * dw : h * dw - w * dh) * 100u <= h * dw;
+            const int canvas_shape =
+                cw && ch && (w * ch > h * cw ? w * ch - h * cw : h * cw - w * ch) * 100u <= h * cw;
+            if (disp_shape || canvas_shape) return 2;
+            static int sShapeLogs = 0;
+            if (sShapeLogs < 16) {
+                ++sShapeLogs;
+                MALUM_PRESENT_LOG(
+                    "not presented: CA framebuffer sid=%u %lux%lu pf=%lu does not have the display's shape "
+                    "(%llux%llu, canvas %llux%llu)",
+                    (unsigned)IOSurfaceGetID(t->_iosurface), (unsigned long)t->_width,
+                    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, (unsigned long long)dw,
+                    (unsigned long long)dh, (unsigned long long)cw, (unsigned long long)ch);
+            }
+            return 0;
+        }
     }
     if (r <= 0) return r;
     /* A known offscreen surface is never the screen; once the swap chain has been identified
