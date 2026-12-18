@@ -14,6 +14,7 @@
  */
 
 #include "eth_rp1_macb.hpp"
+#include "boot_device.hpp"
 #include "eth_tx.hpp"
 #include "link_state.hpp"
 #include "malum_platform.hpp"
@@ -1159,9 +1160,9 @@ bool register_ethernet() noexcept {
         return false;
     }
 
-    /* Board MAC from the firmware (OTP); else whatever the bootloader left in SA1B/SA1T */
-    if (mbox::get_board_mac(g_drv->mac)) {
-        klog("[RAVYN-ETH] board MAC from firmware\n");
+    /* Board MAC from the firmware (mailbox, else its FDT); else whatever the bootloader left in SA1B/SA1T */
+    if (board_mac(g_drv->mac)) {
+        klog("[RAVYN-ETH] board MAC from firmware (mailbox or FDT)\n");
     } else if ((prev_sa1b != 0u || (prev_sa1t & 0xFFFFu) != 0u) && prev_sa1b != 0xFFFFFFFFu) {
         g_drv->mac[0] = static_cast<uint8_t>(prev_sa1b & 0xFFu);
         g_drv->mac[1] = static_cast<uint8_t>((prev_sa1b >> 8) & 0xFFu);
@@ -1169,6 +1170,8 @@ bool register_ethernet() noexcept {
         g_drv->mac[3] = static_cast<uint8_t>((prev_sa1b >> 24) & 0xFFu);
         g_drv->mac[4] = static_cast<uint8_t>(prev_sa1t & 0xFFu);
         g_drv->mac[5] = static_cast<uint8_t>((prev_sa1t >> 8) & 0xFFu);
+        klog("[RAVYN-ETH] board MAC from SA1B/SA1T\n");
+        update_ethernet_stub_mac(g_drv->mac); /* the TimeSync stub registered without one */
     } else {
         klog("[RAVYN-ETH] no board MAC from firmware or SA1B/SA1T -> en0 not registered\n");
         return false;
@@ -1326,9 +1329,22 @@ void get_mac_address(uint8_t out_mac[6]) noexcept {
     if (!out_mac) return;
     if (g_drv && g_drv->online) {
         mem_copy(out_mac, g_drv->mac, 6u);
-    } else if (!mbox::get_board_mac(out_mac)) {
+    } else if (!board_mac(out_mac)) {
         mem_zero(out_mac, 6u);
     }
+}
+
+bool board_mac(uint8_t out_mac[6]) noexcept {
+    if (!out_mac) return false;
+    if (mbox::get_board_mac(out_mac)) return true;
+    /* Older EEPROMs (and 2024 CM5 firmware) lack the GET_BOARD_MAC_ADDRESS tag but always patch
+     * the MAC into the firmware FDT. Reject multicast/zero there, as Pectin does. */
+    uint8_t mac[6] = {};
+    if (!bootdev::ethernet_mac(mac) || (mac[0] & 1u) != 0u ||
+        (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0u)
+        return false;
+    mem_copy(out_mac, mac, 6u);
+    return true;
 }
 
 void *get_ifnet() noexcept {

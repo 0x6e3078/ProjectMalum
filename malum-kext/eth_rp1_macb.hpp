@@ -9,6 +9,10 @@ namespace ravyn::eth {
 
 void register_timesync_ethernet_stub() noexcept;
 void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
+/* Publish a MAC found after the stub registered (SA1B/SA1T fallback). */
+void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept;
+/* Board MAC from the VideoCore mailbox, else the firmware FDT (ethernet@100000). */
+bool board_mac(uint8_t out_mac[6]) noexcept;
 bool register_ethernet() noexcept;
 bool is_online() noexcept;
 void get_mac_address(uint8_t out_mac[6]) noexcept;

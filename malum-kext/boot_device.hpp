@@ -45,6 +45,23 @@ bool has_recorded_root() noexcept;
 /* Firmware boot transport inferred from /chosen/bootloader "boot-mode". */
 Transport boot_transport() noexcept;
 
+/* PCIe1 link speed limit (1..3) from "max-link-speed" on /axi/pcie@1000110000 in the firmware
+ * FDT, which config.txt sets with dtparam=pciex1_gen=<1..3>. 0 when the tree did not say
+ * (FDT unread, malum_bootdev=0, or an out-of-range value). From Pectin PR #10 by Jeff Geerling. */
+uint32_t pcie1_link_speed() noexcept;
+
+/* Board MAC the firmware wrote into ethernet@100000 (local-mac-address, else mac-address) in its
+ * FDT. False when the tree was not read (malum_bootdev=0) or had neither property. From Pectin. */
+bool ethernet_mac(uint8_t out_mac[6]) noexcept;
+
+/* One big-endian cell 1..3, else 0 ("not given"). */
+constexpr uint32_t pcie_link_speed_cell(const uint8_t *cell, uint32_t size) noexcept {
+    if (!cell || size != 4u) return 0u;
+    const uint32_t v =
+        (uint32_t(cell[0]) << 24) | (uint32_t(cell[1]) << 16) | (uint32_t(cell[2]) << 8) | cell[3];
+    return v >= 1u && v <= 3u ? v : 0u;
+}
+
 /* True if this 128-byte-or-larger GPT partition entry is the recorded startup partition
  * (same unique partition GUID, Apple APFS partition type). */
 bool entry_is_recorded_root(const uint8_t *gpt_entry) noexcept;
