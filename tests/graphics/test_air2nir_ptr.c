@@ -1,5 +1,5 @@
 /* test_air2nir_ptr.c - air2nir cases for pointers kept in thread memory, pointers converted to
- * integers, and large libraries.
+ * integers and back, and large libraries.
  *
  * Usage: test_air2nir_ptr AIRDIR
  *   AIRDIR holds ptr_array.bc (tests/graphics/air-unit/ptr_array.ll), ptr_int.bc
@@ -10,8 +10,10 @@
  * index, as ggml's mul_mv kernels do with 'ax[NR0]'; with null pointers; and device and
  * threadgroup pointers in two separate arrays. Each must translate and QPU-compile.
  * ptr_array_mixed (both kinds in one array) must fail with a reason.
- * ptr_int_*: ptrtoint of a threadgroup pointer that may be null must translate and QPU-compile.
- * ptrtoint of a device pointer must fail with a reason.
+ * ptr_int_*: ptrtoint of a threadgroup pointer that may be null, and a threadgroup pointer
+ * rounded up with integer arithmetic and converted back (ggml's mxfp4 mul_mv does this). Both
+ * must translate and QPU-compile. ptrtoint of a device pointer, and inttoptr of an integer that
+ * comes from no pointer, must fail with a reason.
  * many_kernels: the 70th kernel of one module must be found (the stage list used to be read
  * into a 64-entry array). */
 #define main test_air2nir_main
@@ -102,6 +104,8 @@ main(int argc, char **argv)
 
    check_kernel(&dev, argv[1], "ptr_int", "ptr_int_tg_null", 0x7);
    check_rejected(&dev, argv[1], "ptr_int", "ptr_int_device", "no buffer addresses");
+   check_kernel(&dev, argv[1], "ptr_int", "ptr_int_tg_align", 0x7);
+   check_rejected(&dev, argv[1], "ptr_int", "ptr_int_unrelated", "not a buffer or threadgroup address");
 
    check_kernel(&dev, argv[1], "many_kernels", "k69", 0);
    printf(failures ? "FAILED: %d failure(s)\n" : "PASSED\n", failures);
