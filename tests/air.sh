@@ -22,6 +22,7 @@ done
 "$("$llvm" --bindir)/llvm-as" "$fixtures/air-unit/fc_null_fragment.ll" -o fc_null_fragment.bc
 ./air2nir_fc .
 "$("$llvm" --bindir)/llvm-as" "$fixtures/air-unit/ptr_array.ll" -o ptr_array.bc
+"$("$llvm" --bindir)/llvm-as" "$fixtures/air-unit/ptr_int.ll" -o ptr_int.bc
 # One module with 70 kernels: more than fit the old 64-entry stage list.
 {
     echo 'target triple = "air64_v29-apple-macosx27.2.0"'

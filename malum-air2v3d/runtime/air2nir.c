@@ -4019,6 +4019,15 @@ static nir_def *icmp(nir_builder *b, LLVMIntPredicate p, nir_def *x, nir_def *y)
     }
 }
 
+/* A pointer's address as a 32-bit integer (null is 0), or NULL if it has none here. A threadgroup
+ * pointer's address is its offset. Device and constant pointers have none: a V3D shader never sees
+ * a buffer's base address (the TMU adds it from a uniform), only the offset into the buffer. */
+static nir_def *ptr_address(nir_builder *b, const struct aval *p) {
+    if (p && p->kind == AV_NULL_PTR) return nir_imm_int(b, 0);
+    if (!p || p->kind != AV_PTR_SHARED) return NULL;
+    return p->nn ? nir_bcsel(b, p->nn, p->offset, nir_imm_int(b, 0)) : p->offset;
+}
+
 static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
     nir_builder *b = &c->b;
     const LLVMOpcode op = LLVMGetInstructionOpcode(inst);
@@ -4114,6 +4123,24 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             set_def(c, inst, nir_ine_imm(b, nir_iand_imm(b, s, 1), 0));
         else
             set_def(c, inst, op == LLVMSExt ? nir_i2iN(b, s, bits) : nir_u2uN(b, s, bits));
+        break;
+    }
+    case LLVMPtrToInt: {
+        /* a pointer's address as an integer (alignment checks, pointer differences) */
+        struct aval *p = get(c, LLVMGetOperand(inst, 0));
+        unsigned n, bits;
+        bool f;
+        if (c->failed) break;
+        if (!type_shape(LLVMTypeOf(inst), &n, &bits, &f) || n != 1) {
+            fail(c, "ptrtoint to a vector or an unsupported type");
+            break;
+        }
+        nir_def *v = ptr_address(b, p);
+        if (!v) {
+            fail(c, "ptrtoint of a %s (V3D shaders have no buffer addresses)", aval_kind_name(p));
+            break;
+        }
+        set_def(c, inst, bits == 1 ? nir_ine_imm(b, v, 0) : nir_u2uN(b, v, bits));
         break;
     }
     case LLVMBitCast: {
