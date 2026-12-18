@@ -20,6 +20,16 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+## Pectin installer
+
+The guided installer (`malum-install`, `malum-xlate/malum_install.py`, `install_drive.py`,
+`install_media.py`, `apfs_xart.py`, `macos_account.py`, `config/cmdline.txt` and parts of
+`build_nvme_image.py`) follows Pectin's drive preparation tools at
+[Pectin 093ac1c](https://github.com/Cosmo/pectin/tree/093ac1ca17d12e8eb33db763c7900bfa6a80cdea)
+through efaf062, copyright 2026 pectin
+contributors under the [MIT license](licenses/pectin.txt), used with permission. The pinned
+26B131 release digests and device tree hashes come from the same tools.
+
 ## Pi 5 system counter
 
 The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)

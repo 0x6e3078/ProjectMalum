@@ -1,6 +1,9 @@
 # Porting Apple macOS 27.2.1 (Golden Gate / Build `26B131`) to Raspberry Pi 5 & General ARM64 Devices
 
 > [!NOTE]
+> To install Malum on a drive, follow [INSTALL.md](INSTALL.md). This guide covers how the port works.
+
+> [!NOTE]
 > The 54 MHz measurements below describe earlier boots with stock firmware.
 > For the current Pi 5 kernel, build and install the [24 MHz armstub](../malum-xlate/README.md#pi-5-system-counter).
 
