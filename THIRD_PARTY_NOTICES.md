@@ -66,6 +66,50 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## HakiOS / DarwinTV AIR front end (host tool, fetched)
+
+[`malum-metal/air/build_air_host.sh`](malum-metal/air/build_air_host.sh) builds, on a
+Linux host, the AIR-to-NIR front end of
+[HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) as imported and ported to
+Mesa 27 by [DarwinTV](https://github.com/elkir0/darwintv/tree/14c2b4894156ecd74c9a6cb4854db53e2a293688/tools/gpu/air).
+It fetches `tools/gpu/air/` at the pinned commit
+`14c2b4894156ecd74c9a6cb4854db53e2a293688` into a scratch tree. Those files are
+`Copyright © 2026 HakiOS contributors` under the MIT license
+(`SPDX-License-Identifier: MIT`) and keep their notices. They are not committed here
+and are not part of the Metal plug-in. DarwinTV's `tools/gpu/metal/` is APSL-2.0 and
+is not used. `malum-metal/air/airspec.c` is Malum's own (MIT).
+
+The experimental `malum-metal/rwa/` tree, which is outside the build, compiles the
+same `tools/gpu/air/` files, including HakiOS's Metal-over-Gallium `air_metal.c`, into
+`libmalum_rwa.a` and `malum_gpud`. `malum-metal/rwa/patches/0001-v3d-widen-half-outputs.txt`
+modifies `air_metal.c` and stays under its MIT license. Anyone who distributes those
+binaries must include the HakiOS MIT notice with them.
+
+## Wi-Fi and Bluetooth firmware (not distributed)
+
+The CYW43455 drivers need Infineon (Cypress) / Broadcom firmware. No firmware is in
+this repository. The user supplies it:
+
+- Wi-Fi: `brcmfmac43455-sdio.bin`, `.txt` (NVRAM) and `.clm_blob`. Either
+  `malum_pack.py --wifi-firmware-dir <dir>` copies them into the packed boot image
+  (boot RAM at `0x42e00000`, for `malum_wifi=native`), or the
+  `malum-wifi` tool loads them from a directory on the running system (default
+  `en1` driver).
+- Bluetooth: `BCM4345C0.hcd`. `malum_pack.py --bt-hcd <file>` copies it into the
+  packed boot image (boot RAM at `0x42ef0000`, for `malum_bt=1`).
+
+Raspberry Pi OS ships these files in
+[RPi-Distro/firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree)
+(`debian/config/brcm80211/cypress/cyfmac43455-sdio-*`) and
+[RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
+(`debian/firmware/broadcom/BCM4345C0.hcd`). Their redistribution terms are in those
+packages' `debian/copyright` and licence files, and in
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)'s
+`LICENCE.cypress` and `LICENCE.broadcom_bcm43xx`. The firmware is not covered by
+this repository's MIT license. A boot image packed with `--wifi-firmware-dir` or
+`--bt-hcd` contains the firmware, so anyone who shares that image must follow those
+terms.
+
 ## Companion Source Forks
 
 1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**
