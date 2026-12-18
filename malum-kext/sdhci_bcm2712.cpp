@@ -17,6 +17,7 @@
 #include "led_bcm2712.hpp"
 #include "partition_map.hpp"
 #include "sd_cid.hpp"
+#include "sd_retune.hpp"
 #include "storage_props.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
@@ -166,6 +167,17 @@ struct Controller {
     IOService *svc;
     const char *mode_name;
     sd::CardIdentity ident;
+
+    /* Bus error recovery (sd_retune.hpp). speed_mode stays None during card init so the init
+     * ladder keeps its own fallback; it is set once the final mode is chosen. */
+    retune::Mode speed_mode;
+    retune::Policy retune;
+    bool retune_enabled;
+    uint8_t g1_mask;   /* CMD6 group 1 support bits */
+    uint8_t cur_lim;   /* CMD6 group 4 current limit chosen at init */
+    uint32_t last_err; /* error status of the last failed transfer attempt */
+    uint32_t retunes_total;
+    uint32_t step_downs_total;
 };
 
 Controller g_ctl{};
@@ -588,6 +600,7 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
+            g_ctl.last_err = st;
             klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
                  st, aerr, cerr, static_cast<unsigned long long>(lba), count);
             return false;
@@ -603,7 +616,10 @@ bool transfer_adma2_once(uint64_t lba, uint32_t count, bool is_read) noexcept {
             udelay(1u);
         }
     }
-    if (!xfer_ok) return false;
+    if (!xfer_ok) {
+        g_ctl.last_err = retune::kErrDataTimeout; /* no completion: treat like a data timeout */
+        return false;
+    }
 
     if (is_read) {
         cpu_cache_clean_inv(g_ctl.bounce, total_bytes);
@@ -644,6 +660,7 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
+            g_ctl.last_err = st;
             klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
                  st, aerr, cerr, static_cast<unsigned long long>(lba), count);
             return false;
@@ -656,7 +673,10 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
         if (i < 512u) __asm__ volatile("yield");
         else udelay(1u);
     }
-    if (!cmd_ok) return false;
+    if (!cmd_ok) {
+        g_ctl.last_err = retune::kErrCmdTimeout;
+        return false;
+    }
 
     auto *data_port = reinterpret_cast<volatile uint32_t *>(g_ctl.mmio.raw() + kRegDataPort);
     const uint32_t ready_bit = is_read ? 0x20u : 0x10u;
@@ -667,6 +687,7 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t st = g_ctl.mmio.rd32(kRegIntStatus);
             if ((st & 0x8000u) != 0u) {
                 g_ctl.mmio.wr32(kRegIntStatus, st);
+                g_ctl.last_err = st;
                 return false;
             }
             if ((st & ready_bit) != 0u) {
@@ -677,7 +698,10 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             if (i < 2048u) __asm__ volatile("yield");
             else udelay(1u);
         }
-        if (!blk_ready) return false;
+        if (!blk_ready) {
+            g_ctl.last_err = retune::kErrDataTimeout;
+            return false;
+        }
 
         auto *words = reinterpret_cast<uint32_t *>(buf + static_cast<size_t>(b) * 512u);
         if (is_read) {
@@ -695,6 +719,7 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
             const uint32_t aerr = g_ctl.mmio.rd32(kRegAdmaErr);
             const uint32_t cerr = g_ctl.mmio.rd32(kRegAutoCmdErr) & 0xFFFFu;
             g_ctl.mmio.wr32(kRegIntStatus, st);
+            g_ctl.last_err = st;
             klog("[RAVYN-SDHCI] ADMA2 err st=0x%08x admaErr=0x%x acmdErr=0x%x lba=%llu cnt=%u\n",
                  st, aerr, cerr, static_cast<unsigned long long>(lba), count);
             return false;
@@ -707,19 +732,134 @@ bool transfer_pio_once(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf)
         if (i < 512u) __asm__ volatile("yield");
         else udelay(1u);
     }
-    if (!xfer_ok) return false;
+    if (!xfer_ok) {
+        g_ctl.last_err = retune::kErrDataTimeout;
+        return false;
+    }
 
     if (!is_read) wait_inhibit(0x02u, 1000u);
     return true;
 }
 
+/* =========================================================================
+ * Bus error recovery: re-tune, then step the bus speed down (sd_retune.hpp)
+ * ========================================================================= */
+const char *mode_label(retune::Mode m) noexcept {
+    switch (m) {
+    case retune::Mode::Sdr104:
+        return "UHS-SDR104";
+    case retune::Mode::Sdr50:
+        return "UHS-SDR50";
+    case retune::Mode::Ddr50:
+        return "UHS-DDR50";
+    case retune::Mode::Hs:
+        return g_ctl.uhs_1v8 ? "UHS-SDR25" : "HS-50";
+    default:
+        return "DS-25";
+    }
+}
+
+void publish_bus_state() noexcept {
+    if (!g_ctl.svc) return;
+    kpi_IORegistryEntry_setPropStr(g_ctl.svc, "BusMode", g_ctl.mode_name);
+    kpi_IORegistryEntry_setPropU64(g_ctl.svc, "BusRetunes", g_ctl.retunes_total, 32u);
+    kpi_IORegistryEntry_setPropU64(g_ctl.svc, "BusSpeedStepDowns", g_ctl.step_downs_total, 32u);
+}
+
+/* Re-run CMD19 tuning at the current speed. Clearing Sampling Clock Select first resets the
+ * tuning circuit (SDHCI 3.00 Host Control 2), so the search starts fresh rather than from the
+ * phase that just failed. The card stays in transfer state; CMD19 is legal there. */
+bool retune_bus() noexcept {
+    const uint16_t hc2 = g_ctl.mmio.rd16(kRegHostCtl2_16);
+    g_ctl.mmio.wr16(kRegHostCtl2_16, static_cast<uint16_t>(hc2 & ~kHc2TunedClk));
+    uint32_t loops = 0u;
+    const bool tuned = execute_tuning(&loops);
+    ++g_ctl.retunes_total;
+    klog("[RAVYN-SDHCI] re-tune #%u at %s after err=0x%08x: %s (loops=%u)\n", g_ctl.retunes_total,
+         g_ctl.mode_name, g_ctl.last_err, tuned ? "locked" : "FAILED", loops);
+    return tuned;
+}
+
+/* Switch the selected card and the host to one slower mode. The clock drops to 25 MHz first so
+ * the CMD6 status read is not itself hit by the errors we are escaping. */
+bool apply_speed_mode(retune::Mode m) noexcept {
+    uint32_t access = 1u; /* CMD6 group 1 function: 1 HS/SDR25, 2 SDR50, 4 DDR50 */
+    uint32_t hz = 50000000u;
+    uint16_t uhs = g_ctl.uhs_1v8 ? kHc2UhsSdr25 : uint16_t{0u};
+    if (m == retune::Mode::Sdr50) {
+        access = 2u;
+        hz = 100000000u;
+        uhs = kHc2UhsSdr50;
+    } else if (m == retune::Mode::Ddr50) {
+        access = 4u;
+        uhs = kHc2UhsDdr50;
+    } else if (m != retune::Mode::Hs) {
+        return false;
+    }
+    set_clock(25000000u);
+    if (!switch_cmd6_mode(access, m == retune::Mode::Hs ? 0u : g_ctl.cur_lim)) return false;
+    const uint16_t hc2 = g_ctl.mmio.rd16(kRegHostCtl2_16) & ~(kHc2UhsMask | kHc2TunedClk);
+    g_ctl.mmio.wr16(kRegHostCtl2_16, static_cast<uint16_t>(hc2 | uhs));
+    if (!set_clock(hz)) return false;
+    if (retune::is_tuned(m) && !execute_tuning(nullptr)) return false;
+    g_ctl.speed_mode = m;
+    g_ctl.mode_name = mode_label(m);
+    g_ctl.active_mhz = hz / 1000000u;
+    return true;
+}
+
+void step_down_bus() noexcept {
+    const char *from = g_ctl.mode_name;
+    for (auto m = retune::next_lower(g_ctl.speed_mode, g_ctl.g1_mask); m != retune::Mode::None;
+         m = retune::next_lower(m, g_ctl.g1_mask)) {
+        if (apply_speed_mode(m)) {
+            ++g_ctl.step_downs_total;
+            klog("[RAVYN-SDHCI] bus speed step-down %s -> %s (%u MHz) after repeated errors\n", from,
+                 g_ctl.mode_name, g_ctl.active_mhz);
+            publish_bus_state();
+            return;
+        }
+        klog("[RAVYN-SDHCI] step-down to %s failed, trying the next one\n", mode_label(m));
+    }
+    /* Nothing switched: keep the card's current function at 25 MHz, which every mode tolerates. */
+    set_clock(25000000u);
+    g_ctl.speed_mode = retune::Mode::None;
+    g_ctl.mode_name = "DS-25";
+    g_ctl.active_mhz = 25u;
+    ++g_ctl.step_downs_total;
+    klog("[RAVYN-SDHCI] bus speed step-down %s -> 25 MHz fallback (no CMD6 switch succeeded)\n", from);
+    publish_bus_state();
+}
+
+/* Returns true when the bus changed speed, so the caller may grant extra attempts. */
+bool recover_bus(uint32_t err) noexcept {
+    auto action = g_ctl.retune.on_error(g_ctl.speed_mode, g_ctl.g1_mask, err);
+    if (action == retune::Action::Retune) {
+        action = g_ctl.retune.after_retune(retune_bus());
+        if (action == retune::Action::None) publish_bus_state();
+    }
+    if (action != retune::Action::StepDown) return false;
+    step_down_bus();
+    return true;
+}
+
 bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noexcept {
     const bool can_adma = g_ctl.use_adma2 && (buf == g_ctl.bounce);
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (can_adma && attempt < 2) {
-            if (transfer_adma2_once(lba, count, is_read)) return true;
+    /* Three attempts as before (the last one PIO); each speed step-down earns two more, and the
+     * ladder has at most three steps, so the loop stays bounded. */
+    uint32_t max_attempts = 3u;
+    for (uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
+        g_ctl.last_err = 0u;
+        if (can_adma && attempt + 1u < max_attempts) {
+            if (transfer_adma2_once(lba, count, is_read)) {
+                g_ctl.retune.on_success();
+                return true;
+            }
         } else {
-            if (transfer_pio_once(lba, count, is_read, buf)) return true;
+            if (transfer_pio_once(lba, count, is_read, buf)) {
+                g_ctl.retune.on_success();
+                return true;
+            }
         }
         reset_lines(0x06u);
         if (count > 1u) {
@@ -727,9 +867,11 @@ bool transfer(uint64_t lba, uint32_t count, bool is_read, uint8_t *buf) noexcept
             send_cmd(12u, 0u, kResp48Busy, r);
         }
         udelay(1000u);
+        if (g_ctl.retune_enabled && recover_bus(g_ctl.last_err)) max_attempts += 2u;
     }
-    klog("[RAVYN-SDHCI] transfer failed after 3 attempts (lba=%llu cnt=%u rd=%d adma=%d)\n",
-         static_cast<unsigned long long>(lba), count, is_read ? 1 : 0, can_adma ? 1 : 0);
+    klog("[RAVYN-SDHCI] transfer failed after %u attempts (lba=%llu cnt=%u rd=%d adma=%d mode=%s)\n",
+         max_attempts, static_cast<unsigned long long>(lba), count, is_read ? 1 : 0, can_adma ? 1 : 0,
+         g_ctl.mode_name);
     return false;
 }
 
@@ -757,6 +899,12 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     g_ctl.uhs_1v8 = false;
     g_ctl.has_cmd23 = false;
     g_ctl.mode_name = "HS-50";
+    /* No bus recovery while init probes speeds; it has its own fallback. */
+    g_ctl.speed_mode = retune::Mode::None;
+    g_ctl.retune.on_success();
+    g_ctl.g1_mask = 0u;
+    g_ctl.cur_lim = 0u;
+    retune::Mode final_mode = retune::Mode::None;
 
     /* Configure BCM2712 Delay-Line PHY before card init */
     cfg_init_2712(base_mhz);
@@ -906,6 +1054,8 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
         if ((g4_mask & (1u << 3)) != 0u) cur_lim = 3u;       /* 800 mA */
         else if ((g4_mask & (1u << 2)) != 0u) cur_lim = 2u;  /* 600 mA */
         else if ((g4_mask & (1u << 1)) != 0u) cur_lim = 1u;  /* 400 mA */
+        g_ctl.g1_mask = g1_mask;
+        g_ctl.cur_lim = static_cast<uint8_t>(cur_lim);
 
         /* Try UHS-I SDR104 (200 MHz!) first */
         if (!mode_set && max_mhz_arg >= 200 && ((g1_mask & (1u << 3)) != 0u) &&
@@ -919,6 +1069,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
                 if (tuned && verify_lba0_gpt()) {
                     target_mhz = 200u;
                     g_ctl.mode_name = "UHS-SDR104";
+                    final_mode = retune::Mode::Sdr104;
                     mode_set = true;
                     klog("[RAVYN-SDHCI] SDR104 200MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x curLim=%u)\n",
                          tloops, g_ctl.mmio.rd16(kRegHostCtl2_16), cur_lim);
@@ -942,6 +1093,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
                 if (tuned && verify_lba0_gpt()) {
                     target_mhz = 100u;
                     g_ctl.mode_name = "UHS-SDR50";
+                    final_mode = retune::Mode::Sdr50;
                     mode_set = true;
                     klog("[RAVYN-SDHCI] SDR50 100MHz TUNED & VERIFIED! (loops=%u HC2=0x%04x)\n",
                          tloops, g_ctl.mmio.rd16(kRegHostCtl2_16));
@@ -959,6 +1111,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
             if (set_clock(50000000u) && verify_lba0_gpt()) {
                 target_mhz = 50u;
                 g_ctl.mode_name = "UHS-DDR50";
+                final_mode = retune::Mode::Ddr50;
                 mode_set = true;
             }
         }
@@ -974,6 +1127,7 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
                     g_ctl.mmio.wr16(kRegHostCtl2_16, hc2);
                 }
                 g_ctl.mode_name = g_ctl.uhs_1v8 ? "UHS-SDR25" : "HS-50";
+                final_mode = retune::Mode::Hs;
             } else {
                 target_mhz = 25u;
                 g_ctl.mode_name = "DS-25";
@@ -985,6 +1139,12 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     }
 
     g_ctl.active_mhz = target_mhz;
+    /* Bus error recovery from here on. malum_sd_retune=0 keeps the earlier behaviour: three
+     * attempts with a line reset in between and no re-tune or speed change. */
+    uint32_t retune_arg = 1u;
+    kpi_PE_parse_boot_argn("malum_sd_retune", &retune_arg, sizeof(retune_arg));
+    g_ctl.retune_enabled = retune_arg != 0u;
+    g_ctl.speed_mode = final_mode;
 
     /* Default to read-only protection unless explicit ravyn_sdhci_rw=1 is passed. */
     g_ctl.read_only = true;
@@ -1452,6 +1612,7 @@ bool publish_block_device(bool register_now) noexcept {
     kpi_IORegistryEntry_setName(svc, "RavynPi5SDHCI", nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5SDHCI");
     kpi_IORegistryEntry_setPropBool(svc, "CardPresent", g_ctl.card_present);
+    if (g_ctl.mode_name) kpi_IORegistryEntry_setPropStr(svc, "BusMode", g_ctl.mode_name);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountRead", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountWrite", kDmaBufBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkSectors, 64u);
