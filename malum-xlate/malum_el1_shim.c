@@ -273,39 +273,17 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         return SHIM_HANDLED;
     }
 
-    /* 1b. FEAT_JSCVT: FJCVTZS Wd, Dn (0x1e7e0000 mask 0xfffffc00).
-     *    Wd = low 32 bits of the value truncated toward zero (0 for NaN/Inf/|x| >= 2^84);
-     *    NZCV = 0Z00 with Z set only when the conversion is exact and fits in int32
-     *    (no fraction, no overflow, not -0.0, not NaN/Inf). */
+    /* 1b. FEAT_JSCVT: FJCVTZS Wd, Dn (0x1e7e0000 mask 0xfffffc00): fjcvtzs_core in el0_translate.h
+     *    gives Wd, NZCV.Z and the FPSR flags. */
     if ((w & 0xfffffc00u) == 0x1e7e0000u) {
         if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
-        uint32_t rd = w & 31u;
-        uint32_t rn = (w >> 5) & 31u;
         uint64_t qv[2];
-        read_qreg(ss, rn, qv);
-        uint64_t bits = qv[0];
-        uint32_t sign = (uint32_t)(bits >> 63);
-        int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
-        uint64_t frac = bits & 0x000fffffffffffffULL;
-        uint32_t res = 0u;
-        uint32_t zflag = 0u;
-        if (exp == 1024 || exp >= 84) {
-            res = 0u; /* NaN/Inf, or every integer bit below 2^32 is zero */
-        } else if (exp < 0) {
-            res = 0u;
-            zflag = (bits == 0ULL) ? 1u : 0u; /* +0.0 exact; -0.0 and |x| < 1 are not */
-        } else {
-            uint64_t mant = (1ULL << 52) | frac;
-            /* Only the low 32 bits of the magnitude matter for Wd; a uint64 shift keeps them. */
-            uint64_t mag = (exp >= 52) ? (mant << (exp - 52)) : (mant >> (52 - exp));
-            int has_frac = (exp < 52) && ((mant & ((1ULL << (52 - exp)) - 1ULL)) != 0ULL);
-            res = sign ? (uint32_t)(0u - (uint32_t)mag) : (uint32_t)mag;
-            /* In int32 range iff |x| < 2^31, or x == -2^31 exactly. */
-            int in_range = (exp < 31) || (exp == 31 && sign && frac == 0ULL);
-            zflag = (!has_frac && in_range) ? 1u : 0u;
-        }
-        set_reg(ss, rd, (uint64_t)res);
+        uint32_t zflag = 0u, fl = 0u;
+        read_qreg(ss, (w >> 5) & 31u, qv);
+        const uint32_t res = fjcvtzs_core(qv[0], &zflag, &fl);
+        set_reg(ss, w & 31u, (uint64_t)res);
         ss->cpsr = (ss->cpsr & ~0xf0000000u) | (zflag ? 0x40000000u : 0u);
+        *(volatile uint32_t *)((uint8_t *)ss + CTX_FPSR_OFF) |= fl;
         ss->pc = pc + 4ULL;
         return SHIM_HANDLED;
     }

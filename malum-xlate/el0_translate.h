@@ -132,7 +132,8 @@ static inline int sha3_emulate(arm_saved_state64_t *ss, uint32_t w) {
  *   zero); bit 16 set = 64-bit integer range, clear = 32-bit.
  * JavaScriptCore's arm64e JIT emits these unconditionally (every Apple core has them); the A76 does not.
  * Rounds to an integral value; NaN, infinity and results outside the 32/64-bit integer range give -2^31 or -2^63
- * and set FPSR.IOC. FRINT*X sets FPSR.IXC when the result differs from the input.
+ * and set FPSR.IOC. All four forms set FPSR.IXC when the result differs from the input (the Z forms
+ * too: an M1 does, checked with insncheck).
  * Integer-only: the shim is built with -mgeneral-regs-only. */
 #define CTX_FPSR_OFF 0x340u
 #define CTX_FPCR_OFF 0x344u
@@ -244,11 +245,48 @@ static inline int frint_emulate(arm_saved_state64_t *ss, uint32_t w) {
             fl |= f1;
         }
     }
-    if (!xform) fl &= 1u;       /* the Z forms only report invalid */
     write_qreg(ss, w & 31u, r); /* scalar and 64-bit vector forms zero the rest of Vd */
     *fpsr |= fl;
     ss->pc += 4ULL;
     return SHIM_HANDLED;
+}
+
+/* FEAT_JSCVT: FJCVTZS Wd, Dn. Returns Wd: the low 32 bits of the value truncated toward zero (0 for
+ * NaN, infinity and |x| >= 2^84). *z gets NZCV.Z: set only when the conversion is exact and fits in
+ * int32 (no fraction, no overflow, not -0.0, not NaN/infinity). *flags gets the FPSR bits: IOC (bit 0)
+ * for NaN, infinity or a value outside int32, otherwise IXC (bit 4) when there is a fraction, including
+ * subnormals. -0.0 raises nothing. Matches an M1 (insncheck). */
+static inline uint32_t fjcvtzs_core(uint64_t bits, uint32_t *z, uint32_t *flags) {
+    const uint32_t sign = (uint32_t)(bits >> 63);
+    const int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
+    const uint64_t frac = bits & 0x000fffffffffffffULL;
+    *z = 0u;
+    *flags = 0u;
+    if (exp == 1024 || exp >= 84) {
+        *flags = 1u; /* NaN/infinity, or every integer bit below 2^32 is zero and it overflows */
+        return 0u;
+    }
+    if (exp < 0) {
+        if ((bits << 1) == 0ULL) {
+            *z = sign ? 0u : 1u; /* +0.0 exact; -0.0 is not, and raises nothing */
+        } else {
+            *flags = 0x10u; /* 0 < |x| < 1, subnormals included */
+        }
+        return 0u;
+    }
+    const uint64_t mant = (1ULL << 52) | frac;
+    /* Only the low 32 bits of the magnitude matter for Wd; a uint64 shift keeps them. */
+    const uint64_t mag = (exp >= 52) ? (mant << (exp - 52)) : (mant >> (52 - exp));
+    const int has_frac = (exp < 52) && ((mant & ((1ULL << (52 - exp)) - 1ULL)) != 0ULL);
+    /* In int32 range iff |x| < 2^31, or x == -2^31 exactly. */
+    const int in_range = (exp < 31) || (exp == 31 && sign && frac == 0ULL);
+    if (!in_range) {
+        *flags = 1u;
+    } else if (has_frac) {
+        *flags = 0x10u;
+    }
+    *z = (!has_frac && in_range) ? 1u : 0u;
+    return sign ? (uint32_t)(0u - (uint32_t)mag) : (uint32_t)mag;
 }
 
 static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
