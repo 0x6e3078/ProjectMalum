@@ -14,6 +14,7 @@ bare-metal at EL1 on the Pi 5's Cortex-A76 cores (ARMv8.2-A, `BCM2712`). Stage-2
 | `malum_el2.S` / `malum_el2.c` | Small EL2 stub that drops to EL1 with `HCR_EL2.VM = 0`. |
 | `malum_pack.py` | Packs the Apple DeviceTree, TrustCache and translated `vma2` Mach-O into the Pi 5 kernel image. Needs the matching 24 MHz armstub at boot. |
 | `build_armstub.py` | Builds the Pi 5 EL3 firmware and its notices from pinned TF-A sources. |
+| `insncheck/` | Guest-side check that instructions the EL1 shim emulates or rewrites give the same results as real Apple hardware (below). |
 | `malum_audit.py` | Checks that no untranslated Apple-only encodings are left, branch fixups are valid and the TrustCache is sorted. |
 | `extract_ipsw.py` | Pulls the `vma2` kernelcache, DeviceTree and TrustCaches (and optionally the OS/Cryptex images) out of a local IPSW into the `build/` paths the other tools read by default. |
 | `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and an empty CHRP NVRAM bank builder, both used by `malum_pack.py`. `python3 malum-xlate/appledt.py DT.bin` dumps a DeviceTree. |
@@ -277,6 +278,32 @@ python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.tru
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```
+
+## Checking emulated instructions against real hardware
+
+`insncheck/` runs ARMv8.3+ instructions that Apple's compilers emit and a Cortex-A76 lacks (FJCVTZS, LDAPUR/STLUR, EOR3/BCAX/RAX1/XAR, FRINT32/64, LDRAA/LDRAB and others, plus a few natively supported controls) on random register and memory contents, and records every register, NZCV, FPSR, the touched memory and any signal. The inputs are a fixed pseudo-random sequence, so the same binary run on an Apple Silicon Mac and on the system under test must produce identical files.
+
+```bash
+# On an Apple Silicon Mac (reference). The binary is plain arm64, so it also runs on the target.
+python3 malum-xlate/insncheck/gen_stubs.py > build/work/insncheck_stubs.s
+clang -arch arm64 -O1 malum-xlate/insncheck/insncheck.c malum-xlate/insncheck/run.s \
+  build/work/insncheck_stubs.s -o build/work/insncheck
+build/work/insncheck build/work/insncheck_mac.out
+
+# Copy build/work/insncheck to the system under test, run it there, copy the result back, then:
+python3 malum-xlate/insncheck/compare.py build/work/insncheck_mac.out build/work/insncheck_test.out
+```
+
+`compare.py` lists the instruction kinds that match in every case and, for each that does not, how many cases differ and whether the difference is a signal, FPSR only, or register/memory values. Each result file is about 200 MB at the default 200 cases per stub; pass a smaller count as the second argument to `insncheck` for a quick run.
+
+Some differences are expected and are not emulation bugs:
+
+- **LDRAA/LDRAB:** the test's base register is not a signed pointer, so real hardware fails the authentication and faults, while a translation that drops the authentication performs the load.
+- **XPACI/XPACD:** real hardware clears the PAC field; a core without pointer authentication leaves the value alone.
+- **Unaligned LDAPUR/STLUR that cross a 16-byte boundary:** Apple cores raise an alignment fault (SIGBUS); an emulation that splits the access does not.
+- **Instructions nothing handles** (SIGILL on the system under test): a gap rather than a wrong result. Whether it matters depends on whether shipped code uses the instruction.
+
+Anything reported as `values` for an instruction the shim emulates is a wrong result delivered to the application.
 
 ## Notes
 

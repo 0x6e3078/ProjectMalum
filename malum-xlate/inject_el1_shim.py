@@ -139,6 +139,14 @@ def branch_target(pc: int, insn: int) -> int | None:
     return pc + imm * 4
 
 
+# x18 is XNU's platform register: the kernel does not preserve it across exceptions, and the shim
+# runs inside the exception handler, so the compiler must never use it as a scratch register.
+SHIM_CFLAGS = (
+    "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra", "-mcpu=cortex-a76", "-mgeneral-regs-only",
+    "-ffixed-x18", "-fno-pic", "-fno-stack-protector",
+)
+
+
 def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
     ld_script = work / "el1_shim.ld"
@@ -155,8 +163,7 @@ SECTIONS {{
     elf = work / "malum_el1_shim.elf"
     subprocess.run(
         [
-            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra",
-            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector", "-static", "-no-pie",
+            "aarch64-linux-gnu-gcc", *SHIM_CFLAGS, "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
             str(SRC / "malum_el1_shim.c"), "-o", str(elf),
         ],
