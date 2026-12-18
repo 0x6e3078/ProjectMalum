@@ -76,6 +76,8 @@ class TestTranslation(unittest.TestCase):
         self.assertGreater(len(insns), 100)
         bad = [line for line in insns if re.search(r"\b[qvd]\d{1,2}\b|cpacr_el1", line)]
         self.assertEqual(bad, [])
+        # XNU reserves x18 as the platform register (the kext gets -ffixed-x18 for the same reason).
+        self.assertEqual([line for line in insns if re.search(r"\b[xw]18\b", line)], [])
 
     @unittest.skipUnless(os.getenv("MALUM_DYLD_01"), "set MALUM_DYLD_01 to the 26B131 .01 subcache")
     def test_26b131(self):

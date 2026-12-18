@@ -107,7 +107,7 @@ SECTIONS {{
     subprocess.run(
         [
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra",
-            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-fno-pic", "-fno-stack-protector", "-static", "-no-pie",
+            "-mcpu=cortex-a76", "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector", "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
             str(SRC / "malum_el1_shim.c"), "-o", str(elf),
         ],
