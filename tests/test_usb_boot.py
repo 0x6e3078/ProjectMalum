@@ -68,6 +68,9 @@ class TestUsbBootAndStorage(unittest.TestCase):
     def test_usb_bot(self):
         self.run_case("usb_bot")
 
+    def test_usb_readiness(self):
+        self.run_case("usb_readiness")
+
 
 if __name__ == "__main__":
     unittest.main()

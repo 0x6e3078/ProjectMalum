@@ -1,5 +1,6 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
+ * Asynchronous TEST UNIT READY polling (Sense, Readiness, Probe) from Pectin cd33c44.
  *
  * USB-IF Mass Storage Class Bulk-Only Transport 1.0 (sections 5 and 6) wire framing
  * and SCSI-10 / SCSI-16 command builders.
@@ -157,6 +158,74 @@ class Transport {
             r.failure = Failure::residue;
         return r;
     }
+};
+
+// SPC-3 tables 13 and 26. Only current sense describes this TEST UNIT READY.
+struct Sense {
+    uint8_t key, asc, ascq;
+
+    static Sense current(const uint8_t *data, uint32_t size) noexcept {
+        if (size >= 14 && (data[0] & 0x7f) == 0x70 && data[7] >= 6)
+            return {static_cast<uint8_t>(data[2] & 15), data[12], data[13]};
+        if (size >= 8 && data[0] == 0x72) return {static_cast<uint8_t>(data[1] & 15), data[2], data[3]};
+        return {};
+    }
+
+    // NOT READY, LOGICAL UNIT IS IN PROCESS OF BECOMING READY.
+    bool becoming_ready() const noexcept { return key == 2 && asc == 4 && ascq == 1; }
+};
+
+// TEST UNIT READY state of one probing LUN. The xHCI worker owns it until
+// publication or detach. Never sleep here: both host controllers and every
+// HID endpoint share that worker, so a slow disk only reschedules itself.
+struct Readiness {
+    enum class State { pending, ready, failed };
+    static constexpr uint64_t timeout_us = 30000000;
+    uint64_t start_us, next_us;
+    unsigned attempts, attentions;
+    Sense last;
+
+    bool due(uint64_t now) const noexcept { return next_us && now >= next_us; }
+
+    template <class Execute> State poll(uint64_t now, Execute execute) noexcept {
+        if (next_us && now < next_us) return State::pending;
+        next_us = 0;
+        if (!attempts) start_us = now;
+        if (now - start_us >= timeout_us) return State::failed;
+        ++attempts;
+        last = {};
+        const auto result = execute(ready, nullptr, 0);
+        if (result.ok()) return State::ready;
+        if (result.failure != Failure::device || result.status != 1) return State::failed;
+
+        uint8_t bytes[18]{};
+        const auto reply = execute(sense, bytes, sizeof(bytes));
+        if (!reply.ok() || reply.transferred > sizeof(bytes) || reply.residue > sizeof(bytes))
+            return State::failed;
+        const auto valid = static_cast<uint32_t>(sizeof(bytes) - reply.residue);
+        last = Sense::current(bytes, reply.transferred < valid ? reply.transferred : valid);
+        // UNIT ATTENTION can follow a reset. Keep its short retry budget.
+        if (last.key == 6 && ++attentions < 6)
+            next_us = now + 50000;
+        else if (last.becoming_ready())
+            next_us = now + 250000;
+        else
+            return State::failed;
+        if (next_us > start_us + timeout_us) next_us = start_us + timeout_us;
+        return State::pending;
+    }
+};
+
+// One per configured bulk transport. Only the xHCI worker calls these, and
+// start/resume issue SCSI commands without holding the controller lock.
+struct Probe {
+    Readiness readiness;
+    Attachment::Ticket ticket;
+    unsigned index;
+
+    bool start(const BulkDeviceConfig &cfg) noexcept;
+    bool resume() noexcept;
+    void cancel() noexcept;
 };
 
 } // namespace ravyn::usb_stor::bot

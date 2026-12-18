@@ -45,7 +45,8 @@ struct BulkDeviceConfig {
     bool is_superspeed;
 };
 
-bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept;
+/* Attaching a transport goes through bot::Probe (usb_bulk_storage.hpp), which the xHCI
+ * worker drives until the unit is ready. */
 void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept;
 
 /* Called once IOFindBSDRoot has resolved the root device. Disks that attached before that
