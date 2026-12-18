@@ -218,7 +218,9 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
 - disables WindowServer and DumpPanic, which crash-loop until the GPU bundle is installed.
 - disables background daemons and per-user agents (for uid 501, the first account) that keep the load
   average high and starve `malum_gpud`: `rapportd`, `searchpartyd`, `backupd`, `coreduetd`, `dasd`, `duetexpertd`,
-  `parsecd`, `axassetsd`, `intelligenceflowd`, `imagent`, `promotedcontentd` and `adprivacyd`. Re-enable one
+  `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
+  `adprivacyd`. It also disables `mobileactivationd`, which aborts on every launch without a SEP (no OS
+  identity certificate) and leaves a crash report each time. Re-enable one
   with `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are
   `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions

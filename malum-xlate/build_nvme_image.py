@@ -31,13 +31,17 @@ XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
-# flood the serial console with AppleVPKeyStore failures (no device keybag).
+# flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
+# here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
+# (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
-                "com.apple.dasd")
+                "com.apple.dasd", "com.apple.mobileactivationd")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
-# extensions time out without a user keybag, so it only ever shows the fallback still.
+# extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
+# runs into its own per-process memory limit during first-boot indexing and gets jetsammed.
 IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
-               "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd", "com.apple.imagent",
+               "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd",
+               "com.apple.intelligenceplatformd", "com.apple.imagent",
                "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
                "com.apple.wallpaper.agent")
 
