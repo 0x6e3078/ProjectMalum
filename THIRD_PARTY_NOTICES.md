@@ -20,6 +20,31 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+### Generated AIR headers in `malum-air2v3d/runtime/`
+
+`mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h` and
+`mfcs_mip3d_air.h` hold byte arrays of AIR (LLVM bitcode). They are compiled
+output of this repository's own Metal sources, `mfcs_copy_bytes.metal`,
+`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin). They are
+not Apple-authored shaders and contain no Apple source code. Apple's Metal
+front end only did the compilation, through `-[MTLFunction bitcodeData]` in
+[mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m). They are under the same
+MIT terms as their sources.
+
+To regenerate them, build the generator on an Apple silicon Mac and run it once
+per header from the repository root:
+
+```sh
+xcrun clang -framework Foundation -framework Metal tests/graphics/mfcs/mip_air_gen.m -o build/mip_air_gen
+build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip_air.h
+build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D
+build/mip_air_gen malum-air2v3d/runtime/mfcs_fill_buffer.metal malum-air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL
+build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
+```
+
+The bytes depend on the macOS Metal compiler version, so review the diff after a
+macOS or Xcode update.
+
 ## Pectin installer
 
 The guided installer (`malum-install`, `malum-xlate/malum_install.py`, `install_drive.py`,
