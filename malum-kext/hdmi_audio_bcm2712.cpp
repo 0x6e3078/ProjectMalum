@@ -318,9 +318,11 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept 
     }
 }
 
+/* Sink presence comes from the display hot-plug thread (EDID over DDC), which calls
+ * invalidate_link()/reconnect_sink(). The HDMI core HPD bit (kHotplug) reads 0 under native KMS
+ * with a monitor attached, so it is logged but not required; the scheduler's HDMI-active bit is. */
 bool link_ok() noexcept {
-    return sink_ready(__atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE)) && (g_hdmi.rd32(kHotplug) & 1) != 0 &&
-           (g_hdmi.rd32(kScheduler) & 2) != 0;
+    return sink_ready(__atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE)) && (g_hdmi.rd32(kScheduler) & 2) != 0;
 }
 
 bool link_clock_unchanged() noexcept {
@@ -391,7 +393,7 @@ bool start(uint32_t rate_hz) noexcept {
     }
     const uint32_t hpd = g_hdmi.rd32(kHotplug);
     const uint32_t sched = g_hdmi.rd32(kScheduler);
-    if ((hpd & 1u) == 0 || (sched & 2u) == 0) {
+    if ((sched & 2u) == 0) {
         klog("[RAVYN-AUDIO] start rejected: inactive HDMI%u link, HPD=0x%08x SCHED=0x%08x\n", g_sink_port,
              hpd, sched);
         return false;
