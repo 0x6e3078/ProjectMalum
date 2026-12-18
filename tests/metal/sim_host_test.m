@@ -6,6 +6,8 @@
 //   retagged as macOS in SimMetalHost (a copy, metallib_retag.h) and untouched in an application.
 // - Shared textures: -newSharedTextureWithDescriptor: makes an IOSurface texture whose
 //   -newSharedTextureHandle opens again with -newSharedTextureWithHandle: on the same memory.
+// - -encodeWaitForEvent:value:timeout: defers like -encodeWaitForEvent:value: and runs the work
+//   after it once the time is up.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
@@ -22,7 +24,19 @@ static int gCalls;
 - (id)newSharedTextureWithDescriptor:(id)d;
 - (IOSurfaceRef)ioSurface;
 - (BOOL)allowLibrariesFromOtherPlatforms;
+- (void)encodeWaitForEvent:(id)ev value:(uint64_t)v timeout:(uint32_t)ms;
 @end
+static void tcopy(id enc, id src, NSUInteger so, id dst, NSUInteger dof, NSUInteger n) {
+  ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))objc_msgSend)(enc, sel_registerName("rvTestCopy:from:to:at:size:"), src, so, dst, dof, n);
+}
+static id<MTLBuffer> mkbuf(id dev) {
+  IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @4,
+      (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') });
+  id<MTLBuffer> b = ((id (*)(id, SEL, IOSurfaceRef))objc_msgSend)(dev, sel_registerName("newBufferWithIOSurface:"), s);
+  CFRelease(s);
+  memset(b.contents, 0, b.length);
+  return b;
+}
 int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   if (argc < 2 || !dlopen(argv[1], RTLD_NOW)) { printf("dlopen failed: %s\n", dlerror()); return 2; }
   const char *prog = getprogname();
@@ -143,6 +157,58 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id noHandle = nil;
   CHECK(![dev newSharedTextureWithHandle:noHandle], "no handle: nil");
 
+  /* encodeWaitForEvent:value:timeout: */
+  class_addMethod(objc_getClass("MalumV3DBlitCommandEncoder"), sel_registerName("rvTestCopy:from:to:at:size:"),
+                  imp_implementationWithBlock(^(id self, id src, NSUInteger so, id dst, NSUInteger dof, NSUInteger n) {
+                    (void)self; memcpy((uint8_t *)[dst contents] + dof, (const uint8_t *)[src contents] + so, n); }), "v@:@Q@QQ");
+  id<MTLCommandQueue> q = [dev newCommandQueue];
+  id<MTLBuffer> V = mkbuf(dev), A = mkbuf(dev);
+  for (int i = 0; i < 256; ++i) ((uint8_t *)V.contents)[i] = (uint8_t)(i / 16);
+  uint8_t *a = A.contents;
+  id<MTLSharedEvent> ev = [dev newSharedEvent];
+  id<MTLCommandBuffer> c0 = [q commandBuffer];
+  CHECK([(id)c0 respondsToSelector:@selector(encodeWaitForEvent:value:timeout:)], "command buffer answers encodeWaitForEvent:value:timeout:");
+  [(id)c0 encodeWaitForEvent:ev value:1 timeout:80];
+  id<MTLBlitCommandEncoder> e0 = [c0 blitCommandEncoder];
+  tcopy(e0, V, 5 * 16, A, 0, 4);
+  [e0 endEncoding];
+  CHECK(a[0] == 0, "unreached bounded wait: the work after it is recorded");
+  const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+  [c0 commit];
+  [c0 waitUntilCompleted];
+  const double el = CFAbsoluteTimeGetCurrent() - t0;
+  CHECK(c0.status == MTLCommandBufferStatusCompleted && a[0] == 5 && el >= 0.075 && el < 2.0,
+        "timeout 80 ms, never signalled: the work ran after %.0f ms", el * 1000.0);
+  id<MTLCommandBuffer> c1 = [q commandBuffer];
+  [(id)c1 encodeWaitForEvent:ev value:2 timeout:5000];
+  id<MTLBlitCommandEncoder> e1 = [c1 blitCommandEncoder];
+  tcopy(e1, V, 6 * 16, A, 4, 4);
+  [e1 endEncoding];
+  [c1 commit];
+  usleep(20000);
+  CHECK(a[4] == 0, "timeout 5 s: nothing ran before the signal");
+  const CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+  ev.signaledValue = 2;
+  [c1 waitUntilCompleted];
+  const double el1 = CFAbsoluteTimeGetCurrent() - t1;
+  CHECK(a[4] == 6 && el1 < 1.0, "signal before the timeout: the work ran %.0f ms after it", el1 * 1000.0);
+  id<MTLCommandBuffer> c2 = [q commandBuffer];
+  [(id)c2 encodeWaitForEvent:ev value:3 timeout:0];
+  id<MTLBlitCommandEncoder> e2 = [c2 blitCommandEncoder];
+  tcopy(e2, V, 7 * 16, A, 8, 4);
+  [e2 endEncoding];
+  [c2 commit];
+  usleep(150000);
+  CHECK(a[8] == 0 && c2.status == MTLCommandBufferStatusCommitted, "timeout 0: waits without a limit");
+  ev.signaledValue = 3;
+  [c2 waitUntilCompleted];
+  CHECK(a[8] == 7, "timeout 0: runs after the signal");
+  id<MTLCommandBuffer> c3 = [q commandBuffer];
+  [(id)c3 encodeWaitForEvent:ev value:3 timeout:10];
+  id<MTLBlitCommandEncoder> e3 = [c3 blitCommandEncoder];
+  CHECK(strcmp(class_getName([(id)e3 class]), "MalumV3DBlitCommandEncoder") == 0, "reached bounded wait: runs at encoding");
+  [e3 endEncoding];
+  [c3 commit];
   printf("%s\n", fails ? "FAILED" : "PASSED");
   return fails ? 1 : 0;
 }}

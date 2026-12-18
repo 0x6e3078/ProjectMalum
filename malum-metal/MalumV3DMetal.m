@@ -954,6 +954,11 @@ struct rv_cb_op {
     int kind; /* RV_OP_ENCODER (obj: MalumV3DRecEncoder), RV_OP_WAIT, RV_OP_SIGNAL (obj: event) */
     id obj;   /* retained */
     uint64_t value;
+    /* RV_OP_WAIT from -encodeWaitForEvent:value:timeout: (0: no time limit); the deadline is set
+     * when the queue reaches the wait (host seconds), armed once the wake-ups are requested */
+    uint32_t timeoutMs;
+    BOOL armed;
+    double deadline;
 };
 enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 @class MalumV3DCommandBuffer;
@@ -5880,6 +5885,26 @@ static void rv_event_when(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint
     rv_ev_unlock();
     if (poll) dispatch_async_f(dispatch_get_global_queue(0, 0), NULL, rv_ev_poll_work);
     rv_ev_fire(e); /* signalled between the check and the insert */
+}
+/* Takes back one rv_event_when(e, at, fn, ctx) that has not run yet (a wait that timed out, so
+ * that a value never reached does not keep the shared-event poller going). YES: it will not run,
+ * the caller owns ctx again; NO: it has run or is about to. */
+static BOOL rv_event_forget(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint64_t), void *ctx) {
+    struct rv_ev_listen *found = NULL;
+    rv_ev_lock();
+    for (struct rv_ev_listen **pp = &gEvListen; *pp; pp = &(*pp)->next) {
+        struct rv_ev_listen *l = *pp;
+        if (l->ev == e && l->at == at && l->fn == fn && l->ctx == ctx) {
+            *pp = l->next;
+            found = l;
+            break;
+        }
+    }
+    rv_ev_unlock();
+    if (!found) return NO;
+    [found->ev release];
+    free(found);
+    return YES;
 }
 
 @implementation MalumV3DEvent
@@ -11571,6 +11596,9 @@ static BOOL rv_cb_add_op(MalumV3DCommandBuffer *cb, int kind, id obj, uint64_t v
     op->kind = kind;
     op->obj = obj ? [obj retain] : nil;
     op->value = value;
+    op->timeoutMs = 0;
+    op->armed = NO;
+    op->deadline = 0.0;
     return YES;
 }
 static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
@@ -11796,6 +11824,41 @@ static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
 }
 
+/* A bounded wait (-encodeWaitForEvent:value:timeout:) that has not been satisfied: YES once its
+ * time is up (the work after it then runs, as on a GPU whose wait expires), NO while the queue
+ * must keep waiting. The first call starts the clock and asks for one wake-up when the event
+ * gets there and one at the deadline, whichever comes first runs the queue again. */
+extern uint64_t dispatch_time(uint64_t when, int64_t delta);
+extern void dispatch_after_f(uint64_t when, MalumDispatchQueue queue, void *context, void (*work)(void *));
+static void rv_q_wake_timer(void *ctx) {
+    rv_q_wake(ctx, 0);
+}
+static BOOL rv_cb_wait_timed_out(struct rv_cb_op *op, MalumV3DCommandQueue *q) {
+    const double now = rv_host_seconds();
+    if (!op->armed) {
+        op->armed = YES;
+        op->deadline = now + (double)op->timeoutMs / 1000.0;
+        rv_event_when((MalumV3DEvent *)op->obj, op->value, rv_q_wake, [q retain]);
+        /* 1 ms after the deadline: a timer never fires early, so its run sees the time is up */
+        dispatch_after_f(dispatch_time(0 /* DISPATCH_TIME_NOW */, ((int64_t)op->timeoutMs + 1) * 1000000),
+                         dispatch_get_global_queue(0, 0), [q retain], rv_q_wake_timer);
+        return NO;
+    }
+    if (now < op->deadline) return NO;
+    if (rv_event_forget((MalumV3DEvent *)op->obj, op->value, rv_q_wake, q)) [q release];
+    static int sLogs = 0;
+    if (sLogs < 16) {
+        ++sLogs;
+        char b[200];
+        snprintf(b, sizeof(b),
+                 "encodeWaitForEvent:value:timeout: value %llu not reached within %u ms (event at %llu): "
+                 "the work after it runs",
+                 (unsigned long long)op->value, op->timeoutMs,
+                 (unsigned long long)rv_event_value((MalumV3DEvent *)op->obj));
+        malum_public_log(b);
+    }
+    return YES;
+}
 static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
     while (cb->_rvPc < cb->_rvNops) {
         struct rv_cb_op *op = &cb->_rvOps[cb->_rvPc];
@@ -11803,8 +11866,11 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
         if (op->kind == RV_OP_WAIT) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
             if (rv_event_value(ev) < op->value) {
-                rv_event_when(ev, op->value, rv_q_wake, [q retain]);
-                return NO;
+                if (!op->timeoutMs) {
+                    rv_event_when(ev, op->value, rv_q_wake, [q retain]);
+                    return NO;
+                }
+                if (!rv_cb_wait_timed_out(op, q)) return NO;
             }
         } else if (op->kind == RV_OP_SIGNAL) {
             rv_event_signal((MalumV3DEvent *)op->obj, op->value, YES);
@@ -12188,8 +12254,15 @@ static int gMalumCommitLog = 0;
  * dead-lock the common pattern "encode wait, commit, signal from the CPU later". WindowServer
  * never defers (its compositor presents at -commit): an unreached wait is reported there. */
 - (void)encodeWaitForEvent:(id)ev value:(uint64_t)val {
+    [self encodeWaitForEvent:ev value:val timeout:0];
+}
+/* The same wait with a time limit in milliseconds (the selector the iOS Simulator's Metal host
+ * replays waits with; it has no public header, the unit is taken to be milliseconds): when the
+ * value has not been reached by then, the work after the wait runs anyway. 0 waits without a
+ * limit, like -encodeWaitForEvent:value:. */
+- (void)encodeWaitForEvent:(id)ev value:(uint64_t)val timeout:(uint32_t)timeoutMs {
     rv_render_barrier(self);
-    MALUM_TRACE("cb waitEv ev=%p val=%llu", ev, (unsigned long long)val);
+    MALUM_TRACE("cb waitEv ev=%p val=%llu timeout=%u", ev, (unsigned long long)val, timeoutMs);
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;
     const uint64_t cur = rv_event_value((MalumV3DEvent *)ev);
     if (!gIsWindowServer && _status < 2 && (cur < val || rv_cb_defers(self))) {
@@ -12204,7 +12277,8 @@ static int gMalumCommitLog = 0;
                          (unsigned long long)val, (unsigned long long)cur);
                 malum_public_log(b);
             }
-            rv_cb_add_op(self, RV_OP_WAIT, ev, val);
+            if (rv_cb_add_op(self, RV_OP_WAIT, ev, val))
+                self->_rvOps[self->_rvNops - 1].timeoutMs = timeoutMs;
             return;
         }
     }
