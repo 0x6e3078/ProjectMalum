@@ -469,6 +469,55 @@ static bool link_registry_props() {
     return true;
 }
 
+static bool gencmd_framing() {
+    uint32_t req[ravyn::board::kGencmdWords]{};
+    CHECK(!ravyn::board::build_gencmd_request(nullptr, req));
+    char too_long[ravyn::board::kGencmdMaxString + 1u];
+    std::memset(too_long, 'x', sizeof(too_long) - 1u);
+    too_long[sizeof(too_long) - 1u] = '\0';
+    CHECK(!ravyn::board::build_gencmd_request(too_long, req));
+    too_long[ravyn::board::kGencmdMaxString - 1u] = '\0';
+    CHECK(ravyn::board::build_gencmd_request(too_long, req));
+
+    CHECK(ravyn::board::build_gencmd_request("pmic_read_adc", req));
+    CHECK(req[0] == ravyn::board::kGencmdWords * 4u);
+    CHECK(req[2] == ravyn::board::kTagGetGencmdResult);
+    /* Value buffer must cover status (4 B) + string[1024] = 1028 B so the end tag sits at req[262]. */
+    CHECK(req[3] == ravyn::board::kGencmdMaxString + 4u);
+    CHECK(5u + req[3] / 4u == ravyn::board::kGencmdWords - 1u);
+    CHECK(req[5u + req[3] / 4u] == 0u);
+    CHECK(std::strcmp(reinterpret_cast<const char *>(&req[6]), "pmic_read_adc") == 0);
+
+    /* Simulate firmware reply filling bytes 0..1022 (including req[261], which was previously truncated). */
+    req[4] = 0x80000000u | ravyn::board::kGencmdValueBytes;
+    req[5] = 0u;
+    auto *str = reinterpret_cast<char *>(&req[6]);
+    std::memset(str, 'A', ravyn::board::kGencmdMaxString - 1u);
+    str[1020] = 'X';
+    str[1021] = 'Y';
+    str[1022] = 'Z';
+    str[1023] = '\0';
+
+    char out[ravyn::board::kGencmdMaxString]{};
+    uint32_t status = 99u;
+    CHECK(ravyn::board::parse_gencmd_reply(req, out, sizeof(out), &status));
+    CHECK(status == 0u);
+    CHECK(std::strlen(out) == ravyn::board::kGencmdMaxString - 1u);
+    CHECK(out[1020] == 'X' && out[1021] == 'Y' && out[1022] == 'Z');
+
+    /* Reject legacy-buggy value-buffer size (1024 instead of 1028) and short/unacked replies. */
+    uint32_t bad_size[ravyn::board::kGencmdWords];
+    std::memcpy(bad_size, req, sizeof(req));
+    bad_size[3] = ravyn::board::kGencmdMaxString;
+    CHECK(!ravyn::board::parse_gencmd_reply(bad_size, out, sizeof(out), &status));
+
+    uint32_t bad_len[ravyn::board::kGencmdWords];
+    std::memcpy(bad_len, req, sizeof(req));
+    bad_len[4] = 0x80000000u | 2u;
+    CHECK(!ravyn::board::parse_gencmd_reply(bad_len, out, sizeof(out), &status));
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -499,5 +548,6 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_registry_props")) return link_registry_props() ? 0 : 1;
+    if (!std::strcmp(argv[1], "gencmd_framing")) return gencmd_framing() ? 0 : 1;
     return 2;
 }
