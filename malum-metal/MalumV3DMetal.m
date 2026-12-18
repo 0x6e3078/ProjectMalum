@@ -318,6 +318,8 @@ static int rv_app_unsupported_msg(id inv, const char *kind, char *m, size_t mlen
     }
 
 @interface _MTLDevice : NSObject
+- (void)_setDeviceWrapper:(id)wrapper;
+- (id)_deviceWrapper;
 @end
 
 /* Apple Metal descriptor selector signatures (Duck-typed from real Metal.framework objects) */
@@ -1604,7 +1606,9 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
 }
 @end
 
-@interface RavynV3DMTLDevice : _MTLDevice
+@interface RavynV3DMTLDevice : _MTLDevice {
+    __weak id _wrapper;
+}
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port;
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts;
 - (void)_setAcceleratorService:(id)svc;
@@ -13466,6 +13470,15 @@ typedef struct {
                     gDisplay.mode.height, gDisplay.mode.pitch, gDisplay.mode.size, gDisplay.gpuVa);
     }
     return self;
+}
+/* MTLCopyDeviceForRegistryID asks the accelerator for the outermost device. Without this the
+ * lookup returns nil and VFX crashes building the lock-screen avatar (loginwindow restart loop). */
+- (void)_setDeviceWrapper:(id)wrapper {
+    _wrapper = wrapper;
+}
+- (id)_deviceWrapper {
+    id wrapper = _wrapper;
+    return wrapper ? [wrapper _deviceWrapper] : self;
 }
 - (void)_setAcceleratorService:(id)svc { gDev.accelService = svc; }
 - (id)_acceleratorService { return gDev.accelService; }
