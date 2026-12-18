@@ -1005,8 +1005,12 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
             have_timing = (t.pclk_hz >= 25000000u && t.pclk_hz <= 600000000u);
         }
         const bool scdc_ok = !d.has_edid || d.edid_mode.scdc_supported;
-        if (have_timing && t.pclk_hz <= 600000000u && (t.pclk_hz <= 340000000u || scdc_ok)) {
-            (void)kms_apply_mode(d, t);
+        const bool usable = have_timing && t.pclk_hz <= 600000000u && (t.pclk_hz <= 340000000u || scdc_ok);
+        /* The old mode stays advertised unless the hardware really switched. */
+        if (!usable || !kms_apply_mode(d, t)) {
+            klog("[malum:disp] set_digital_out_mode %ux%u@%u: modeset failed, keeping %ux%u\n", chosen->width,
+                 chosen->height, chosen->refresh_mhz, d.logical_w, d.logical_h);
+            return usable ? kIOReturnIOError : kIOReturnUnsupported;
         }
     }
 
