@@ -5,5 +5,7 @@
 namespace ravyn::xhci {
 
 bool register_usb() noexcept;
+/* Halt/restart path only: halt both controllers (RS off, wait HCH) and leave them offline. */
+void quiesce() noexcept;
 
 }  // namespace ravyn::xhci

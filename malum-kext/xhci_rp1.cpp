@@ -16,6 +16,7 @@
 #include "xhci_rp1.hpp"
 #include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
+#include "quiesce_policy.hpp"
 #include "usb_protocol.hpp"
 #include "usb_bulk_storage.hpp"
 #include "vma2_kpi.hpp"
@@ -922,6 +923,7 @@ bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *b
     XhciController &hc = g_usb->hc[port.hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
+    if (!hc.online) return false; /* halted by quiesce() while we waited */
     auto *b = connected_transport(port);
     if (!b || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
 
@@ -1614,6 +1616,7 @@ void xhci_worker_thread(void *) {
             if (!hc.online) continue;
 
             platform::ScopedIoLock guard(hc.lock);
+            if (!hc.online) continue; /* quiesce() halted it while we waited for the lock */
             /* 1. Drain live Interrupt-IN HID transfer events */
             Trb ev{};
             while (poll_event(hc, ev)) {
@@ -1829,6 +1832,26 @@ bool register_usb() noexcept {
 
     kpi_IOCreateThread(xhci_worker_thread, nullptr);
     return true;
+}
+
+/* Halt/restart path: stop both RP1 controllers so neither keeps DMA-ing into RAM while the
+ * firmware resets the board. Clearing RS stops the schedule after the current microframe and
+ * the controller confirms with USBSTS.HCH; INTE goes off with it. Marking the controller
+ * offline under its lock keeps the worker and storage paths away from it afterwards. */
+void quiesce() noexcept {
+    if (!g_usb) return; /* malum_usb=apple or no controller: nothing of ours to stop */
+    for (uint32_t c = 0; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        if (!hc.online) continue;
+        platform::ScopedIoLock guard(hc.lock);
+        hc.online = false;
+        op_wr32(hc, kOpUsbCmd, quiesce::xhci_cmd_stopped(op_rd32(hc, kOpUsbCmd)));
+        const bool halted = platform::wait_us_until(quiesce::kXhciHaltTimeoutUs, 100u, [&]() noexcept {
+            return (op_rd32(hc, kOpUsbSts) & quiesce::kXhciStsHch) != 0u;
+        });
+        klog("[RAVYN-USB] xHCI%u quiesce: %s (USBSTS=0x%08x)\n", hc.idx, halted ? "halted" : "HALT TIMED OUT",
+             op_rd32(hc, kOpUsbSts));
+    }
 }
 
 } // namespace ravyn::xhci

@@ -15,6 +15,7 @@
 #include "partition_map.hpp"
 #include "pcie_bcm2712.hpp"
 #include "pcie_link_wait.hpp"
+#include "quiesce_policy.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
@@ -929,6 +930,39 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept {
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     if (block_count == 0u) return false;
     return blk_doDiscard(nullptr, start_lba, block_count) == kIOReturnSuccess;
+}
+
+/* Normal shutdown notification before the board resets or powers off. Taking the driver lock
+ * waits out any command in flight; clearing `online` under it makes every later request fail
+ * fast instead of reaching a controller that is shutting down. The controller then flushes its
+ * volatile state and reports CSTS.SHST = complete, which is what keeps the SMART unsafe-shutdown
+ * count from climbing on every reboot. */
+bool shutdown_notify() noexcept {
+    if (!g_nvme) return false;
+    NvmeDriver &d = *g_nvme;
+    platform::ScopedIoLock guard(d.lock);
+    if (!d.online) return false;
+    d.online = false;
+    d.info.online = false;
+
+    const uint32_t csts = d.bar0.rd32(kRegCsts);
+    if (csts == 0xFFFFFFFFu || (csts & 1u) == 0u) {
+        klog("[PI5-NVME] shutdown: controller not ready (CSTS=0x%08x), skipping notification\n", csts);
+        return false;
+    }
+    const uint32_t rtd3e = read_le32(d.controller_id + quiesce::kNvmeIdRtd3eOffset);
+    const uint32_t timeout_ms = quiesce::nvme_shutdown_timeout_ms(rtd3e);
+    const uint64_t t0 = now_usec();
+    d.bar0.wr32(kRegCc, quiesce::nvme_cc_with_shutdown(d.bar0.rd32(kRegCc)));
+    platform::dsb_sy();
+    const bool done =
+        platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
+            return quiesce::nvme_shutdown_complete(d.bar0.rd32(kRegCsts));
+        });
+    const uint32_t took_ms = static_cast<uint32_t>((now_usec() - t0) / 1000ULL);
+    klog("[PI5-NVME] shutdown notification %s in %u ms (CSTS=0x%08x RTD3E=%u us limit=%u ms)\n",
+         done ? "complete" : "TIMED OUT", took_ms, d.bar0.rd32(kRegCsts), rtd3e, timeout_ms);
+    return done;
 }
 
 bool register_nvme() noexcept {

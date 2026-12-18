@@ -25,6 +25,7 @@
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
 #include "sdhci_bcm2712.hpp"
+#include "shutdown_pi5.hpp"
 #include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
@@ -197,6 +198,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                 ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
                 stages.hdmi_audio = ravyn::hdmi_audio::register_device();
             }
+            /* Last, so every driver it quiesces at halt/restart already exists. */
+            ravyn::shutdown::register_quiesce();
 
             stages.boot_init_ms = elapsed_ms(t_boot);
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");

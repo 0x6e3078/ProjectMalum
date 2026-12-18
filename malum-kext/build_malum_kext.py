@@ -86,6 +86,7 @@ SOURCES = [
     "serial_pl011.cpp",
     "header_rp1.cpp",
     "osmetaclass_lock.cpp",
+    "shutdown_pi5.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -105,6 +106,7 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "boot_device.cpp",
+    "shutdown_pi5.cpp",
     "cpu_report.cpp",
     "sysinfo_pi5.cpp",
     "status_bcm2712.cpp",
