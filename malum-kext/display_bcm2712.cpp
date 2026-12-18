@@ -2762,11 +2762,8 @@ bool scanout_setup(DisplayState &d) noexcept {
              d.hvs_cursor_ready ? 1u : 0u, d.cursor_memory.valid() ? 1u : 0u, d.fb_double_buffered ? 1u : 0u);
         return false;
     }
-    /* hot-plug may move d.fb meanwhile: work on a snapshot, commit only if it is still current
-     * (the previous framebuffer mapping stays valid for one more change) */
     kpi_IOLockLock(d.fb_lock);
     const FramebufferDesc fb = d.fb;
-    uint8_t *const fb_pixels = d.fb_pixels;
     const uint32_t gen = d.fb_phys_gen;
     const size_t bytes = static_cast<size_t>(fb.stride) * fb.height;
     if (d.scan1.valid()) {
@@ -2787,17 +2784,20 @@ bool scanout_setup(DisplayState &d) noexcept {
              static_cast<unsigned long>(bytes));
         return false;
     }
-    /* start with what is on screen, so the first flip never shows an empty frame (the V3D wrote
-     * buffer 0 behind the CPU cache: drop any stale lines of the cached mapping first) */
-    cpu_cache_clean_inv(fb_pixels, bytes);
-    mem_copy(reinterpret_cast<void *>(r.uncached_va), fb_pixels, bytes);
-    asm volatile("dsb sy" ::: "memory");
+    /* Copy what is on screen, so the first flip never shows an empty frame. Hot-plug may have
+     * moved d.fb while allocating; copy only under fb_lock with the same generation, so the
+     * source mapping cannot be released mid-copy (it is retired one change later, and two
+     * changes could otherwise both happen during an unlocked copy). One copy at setup. */
     kpi_IOLockLock(d.fb_lock);
     if (gen != d.fb_phys_gen || d.scan1.valid()) {
         kpi_IOLockUnlock(d.fb_lock);
         r.release();
         return false; /* the framebuffer changed: set up again on the next acquire */
     }
+    // The V3D wrote buffer 0 behind the CPU cache: drop any stale lines of the mapping first.
+    cpu_cache_clean_inv(d.fb_pixels, bytes);
+    mem_copy(reinterpret_cast<void *>(r.uncached_va), d.fb_pixels, bytes);
+    asm volatile("dsb sy" ::: "memory");
     d.scan1 = r;
     d.scan_front = 0u;
     d.scan_stats.settle();
