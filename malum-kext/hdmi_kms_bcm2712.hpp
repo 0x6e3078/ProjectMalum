@@ -1,5 +1,5 @@
 #pragma once
-/* BCM2712 (VC6 C0/D0) HDMI0/HDMI1 mode-setting interface (clean-room implementation pending).
+/* BCM2712 (VC6 C0/D0) HDMI0/HDMI1 mode-setting interface (clean-room implementation, see docs/CLEANROOM-HDMI.md).
  * Programs HDMI PHY/PLL (25–600 MHz), SCDC HDMI 2.0 scrambling (>340 MHz),
  * PixelValve0/1, HVS6 COB/channel/dlist, CSC, and AVI InfoFrame directly
  * from EDID/CVT-RB timings without VideoCore legacy 1080p mailbox limits. */
