@@ -8933,3 +8933,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     pthread_mutex_unlock(&g_lock);
     return ok;
 }
+
+int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p) {
+    return p && (!p->vs.read_only || !p->fs.read_only);
+}

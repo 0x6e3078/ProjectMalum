@@ -4802,6 +4802,21 @@ static void rv_buf_writeback(MalumV3DBuffer *b) {
     }
     rv_mir_unlock();
 }
+/* How many 4 KB chunks rv_buf_writeback would copy back (diag for skipped read-only writebacks). */
+static NSUInteger rv_buf_stale_chunks(MalumV3DBuffer *b) {
+    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return 0;
+    rv_mir_lock();
+    const uint8_t *g = (const uint8_t *)b->_mirMap;
+    const uint8_t *c = (const uint8_t *)b->_contents;
+    const NSUInteger n = b->_length, chunk = 4096;
+    NSUInteger k = 0;
+    for (NSUInteger o = 0; o < n; o += chunk) {
+        const NSUInteger l = n - o < chunk ? n - o : chunk;
+        if (memcmp(c + o, g + o, l)) ++k;
+    }
+    rv_mir_unlock();
+    return k;
+}
 /* Copies [r.lo, r.hi) of a host buffer into its mirror. The caller syncs the mirror. */
 static void rv_buf_upload_range(MalumV3DBuffer *b, MalumByteRange r) {
     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
@@ -10163,6 +10178,7 @@ static int gMalumPresentSeq = 0;
     NSUInteger _fillMode, _visMode;
     uint32_t _draws;
     BOOL _failed, _ended;
+    BOOL _passWrites; /* a draw of this pass used a pipeline that stores to memory */
     NSString *_label;
     struct rv_mirror_set _mir; /* mirrored buffers the pass uses */
     MalumV3DTexture *_colorTexs[MFRP_MAX_RTS];
@@ -11066,6 +11082,7 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
         [self rvFail:err];
         return;
     }
+    if (mfrp_pipeline_writes_memory(_st.pipeline)) _passWrites = YES;
     ++_draws;
 }
 - (void)drawPrimitives:(NSUInteger)pt
@@ -11333,8 +11350,30 @@ RV_TILE_SETTERS
     uint64_t stored;
     const int ok = rv_end_color_pass(p, root, &stored, &us, err, sizeof(err));
     const double t1 = rv_host_seconds();
+    const BOOL passWrites = _passWrites;
+    _passWrites = NO;
     if (ok) {
-        rv_mirror_writeback(&_mir);
+        /* A read-only pass stored nothing, and host memory may already hold newer CPU writes
+         * (SimMetalHost: the simulated app's next frame), which a memcmp writeback would revert. */
+        if (passWrites || rv_off("rpwb")) {
+            rv_mirror_writeback(&_mir);
+        } else {
+            static int sLogs = 0;
+            if (sLogs < 48) {
+                NSUInteger stale = 0;
+                for (NSUInteger i = 0; i < _mir.n; ++i)
+                    stale += rv_buf_stale_chunks(_mir.b[i]);
+                if (stale) {
+                    ++sLogs;
+                    char m[160];
+                    snprintf(m, sizeof(m),
+                             "rpwb: skipped writeback of a read-only pass: %lu chunk(s) in %lu buffer(s) "
+                             "would have been reverted",
+                             (unsigned long)stale, (unsigned long)_mir.n);
+                    malum_public_log(m);
+                }
+            }
+        }
         if (_pd.depth.store) rv_tex_mark_gpu_wrote(_zsTexs[0], gIsWindowServer ? 1 : 0);
         if (_pd.stencil.store && (!_pd.depth.store || _zsTexs[1] != _zsTexs[0]))
             rv_tex_mark_gpu_wrote(_zsTexs[1], gIsWindowServer ? 1 : 0);

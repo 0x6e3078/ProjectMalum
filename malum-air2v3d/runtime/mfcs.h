@@ -413,6 +413,9 @@ typedef const void *(*mfrp_ws_lookup)(void *ctx, uint32_t handle, uint32_t va, s
 void mfrp_ws_bound_draws(struct mfrp_pass *pass, mfrp_ws_lookup lookup, void *ctx);
 int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size);
+/* 1 when the pipeline's vertex or fragment function can store to memory. Valid after a successful
+ * mfrp_draw with it (the pipeline is translated by then). */
+int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p);
 /* Whether the variant a draw with this state needs is compiled: 1 yes (mfrp_draw will not
  * compile or wait), 0 not yet (its compile is queued on the compile threads now if nobody had
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold
