@@ -55,6 +55,14 @@ struct aval {
     nir_def *which;     /* with cand: the chosen buffer's number (32-bit) */
 };
 #define MAX_CAND 32u
+#define PRIV_PTR_NOT_NULL 0x100u /* in the buffer-number word of a pointer kept in thread memory */
+
+/* what the pointers stored in one alloca point into */
+struct priv_ptrs {
+    enum aval_kind kind; /* AV_VALUE: none stored yet (only null) */
+    uint64_t cand;       /* the buffers any of them points into */
+    bool nn;             /* one may be null */
+};
 
 static bool is_mem_ptr(const struct aval *a) {
     return a && (a->kind == AV_PTR_UBO || a->kind == AV_PTR_SSBO || a->kind == AV_PTR_SHARED ||
@@ -100,6 +108,10 @@ struct ctx {
     struct util_dynarray phis;           /* struct phi_var: phi -> nir_variable */
     struct util_dynarray aggphis;        /* struct phi_var: struct phi -> nir_variable *[members] */
     bool has_priv;                       /* allocas were translated (indirect derefs to lower) */
+    /* pointers stored in thread memory (an array of buffer pointers), per alloca variable:
+     * struct priv_ptrs. Kept there as two words: the offset, and the buffer number with
+     * PRIV_PTR_NOT_NULL set unless the pointer is null. */
+    struct hash_table *priv_ptrs;
     bool has_subgroups;                  /* subgroup ops emitted (lower reductions/scans/shuffles) */
     nir_load_const_instr *ib_base_const; /* patched to imageblock_shared_base after globals */
     nir_def *ib_size_def;                /* uvec2(imageblock_w, imageblock_h) from param UBO */
@@ -124,6 +136,15 @@ struct ctx {
     nir_def *tile_pos, *tile_ti; /* tile_thread() */
     struct aval null_tex;        /* texture operand that is a null pointer (get_tex) */
 };
+
+static struct priv_ptrs *priv_ptrs_of(struct ctx *c, const struct aval *p) {
+    if (!c->priv_ptrs) c->priv_ptrs = _mesa_pointer_hash_table_create(NULL);
+    struct hash_entry *e = _mesa_hash_table_search(c->priv_ptrs, p->priv);
+    if (e) return e->data;
+    struct priv_ptrs *pp = rzalloc(c->priv_ptrs, struct priv_ptrs);
+    _mesa_hash_table_insert(c->priv_ptrs, p->priv, pp);
+    return pp;
+}
 
 struct ablock {
     nir_block *block;
@@ -4377,6 +4398,31 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             new_val(c, inst, AV_NULL_PTR)->res = ~0u;
             break;
         }
+        if (p && p->kind == AV_PTR_PRIV && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind) {
+            /* a buffer pointer kept in thread memory (see LLVMStore) */
+            struct priv_ptrs *pp = priv_ptrs_of(c, p);
+            if (pp->kind == AV_VALUE) {
+                fail(c, "a pointer loaded from thread memory before any is stored there");
+                break;
+            }
+            nir_def *w = load_ptr(c, p, 2, 32, 4);
+            if (!w) break;
+            struct aval *r = new_val(c, inst, pp->kind);
+            r->offset = nir_channel(b, w, 0);
+            nir_def *w1 = nir_channel(b, w, 1);
+            const uint64_t cand = pp->cand;
+            r->res = cand ? (unsigned)__builtin_ctzll(cand) : 0;
+            if (cand & (cand - 1)) {
+                if (pp->kind != AV_PTR_SSBO) {
+                    fail(c, "a pointer into one of several constant buffers kept in thread memory");
+                    break;
+                }
+                r->cand = cand;
+                r->which = nir_iand_imm(b, w1, PRIV_PTR_NOT_NULL - 1);
+            }
+            if (pp->nn) r->nn = nir_ine_imm(b, nir_iand_imm(b, w1, PRIV_PTR_NOT_NULL), 0);
+            break;
+        }
         if (!is_mem_ptr(p) || !type_shape(LLVMTypeOf(inst), &n, &bits, &f) || bits < 8) {
             fail(c, "load from an unsupported pointer or of an unsupported type");
             break;
@@ -4397,6 +4443,41 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         break;
     }
     case LLVMStore: {
+        struct aval *pv = get(c, LLVMGetOperand(inst, 0));
+        struct aval *pd = get(c, LLVMGetOperand(inst, 1));
+        if (pv && pd && pd->kind == AV_PTR_PRIV && pv->kind == AV_NULL_PTR &&
+            LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(inst, 0))) == LLVMPointerTypeKind) {
+            /* a null pointer kept in thread memory: loads through it read 0 */
+            priv_ptrs_of(c, pd)->nn = true;
+            store_ptr(c, pd, nir_imm_ivec2(b, 0, 0), 4);
+            break;
+        }
+        if (pv && pd && pd->kind == AV_PTR_PRIV && is_mem_ptr(pv)) {
+            /* a buffer pointer kept in thread memory: its offset and buffer number */
+            if (pv->kind == AV_PTR_PRIV) {
+                fail(c, "a pointer to thread memory stored in thread memory");
+                break;
+            }
+            struct priv_ptrs *pp = priv_ptrs_of(c, pd);
+            if (pp->kind != AV_VALUE && pp->kind != pv->kind) {
+                fail(c, "pointers into %s and %s memory stored in one thread memory array",
+                     aval_kind_name(&(struct aval){.kind = pp->kind}), aval_kind_name(pv));
+                break;
+            }
+            if (pv->kind == AV_PTR_UBO && pv->cand) {
+                fail(c, "a pointer into one of several constant buffers stored in thread memory");
+                break;
+            }
+            pp->kind = pv->kind;
+            pp->cand |= pv->kind == AV_PTR_SHARED ? 0 : pv->cand ? pv->cand : 1ull << (pv->res & 63);
+            nir_def *w1 = nir_ior_imm(b, ptr_which(b, pv), PRIV_PTR_NOT_NULL);
+            if (pv->nn) {
+                pp->nn = true;
+                w1 = nir_bcsel(b, pv->nn, w1, nir_imm_int(b, 0));
+            }
+            store_ptr(c, pd, nir_vec2(b, pv->offset, w1), 4);
+            break;
+        }
         nir_def *val = getd(c, LLVMGetOperand(inst, 0));
         struct aval *p = get(c, LLVMGetOperand(inst, 1));
         if (c->failed) break;
@@ -5270,9 +5351,11 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     LLVMValueRef node = NULL;
     int stage = -1;
     for (int s = 0; s < 3 && !node; s++) {
+        /* A whole library (one .air of many kernels, e.g. llama.cpp's) can list hundreds.
+         * LLVMGetNamedMetadataOperands writes every entry, so size the array to fit. */
         unsigned n = LLVMGetNamedMetadataNumOperands(c.mod, stages[s]);
-        LLVMValueRef nodes[64];
-        if (n > 64) n = 64;
+        LLVMValueRef *nodes = n ? malloc(n * sizeof(*nodes)) : NULL;
+        if (!nodes) continue;
         LLVMGetNamedMetadataOperands(c.mod, stages[s], nodes);
         for (unsigned i = 0; i < n; i++) {
             LLVMValueRef ops[4];
@@ -5281,6 +5364,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
                 stage = stage_ids[s];
             }
         }
+        free(nodes);
     }
     if (!node) {
         snprintf(err, err_size, "function is not vertex, fragment, or kernel");
@@ -5360,6 +5444,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
         ralloc_free(c.b.shader);
     }
     _mesa_hash_table_destroy(c.vals, NULL);
+    if (c.priv_ptrs) _mesa_hash_table_destroy(c.priv_ptrs, NULL);
     LLVMDisposeTargetData(c.td);
     LLVMDisposeModule(c.mod);
     LLVMContextDispose(lctx);
