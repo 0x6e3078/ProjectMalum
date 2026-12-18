@@ -481,7 +481,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
         d.blend = MFWS_BLEND_PLUS_DARKER;
     } else if (!R->blendOn) {
         d.blend = MFWS_BLEND_NONE;
-    } else if (R->sRGB == 1 && R->dRGB == 5 && R->sA == 1 && R->dA == 5 && R->opRGB == 0 && R->opA == 0) {
+    } else if (rv_source_over(R)) {
         d.blend = MFWS_BLEND_SOVER;
     } else if (R->sRGB <= 10 && R->dRGB <= 10 && R->sA <= 10 && R->dA <= 10 && R->opRGB <= 4 && R->opA <= 4) {
         d.blend = MFWS_BLEND_STATE;
