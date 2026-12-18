@@ -54,6 +54,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_sdhci_rw` | `0` | Set to `1` to allow writes through the SD block device. |
 | `ravyn_sdhci_no_uhs` | `0` | Set to `1` to skip the 1.8 V UHS pass and use 3.3 V. |
 | `ravyn_sdhci_no_dma` | `0` | Set to `1` to use programmed I/O for SD transfers. |
+| `malum_sd_retune` | `1` | SD bus error recovery after init: a CRC/timeout error at SDR104/SDR50 re-runs CMD19 tuning before the retry; two re-tunes without a good transfer (or a failed tuning run), or three errors at DDR50, drop one speed step (SDR104 → SDR50 → DDR50 → HS). `BusMode`, `BusRetunes` and `BusSpeedStepDowns` on `RavynPi5SDHCI` show the result. `0` keeps the old three plain retries. |
 | `malum_sd_bench` | `0` | Set to `1` to run the 8 MiB sequential read benchmark during SD init. |
 | `malum_sd_removable` | `0` | Set to `1` to report the startup microSD as removable/ejectable and log `gio_aon[5]` insert/remove transitions (presence only; the startup card is never re-initialized). |
 | `malum_sd_hotplug` | `1` | When the startup disk is not on the SD card: after root, watch SD_CDET_N (pull-up applied on `aon_gpio5`), initialize and publish an inserted card, unpublish it and power the slot off on removal, and support Eject. Hot-inserted cards follow `ravyn_sdhci_rw` (read-only by default). `0` disables it. |
