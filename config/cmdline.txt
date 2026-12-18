@@ -1,0 +1,1 @@
+root=PARTUUID={root_uuid}

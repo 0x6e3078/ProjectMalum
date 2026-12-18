@@ -95,5 +95,25 @@ class TestAddPartition(unittest.TestCase):
             gpt.add_partition(img, 4 << 20, ISC, "iSC")
 
 
+class TestPartitions(unittest.TestCase):
+    def test_lists_used_entries_with_identity(self) -> None:
+        img = disk([(APFS, 2048, 8191)])
+        gpt.add_partition(img, 4 << 20, ISC, "iSC", unique_guid=uuid.UUID(int=99))
+        parts = gpt.partitions(img)
+        self.assertEqual([p["index"] for p in parts], [1, 2])
+        self.assertEqual(parts[0]["type"], APFS)
+        self.assertEqual(parts[0]["guid"], str(uuid.UUID(int=2)).upper())
+        self.assertEqual((parts[0]["first_lba"], parts[0]["last_lba"]), (2048, 8191))
+        self.assertEqual(parts[1]["name"], "iSC")
+        self.assertEqual(parts[1]["guid"], str(uuid.UUID(int=99)).upper())
+        self.assertEqual(gpt.disk_guid(img), str(uuid.UUID(int=1)).upper())
+
+    def test_rejects_corrupt_entries(self) -> None:
+        img = disk([(APFS, 2048, 8191)])
+        img.getbuffer()[1024 + 40] ^= 1
+        with self.assertRaises(ValueError):
+            gpt.partitions(img)
+
+
 if __name__ == "__main__":
     unittest.main()

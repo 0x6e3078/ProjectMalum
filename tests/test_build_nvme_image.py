@@ -69,6 +69,40 @@ class TestProvisionDataHost(unittest.TestCase):
         netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
         self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c", "/usr/sbin/networksetup -detectnewhardware"])
 
+    def test_graphics_keeps_window_server_and_sshd_without_root_key(self) -> None:
+        with mock.patch("os.chown"):
+            bni.provision_data(self.data, None, None, ntp_server=None, enable_sshd=True, graphics=True)
+        disabled = self.disabled()
+        self.assertNotIn("com.apple.WindowServer", disabled)
+        self.assertNotIn("com.apple.DumpPanic", disabled)
+        self.assertFalse(disabled["com.openssh.sshd"])
+        self.assertTrue(disabled["com.apple.mobileactivationd"])
+        self.assertFalse((self.data / "private/var/root/.ssh").exists())
+        self.assertEqual((self.data / "private/etc/ssh/sshd_config.d/000-malum.conf").read_text(), "UsePAM no\n")
+
+
+class TestBootCommand(unittest.TestCase):
+    GUID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+
+    def test_renders_the_repository_template(self) -> None:
+        line = bni.boot_command(bni.CMDLINE_TEMPLATE.read_text(), self.GUID)
+        self.assertEqual(line, f"root=PARTUUID={self.GUID.upper()}\n")
+
+    def test_rejects_bad_templates_and_guids(self) -> None:
+        for template in ("root=/dev/disk0s2", "a root=PARTUUID={root_uuid}\nb", "root=PARTUUID={root_uuid} root=x",
+                         "root=PARTUUID={root_uuid} {root_uuid}"):
+            with self.assertRaises(ValueError, msg=template):
+                bni.boot_command(template, self.GUID)
+        with self.assertRaises(ValueError):
+            bni.boot_command("root=PARTUUID={root_uuid}", "not-a-guid")
+
+    def test_parser_defaults_keep_the_old_cli(self) -> None:
+        args = bni.build_parser().parse_args([])
+        self.assertEqual((args.size, args.out, args.boot_dir, args.account), ("48g", Path("build/work/malum-nvme.img"),
+                                                                              None, None))
+        self.assertFalse(args.no_xart_role)
+        self.assertFalse(args.require_group)
+
 
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")
 class TestProvisionData(unittest.TestCase):
