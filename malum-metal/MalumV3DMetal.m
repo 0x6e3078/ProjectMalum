@@ -13523,15 +13523,68 @@ typedef struct {
 }
 @end
 
+/* The iOS Simulator's Metal host. CoreSimulator runs two SimMetalHost XPC services per booted
+ * device ("SimMetalHost (<device>: render-server)" for the simulated backboardd, "SimMetalHost
+ * (<device>: default)" for the simulated apps); each replays the simulated device's Metal calls
+ * on this one. They differ from applications in two ways, both limited to them:
+ * - they stop before replaying anything unless the host device is in an Apple GPU family
+ *   (rv_claims_apple_families);
+ * - the simulated CoreAnimation's shader libraries are iOS Simulator metallibs, which Metal's
+ *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
+#include "metallib_retag.h"
+static BOOL rv_is_sim_metal_host(void) {
+    static int sIs = -1;
+    int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
+    if (is < 0) {
+        is = malum_has_prefix(getprogname(), "SimMetalHost") ? 1 : 0;
+        __atomic_store_n(&sIs, is, __ATOMIC_RELAXED);
+    }
+    return is ? YES : NO;
+}
+/* processes that get Apple1..Apple7 from -supportsFamily: (applications get Common1 only) */
+static BOOL rv_claims_apple_families(void) {
+    return rv_is_sim_metal_host();
+}
+static void rv_sim_host_note(void) {
+    static int sLogged = 0;
+    if (__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED)) return;
+    char b[200];
+    snprintf(b, sizeof(b),
+             "%s: iOS Simulator Metal host: Apple GPU families 1-7 reported, simulator metallibs "
+             "loaded as macOS",
+             getprogname());
+    malum_public_log(b);
+}
+/* A copy of a library's data with its header retagged as macOS, as dispatch data (Metal's
+ * library builder maps the argument with the dispatch data API: an NSMutableData crashed there),
+ * or nil when data needs no retag. The caller releases it. */
+static id rv_sim_retagged_library_data(id data) {
+    if (!data || ![data respondsToSelector:@selector(length)] || ![data respondsToSelector:@selector(bytes)])
+        return nil;
+    const NSUInteger len = [data length];
+    if (len < MALUM_MTLB_HEADER_MIN) return nil;
+    const uint8_t *src = (const uint8_t *)[data bytes];
+    if (!malum_mtlb_needs_macos_retag(src, len)) return nil;
+    uint8_t *copy = (uint8_t *)malloc(len);
+    if (!copy) return nil;
+    memcpy(copy, src, len);
+    malum_mtlb_retag_macos(copy, len);
+    id dd = dispatch_data_create(copy, len, nil, nil /* DISPATCH_DATA_DESTRUCTOR_DEFAULT: copies */);
+    free(copy);
+    if (dd) rv_sim_host_note();
+    return dd;
+}
+
 @implementation RavynV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
 /* MTLAddDevice sends these to every new device in a process that runs code built for another platform
  * (Maps is one), so that libraries for that platform can be loaded. Without them Maps aborts on an
- * unrecognized selector while registering the device. Our compiler takes AIR from any platform. */
+ * unrecognized selector while registering the device. Our compiler takes AIR from any platform.
+ * The iOS Simulator's Metal host replays another platform's libraries, so it always allows them. */
 - (BOOL)allowLibrariesFromOtherPlatforms {
-    return _allowLibrariesFromOtherPlatforms;
+    return _allowLibrariesFromOtherPlatforms || rv_is_sim_metal_host();
 }
 - (void)setAllowLibrariesFromOtherPlatforms:(BOOL)allow {
     _allowLibrariesFromOtherPlatforms = allow;
@@ -13756,7 +13809,15 @@ typedef struct {
      * Common2 and Common3 more than this device has (counting occlusion queries, indirect
      * command buffers): applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
-    return family == 3001 ? YES : NO;
+    if (family == 3001) return YES;
+    /* The iOS Simulator's Metal host asks for Apple1 to Apple8 (1001-1008) and gives up on the
+     * host GPU unless one of them is supported; Apple1-Apple7 is the set the simulator was
+     * brought up with on this device. Its other capability queries get the usual answers. */
+    if (family >= 1001 && family <= 1007 && rv_claims_apple_families()) {
+        rv_sim_host_note();
+        return YES;
+    }
+    return NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this
  * device lacks (BC or PVRTC texture compression) */
@@ -15519,6 +15580,13 @@ static void malum_warn_stub_library(void) {
     return [self newDefaultLibrary];
 }
 - (id)newLibraryWithData:(id)data error:(NSError **)err {
+    if (RV_APP_LIBS && rv_is_sim_metal_host()) {
+        id retagged = rv_sim_retagged_library_data(data);
+        rv_lib1_fn f_ = retagged ? (rv_lib1_fn)rv_base_imp(@selector(newLibraryWithData:error:)) : NULL;
+        id lib = f_ ? f_(self, @selector(newLibraryWithData:error:), retagged, err) : nil;
+        if (retagged) [retagged release];
+        if (f_) return lib;
+    }
     RV_BASE_LIB1(newLibraryWithData:error:, data);
     (void)data;
     if (err) *err = nil;
