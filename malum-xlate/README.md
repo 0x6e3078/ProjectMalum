@@ -1,23 +1,25 @@
-# `malum-xlate` — Pure-EL1 Apple Silicon → ARMv8.2-A Binary Translator & Boot Shim
+# malum-xlate
 
-`malum-xlate` statically translates a stock Apple Silicon (`arm64e`, `vma2`) macOS 27.2.1 XNU kernelcache so it runs **bare-metal at EL1 on standard ARMv8.2-A Cortex-A76 silicon** (Raspberry Pi 5 / `BCM2712`) with **zero Stage-2 virtualization (`HCR_EL2.VM = 0`)** and **zero runtime hypervisor trap overhead**.
+Rewrites a stock Apple silicon (`arm64e`, `vma2`) macOS 27.2.1 XNU kernelcache ahead of time so it runs
+bare-metal at EL1 on the Pi 5's Cortex-A76 cores (ARMv8.2-A, `BCM2712`). Stage-2 translation stays off
+(`HCR_EL2.VM = 0`).
 
-## Key Components
+## Files
 
-| File | Role |
+| File | What it does |
 |---|---|
-| `malum_xlate.py` | Static ARM64e kernelcache translator: neutralizes Apple-proprietary PAC / APRR / SPRR / GXF / AIC instructions and maps Apple `vma2` assumptions onto standard ARMv8.2-A EL1 |
-| `malum_el1_shim.c` | Bare-metal EL1/EL2 boot trampoline, Apple `boot_args` constructor, BCM2712 GIC-400 + PL011 UART + generic timer handoff, and TrustCache v2 staging |
-| `inject_el1_shim.py` | Injects the EL1 shim and platform patches cleanly into the translated kernelcache |
-| `malum_el2.S` / `malum_el2.c` | Minimal EL2 → EL1 drop stub (`HCR_EL2.VM = 0` — strictly disables Stage-2 translation!) |
-| `malum_pack.py` | Packs the Apple DeviceTree, TrustCache and translated `vma2` Mach-O into the Pi 5 kernel image. Requires the matching 24 MHz armstub at boot. |
-| `build_armstub.py` | Builds the Pi 5 EL3 firmware and its notices from pinned TF-A sources |
-| `malum_audit.py` | Verifies zero untranslated Apple-proprietary encodings, valid branch fixups, and TrustCache sorting |
-| `extract_ipsw.py` | Extracts the `vma2` kernelcache, DeviceTree and TrustCaches (optionally OS/Cryptex images) from a local IPSW into the default `build/` paths the other tools read |
-| `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and empty CHRP NVRAM bank builder used by `malum_pack.py` (`python3 malum-xlate/appledt.py DT.bin` dumps a DeviceTree) |
-| `build_nvme_image.py` / `gpt.py` | Builds the NVMe disk image on a Mac (see below); `gpt.py` appends the iSC partition to its GPT |
-| `tryboot.txt` | Bootloader config used instead of `config.txt` for one `tryboot` reboot; boots `malum/kernel_2712.img` |
-| `config.pi5.txt` | Raspberry Pi 5 EEPROM/firmware configuration (`arm_64bit=1`, PCIe Gen 3, UART, VideoCore HDMI) |
+| `malum_xlate.py` | The translator. Neutralizes Apple's PAC, APRR, SPRR, GXF and AIC instructions and maps the `vma2` kernel's assumptions onto plain ARMv8.2-A EL1. |
+| `malum_el1_shim.c` | EL1/EL2 boot trampoline. Builds Apple's `boot_args`, hands over the BCM2712 GIC-400, PL011 UART and generic timer, and stages TrustCache v2. |
+| `inject_el1_shim.py` | Injects the EL1 shim and platform patches into the translated kernelcache. |
+| `malum_el2.S` / `malum_el2.c` | Small EL2 stub that drops to EL1 with `HCR_EL2.VM = 0`. |
+| `malum_pack.py` | Packs the Apple DeviceTree, TrustCache and translated `vma2` Mach-O into the Pi 5 kernel image. Needs the matching 24 MHz armstub at boot. |
+| `build_armstub.py` | Builds the Pi 5 EL3 firmware and its notices from pinned TF-A sources. |
+| `malum_audit.py` | Checks that no untranslated Apple-only encodings are left, branch fixups are valid and the TrustCache is sorted. |
+| `extract_ipsw.py` | Pulls the `vma2` kernelcache, DeviceTree and TrustCaches (and optionally the OS/Cryptex images) out of a local IPSW into the `build/` paths the other tools read by default. |
+| `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and an empty CHRP NVRAM bank builder, both used by `malum_pack.py`. `python3 malum-xlate/appledt.py DT.bin` dumps a DeviceTree. |
+| `build_nvme_image.py` / `gpt.py` | Builds the NVMe disk image on a Mac (below). `gpt.py` appends the iSC partition to its GPT. |
+| `tryboot.txt` | Bootloader config read instead of `config.txt` for one `tryboot` reboot. Boots `malum/kernel_2712.img`. |
+| `config.pi5.txt` | Pi 5 EEPROM/firmware config (`arm_64bit=1`, PCIe Gen 3, UART, VideoCore HDMI). |
 
 ## Preparing the kernelcache from a local IPSW
 
@@ -73,13 +75,13 @@ Requires Python 3.10+. Run from the repository root.
 
 ## Pi 5 system counter
 
-This experimental BCM2712 build targets macOS 27.2.1 (26B131), little-endian
-ARM64 with 16 KiB XNU pages. It matches the 24 MHz timebase assumed by some
-macOS deadline calculations. CPU, GPU and HDMI clock settings are independent.
+Some macOS deadline calculations assume a 24 MHz timebase. Stock Pi 5 firmware runs the counter at 54 MHz, so
+we build our own EL3 firmware (armstub) that runs it at 24 MHz. It's experimental and targets macOS 27.2.1
+(26B131), little-endian ARM64 with 16 KiB XNU pages. CPU, GPU and HDMI clock settings don't depend on it.
 
-On Linux use Python 3.10+, GNU tar, patch, Make, GCC and binutils with the
-`aarch64-linux-gnu-` prefix. Tested with GCC 14.2 and Make 4.4.1.
-The builder checks the SHA-256 of the TF-A v2.16.0 archive before extraction.
+On Linux you need Python 3.10+, GNU tar, patch, Make, GCC and binutils with the `aarch64-linux-gnu-` prefix.
+Tested with GCC 14.2 and Make 4.4.1. The builder checks the SHA-256 of the TF-A v2.16.0 archive before
+extracting it.
 
 ```bash
 mkdir -p build/downloads
@@ -98,47 +100,39 @@ at the root of `MALUM_TFTP_DIR` before using `--deploy-tftp`.
 Keep the kernel and firmware together when upgrading or rolling back. To
 return to a stock-counter build restore its kernel and original config.
 
-TF-A runs at EL3 before the kernel. It programs the local prescaler to
-`round(2^31 × 24 / 54)` and measures counter ticks against the independent
-1 MHz system timer over 10 ms. An error of 0.5% or more, a stalled timer
-or an excessive sampling delay stops boot. PSCI sets `CNTFRQ_EL0` on each
-core. EL2 checks the rate before entering XNU, which gets a 32-bit root
-frequency and two 64-bit timer properties per CPU. Stock 54 MHz firmware
-will stop at this check.
+TF-A runs at EL3 before the kernel. It sets the local prescaler to `round(2^31 × 24 / 54)` and measures counter
+ticks against the separate 1 MHz system timer over 10 ms. Boot stops on an error of 0.5% or more, a stalled
+timer or too long a sampling delay. PSCI sets `CNTFRQ_EL0` on each core. EL2 checks the rate before entering
+XNU, which gets a 32-bit root frequency and two 64-bit timer properties per CPU. Stock 54 MHz firmware stops at
+this check.
 
-For a board test capture J14 at 115200 8N1 with `--console debug`.
-Look for `Malum: verified counter 24000000 Hz` and
-`CNTFRQ=0x00000000016e3600`. Confirm all four cores start and compare a
-timed sleep against an external clock. Host tests cannot establish the
-physical rate, desktop responsiveness or successful boot.
+To test on a board, pack with `--console debug` and capture J14 at 115200 8N1. Look for
+`Malum: verified counter 24000000 Hz` and `CNTFRQ=0x00000000016e3600`. Check that all four cores start, and
+time a sleep against an external clock. Host tests can't tell you the physical rate, how responsive the desktop
+is, or whether it boots.
 
 ## Preserving the userspace corecrypto self-test on 26B131
 
-On an SD installation with the original `cc_fips_test`, rewriting instructions in
-`libcorecrypto.dylib` changes the bytes covered by its startup HMAC. The Pi 5
-reported `fipspost_post_integrity: -74` and panicked after the process exited.
-The experimental EL1 shim now emulates Tier 1 substitutions on the 36 aligned
-16 KiB pages that overlap `__TEXT,__text`, including faults outside that section
-on the first or last page. Other writable pages retain the existing rewrite path.
+With the original `cc_fips_test` on an SD install, rewriting instructions in `libcorecrypto.dylib` changes
+bytes that its startup HMAC covers. The Pi 5 reported `fipspost_post_integrity: -74` and panicked after the
+process exited. The EL1 shim, still experimental, now emulates Tier 1 substitutions on the 36 aligned 16 KiB
+pages that overlap `__TEXT,__text`, including faults outside that section on the first or last page. Other
+writable pages still go through the existing rewrite path.
 
-The little-endian vma2 build uses a 64-byte sample at page offset `0x3000`
-inside the checked section on every page. Matching an FNV-1a fingerprint only
-prevents writes. It grants no permissions and cannot validate the code. A collision
-can cause extra traps. A changed sample can miss protection. Revalidate the page
-layout and samples before supporting a new cache. Remove this exception when
-translation can preserve the original bytes for all executable mappings.
+On the little-endian vma2 build we sample 64 bytes at page offset `0x3000`, inside the checked section, on every
+page. A matching FNV-1a fingerprint only stops us writing to the page. It grants no permissions and can't
+validate the code. A collision can cause extra traps, and a changed sample can miss protection. Revalidate the
+page layout and samples before supporting a new cache. This exception should go once translation can keep the
+original bytes for all executable mappings.
 
-Repeated traps can slow cryptographic work. The shim uses Malum's existing
-substitutions, including unauthenticated branches, ignored DIT writes and ISB
-for SB. It preserves flags, reads branch targets before changing LR and writes
-zero for decoded MOV-from-XZR substitutions. On the emulation path unsupported
-counter reads go to XNU's illegal-instruction handler. This change leaves the
-separate kernel integrity bypass in `malum_xlate.py` and the NVMe installer's
-replacement of `cc_fips_test` unchanged. It provides no FIPS certification.
+Repeated traps can slow down crypto work. The shim uses Malum's existing substitutions, such as unauthenticated
+branches, ignored DIT writes and ISB for SB. It preserves flags, reads branch targets before changing LR, and
+writes zero for decoded MOV-from-XZR substitutions. On the emulation path, unsupported counter reads go to XNU's
+illegal-instruction handler. None of this touches the separate kernel integrity bypass in `malum_xlate.py` or
+the NVMe installer's replacement of `cc_fips_test`. It doesn't give you FIPS certification.
 
-The build uses checked-in fingerprints. To reproduce them locally, use the
-arm64e `.01` subcache from the 26B131 OS cryptex. The generator verifies the
-SHA-256 of the entire page span before emitting any output.
+The build uses checked-in fingerprints. To regenerate them, you need the arm64e `.01` subcache from the 26B131
+OS cryptex. The generator checks the SHA-256 of the whole page span before it writes anything.
 
 ```bash
 export MALUM_DYLD_01=/path/to/dyld_shared_cache_arm64e.01
@@ -146,15 +140,13 @@ python3 malum-xlate/corecrypto_pages.py "$MALUM_DYLD_01" | cmp - malum-xlate/cor
 python3 tests/test_el0_translate.py -v
 ```
 
-Without that input the host test uses synthetic pages. With it the test also
-compares every byte, checks the stored HMAC and demonstrates a mismatch after
-the old exhaustive page scan.
+Without that file the host test uses synthetic pages. Given the real subcache it also compares every byte,
+checks the stored HMAC and reproduces the mismatch the old exhaustive page scan caused.
 
-On one Pi 5 (8 GB) with the original userspace test on the same 26B131 SD
-installation, the J14 log at `154584f` showed 22 passes, an integrity failure
-and a panic. With the kernel from `27ec006`, all 23 tests passed, including
-`fipspost_post_integrity`. The test returned true and launchd reported
-`Early boot complete`. This verifies the startup check for that boot only.
+Tested on one 8 GB Pi 5, original userspace test, same 26B131 SD install. At `154584f` the J14 log showed 22
+passes, an integrity failure and a panic. With the kernel from `27ec006` all 23 tests passed, including
+`fipspost_post_integrity`. The test returned true and launchd reported `Early boot complete`. It only proves the
+startup check passed on that boot.
 
 ## Booting from Raspberry Pi OS with tryboot
 
@@ -273,10 +265,14 @@ sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```
 
+## Notes
 
-## Architectural Guarantees
-
-- **Pure EL1 execution:** `HCR_EL2.VM = 0` — macOS owns the MMU, page tables, exceptions, and physical RAM directly at native Cortex-A76 clock speed.
-- **Native PSCI shutdown and restart:** `inject_el1_shim.py` patches XNU's `halt_all_cpus(reboot)` (in both fresh and `--reinject` modes) to issue `HVC #0` with PSCI `SYSTEM_OFF` (`0x84000008`) or `SYSTEM_RESET` (`0x84000009`), and `malum_el2.c` flushes the PL011 UART before forwarding the call to Pi 5 firmware via `SMC #0`.
-- **No Apple binaries distributed:** All scripts operate on a legally obtained macOS 27.2.1 IPSW / `vma2` kernelcache supplied by the user.
-- **Clean-room KPI resolution:** Works hand-in-hand with [`malum-kext`](../malum-kext/) so every kernel hook is resolved dynamically from the target kernelcache symbol/Mach-O layout.
+- With `HCR_EL2.VM = 0`, macOS owns the MMU, page tables, exceptions and physical RAM directly, at the
+  Cortex-A76's full clock speed.
+- Shutdown and restart go through PSCI. `inject_el1_shim.py` patches XNU's `halt_all_cpus(reboot)` (in fresh and
+  `--reinject` modes) to issue `HVC #0` with PSCI `SYSTEM_OFF` (`0x84000008`) or `SYSTEM_RESET` (`0x84000009`).
+  `malum_el2.c` flushes the PL011 UART, then forwards the call to the Pi 5 firmware with `SMC #0`.
+- No Apple binaries are distributed. Every script works on a legally obtained macOS 27.2.1 IPSW / `vma2`
+  kernelcache that you supply.
+- Together with [`malum-kext`](../malum-kext/), every kernel hook is resolved from the target kernelcache's
+  symbols and Mach-O layout.
