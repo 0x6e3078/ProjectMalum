@@ -67,6 +67,7 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `pi5_pwrbtn_poll_ms` | `20` | Power-button sample period, 5–25 ms. |
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
+| `malum_usb_quirks` | `1` | Program the Pi 5 DT's DWC3 settings on both RP1 xHCIs: AXI pipe limit 8 (field 7), TX threshold 2 packets / burst 8, park mode off (SS/HS/FS-LS), enhanced FS NAK, no receiver detection in P3. `0` restores the earlier register values (pipe field 8, no quirk bits). |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |
 | `pi5_v3d_irq` | `1` | Enable V3D hub and core interrupts from the packed device tree. |
 | `pi5_v3d_irq_spin` | `200` | Initial spin before waiting for an interrupt, in microseconds. |
