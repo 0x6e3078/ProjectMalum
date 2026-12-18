@@ -141,11 +141,16 @@ def main() -> None:
         "-std=c++20",
         "-ffreestanding",
         "-nostdlib",
+        "-nostdinc++",
         "-O2",
         "-ffunction-sections",
         "-fdata-sections",
         "-mcpu=cortex-a76",
         "-mgeneral-regs-only",
+        # XNU ARM64 reserves x18 as the platform register and does not preserve it across IRQs/traps;
+        # keep x29 as a valid frame pointer for XNU stack unwinding.
+        "-ffixed-x18",
+        "-fno-omit-frame-pointer",
         # DMA rings and buffers are ml_io_map()ped as Device memory, where misaligned accesses fault;
         # without this, clang merges byte loads (e.g. read_le16 at an odd offset) into ldurh.
         "-mstrict-align",
