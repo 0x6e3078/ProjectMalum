@@ -4405,6 +4405,16 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
     rv_heap_unlock(&gRvMapLock);
     return b->_contents;
 }
+extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
+@interface NSObject (MalumResolve)
++ (BOOL)resolveInstanceMethod:(SEL)sel;
+@end
+static void *rv_buf_null_getter(id self, SEL cmd) {
+    (void)self;
+    (void)cmd;
+    return NULL;
+}
+
 @implementation MalumV3DBuffer
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -4522,7 +4532,21 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
 - (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
 /* MPSGraphTensorData asks buffers for their surface (Geekbench GPU crashed on the missing
  * selector). Only newBufferWithIOSurface: buffers have one; the rest answer NULL, like Apple's. */
-- (void *)iosurface { return _iosurface; }
+- (void *)iosurface {
+    return _iosurface;
+}
+/* MPSGraph also asks for ANE-side surfaces (_aneIOSurface and friends). A V3D buffer has none, so any
+ * getter with IOSurface/iosurface in its name and no arguments answers NULL; each name is logged once. */
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    const char *n = sel ? sel_getName(sel) : NULL;
+    if (n && !strchr(n, ':') && (strstr(n, "IOSurface") || strstr(n, "iosurface"))) {
+        char b[160];
+        snprintf(b, sizeof(b), "MTLBuffer -%s: no surface on V3D, answering NULL", n);
+        malum_public_log(b);
+        return class_addMethod((id)self, sel, (void *)rv_buf_null_getter, "^v@:");
+    }
+    return [super resolveInstanceMethod:sel];
+}
 - (uint32_t)boHandle { return _boHandle; }
 - (void)didModifyRange:(NSRange)range {
     (void)range;
