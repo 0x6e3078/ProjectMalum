@@ -1,33 +1,38 @@
-# `malum-air2v3d` — Apple Metal AIR → Mesa NIR → Broadcom V3D 7.1.7 QPU Shader Compiler
+# malum-air2v3d
 
-`malum-air2v3d` translates Apple Intermediate Representation (**AIR** — LLVM bitcode inside macOS `.metallib` archives) into **Mesa NIR** and compiles it via Mesa's Broadcom **V3D 7.1.7** backend into native 64-bit **VideoCore VII QPU machine code**.
+Turns Apple's AIR shaders (LLVM bitcode inside macOS `.metallib` archives) into 64-bit VideoCore VII QPU code.
+AIR goes to Mesa NIR first, and Mesa's Broadcom V3D 7.1.7 backend does the rest.
 
 ## Metal runtime
 
-The active plug-in compiles AIR in process using [runtime/](runtime/). It shares the
-Mesa 26.3.2 build, V3D hardware definitions and resources with the renderer. Use the
-[Metal build and tests](../malum-metal/README.md) from the repository root.
-The runtime contains the AIR translator, LLVM cleanup passes, stitch reflection
-and compute pipeline code. Fixed render programs use the separate
-[shader compiler and hash manifest](../malum-metal/shaders/).
+The plug-in compiles AIR in process with [runtime/](runtime/): the AIR translator, LLVM cleanup passes, stitch
+reflection and compute pipeline code. It shares the Mesa 26.3.2 build, the V3D hardware definitions and
+resources with the renderer. Build and test it with [malum-metal](../malum-metal/README.md), from the repo root.
+Fixed render programs go through a separate [shader compiler and hash manifest](../malum-metal/shaders/).
 
-The four `runtime/mfcs_*_air.h` arrays embed AIR for the corresponding copy, fill
-and mip-generation Metal sources. Regenerate on an Apple silicon Mac with
-`xcrun clang -framework Foundation -framework Metal tests/graphics/mfcs/mip_air_gen.m -o build/mip_air_gen`.
-The generator header lists the source, output, kernel name and prefix for each invocation.
-Review changes in emitted bitcode when changing Xcode versions.
+The four `runtime/mfcs_*_air.h` arrays embed AIR for the matching copy, fill and mip-generation Metal sources.
+Regenerate them on an Apple silicon Mac with:
 
-## Historical offline compiler results
+```bash
+xcrun clang -framework Foundation -framework Metal tests/graphics/mfcs/mip_air_gen.m -o build/mip_air_gen
+```
 
-The following measurements and CMake instructions apply only to the standalone
-`src/` experiment. They do not measure runtime shader coverage.
+The generator's header lists the source, output, kernel name and prefix for each run. If you switch Xcode
+versions, look over what changed in the emitted bitcode.
 
+## Old offline compiler results
 
-- **33 / 33 (100%)** stock macOS 27 `SkyLightShaders.air64.metallib` shaders compiled cleanly to V3D 7.1.7 QPU instructions at **4× thread occupancy** with **0 register spills**.
-- Supports Vertex (`VS` + Coordinate Shader), Fragment (`FS` with `PIPE_LOGICOP_COPY` and `BGRA` R/B swap), and Compute (`CS` for CSD) stages.
-- Supports AIR 2.9 function constants (`[[function_constant(N)]]`), TMU texture sampling (`air.sample_texture_2d`), UBO/SSBO buffer reflection, and full QPU disassembly output.
+The standalone `src/` experiment compiled all 33 of the stock macOS 27 `SkyLightShaders.air64.metallib`
+shaders to V3D 7.1.7 QPU instructions, at 4× thread occupancy and with 0 register spills. That's the
+offline compiler only, and it says nothing about shader coverage in the runtime. The build steps below are for
+that experiment too.
 
-## Building & Testing
+It handles vertex shaders (`VS` plus the coordinate shader), fragment shaders (`FS` with `PIPE_LOGICOP_COPY` and
+the `BGRA` R/B swap) and compute for CSD (`CS`). AIR 2.9 function constants (`[[function_constant(N)]]`) work, as
+do TMU texture sampling through `air.sample_texture_2d` and UBO/SSBO buffer reflection. It can also dump full QPU
+disassembly.
+
+## Building and testing
 
 ```bash
 ./malum-air2v3d/build_air2v3d.sh
