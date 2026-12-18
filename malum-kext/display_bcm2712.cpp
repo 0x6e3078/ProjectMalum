@@ -1998,6 +1998,12 @@ HvsChannelSnapshot c0_channel_snapshot(uint32_t channel) noexcept {
             g_hvs.rd32(0x44u + regs), g_hvs.rd32(0x48u + regs) & kHvsListAddressMask};
 }
 
+// The same snapshot through the revision-aware accessors (C0 or D0).
+HvsChannelSnapshot hvs_channel_snapshot(uint32_t channel) noexcept {
+    return {g_hvs.rd32(hvs_ctrl0_reg(channel)), g_hvs.rd32(hvs_lptrs_reg(channel)) & kHvsListAddressMask,
+            g_hvs.rd32(hvs_status_reg(channel)), g_hvs.rd32(hvs_dl_reg(channel)) & kHvsListAddressMask};
+}
+
 bool read_c0_linear_plane(uint32_t channel, uint32_t list, HvsPlane &plane, uint32_t &ctl0) noexcept {
     // C0 single-plane, linear, unscaled RGBA8888. Source size is word 3,
     // address words 5 and 6, and the optional pitch field is in word 7.
@@ -3047,11 +3053,15 @@ namespace {
 bool secondary_cursor_slots_free() noexcept {
     constexpr uint32_t first = list_base(true);
     constexpr uint32_t end = filter_address(true) + hvs::filter_words;
+    if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return false;
+    const uint32_t revision = g_hvs.rd32(0u) & 0xffu;
+    if (revision != 0x53u && revision != 0x54u) return false;
+    g_hvs_d0 = revision == 0x54u;
     // The primary cursor may already own the preceding three slots. Check the
     // head and the currently executing list of every channel for overlap.
     for (uint32_t channel = 0; channel < 3u; ++channel) {
         if (g_secondary.fb_dram && channel == g_secondary.port) continue;
-        const auto snapshot = c0_channel_snapshot(channel);
+        const auto snapshot = hvs_channel_snapshot(channel);
         if (!snapshot.enabled()) continue;
         const uint32_t starts[2] = {snapshot.head, snapshot.list};
         for (uint32_t start : starts) {
