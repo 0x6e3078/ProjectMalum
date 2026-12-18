@@ -121,6 +121,20 @@ struct HidDeviceCtx {
     uint8_t fail_count; /* consecutive recoveries without a good report */
     bool needs_reset;
     bool got_report;
+    /* Kept so the watchdog can re-add a Disabled endpoint (Pectin hid_watchdog_locked). */
+    uint8_t speed;
+    uint8_t root_port; /* 1-based root hub port */
+    uint8_t xhci_ival; /* Endpoint Context Interval (period = 125 us << xhci_ival) */
+    uint8_t readd_tries;
+    uint32_t route_str;
+    uint32_t tt_word;
+    /* Delivery statistics (HIDSTAT) and watchdog pacing. */
+    uint32_t reports;
+    uint32_t errors;
+    uint32_t recovers;
+    uint32_t stat_last_reports;
+    uint64_t next_recover_us;
+    uint64_t next_stat_us;
     uint32_t tr_enq;
     DmaPage ep_ring;
     DmaPage report_buf;
@@ -571,6 +585,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
         if (h.active && h.hc_idx == hc.idx && h.slot_id == slot_id && h.ep_dci == ep_id) {
             if (cc == usb::kCompSuccess || cc == usb::kCompShortPkt) {
                 h.fail_count = 0u;
+                ++h.reports;
                 if (!h.got_report) {
                     h.got_report = true;
                     klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: first HID report\n", hc.idx, slot_id, ep_id);
@@ -580,6 +595,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
                     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.report_md, 0u, 0u);
                 }
             } else {
+                ++h.errors;
                 if (h.err_logs < 8u) {
                     ++h.err_logs;
                     klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: HID xfer cc=%u\n", hc.idx, slot_id, ep_id, cc);
@@ -600,23 +616,129 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_
 
 inline constexpr uint8_t kMaxHidRecoveries = 5u;
 
-/* Reset halted HID interrupt endpoints; a STALL (cc=6) also needs CLEAR_FEATURE(ENDPOINT_HALT). */
+/* Endpoint Context state (xHCI 1.1 6.2.3): 0 Disabled, 1 Running, 2 Halted, 3 Stopped, 4 Error. */
+inline constexpr uint32_t kEpDisabled = 0u, kEpHalted = 2u, kEpStopped = 3u, kEpError = 4u;
+
+uint32_t hid_ep_state(const XhciController &hc, const HidDeviceCtx &h) noexcept {
+    if (!h.slot_id || h.slot_id > kMaxSlotsPerHc || !h.ep_dci || h.ep_dci > 31u ||
+        !hc.dev_ctx[h.slot_id].nc_va)
+        return kEpDisabled;
+    __asm__ volatile("dsb ld" ::: "memory");
+    return *reinterpret_cast<const volatile uint32_t *>(hc.dev_ctx[h.slot_id].nc_va +
+                                                        h.ep_dci * hc.ctx_size) &
+           7u;
+}
+
+/* Reset halted HID interrupt endpoints, at most once per endpoint per 250 ms. Reset Endpoint
+ * zeroes the host's data toggle, so whenever the context was Halted (a STALL, or a babble or
+ * transaction error) the device side is brought back too with CLEAR_FEATURE(ENDPOINT_HALT). */
 void recover_hid_eps_locked(XhciController &hc) noexcept {
+    const uint64_t now = now_usec();
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
         HidDeviceCtx &h = g_usb->hid[i];
-        if (!h.active || h.hc_idx != hc.idx || !h.needs_reset) continue;
+        if (!h.active || h.hc_idx != hc.idx || !h.needs_reset || now < h.next_recover_us) continue;
         h.needs_reset = false;
+        h.next_recover_us = now + 250000ULL;
         if (++h.fail_count > kMaxHidRecoveries) {
             klog("[RAVYN-USB] xHCI%u slot=%u ep=%u: giving up after %u failed recoveries\n", hc.idx,
                  h.slot_id, h.ep_dci, kMaxHidRecoveries);
             continue;
         }
+        ++h.recovers;
+        const bool was_halted = hid_ep_state(hc, h) == kEpHalted;
         reset_halted_ep_locked(hc, h.slot_id, h.ep_dci, h.ep_ring.pa, h.tr_enq, h.tr_pcs);
-        if (h.reset_cc == usb::kCompStall) {
+        if (h.reset_cc == usb::kCompStall || was_halted) {
             (void)usb_control_xfer(hc, h.slot_id, 0x02u, 1u /* CLEAR_FEATURE */, 0u /* ENDPOINT_HALT */,
                                    h.ep_addr, 0u, nullptr, nullptr);
         }
         arm_hid_intr_in(hc, h);
+    }
+}
+
+bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
+                Trb &out_comp) noexcept;
+
+/* Drop and re-add a HID interrupt-IN endpoint the controller left Disabled, on a fresh ring.
+ * Context Entries stays at least what the slot already has, so other endpoints survive. */
+bool readd_hid_ep_locked(XhciController &hc, HidDeviceCtx &h) noexcept {
+    const uint32_t cs = hc.ctx_size;
+    const auto *out_slot = reinterpret_cast<const volatile uint32_t *>(hc.dev_ctx[h.slot_id].nc_va);
+    uint32_t entries = out_slot ? (out_slot[0] >> 27) : 0u;
+    if (entries < h.ep_dci) entries = h.ep_dci;
+    mem_zero(h.ep_ring.nc_va, kHostPageSize);
+    h.tr_enq = 0u;
+    h.tr_pcs = 1u;
+    mem_zero(hc.in_ctx.nc_va, 2048u); /* 33 contexts x 64 bytes */
+    auto *c_icc = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
+    auto *c_slot = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 1u * cs);
+    auto *c_ep = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + h.ep_dci) * cs);
+    c_icc[0] = 1u << h.ep_dci; /* drop */
+    c_icc[1] = 1u | (1u << h.ep_dci);
+    c_slot[0] = (entries << 27) | (static_cast<uint32_t>(h.speed) << 20) | (h.route_str & 0xFFFFFu);
+    c_slot[1] = static_cast<uint32_t>(h.root_port) << 16;
+    c_slot[2] = h.tt_word;
+    const uint64_t tr_dma = to_rp1_dma(h.ep_ring.pa);
+    c_ep[0] = static_cast<uint32_t>(h.xhci_ival) << 16;
+    c_ep[1] = (3u << 1) | (7u << 3) /* Interrupt IN */ | (static_cast<uint32_t>(h.ep_mps) << 16);
+    c_ep[2] = static_cast<uint32_t>(tr_dma & 0xFFFFFFFFULL) | 1u;
+    c_ep[3] = static_cast<uint32_t>(tr_dma >> 32);
+    c_ep[4] = static_cast<uint32_t>(h.ep_mps) | (static_cast<uint32_t>(h.ep_mps) << 16);
+    __asm__ volatile("dsb st" ::: "memory");
+    const uint64_t in_dma = to_rp1_dma(hc.in_ctx.pa);
+    Trb comp{};
+    const bool ok =
+        submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32), 0u,
+                   (kTrbConfigEp << 10) | (static_cast<uint32_t>(h.slot_id) << 24), comp);
+    klog("[RAVYN-USB] HIDWD xHCI%u slot=%u if#%u dci=%u re-add: %s cc=%u state=%u\n", hc.idx, h.slot_id,
+         h.if_num, h.ep_dci, ok ? "ok" : "FAILED", (comp.status >> 24) & 0xFFu, hid_ep_state(hc, h));
+    return ok;
+}
+
+/* HID health check from the worker loop every ~256 ms (from Pectin):
+ *  - an endpoint whose context is Halted/Error although no error event reached us is queued for
+ *    recovery; a Stopped one gets its doorbell rung; a Disabled one is re-added (3 tries);
+ *  - per-interface delivery counts are logged 5 s after arming, then every 10 s while they
+ *    change (plus the first periods), from a fixed line budget. */
+void hid_watchdog_locked(XhciController &hc) noexcept {
+    const uint64_t now = now_usec();
+    static uint32_t s_wd_logs = 0u;
+    static uint32_t s_stat_logs = 0u;
+    for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
+        HidDeviceCtx &h = g_usb->hid[i];
+        if (!h.active || h.hc_idx != hc.idx) continue;
+        const uint32_t st = hid_ep_state(hc, h);
+        if (!h.needs_reset && (st == kEpHalted || st == kEpError)) {
+            if (s_wd_logs < 16u) {
+                ++s_wd_logs;
+                klog(
+                    "[RAVYN-USB] HIDWD xHCI%u slot=%u if#%u dci=%u context state=%u without an error event\n",
+                    hc.idx, h.slot_id, h.if_num, h.ep_dci, st);
+            }
+            h.reset_cc = 0u;
+            h.needs_reset = true;
+        } else if (st == kEpStopped) {
+            ring_db(hc, h.slot_id, h.ep_dci);
+        } else if (st == kEpDisabled && h.readd_tries < 3u) {
+            ++h.readd_tries;
+            if (readd_hid_ep_locked(hc, h) && h.active) {
+                /* The re-added endpoint starts at DATA0: bring the device side there too. */
+                (void)usb_control_xfer(hc, h.slot_id, 0x02u, 1u, 0u, h.ep_addr, 0u, nullptr, nullptr);
+                if (h.active) arm_hid_intr_in(hc, h);
+            }
+        }
+        if (h.active && h.next_stat_us != 0u && now >= h.next_stat_us) {
+            h.next_stat_us = now + 10000000ULL;
+            const bool changed = h.reports != h.stat_last_reports;
+            if (s_stat_logs < 96u && (changed || s_stat_logs < 9u)) {
+                ++s_stat_logs;
+                klog("[RAVYN-USB] HIDSTAT xHCI%u slot=%u if#%u proto=%u dci=%u reports=%u (+%u) errs=%u "
+                     "recov=%u "
+                     "state=%u\n",
+                     hc.idx, h.slot_id, h.if_num, h.proto, h.ep_dci, h.reports,
+                     h.reports - h.stat_last_reports, h.errors, h.recovers, hid_ep_state(hc, h));
+            }
+            h.stat_last_reports = h.reports;
+        }
     }
 }
 
@@ -1330,6 +1452,12 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                             h->report_md = kpi_IOMemoryDescriptor_withPhysicalAddress(
                                 h->report_buf.pa, h->ep_mps, kIODirectionInOut);
                             if (h->report_md && publish_iohid_device(*h)) {
+                                h->speed = static_cast<uint8_t>(speed);
+                                h->root_port = static_cast<uint8_t>(port_idx + 1u);
+                                h->xhci_ival = static_cast<uint8_t>(xhci_ival);
+                                h->route_str = route_str;
+                                h->tt_word = tt_word;
+                                h->next_stat_us = now_usec() + 5000000ULL;
                                 h->active = true;
                                 arm_hid_intr_in(hc, *h);
                             }
@@ -1494,6 +1622,7 @@ void xhci_worker_thread(void *) {
                         teardown_port_slot_locked(hc, p);
                     }
                 }
+                hid_watchdog_locked(hc);
             }
         }
         tick++;
