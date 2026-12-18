@@ -6397,6 +6397,48 @@ int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size
     return no_thread ? 1 : 0;
 }
 
+/* The bounds follow how mfrp_draw binds the slot. A buffer argument
+ * becomes a UBO at the binding's offset (rp_bind_stage): a reference
+ * argument reads its type's size (air.buffer_size), a pointer one anything
+ * after the offset. An attribute buffer is fetched at offset + attr_off +
+ * k * stride, and no Metal vertex format is wider than 16 bytes. */
+int mfrp_buffer_reads(const struct mfrp_draw_state *st, unsigned stage, unsigned slot,
+                      struct mfrp_buffer_reads *r) {
+    memset(r, 0, sizeof(*r));
+    struct mfrp_pipeline *p = st ? st->pipeline : NULL;
+    if (!p || stage > 1 || slot >= MFCS_MAX_BUFFERS) return 0;
+    pthread_mutex_lock(&p->lock);
+    const int xs = p->xlate;
+    pthread_mutex_unlock(&p->lock);
+    if (xs != RP_X_DONE) return 0;
+    const struct rp_stage *rs = stage ? &p->fs : &p->vs;
+    if (rs->info.buffer_mask & (1u << slot)) {
+        const uint32_t size = rs->info.buffer_size[slot];
+        r->arg_end = size ? size : UINT64_MAX;
+        /* rp_cover_draw reads this float4x4 for the draw's bounds */
+        if (!stage && slot == 2 && p->qc_fixed_position && r->arg_end < 64) r->arg_end = 64;
+    }
+    if (stage) return 1;
+    bool fetched = false;
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (unsigned i = 0; i < p->nattrs; i++) {
+        if (p->attr_buf[i] != slot) continue;
+        fetched = true;
+        if (p->attr_off[i] < lo) lo = p->attr_off[i];
+        if (p->attr_off[i] > UINT32_MAX - 16u) return 0;
+        if (p->attr_off[i] + 16u > hi) hi = p->attr_off[i] + 16u;
+    }
+    if (!fetched) return 1;
+    const struct mfrp_vertex_layout *l = &p->layout[slot];
+    /* per vertex (1) or per instance (2); others were refused at creation */
+    if (l->step_function != 1 && l->step_function != 2) return 0;
+    r->stride = l->stride == MFRP_STRIDE_DYNAMIC ? st->vs.buffers[slot].attr_stride : l->stride;
+    r->fetch_lo = lo;
+    r->fetch_hi = hi;
+    r->per_instance = l->step_function == 2;
+    return 1;
+}
+
 /* The key of the variant a pipeline's draws will most likely use, if it can
  * be told without the draw's bindings: fragment textures all sampled through
  * the TMU (keyed by class only: rp_canonical_key), with their argument

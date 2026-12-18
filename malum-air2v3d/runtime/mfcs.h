@@ -418,6 +418,22 @@ int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const st
  * started it), -1 it cannot be (err says why). For callers that must not block on a cold
  * compile. */
 int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size);
+/* What a draw with this state can read of the buffer bound at a vertex (stage 0) or fragment
+ * (stage 1) slot, in bytes from the binding's offset, for callers that copy host memory into GPU
+ * memory before the pass runs (WindowServer's mirrors). 0: not known yet (the pipeline is not
+ * translated); any byte from the offset on may be read. 1: the reads are
+ *   - as a shader argument: [0, arg_end). 0: none; UINT64_MAX: up to the end (a pointer
+ *     argument; a reference argument carries its type's size, air.buffer_size)
+ *   - by the vertex fetch ([[stage_in]], fetch_hi > fetch_lo): element k reads
+ *     [k * stride + fetch_lo, k * stride + fetch_hi), k the vertex index (per_instance 0) or the
+ *     instance index (per_instance 1; at most base instance + instance count - 1). */
+struct mfrp_buffer_reads {
+    uint64_t arg_end;
+    uint32_t stride, fetch_lo, fetch_hi;
+    uint8_t per_instance;
+};
+int mfrp_buffer_reads(const struct mfrp_draw_state *st, unsigned stage, unsigned slot,
+                      struct mfrp_buffer_reads *r);
 /* A translated fixed-position draw with no sampled textures or shader stores. */
 int mfrp_can_join(struct mfrp_pipeline *pipeline);
 /* A colour attachment's store action set while the pass is encoded (setColorStoreAction:atIndex:,
