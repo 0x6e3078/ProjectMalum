@@ -266,7 +266,7 @@ static id rv_app_signature(SEL sel) {
     static struct objc_method_description (*getDesc)(Protocol *, SEL, BOOL, BOOL);
     if (!getProto || !getDesc) {
         getProto = (Protocol * (*)(const char *)) dlsym((void *)-2 /* RTLD_DEFAULT */, "objc_getProtocol");
-        getDesc = (struct objc_method_description (*)(Protocol *, SEL, BOOL, BOOL))dlsym(
+        getDesc = (struct objc_method_description(*)(Protocol *, SEL, BOOL, BOOL))dlsym(
             (void *)-2, "protocol_getMethodDescription");
         if (!getProto || !getDesc) return nil;
     }
@@ -569,7 +569,7 @@ extern void objc_msgSend(void);
 /* the descriptor's swizzle, packed (the identity when it has none) */
 static uint32_t rv_desc_swizzle(id desc) {
     if (!desc || ![desc respondsToSelector:@selector(swizzle)]) return RV_SWIZZLE_IDENTITY;
-    const RvSwizzleChannels c = ((RvSwizzleChannels (*)(id, SEL))objc_msgSend)(desc, @selector(swizzle));
+    const RvSwizzleChannels c = ((RvSwizzleChannels(*)(id, SEL))objc_msgSend)(desc, @selector(swizzle));
     return (uint32_t)c.red | (uint32_t)c.green << 8 | (uint32_t)c.blue << 16 | (uint32_t)c.alpha << 24;
 }
 /* Apply the validated descriptor swizzle. */
@@ -1708,11 +1708,11 @@ static inline BOOL malum_is_cls(id obj, const char *clsName) {
 extern void objc_msgSend(void);
 static NSUInteger rv_msg_u(id o, SEL sel, NSUInteger dflt) {
     if (!o || ![o respondsToSelector:sel]) return dflt;
-    return ((NSUInteger (*)(id, SEL))objc_msgSend)(o, sel);
+    return ((NSUInteger(*)(id, SEL))objc_msgSend)(o, sel);
 }
 static id rv_msg_o(id o, SEL sel) {
     if (!o || ![o respondsToSelector:sel]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(o, sel);
+    return ((id(*)(id, SEL))objc_msgSend)(o, sel);
 }
 static double rv_msg_d(id o, SEL sel, double dflt) {
     if (!o || ![o respondsToSelector:sel]) return dflt;
@@ -1727,7 +1727,7 @@ static float rv_msg_fl(id o, SEL sel, float dflt) {
 static MTLClearColor rv_msg_cc(id o, SEL sel) {
     MTLClearColor z = {0, 0, 0, 0};
     if (!o || ![o respondsToSelector:sel]) return z;
-    return ((MTLClearColor (*)(id, SEL))objc_msgSend)(o, sel);
+    return ((MTLClearColor(*)(id, SEL))objc_msgSend)(o, sel);
 }
 
 /* host time in seconds on the mach_absolute_time clock (what CACurrentMediaTime and
@@ -9198,9 +9198,9 @@ RV_TILE_SETTERS
         }
         MalumV3DTexture *rt0[1] = {_colorTex};
         rv_tex_damage_all(_colorTex);
-        if (rv_tile_dispatch([self rvTileCE], _tilePso, rt0, NULL, NULL, 1, (uint32_t)_colorTex->_width,
-                             (uint32_t)_colorTex->_height, _tileW ? _tileW : 32u, _tileH ? _tileH : 32u, tpt,
-                             why, sizeof(why))) {
+        if (rv_tile_dispatch([self rvTileCE], _tilePso, rt0, NULL, NULL, 1, (uint32_t)_colorTex -> _width,
+                             (uint32_t)_colorTex -> _height, _tileW ? _tileW : 32u, _tileH ? _tileH : 32u,
+                             tpt, why, sizeof(why))) {
             static int sLogs = 0;
             if (sLogs < 8) {
                 ++sLogs;
@@ -10290,8 +10290,8 @@ MALUM_COMMAND_ERRORS("render command encoder")
     if (!bad && rv_msg_o(desc, @selector(rasterizationRateMap)))
         bad = "rasterizationRateMap: variable rasterization rate is not supported on V3D";
     if (!bad && [desc respondsToSelector:@selector(getSamplePositions:count:)] &&
-        ((NSUInteger (*)(id, SEL, void *, NSUInteger))objc_msgSend)(
-            desc, @selector(getSamplePositions:count:), NULL, 0))
+        ((NSUInteger(*)(id, SEL, void *, NSUInteger))objc_msgSend)(desc, @selector(getSamplePositions:count:),
+                                                                   NULL, 0))
         bad = "setSamplePositions:count: custom sample positions are not supported on V3D (programmable "
               "sample positions: NO)";
     {
@@ -10792,7 +10792,7 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
     if (_failed || _ended || !map || ![map respondsToSelector:@selector(getPhysicalIndexForLogicalIndex:)])
         return;
     for (NSUInteger i = 0; i < 8; ++i) {
-        const NSUInteger ph = ((NSUInteger (*)(id, SEL, NSUInteger))objc_msgSend)(
+        const NSUInteger ph = ((NSUInteger(*)(id, SEL, NSUInteger))objc_msgSend)(
             map, @selector(getPhysicalIndexForLogicalIndex:), i);
         if (ph != i) {
             char m[200];
@@ -11868,7 +11868,7 @@ MALUM_COMMAND_ERRORS("command buffer")
  * container (it enumerates nothing) */
 - (id)logs {
     id cls = objc_getClass("NSArray");
-    return cls ? ((id (*)(id, SEL))objc_msgSend)(cls, @selector(array)) : nil;
+    return cls ? ((id(*)(id, SEL))objc_msgSend)(cls, @selector(array)) : nil;
 }
 - (id)blitCommandEncoder {
     if (gIsWindowServer) mfrp_desktop_barrier();
@@ -11898,7 +11898,7 @@ MALUM_COMMAND_ERRORS("command buffer")
  * has no counter sets) */
 - (id)computeCommandEncoderWithDescriptor:(id)desc {
     const NSUInteger dt = desc && [desc respondsToSelector:@selector(dispatchType)]
-                              ? ((NSUInteger (*)(id, SEL))objc_msgSend)(desc, @selector(dispatchType))
+                              ? ((NSUInteger(*)(id, SEL))objc_msgSend)(desc, @selector(dispatchType))
                               : 0;
     return [self computeCommandEncoderWithDispatchType:dt];
 }
@@ -14352,7 +14352,7 @@ static int rv_rp_linked(id desc, SEL which, const char *stage, struct mfrp_linke
                  stage, (unsigned long)[bin count]);
         return 0;
     }
-    const SEL kinds[2] = {@selector(functions), @selector(privateFunctions)};
+    const SEL kinds[2] = { @selector(functions), @selector(privateFunctions) };
     for (int k = 0; k < 2; k++) {
         NSArray *fns = [lf respondsToSelector:kinds[k]] ? rv_msg_o(lf, kinds[k]) : nil;
         const NSUInteger nf = [fns count];
@@ -14805,7 +14805,7 @@ static id rv_ws_air_cs_make(RavynV3DMTLDevice *dev, MalumV3DFunction *fn) {
     uint8_t fcBytes[128][16];
     struct mfcs_pipeline *mp = NULL;
     if (rv_ws_air_fc(fn, bc, bcSize, fcSet, fcBytes, emsg, sizeof(emsg)))
-        mp = mfcs_pipeline_create_raw(bc, bcSize, name, fcSet, (const uint8_t (*)[16])fcBytes, emsg,
+        mp = mfcs_pipeline_create_raw(bc, bcSize, name, fcSet, (const uint8_t(*)[16])fcBytes, emsg,
                                       sizeof(emsg));
     if (!mp) {
         rv_ws_air_log("compute declined %s: %s", name, emsg);
@@ -14830,7 +14830,7 @@ static id rv_ws_air_cs_make(RavynV3DMTLDevice *dev, MalumV3DFunction *fn) {
     pso->_fnName = [fn->_name retain];
     pso->_mfcs = mp;
     rv_ws_air_log("compute %s%s%s%s from QuartzCore AIR (max_t=%u ib_pb=%u sh=%u)", [fn->_name UTF8String],
-                  fn->_airName ? " = " : "", fn->_airName ? name : "", listed ? "" : " (unlisted)",
+                  fn -> _airName ? " = " : "", fn->_airName ? name : "", listed ? "" : " (unlisted)",
                   mfcs_pipeline_max_threads(mp), mfcs_pipeline_imageblock_pixel_bytes(mp),
                   mfcs_pipeline_static_shared(mp));
     return pso;
@@ -15445,7 +15445,7 @@ static int rv_ws_foreign_stitched(id desc) {
     } while (0)
 - (id)newDefaultLibrary {
     if (RV_APP_LIBS) {
-        id (*f)(id, SEL) = (id (*)(id, SEL))rv_base_imp(@selector(newDefaultLibrary));
+        id (*f)(id, SEL) = (id(*)(id, SEL))rv_base_imp(@selector(newDefaultLibrary));
         if (f) return f(self, @selector(newDefaultLibrary));
     }
     MalumV3DLibrary *lib = [[MalumV3DLibrary alloc] init];
@@ -15948,7 +15948,7 @@ static void malum_warn_stub_library(void) {
     do {                                                                                                     \
         if (RV_APP_LIBS) {                                                                                   \
             id (*f_)(id, SEL, id, const void *, NSError **) =                                                \
-                (id (*)(id, SEL, id, const void *, NSError **))rv_base_imp(@selector(sel_));                 \
+                (id(*)(id, SEL, id, const void *, NSError **))rv_base_imp(@selector(sel_));                  \
             if (f_) return f_(self, @selector(sel_), a_, (const void *)(b_), err);                           \
         }                                                                                                    \
     } while (0)
@@ -16075,7 +16075,7 @@ static id rv_new_tile_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
         if (!bc || !n)
             snprintf(msg, sizeof(msg), "tile render pipeline %s: no AIR in " RV_QC_METALLIB, an);
         else if (!rv_ws_air_fc(rf, bc, n, fcSet, fcBytes, emsg, sizeof(emsg)) ||
-                 !(mp = mfcs_pipeline_create_raw(bc, n, an, fcSet, (const uint8_t (*)[16])fcBytes, emsg,
+                 !(mp = mfcs_pipeline_create_raw(bc, n, an, fcSet, (const uint8_t(*)[16])fcBytes, emsg,
                                                  sizeof(emsg))))
             snprintf(msg, sizeof(msg), "tile render pipeline %s: %s", an, emsg);
     } else {

@@ -5,7 +5,7 @@
  * rather than pretending to succeed. */
 #include <stddef.h>
 
-#define ZSTD_FAIL ((size_t)-1)
+#define ZSTD_FAIL ((size_t) - 1)
 
 void *ZSTD_createCCtx(void) {
     return NULL;
