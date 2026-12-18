@@ -5270,9 +5270,11 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     LLVMValueRef node = NULL;
     int stage = -1;
     for (int s = 0; s < 3 && !node; s++) {
+        /* A whole library (one .air of many kernels, e.g. llama.cpp's) can list hundreds.
+         * LLVMGetNamedMetadataOperands writes every entry, so size the array to fit. */
         unsigned n = LLVMGetNamedMetadataNumOperands(c.mod, stages[s]);
-        LLVMValueRef nodes[64];
-        if (n > 64) n = 64;
+        LLVMValueRef *nodes = n ? malloc(n * sizeof(*nodes)) : NULL;
+        if (!nodes) continue;
         LLVMGetNamedMetadataOperands(c.mod, stages[s], nodes);
         for (unsigned i = 0; i < n; i++) {
             LLVMValueRef ops[4];
@@ -5281,6 +5283,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
                 stage = stage_ids[s];
             }
         }
+        free(nodes);
     }
     if (!node) {
         snprintf(err, err_size, "function is not vertex, fragment, or kernel");
