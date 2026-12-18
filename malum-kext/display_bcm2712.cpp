@@ -26,6 +26,9 @@ namespace ravyn::display {
 
 namespace {
 
+// setConsoleInfo() op that updates the running console without replacing the
+// physical boot record IOBootFramebuffer uses.
+inline constexpr uint32_t kPEGraphicsMode = 1u;
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
 inline constexpr uint32_t kUcInstanceSize = 0x280u;
@@ -718,11 +721,30 @@ bool alloc_vc_fb_safe(uint32_t w, uint32_t h, mbox::FramebufferInfo &fbi) noexce
     return true;
 }
 
+// Read the live console only while the firmware still owns the primary.
+bool prepare_boot_frame(const DisplayState &d, scanout::Canvas target) noexcept {
+    const auto &fb = d.fb;
+    const uint64_t bytes = static_cast<uint64_t>(fb.stride) * fb.height;
+    if (!d.fb_md || !fb.phys_addr || fb.phys_addr >= kFirmwareLimit || bytes > fb.size ||
+        bytes > kFirmwareLimit - fb.phys_addr)
+        return false;
+    auto *map = kpi_IOMemoryDescriptor_map(d.fb_md, 0u);
+    if (!map) return false;
+    const auto *pixels = reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map));
+    const bool copied = copy_boot_frame({pixels, fb.width, fb.height, fb.stride, bytes}, target);
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+    return copied;
+}
+
+enum class ModeChange { Runtime, Boot, AdoptStage1 };
+
 /* Native BCM2712 HDMI0/HDMI1 KMS mode switch: allocates/reuses a contiguous XNU DRAM
  * framebuffer (supporting up to 4K 3840x2160 / 4096x2160 without VideoCore's 16 MiB FB cap),
  * reprograms PHY/PLL/SCDC/PV/HVS6 directly, re-arms the hardware cursor & two-buffer scanout,
  * and bumps fb_phys_gen so WindowServer seamlessly re-maps the new scanout geometry. */
-bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing, bool is_boot) noexcept {
+bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
+                    ModeChange change = ModeChange::Runtime) noexcept {
+    const bool is_boot = change != ModeChange::Runtime;
     if (!hdmi_kms::is_supported()) return false;
     if (timing.width < 640u || timing.width > 4096u || timing.height < 480u || timing.height > 2160u ||
         timing.pclk_hz < 25000000u || timing.pclk_hz > 600000000u) {
@@ -746,7 +768,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing, bool is_boo
         target_va = kms_fb.uncached_va;
         target_size = kms_fb.size_bytes;
         target_desc = kms_fb.desc;
-        if (timing.width != d.fb.width || timing.height != d.fb.height) {
+        if (!is_boot && (timing.width != d.fb.width || timing.height != d.fb.height)) {
             if (void *cached_va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(kms_fb.desc)) {
                 mem_zero(cached_va, frame_bytes);
                 cpu_cache_clean_inv(cached_va, frame_bytes);
@@ -763,6 +785,16 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing, bool is_boo
         target_va = next_fb.uncached_va;
         target_size = next_fb.size_bytes;
         target_desc = next_fb.desc;
+    }
+
+    // Both preallocated and on-demand DMA regions start black. Finish painting
+    // before set_mode disables the old output and arms the new HVS list.
+    if (change == ModeChange::AdoptStage1) {
+        auto *pixels = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(target_desc));
+        const bool copied = pixels && prepare_boot_frame(d, {pixels, timing.width, timing.height, stride});
+        if (copied) cpu_cache_clean_inv(pixels, frame_bytes);
+        klog("[malum:disp] boot frame %ux%u -> %ux%u copied=%u\n", d.fb.width, d.fb.height, timing.width,
+             timing.height, copied ? 1u : 0u);
     }
 
     if (!is_boot && !d.secondary) hdmi_audio::invalidate_link();
@@ -967,7 +999,7 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
         }
         const bool scdc_ok = !d.has_edid || d.edid_mode.scdc_supported;
         if (have_timing && t.pclk_hz <= 600000000u && (t.pclk_hz <= 340000000u || scdc_ok)) {
-            (void)kms_apply_mode(d, t, false);
+            (void)kms_apply_mode(d, t);
         }
     }
 
@@ -2276,7 +2308,12 @@ bool register_display() noexcept {
         vid.v_depth = static_cast<unsigned long>(fbi.depth);
         vid.v_display = 1ul; /* kPEGraphicsMode */
         vid.v_length = static_cast<unsigned long>(fbi.size);
-        kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, 1u);
+        // After VM startup XNU initialize_screen() takes bit 0 to mean "physical address";
+        // an untagged one is used as a kernel virtual address. Keep vid untagged for the
+        // I/O memory descriptor below.
+        auto console = vid;
+        console.v_baseAddr |= 1ul;
+        kpi_IOPlatformExpert_setConsoleInfo(platform, &console, kPEGraphicsMode);
         g_primary.fb_frame_bytes = fbi.pitch * fbi.height;
         g_primary.fb_double_buffered =
             (fbi.virtual_height >= fbi.height * 2u) && (fbi.size >= g_primary.fb_frame_bytes * 2u);
@@ -2495,19 +2532,22 @@ bool register_display() noexcept {
                                    (target.pclk_hz <= 340000000u || g_primary.edid_mode.scdc_supported);
         if (need_boot_kms) {
             if (!g_primary.fb_lock) g_primary.fb_lock = kpi_IOLockAlloc();
-            if (kms_apply_mode(g_primary, target, true)) {
+            const auto change = stage1_matches ? ModeChange::AdoptStage1 : ModeChange::Boot;
+            if (kms_apply_mode(g_primary, target, change)) {
                 if (g_boot_scanouts_valid && g_primary.port < 2u) {
                     g_boot_scanouts[g_primary.port].fb = g_primary.fb;
                 }
                 mem_zero(&vid, sizeof(vid));
-                vid.v_baseAddr = static_cast<unsigned long>(g_primary.fb.phys_addr);
+                // KMS already has a kernel mapping. An untagged physical address
+                // would be treated as a virtual pointer by XNU.
+                vid.v_baseAddr = reinterpret_cast<uintptr_t>(g_primary.fb_pixels);
                 vid.v_rowBytes = static_cast<unsigned long>(g_primary.fb.stride);
                 vid.v_width = static_cast<unsigned long>(g_primary.fb.width);
                 vid.v_height = static_cast<unsigned long>(g_primary.fb.height);
                 vid.v_depth = 32ul;
                 vid.v_display = 1ul;
-                vid.v_length = static_cast<unsigned long>(g_primary.fb.size);
-                kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, 1u);
+                vid.v_length = g_primary.fb_frame_bytes;
+                kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, kPEGraphicsMode);
                 klog("[malum:disp] Native KMS boot mode active (HDMI%u): %ux%u@%u.%03uHz pa=0x%llx "
                      "stride=%u\n",
                      g_primary.port, g_primary.fb.width, g_primary.fb.height,
@@ -2528,7 +2568,7 @@ bool register_display() noexcept {
                                    pref.height != g_secondary.fb.height || hz_diff >= 500u);
         if (need_sec_kms) {
             if (!g_secondary.fb_lock) g_secondary.fb_lock = kpi_IOLockAlloc();
-            if (kms_apply_mode(g_secondary, pref, true)) {
+            if (kms_apply_mode(g_secondary, pref, ModeChange::Boot)) {
                 if (g_boot_scanouts_valid && g_secondary.port < 2u) {
                     g_boot_scanouts[g_secondary.port].fb = g_secondary.fb;
                 }
@@ -3518,7 +3558,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
                     have_target = (target.pclk_hz >= 25000000u && target.pclk_hz <= 600000000u);
                 }
                 if (have_target && (target.pclk_hz <= 340000000u || mode.scdc_supported)) {
-                    kms_ok = kms_apply_mode(g_primary, target, false);
+                    kms_ok = kms_apply_mode(g_primary, target);
                 }
             } else {
                 /* Try preferred EDID timing first, then lower valid EDID timings, then 1920x1080 CVT-RB. */
@@ -3526,13 +3566,13 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
                     const auto &t = mode.timings[i];
                     if ((t.flags & mbox::kEdidFlagHasDtd) && t.pclk_hz >= 25000000u &&
                         t.pclk_hz <= 600000000u && (t.pclk_hz <= 340000000u || mode.scdc_supported)) {
-                        kms_ok = kms_apply_mode(g_primary, t, false);
+                        kms_ok = kms_apply_mode(g_primary, t);
                     }
                 }
             }
             if (!kms_ok && g_primary.fb_dram) {
                 mbox::compute_cvt_rb_timing(1920u, 1080u, 60u, target);
-                kms_ok = kms_apply_mode(g_primary, target, false);
+                kms_ok = kms_apply_mode(g_primary, target);
             }
             if (kms_ok && !g_primary.cursor_memory.valid()) hvs_cursor_init(g_primary);
         }
@@ -3579,7 +3619,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
         g_primary.port = port;
         g_primary.edid_mode.is_hdmi = mode.is_hdmi;
         g_primary.edid_mode.scdc_supported = mode.scdc_supported;
-        (void)kms_apply_mode(g_primary, g_primary.active_kms_timing, false);
+        (void)kms_apply_mode(g_primary, g_primary.active_kms_timing);
     }
 
     if (g_primary.fb_lock) kpi_IOLockLock(g_primary.fb_lock);
@@ -3663,21 +3703,21 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         }
         bool kms_ok = false;
         if (keep_current && (d.active_kms_timing.pclk_hz <= 340000000u || mode.scdc_supported)) {
-            kms_ok = kms_apply_mode(d, d.active_kms_timing, false);
+            kms_ok = kms_apply_mode(d, d.active_kms_timing);
         }
         if (!kms_ok) {
             for (uint32_t i = 0u; i < mode.timing_count && !kms_ok; ++i) {
                 const auto &t = mode.timings[i];
                 if ((t.flags & mbox::kEdidFlagHasDtd) && t.pclk_hz >= 25000000u && t.pclk_hz <= 600000000u &&
                     (t.pclk_hz <= 340000000u || mode.scdc_supported)) {
-                    kms_ok = kms_apply_mode(d, t, false);
+                    kms_ok = kms_apply_mode(d, t);
                 }
             }
         }
         if (!kms_ok) {
             mbox::EdidTiming fb_t{};
             mbox::compute_cvt_rb_timing(1920u, 1080u, 60u, fb_t);
-            kms_ok = kms_apply_mode(d, fb_t, false);
+            kms_ok = kms_apply_mode(d, fb_t);
         }
         if (!kms_ok) {
             monitor.scanout_failed(id);
