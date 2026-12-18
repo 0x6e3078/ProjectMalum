@@ -37,6 +37,22 @@ int main() {
     data[35] = 0x20;
     checksum(data);
     assert(parse_edid_full(data, sizeof data, mode) && mode.width == 640 && mode.height == 480);
+    // CTA-861 SVDs 129..192 carry the native bit: 0x90 is native VIC 16 (1080p60).
+    cea[4] = 0x41;
+    cea[5] = 0x90;
+    checksum(cea);
+    assert(parse_edid_full(data, sizeof data, mode));
+    bool found_1080p = false;
+    for (unsigned i = 0; i < mode.timing_count; ++i)
+        found_1080p |= mode.timings[i].width == 1920 && mode.timings[i].height == 1080 &&
+                       mode.timings[i].vic == 16;
+    assert(found_1080p);
+    // SVDs 193..253 are extended VICs, not native ones: 217 must not alias VIC 89 (2560x1080@50).
+    cea[5] = 217;
+    checksum(cea);
+    assert(parse_edid_full(data, sizeof data, mode));
+    for (unsigned i = 0; i < mode.timing_count; ++i)
+        assert(mode.timings[i].width != 2560 && mode.timings[i].vic != 89);
     data[0] = 1;
     checksum(data);
     assert(!parse_edid_full(data, sizeof data, mode));

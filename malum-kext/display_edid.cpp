@@ -249,7 +249,9 @@ bool parse_edid_dtd(const uint8_t dtd[18], EdidTiming &out, bool &interlaced, ui
             if (tag == 2u) { /* Video Data Block (Short Video Descriptors) */
                 for (uint32_t i = 0; i < len; ++i) {
                     const uint8_t svd = blk[pos + i];
-                    const uint8_t vic = (svd <= 64u || svd >= 193u) ? (svd & 0x7Fu) : svd;
+                    /* CTA-861-F: only SVDs 129..192 carry the native bit (VICs 1..64). 1..127 and
+                     * 193..253 are VICs as they stand; 0, 128, 254 and 255 are reserved. */
+                    const uint8_t vic = (svd >= 129u && svd <= 192u) ? (svd & 0x7Fu) : svd;
                     edid_add_cea_vic(out, vic);
                 }
             } else if (tag == 3u && len >= 3u && blk[pos] == 0x03u && blk[pos + 1u] == 0x0Cu &&
