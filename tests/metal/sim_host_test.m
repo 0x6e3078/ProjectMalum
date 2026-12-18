@@ -4,6 +4,8 @@
 // - Apple GPU families 1-7 only in SimMetalHost; applications keep Common1 only.
 // - A metallib tagged for another platform (as the simulator's are) reaches Metal's library loader
 //   retagged as macOS in SimMetalHost (a copy, metallib_retag.h) and untouched in an application.
+// - Shared textures: -newSharedTextureWithDescriptor: makes an IOSurface texture whose
+//   -newSharedTextureHandle opens again with -newSharedTextureWithHandle: on the same memory.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
@@ -15,6 +17,10 @@ static uint8_t gSeen[16]; /* the header Metal's base -newLibraryWithData:error: 
 static int gCalls;
 #define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); ++fails; } printf("\n"); } while (0)
 @interface NSObject (SPI)
+- (id)newSharedTextureHandle;
+- (id)newSharedTextureWithHandle:(id)h;
+- (id)newSharedTextureWithDescriptor:(id)d;
+- (IOSurfaceRef)ioSurface;
 - (BOOL)allowLibrariesFromOtherPlatforms;
 @end
 int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
@@ -99,6 +105,43 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
     CHECK(0, "a macOS metallib in %s and Metal's base -newLibraryWithData:error:", ciDir.UTF8String);
   }
   if (base) method_setImplementation(base, baseImp);
+
+  /* shared textures. MTLSharedTextureHandle looks the handle's device up among MTLCopyAllDevices
+   * by the registry ID in the surface: the test device stands in for this Mac's GPU's ID. */
+  id<MTLDevice> apple = MTLCreateSystemDefaultDevice();
+  const uint64_t rid = apple.registryID;
+  class_replaceMethod(DevC, @selector(registryID), imp_implementationWithBlock(^uint64_t(id self) { (void)self; return rid; }), "Q16@0:8");
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:40 height:24 mipmapped:NO];
+  td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+  id<MTLTexture> st = [dev newSharedTextureWithDescriptor:td];
+  CHECK(st && st.iosurface && st.width == 40 && st.height == 24 && st.pixelFormat == MTLPixelFormatBGRA8Unorm,
+        "shared texture: 40x24 BGRA8 over an IOSurface");
+  st.label = @"shared";
+  id h = [(id)st newSharedTextureHandle];
+  CHECK(h && [h ioSurface] == st.iosurface && [[h label] isEqual:@"shared"], "handle to the texture's surface, with its label");
+  id<MTLTexture> st2 = h ? [dev newSharedTextureWithHandle:h] : nil;
+  CHECK(st2 && st2 != st && st2.iosurface == st.iosurface && st2.width == 40 && st2.height == 24 &&
+        st2.pixelFormat == MTLPixelFormatBGRA8Unorm && [st2.label isEqual:@"shared"],
+        "texture from the handle: same surface, size, format and label");
+  uint32_t px[40 * 24], got[40 * 24];
+  for (int i = 0; i < 40 * 24; ++i) px[i] = 0x01020304u * (uint32_t)i;
+  memset(got, 0, sizeof(got));
+  [st replaceRegion:MTLRegionMake2D(0, 0, 40, 24) mipmapLevel:0 withBytes:px bytesPerRow:40 * 4];
+  [st2 getBytes:got bytesPerRow:40 * 4 fromRegion:MTLRegionMake2D(0, 0, 40, 24) mipmapLevel:0];
+  CHECK(!memcmp(px, got, sizeof(px)), "pixels written through one texture read back through the other");
+  id h2 = st2 ? [(id)st2 newSharedTextureHandle] : nil;
+  CHECK(h2 && [h2 ioSurface] == st.iosurface, "the imported texture shares again");
+  IOSurfaceRef cs = IOSurfaceCreate((__bridge CFDictionaryRef)@{ (id)kIOSurfaceWidth: @8, (id)kIOSurfaceHeight: @8,
+      (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') });
+  MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:8 height:8 mipmapped:NO];
+  id<MTLTexture> ct = [dev newTextureWithDescriptor:cd iosurface:cs plane:0];
+  CHECK(ct && ![(id)ct newSharedTextureHandle], "a texture on the client's own IOSurface has no handle (as on Apple's GPU)");
+  CFRelease(cs);
+  CHECK(![(id)[dev newTextureWithDescriptor:cd] newSharedTextureHandle], "a plain texture has no handle");
+  CHECK(![dev newSharedTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            width:32 height:32 mipmapped:YES]], "mipmapped shared texture refused (as on Apple's GPU)");
+  id noHandle = nil;
+  CHECK(![dev newSharedTextureWithHandle:noHandle], "no handle: nil");
 
   printf("%s\n", fails ? "FAILED" : "PASSED");
   return fails ? 1 : 0;

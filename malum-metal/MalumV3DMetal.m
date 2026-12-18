@@ -93,6 +93,7 @@ extern size_t IOSurfaceGetBytesPerElementOfPlane(void *surface, size_t planeInde
 extern void *CFRetain(void *cf);
 extern void CFRelease(void *cf);
 extern void *IOSurfaceCopyValue(void *buffer, void *key);
+extern void *IOSurfaceCreate(void *properties);
 extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 
 #include "v3d/iokit_probe.h"
@@ -4790,6 +4791,20 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
     memset(ms, 0, sizeof(*ms));
 }
 
+/* MTLSharedTextureHandle and the Foundation objects that describe a shared texture's surface */
+@interface NSObject (MalumSharedTextureHints)
+- (id)initWithIOSurface:(void *)surface label:(NSString *)label;
+- (void *)ioSurface;
+- (id)initWithUnsignedLongLong:(unsigned long long)v;
+- (unsigned long long)unsignedLongLongValue;
+- (void)setObject:(id)obj forKey:(id)key;
+- (id)objectForKey:(id)key;
+- (void)setTextureType:(NSUInteger)type;
+- (void)setPixelFormat:(NSUInteger)format;
+- (void)setWidth:(NSUInteger)width;
+- (void)setHeight:(NSUInteger)height;
+@end
+
 @implementation MalumV3DTexture
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -4865,6 +4880,15 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
 - (BOOL)isAliasable { return NO; }
 - (void)makeAliasable { }
 - (BOOL)isShareable { return _iosurface != NULL; }
+/* A handle to the texture's IOSurface. MTLSharedTextureHandle finds the handle's device from the
+ * surface's creation properties (kMetalRegistryID), which only the surfaces of
+ * -newSharedTextureWithDescriptor: carry here: for any other texture it gives nil, as Apple's
+ * drivers do for a texture on the client's own IOSurface. */
+- (id)newSharedTextureHandle {
+    if (!_iosurface || _viewOf) return nil;
+    id cls = objc_getClass("MTLSharedTextureHandle");
+    return cls ? [[cls alloc] initWithIOSurface:_iosurface label:_label] : nil;
+}
 - (id)parentTexture {
     return _viewOf;
 }
@@ -14345,13 +14369,105 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
     (void)slice;
     return [self newTextureWithDescriptor:desc iosurface:iosurface plane:plane];
 }
-- (id)newSharedTextureWithDescriptor:(id)desc {
-    return [self newTextureWithDescriptor:desc];
+/* Shared textures live in an IOSurface, imported like any client surface
+ * (-newTextureWithDescriptor:iosurface:plane:), so a texture made from the handle in another
+ * process maps the same memory. The surface's creation properties carry what the other side
+ * needs: kMetalRegistryID (MTLSharedTextureHandle resolves the handle's device from it; without
+ * it the handle cannot be made) and the texture's pixel format and size. 2D textures with one
+ * mipmap level and one sample only (Apple's drivers also refuse mipmapped shared textures). */
+static id rv_number(unsigned long long v) {
+    id cls = objc_getClass("NSNumber");
+    return cls ? [[cls alloc] initWithUnsignedLongLong:v] : nil;
 }
-/* Sharing a texture by handle requires cross-process import support. */
+static void rv_dict_set_u64(id dict, NSString *key, unsigned long long v) {
+    id n = rv_number(v);
+    if (!n) return;
+    [dict setObject:n forKey:key];
+    [n release];
+}
+static BOOL rv_dict_get_u64(id dict, NSString *key, unsigned long long *v) {
+    id n = dict ? [dict objectForKey:key] : nil;
+    if (!n || ![n respondsToSelector:@selector(unsignedLongLongValue)]) return NO;
+    *v = [n unsignedLongLongValue];
+    return YES;
+}
+static void rv_shared_texture_refused(const char *what, const char *why) {
+    static int sLogs = 0;
+    if (sLogs >= 16) return;
+    ++sLogs;
+    char b[200];
+    snprintf(b, sizeof(b), "%s: %s: nil", what, why);
+    malum_public_log(b);
+}
+- (id)newSharedTextureWithDescriptor:(id)desc {
+    static const char kWhat[] = "newSharedTextureWithDescriptor:";
+    if (!desc || !rv_tex_desc_ok(desc, YES, kWhat)) return nil;
+    const NSUInteger pf = [desc pixelFormat], w = [desc width], h = [desc height];
+    const size_t bpp = malum_bpp(pf);
+    if (rv_msg_u(desc, @selector(mipmapLevelCount), 1) != 1 ||
+        rv_msg_u(desc, @selector(sampleCount), 1) != 1) {
+        rv_shared_texture_refused(kWhat, "only one mipmap level and one sample can be shared");
+        return nil;
+    }
+    if (!w || !h || !bpp || malum_block_side(pf) > 1 || (pf >= 500u && pf <= 551u)) {
+        rv_shared_texture_refused(kWhat, "pixel format has no single-plane IOSurface layout");
+        return nil;
+    }
+    id dictCls = objc_getClass("NSMutableDictionary");
+    id props = dictCls ? [[dictCls alloc] init] : nil;
+    if (!props) return nil;
+    rv_dict_set_u64(props, @"IOSurfaceWidth", w);
+    rv_dict_set_u64(props, @"IOSurfaceHeight", h);
+    rv_dict_set_u64(props, @"IOSurfaceBytesPerElement", bpp);
+    rv_dict_set_u64(props, @"kMetalRegistryID", [self registryID]);
+    rv_dict_set_u64(props, @"kMetalTexturePixelFormat", pf);
+    rv_dict_set_u64(props, @"kMetalTextureWidth", w);
+    rv_dict_set_u64(props, @"kMetalTextureHeight", h);
+    [props setObject:@"Metal" forKey:@"IOSurfaceName"];
+    void *surface = IOSurfaceCreate(props);
+    [props release];
+    if (!surface) {
+        rv_shared_texture_refused(kWhat, "IOSurfaceCreate failed");
+        return nil;
+    }
+    id tex = [self newTextureWithDescriptor:desc iosurface:surface plane:0];
+    CFRelease(surface); /* the texture holds its own reference */
+    return tex;
+}
+/* The texture behind a handle from -newSharedTextureHandle (this or another process): the same
+ * IOSurface, described by the creation properties -newSharedTextureWithDescriptor: gave it. */
 - (id)newSharedTextureWithHandle:(id)h {
-    (void)h;
-    return nil;
+    static const char kWhat[] = "newSharedTextureWithHandle:";
+    void *surface = h && [h respondsToSelector:@selector(ioSurface)] ? [h ioSurface] : NULL;
+    if (!surface) return nil;
+    id hdev = [h respondsToSelector:@selector(device)] ? [h device] : nil;
+    if (hdev && hdev != self &&
+        (![hdev respondsToSelector:@selector(registryID)] || [hdev registryID] != [self registryID])) {
+        rv_shared_texture_refused(kWhat, "the handle belongs to another GPU");
+        return nil;
+    }
+    id props = (id)IOSurfaceCopyValue(surface, (void *)@"CreationProperties");
+    unsigned long long pf = 0, w = 0, ht = 0;
+    const BOOL described = rv_dict_get_u64(props, @"kMetalTexturePixelFormat", &pf) &&
+                           rv_dict_get_u64(props, @"kMetalTextureWidth", &w) &&
+                           rv_dict_get_u64(props, @"kMetalTextureHeight", &ht);
+    if (props) CFRelease(props);
+    if (!described || !pf || !w || !ht) {
+        rv_shared_texture_refused(kWhat, "the surface has no shared texture description");
+        return nil;
+    }
+    id descCls = objc_getClass("MTLTextureDescriptor");
+    id desc = descCls ? [[descCls alloc] init] : nil;
+    if (!desc) return nil;
+    [desc setTextureType:2u /* MTLTextureType2D */];
+    [desc setPixelFormat:(NSUInteger)pf];
+    [desc setWidth:(NSUInteger)w];
+    [desc setHeight:(NSUInteger)ht];
+    id tex = [self newTextureWithDescriptor:desc iosurface:surface plane:0];
+    [desc release];
+    id label = [h respondsToSelector:@selector(label)] ? [h label] : nil;
+    if (tex && label) [tex setLabel:label];
+    return tex;
 }
 /* Applications (not WindowServer): libraries come from Apple's Metal front end in the base
  * class (_MTLDevice) - real MTLLibrary / MTLFunction objects for metallibs, stitched

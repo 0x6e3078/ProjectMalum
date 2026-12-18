@@ -137,6 +137,7 @@ exports:
       - _IOSurfaceGetID
       - _IOSurfaceGetSeed
       - _IOSurfaceCopyValue
+      - _IOSurfaceCreate
       - _IOSurfaceGetPixelFormat
       - _IOSurfaceLock
       - _IOSurfaceUnlock
