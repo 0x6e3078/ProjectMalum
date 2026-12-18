@@ -27,6 +27,7 @@ namespace {
 inline constexpr uint64_t kRp1DmaHiMask = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
 inline constexpr uint32_t kNumControllers = 2u;
 inline constexpr uint32_t kMaxSlotsPerHc = 16u;
+inline constexpr uint32_t kMaxPortResetTries = 5u; /* per connect, one per ~250 ms hot-plug scan */
 inline constexpr uint32_t kMaxHidDevs = 16u;
 inline constexpr uint32_t kRingTrbs = 64u;
 inline constexpr uint32_t kHidInstanceSz = 0x400u;
@@ -159,6 +160,7 @@ struct XhciController {
     uint8_t evt_ccs;
     IOLock *lock;
     uint8_t port_enumerated[16];
+    uint8_t port_tries[16]; /* root-port resets that left the port disabled since the last connect */
     uint8_t port_slot[16];
     uint8_t slot_parent[kMaxSlotsPerHc + 1u]; /* hub slot a device hangs off (0 = root port) */
     uint8_t slot_live[kMaxSlotsPerHc + 1u];
@@ -1195,10 +1197,12 @@ void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
     teardown_slot_locked(hc, slot_id);
 }
 
-void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
+/* True once the port came out of reset enabled and the device was handed to enumeration; false leaves the
+ * port to be retried by the next hot-plug scan. */
+bool enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     const uint32_t p_off = kOpPortScBase + port_idx * 0x10u;
     uint32_t psc = op_rd32(hc, p_off);
-    if ((psc & 1u) == 0u) return;
+    if ((psc & 1u) == 0u) return false;
 
     /* Reset even when the port is already enabled: a device takes SET_ADDRESS only in its default state, and an
      * enabled port whose device was addressed before (firmware, a disabled slot, a replug we tore down) fails
@@ -1218,10 +1222,11 @@ void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     if ((psc & 2u) == 0u) {
         klog("[RAVYN-USB] xHCI%u port %u connected but not enabled after reset (PORTSC=0x%08x)\n", hc.idx,
              port_idx + 1u, psc);
-        return;
+        return false;
     }
     const uint32_t speed = (psc >> 10) & 0xFu;
     enumerate_device_locked(hc, port_idx, speed, 0u, 0u, 0u);
+    return true;
 }
 
 void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t speed, uint32_t route_str,
@@ -1278,12 +1283,22 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
         return;
     }
 
+    /* USB 2.0 9.2.6.3: the device gets 2 ms after SET_ADDRESS before it must answer; give slow LS/FS
+     * devices 10 ms, and one more try of the first descriptor read 20 ms later (as Pectin does). */
+    udelay(10000u);
+
     /* 3. GET_DESCRIPTOR (Device): first 8 bytes for bMaxPacketSize0, fix EP0 if needed, then all 18 */
     uint8_t dev_desc[18];
     mem_zero(dev_desc, sizeof(dev_desc));
     uint32_t got = 0u;
     if (speed < 3u) {
-        if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) || got < 8u) {
+        bool first_ok =
+            usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) && got >= 8u;
+        if (!first_ok && g_last_ctrl_cc != 0xFFFFu) { /* not after a timeout: that TD may still be queued */
+            udelay(20000u);
+            first_ok = usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) && got >= 8u;
+        }
+        if (!first_ok) {
             klog("[RAVYN-USB] xHCI%u port %u speed=%u: device descriptor (8 B) failed cc=%u\n", hc.idx,
                  port_idx + 1u, speed, g_last_ctrl_cc);
             return;
@@ -1612,14 +1627,33 @@ void xhci_worker_thread(void *) {
             /* 2. Periodic hot-plug port scan (~250ms) */
             if ((tick & 63u) == 0u) {
                 for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p) {
-                    const uint32_t psc = op_rd32(hc, kOpPortScBase + p * 0x10u);
+                    const uint32_t p_off = kOpPortScBase + p * 0x10u;
+                    const uint32_t psc = op_rd32(hc, p_off);
                     const bool conn = (psc & 1u) != 0u;
-                    if (conn && !hc.port_enumerated[p]) {
-                        hc.port_enumerated[p] = 1u;
-                        enumerate_port_locked(hc, p);
-                    } else if (!conn && hc.port_enumerated[p]) {
+                    const bool ped = (psc & 2u) != 0u;
+                    const bool csc = (psc & (1u << 17)) != 0u;
+                    if (hc.port_enumerated[p] && (!conn || !ped || csc)) {
+                        /* Unplug, or a fast replug/soft reconnect between scans (CCS=1 with PED=0 or CSC=1):
+                         * retire the old slot, then enumerate again below. From Pectin. */
+                        if (conn)
+                            klog("[RAVYN-USB] xHCI%u port %u %s (PORTSC=0x%08x): re-enumerating\n", hc.idx,
+                                 p + 1u, ped ? "connect changed" : "disabled", psc);
+                        op_wr32(hc, p_off, (psc & 0x0E01C3E0u) | (1u << 17) | (1u << 9));
                         hc.port_enumerated[p] = 0u;
                         teardown_port_slot_locked(hc, p);
+                    }
+                    if (!conn || (csc && !hc.port_enumerated[p])) hc.port_tries[p] = 0u;
+                    /* Mark the port only once its reset left it enabled, so a reset that did not take is
+                     * retried on the next scans instead of never again until a replug. */
+                    if (conn && !hc.port_enumerated[p] && hc.port_tries[p] < kMaxPortResetTries) {
+                        if (enumerate_port_locked(hc, p)) {
+                            hc.port_enumerated[p] = 1u;
+                            hc.port_tries[p] = 0u;
+                        } else if (++hc.port_tries[p] == kMaxPortResetTries) {
+                            klog("[RAVYN-USB] xHCI%u port %u: still disabled after %u resets, waiting for a "
+                                 "replug\n",
+                                 hc.idx, p + 1u, kMaxPortResetTries);
+                        }
                     }
                 }
                 hid_watchdog_locked(hc);
@@ -1745,6 +1779,25 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
          "conn=0x%x\n",
          idx, static_cast<unsigned long long>(phys), snpsid, hciv, hc.max_ports, hc.max_slots, hc.ctx_size,
          max_sp, conn_mask);
+    /* Which root-hub ports are USB 2 and which USB 3 (xHCI 1.1 section 7.2, Supported Protocol capability), to
+     * tell the black USB 2 sockets from the blue ones in a log. */
+    uint32_t xecp = ((hcc1 >> 16) & 0xFFFFu) << 2;
+    for (uint32_t n = 0; xecp != 0u && xecp < 0x10000u && n < 32u; ++n) {
+        const uint32_t cap = hc.mmio.rd32(xecp);
+        if ((cap & 0xFFu) == 2u) {
+            const uint32_t range = hc.mmio.rd32(xecp + 8u);
+            const uint32_t first = range & 0xFFu;
+            const uint32_t count = (range >> 8) & 0xFFu;
+            klog("[RAVYN-USB] xHCI%u USB %x.%x root ports %u-%u\n", idx, cap >> 24, (cap >> 20) & 0xFu, first,
+                 count ? first + count - 1u : first);
+        }
+        const uint32_t next = (cap >> 8) & 0xFFu;
+        if (next == 0u) break;
+        xecp += next << 2;
+    }
+    for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p)
+        klog("[RAVYN-USB] xHCI%u port %u PORTSC=0x%08x\n", idx, p + 1u,
+             op_rd32(hc, kOpPortScBase + p * 0x10u));
     return hc.online;
 }
 
