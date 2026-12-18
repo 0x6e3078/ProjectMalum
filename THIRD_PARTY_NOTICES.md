@@ -7,7 +7,10 @@ Derived patches and companion source forks preserve their respective upstream li
 
 The [pectin](https://github.com/Cosmo/pectin/tree/b428f5c76b7e488dc79ac4d1be0ee3519b90302e)
 graphics sources, tests, GPU and HDMI drivers are copyright 2026 pectin contributors
-under the [MIT license](licenses/pectin.txt). They include work derived from
+under the [MIT license](licenses/pectin.txt). The same applies to every other file
+whose header says it was ported from Pectin, at the commit it names (for example
+the power button, NVMe host memory buffer, SD hot-plug, Wi-Fi and `tools/boot/`
+ports). They include work derived from
 [Cam396's original Project Malum](LICENSE).
 The shared request definitions live in `malum-kext/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
