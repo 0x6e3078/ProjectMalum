@@ -76,6 +76,9 @@ class TestDisplay(unittest.TestCase):
     def test_scanout_and_cursor(self):
         self.run_case("scanout_and_cursor")
 
+    def test_scanout_front_plane(self):
+        self.run_case("scanout_front_plane")
+
     def test_display_modes_hidpi(self):
         self.run_case("display_modes_hidpi")
 

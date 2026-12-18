@@ -359,6 +359,32 @@ void test_scanout_and_cursor() {
     CHECK(st.available(1u, 2u) == 0u);
 }
 
+// Two-buffer scanout readiness after flips. Each flip writes the new buffer's address into the
+// primary plane, so with buffer 1 in front the plane holds buffer 1, and that is consistent.
+// (Regression: the check compared the plane with buffer 0 only, so the second acquire after the
+// first flip turned the scanout off and left the screen on that first frame.)
+void test_scanout_front_plane() {
+    constexpr uint64_t fb0 = 0x54730000ULL;  // KMS DRAM framebuffer (buffer 0)
+    constexpr uint64_t fb1 = 0x5ab60000ULL;  // second scanout buffer (buffer 1)
+    constexpr uint64_t high = 0x100000000ULL; // the plane word holds address bits 31:0 only
+    const auto lo = [](uint64_t a) { return static_cast<uint32_t>(a & 0xffffffffu); };
+
+    // boot: buffer 0 in front
+    CHECK(scanout::plane_on_front(lo(fb0), 0u, fb0, fb1));
+    CHECK(!scanout::plane_on_front(lo(fb1), 0u, fb0, fb1));
+    // after flip #1: buffer 1 in front, plane rewritten to buffer 1
+    CHECK(scanout::plane_on_front(lo(fb1), 1u, fb0, fb1));
+    CHECK(!scanout::plane_on_front(lo(fb0), 1u, fb0, fb1));
+    // flip #2 back to buffer 0
+    CHECK(scanout::plane_on_front(lo(fb0), 0u, fb0, fb1));
+    // buffer 1 cannot be in front without a second buffer; no framebuffer matches nothing
+    CHECK(!scanout::plane_on_front(0u, 1u, fb0, 0u));
+    CHECK(!scanout::plane_on_front(0u, 0u, 0u, fb1));
+    // only the low 30 bits are compared (the boot list match does the same)
+    CHECK(scanout::plane_on_front(lo(fb0) | 0xc0000000u, 0u, fb0, fb1));
+    CHECK(scanout::plane_on_front(lo(fb1), 1u, fb0, fb1 + high));
+}
+
 void test_display_modes_hidpi() {
     uint8_t edid[128]{};
     make_edid_header(edid, 0x10u, 0xacu, 0x4001u, 1u);
@@ -487,6 +513,8 @@ int main(int argc, char **argv) {
         test_hotplug_modes_and_notify();
     } else if (std::strcmp(c, "scanout_and_cursor") == 0) {
         test_scanout_and_cursor();
+    } else if (std::strcmp(c, "scanout_front_plane") == 0) {
+        test_scanout_front_plane();
     } else if (std::strcmp(c, "display_modes_hidpi") == 0) {
         test_display_modes_hidpi();
     } else if (std::strcmp(c, "notify_table_locking") == 0) {

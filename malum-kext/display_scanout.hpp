@@ -139,6 +139,16 @@ struct Canvas {
     }
 };
 
+// Two-buffer scanout: buffer 0 is the output's framebuffer, buffer 1 the second scanout
+// buffer. Every flip rewrites the primary plane's address word, so after a flip to buffer 1
+// that word holds buffer 1's address, not buffer 0's. The plane is consistent when its
+// address (the low 30 bits are compared, as for the boot lists) is the buffer in front.
+constexpr bool plane_on_front(uint32_t plane_address, uint32_t front, uint64_t buffer0,
+                              uint64_t buffer1) noexcept {
+    const uint64_t expected = front ? buffer1 : buffer0;
+    return expected != 0u && (plane_address & 0x3fffffffu) == static_cast<uint32_t>(expected & 0x3fffffffu);
+}
+
 } // namespace ravyn::display::scanout
 
 namespace ravyn::display::cursor {
