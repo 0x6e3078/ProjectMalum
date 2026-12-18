@@ -4409,6 +4409,23 @@ extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
 @interface NSObject (MalumResolve)
 + (BOOL)resolveInstanceMethod:(SEL)sel;
 @end
+/* the plug-in builds freestanding, without strstr */
+static int rv_name_has(const char *n, const char *sub) {
+    for (; *n; ++n) {
+        const char *a = n, *b = sub;
+        while (*b && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+/* an argument-less getter (no ':') whose name mentions a surface */
+static int rv_is_surface_getter(const char *n) {
+    if (rv_name_has(n, ":")) return 0;
+    return rv_name_has(n, "IOSurface") || rv_name_has(n, "iosurface");
+}
 static void *rv_buf_null_getter(id self, SEL cmd) {
     (void)self;
     (void)cmd;
@@ -4539,7 +4556,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
  * getter with IOSurface/iosurface in its name and no arguments answers NULL; each name is logged once. */
 + (BOOL)resolveInstanceMethod:(SEL)sel {
     const char *n = sel ? sel_getName(sel) : NULL;
-    if (n && !strchr(n, ':') && (strstr(n, "IOSurface") || strstr(n, "iosurface"))) {
+    if (n && rv_is_surface_getter(n)) {
         char b[160];
         snprintf(b, sizeof(b), "MTLBuffer -%s: no surface on V3D, answering NULL", n);
         malum_public_log(b);
