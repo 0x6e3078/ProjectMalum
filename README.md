@@ -47,7 +47,7 @@ pile of custom system registers. The Cortex-A76 has none of that.
 
 - `malum-xlate` rewrites the stock kernelcache ahead of time. PAC instructions become plain ones, and the
   AIC/timer/UART code gets pointed at the Pi's GIC-400, ARM generic timers and PL011. A small EL2 stub
-  (about 8 KiB) handles WFI/WFE, PSCI and a few system registers. Stage-2 stays off (`HCR_EL2.VM = 0`).
+  (about 8 KiB) traps WFI, PSCI calls and a few system registers. Stage-2 stays off (`HCR_EL2.VM = 0`).
 - `malum-kext` is a kernel extension with drivers for the SD controller, NVMe, Ethernet, USB, HDMI, the
   VideoCore mailbox, the clock, the fan and the GPU. It's freestanding C++20 built with `-Werror`.
 - `malum-metal` is a Metal driver plug-in for the V3D GPU, and `malum-air2v3d` compiles Apple's AIR shader
