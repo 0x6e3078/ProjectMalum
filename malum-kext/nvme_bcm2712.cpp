@@ -939,10 +939,17 @@ bool register_nvme() noexcept {
     const uint32_t pcie_st = rc.rd32(platform::kPcieMiscPcieStatus);
     if ((pcie_st & (kPcieStatusPhylinkup | kPcieStatusDlActive)) !=
         (kPcieStatusPhylinkup | kPcieStatusDlActive)) {
-        uint32_t gen = 2u; /* bcm2712.dtsi max-link-speed */
-        kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen));
-        if (gen < 1u || gen > 3u) gen = 2u;
-        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u\n", pcie_st, gen);
+        /* Speed limit: boot-arg pi5_pcie_gen=1..3 wins, then config.txt dtparam=pciex1_gen
+         * (firmware FDT max-link-speed, as Linux brcm_pcie_set_gen() uses it), then Gen 2. */
+        const uint32_t dt_gen = bootdev::pcie1_link_speed();
+        uint32_t gen = 0u;
+        const bool from_arg =
+            kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen)) && gen >= 1u && gen <= 3u;
+        if (!from_arg) gen = dt_gen ? dt_gen : 2u;
+        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u (%s)\n", pcie_st, gen,
+             from_arg ? "pi5_pcie_gen"
+             : dt_gen ? "dtparam=pciex1_gen"
+                      : "default");
         if (!pcie::bring_up_pcie1(rc, static_cast<uint8_t>(gen))) {
             klog("[PI5-NVME] PCIe1 bring-up failed (no NVMe SSD attached?)\n");
             return false;

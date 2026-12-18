@@ -33,7 +33,15 @@ inline constexpr uint32_t kBootModeHttp = 7u;
 inline constexpr uint8_t kGptByteOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 inline constexpr char kPartUuidToken[] = "root=PARTUUID=";
 
-enum NodeKind : uint8_t { kOther = 0, kRoot, kChosen, kBootloader, kBootloaderUsb, kPower };
+enum NodeKind : uint8_t { kOther = 0, kRoot, kChosen, kBootloader, kBootloaderUsb, kPower, kAxi, kPcie1 };
+
+/* max-link-speed is one big-endian cell. Out-of-range values mean "not given". */
+inline constexpr uint8_t kGenCells[][4] = {
+    {0, 0, 0, 1}, {0, 0, 0, 3}, {0, 0, 0, 0}, {0, 0, 0, 4}, {1, 0, 0, 3}};
+static_assert(pcie_link_speed_cell(kGenCells[0], 4u) == 1u && pcie_link_speed_cell(kGenCells[1], 4u) == 3u);
+static_assert(pcie_link_speed_cell(kGenCells[2], 4u) == 0u && pcie_link_speed_cell(kGenCells[3], 4u) == 0u);
+static_assert(pcie_link_speed_cell(kGenCells[4], 4u) == 0u && pcie_link_speed_cell(kGenCells[1], 8u) == 0u);
+static_assert(pcie_link_speed_cell(nullptr, 0u) == 0u);
 
 struct State {
     bool enabled;
@@ -59,6 +67,7 @@ struct State {
     uint8_t gpt[16];       /* GPT on-disk byte order */
     char text[37];         /* upper-case, as IOGUIDPartitionScheme publishes "UUID" */
     uint32_t record_hits;  /* disks published pre-root because they hold the partition */
+    uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
 };
 State g{};
 
@@ -213,6 +222,8 @@ void take_prop(NodeKind kind, const char *name, const uint8_t *val, uint32_t len
             g.usb_route = be32(val);
         else if (str_eq(name, "lun"))
             g.usb_lun = be32(val);
+    } else if (kind == kPcie1 && str_eq(name, "max-link-speed")) {
+        g.pcie1_speed = pcie_link_speed_cell(val, len);
     }
 }
 
@@ -259,6 +270,10 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
                 kind = kBootloaderUsb;
             else if (parent == kChosen && str_eq(n, "power"))
                 kind = kPower;
+            else if (parent == kRoot && str_eq(n, "axi"))
+                kind = kAxi;
+            else if (parent == kAxi && str_eq(n, "pcie@1000110000"))
+                kind = kPcie1;
             kinds[depth++] = kind;
         } else if (tok == kFdtEndNode) {
             if (depth == 0u) return "unbalanced FDT node end";
@@ -549,6 +564,10 @@ bool has_recorded_root() noexcept {
 
 Transport boot_transport() noexcept {
     return g.transport;
+}
+
+uint32_t pcie1_link_speed() noexcept {
+    return g.pcie1_speed;
 }
 
 bool entry_is_recorded_root(const uint8_t *e) noexcept {
