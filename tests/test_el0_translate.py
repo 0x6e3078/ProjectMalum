@@ -2,6 +2,7 @@
 import hmac
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import unittest
 XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
 sys.path.insert(0, str(XLATE))
 import corecrypto_pages as pages  # noqa: E402
+import inject_el1_shim  # noqa: E402
 
 
 class TestTranslation(unittest.TestCase):
@@ -58,6 +60,22 @@ class TestTranslation(unittest.TestCase):
                     pages.read_pages(cache)
         with self.assertRaises(ValueError):
             pages.render_header(bytes(pages.SPAN))
+
+    @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "aarch64 cross gcc not installed")
+    def test_shim_leaves_live_simd_alone(self):
+        """Issue #36: XNU reloads Q0-Q31 from the saved context on ERET, so the shim must not
+        read or write live V registers (or open CPACR_EL1 to do so)."""
+        with tempfile.TemporaryDirectory() as td:
+            inject_el1_shim.compile_shim(Path(td))
+            dis = subprocess.run(
+                ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "malum_el1_shim.elf")],
+                capture_output=True, text=True, check=True,
+            ).stdout
+        self.assertIn("<ravyn_arm64e_el1_shim>:", dis)
+        insns = [line for line in dis.splitlines() if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", line)]
+        self.assertGreater(len(insns), 100)
+        bad = [line for line in insns if re.search(r"\b[qvd]\d{1,2}\b|cpacr_el1", line)]
+        self.assertEqual(bad, [])
 
     @unittest.skipUnless(os.getenv("MALUM_DYLD_01"), "set MALUM_DYLD_01 to the 26B131 .01 subcache")
     def test_26b131(self):
