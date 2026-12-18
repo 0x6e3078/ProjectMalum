@@ -1,0 +1,128 @@
+# Machine-readable licensing for files that are NOT under the repository's MIT license.
+# Format: REUSE.toml (https://reuse.software/spec-3.3/). Within this file the LAST
+# matching [[annotations]] table wins, so broad globs come first and exceptions after.
+# Files not listed here are covered by LICENSE (MIT) or by their own SPDX headers; see
+# THIRD_PARTY_NOTICES.md. Apart from the Mesa and TF-A build patches near the end,
+# none of the files below are built into the Raspberry Pi 5 kext, translator, armstub
+# or Metal plug-in. They are legacy x86-64 / QEMU bring-up records.
+# tests/test_notices.py keeps this file in step with the tree.
+version = 1
+
+# Patches against the ravynOS tree (XNU, Apple kexts, plktool, hfs, kcdata.py):
+# upstream files are APSL-2.0, and the patches stay under it.
+[[annotations]]
+path = ["patches/*.patch", "arm64/docs/*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0"
+
+# Also carry APSL-1.1 IOACPIFamily headers and MIT regression tests.
+[[annotations]]
+path = "patches/ravynos-drivers-build.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0 AND APSL-1.1"
+
+[[annotations]]
+path = "patches/ravynos-macos-bringup-xnu.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0 AND APSL-1.1 AND MIT"
+
+[[annotations]]
+path = "patches/shared-region-fixes-and-attribution.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0 AND MIT"
+
+# QEMU 11.1.2 (4fc49f46): hw/arm/virt.c is GPL-2.0-or-later.
+[[annotations]]
+path = ["arm64/docs/qemu-pi5-core.patch", "arm64/docs/qemu-recovery-pl050.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["Linaro Limited", "QEMU contributors", "2026 cam396"]
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# ramfb.c is GPL-2.0-or-later; ramfb-standalone.c and ramfb.h fall under QEMU COPYING (GPL-2.0).
+[[annotations]]
+path = ["arm64/docs/qemu-pi5-ramfb.patch", "arm64/docs/qemu-pi5-core-recovery-disk.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["Linaro Limited", "2017 Red Hat, Inc.", "QEMU contributors", "2026 cam396"]
+SPDX-License-Identifier = "GPL-2.0-or-later AND GPL-2.0-only"
+
+# hfsprogs 8caed30 (Apple diskdev_cmds-332.14).
+[[annotations]]
+path = "arm64/docs/hfsprogs-host-source.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Computer, Inc.", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0"
+
+# ravynOS EFI loader / EDK2 (05c194f2); the VMware patch also adds MIT host tests.
+[[annotations]]
+path = "patches/efi-native-nvram-20261025.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["TianoCore EDK2 contributors", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "BSD-2-Clause-Patent"
+
+[[annotations]]
+path = "patches/efiloader-vmware.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["TianoCore EDK2 contributors", "2026 ravynOS Project", "2026 cam396"]
+SPDX-License-Identifier = "BSD-2-Clause-Patent AND MIT"
+
+# Apple rc.cdrom from Catalina recovery media; upstream licence not yet verified.
+[[annotations]]
+path = "patches/recovery-disk-root.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 cam396"]
+SPDX-License-Identifier = "LicenseRef-Apple-rc-cdrom-unverified"
+
+# Patches to this lab's own code (RavynMacPolicyProbe kext, tools/, arm64/tools/): MIT.
+# The two host-source placeholders are empty files.
+[[annotations]]
+path = [
+    "arm64/docs/arm-launchd-bootstrap-parser-fix-01.patch",
+    "arm64/docs/arm-launchd-bootstrap-transport-fix-01.patch",
+    "arm64/docs/libdmg-hfsplus-host-source.patch",
+    "arm64/docs/libtomcrypt-host-source.patch",
+    "patches/monterey-donor-map-probe.patch",
+    "patches/monterey-iokit-allocator-probe.patch",
+    "patches/monterey-mac-v80-operations-probe.patch",
+    "patches/monterey-mac-v80-prelink.patch",
+    "patches/monterey-mac-v80-probe-kext.patch",
+    "patches/monterey-mac-v80-signatures-probe.patch",
+    "patches/monterey-mac-v80-syscall-probe.patch",
+    "patches/monterey-mac-v80-telemetry-prelink.patch",
+    "patches/monterey-mac-v80-telemetry-probe.patch",
+    "patches/monterey-mach-filter-probe.patch",
+    "patches/monterey-proc-ident-prelink.patch",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 cam396"
+SPDX-License-Identifier = "MIT"
+
+# Active-build patches applied to upstream trees at build time (not legacy, listed so
+# every tracked patch has an entry): Mesa (MIT) and TF-A v2.16.0 (BSD-3-Clause).
+[[annotations]]
+path = "malum-metal/mesa/patches/*.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Mesa contributors", "2026 pectin contributors", "2026 cam396"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "malum-metal/drm-xnu/mesa-patches/*.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Mesa contributors", "2026 cam396"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "malum-xlate/rpi5/syscnt.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["Arm Limited and Contributors", "2026 pectin contributors", "2026 cam396"]
+SPDX-License-Identifier = "BSD-3-Clause AND MIT"
+
+# Legacy generator embedding XNU mac_policy fragments (also stated in its own header).
+[[annotations]]
+path = "tools/prepare-mac-v80-backport.py"
+precedence = "override"
+SPDX-FileCopyrightText = ["Apple Inc.", "2026 cam396"]
+SPDX-License-Identifier = "APSL-2.0"

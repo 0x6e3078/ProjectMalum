@@ -155,3 +155,37 @@ terms.
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+
+## License map for scanners
+
+[`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not
+MIT, in the [REUSE](https://reuse.software/spec-3.3/) format, so that license
+scanners can tell those files apart from the MIT sources. Its entries use
+`precedence = "override"`, so the license and copyright notices quoted inside a
+patch's context lines do not change the result. Summary:
+
+| Files | SPDX license expression |
+|---|---|
+| `patches/*.patch`, `arm64/docs/*.patch` (ravynOS / XNU / Apple kexts / plktool / hfs / `kcdata.py`), unless listed below | `APSL-2.0` |
+| `patches/ravynos-drivers-build.patch` | `APSL-2.0 AND APSL-1.1` |
+| `patches/ravynos-macos-bringup-xnu.patch` | `APSL-2.0 AND APSL-1.1 AND MIT` |
+| `patches/shared-region-fixes-and-attribution.patch` | `APSL-2.0 AND MIT` |
+| `arm64/docs/qemu-pi5-core.patch`, `arm64/docs/qemu-recovery-pl050.patch` | `GPL-2.0-or-later` |
+| `arm64/docs/qemu-pi5-ramfb.patch`, `arm64/docs/qemu-pi5-core-recovery-disk.patch` | `GPL-2.0-or-later AND GPL-2.0-only` |
+| `arm64/docs/hfsprogs-host-source.patch` | `APSL-2.0` |
+| `patches/efi-native-nvram-20261025.patch` | `BSD-2-Clause-Patent` |
+| `patches/efiloader-vmware.patch` | `BSD-2-Clause-Patent AND MIT` |
+| `patches/recovery-disk-root.patch` (Apple `rc.cdrom` from Catalina recovery media; upstream terms not yet verified) | `LicenseRef-Apple-rc-cdrom-unverified` |
+| Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
+| `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
+| `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
+
+Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
+x86-64 and QEMU bring-up records.
+
+Files with their own `SPDX-License-Identifier` header, such as
+`malum-xlate/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else
+is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
+is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
+covers every tracked patch and names only files that exist.
