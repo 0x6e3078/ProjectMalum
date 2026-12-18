@@ -1,0 +1,12 @@
+#!/bin/sh
+# Guided Malum installer for Apple silicon Macs. See docs/INSTALL.md.
+set -eu
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    echo "malum-install runs on an Apple silicon Mac. See docs/INSTALL.md." >&2
+    exit 1
+fi
+if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+    echo "Install the Xcode command line tools first: xcode-select --install" >&2
+    exit 1
+fi
+exec /usr/bin/python3 "$(cd "$(dirname "$0")" && pwd)/malum-xlate/malum_install.py" "$@"
