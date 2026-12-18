@@ -16,7 +16,8 @@
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
 #define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
 
-static inline uint64_t translate_el0_read(uint64_t va) {
+/* Raw PAR_EL1 after an EL0 read lookup of va (bit 0 set: the lookup faulted, FST in bits 6:1). */
+static inline uint64_t el0_read_par(uint64_t va) {
     uint64_t par = 1;
     __asm__ volatile(
         "at s1e0r, %1\n"
@@ -24,8 +25,16 @@ static inline uint64_t translate_el0_read(uint64_t va) {
         "mrs %0, par_el1\n"
         : "=r"(par) : "r"(va) : "memory"
     );
-    if (par & 1ULL) return 0ULL;
-    return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
+    return par;
+}
+
+/* "[EL1-(e) UNHANDLED EL0] pc= insn= pa=" on the UART; EL2 prints the first 24. */
+static inline void shim_log_unhandled(uint64_t pc, uint64_t insn, uint64_t pa) {
+    register uint64_t r0 __asm__("x0") = 0x77770001ULL;
+    register uint64_t r1 __asm__("x1") = pc;
+    register uint64_t r2 __asm__("x2") = insn;
+    register uint64_t r3 __asm__("x3") = pa;
+    __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
 }
 
 static inline uint64_t translate_el0_write(uint64_t va) {
@@ -167,11 +176,24 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     uint64_t pc = ss->pc;
     if ((pc & 3ULL) != 0ULL) return 1;
 
-    uint64_t pa = translate_el0_read(pc);
-    if (pa == 0ULL) return 1;
+    uint64_t par = el0_read_par(pc);
+    if (par & 1ULL) {
+        /* The fetch that trapped succeeded, so the page was mapped then. Another core can unmap it
+         * or clear its access flag (page aging under memory pressure) before this lookup. Re-execute:
+         * the fetch faults the page back in and traps here again. Only a permission fault (code the
+         * thread can execute but not read) keeps the old SIGILL. PAR_EL1.FST[6:1]: 0b0001xx
+         * translation, 0b0010xx access flag, 0b0011xx permission. Logged as insn=0xdead00<FST>. */
+        uint32_t fst = (uint32_t)(par >> 1) & 0x3fu;
+        shim_log_unhandled(pc, 0xdead0000u | fst, par);
+        return ((fst >> 2) == 1u || (fst >> 2) == 2u) ? 0 : 1;
+    }
+    uint64_t pa = (par & 0x0000fffffffff000ULL) | (pc & 0xfffULL);
 
     uint64_t kva = call_phystokv(pa);
-    if (kva == 0ULL) return 1;
+    if (kva == 0ULL) {
+        shim_log_unhandled(pc, 0xdead0100u, pa);
+        return 1;
+    }
 
     uint32_t w = *(volatile uint32_t *)kva;
     uint32_t repl = 0;
