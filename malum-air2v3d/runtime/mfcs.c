@@ -8470,24 +8470,23 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         }
     }
 
-    struct mf_bo **ubos = NULL;
-    uint32_t *offs = NULL;
+    /* the job keeps pointers to the table only until the draw is encoded (now): on the stack,
+     * not two allocations per draw */
+    struct mf_bo *ubos[RP_NUM_UBOS];
+    uint32_t offs[RP_NUM_UBOS];
+    memset(ubos, 0, sizeof(ubos));
+    memset(offs, 0, sizeof(offs));
     {
         struct mf_bo *tb;
         uint32_t toff;
-        /* the job keeps pointers to the table until it is encoded (now), so a
-       * stack table would do; the upload arena keeps it simple */
-        ubos = calloc(RP_NUM_UBOS, sizeof(*ubos));
-        offs = calloc(RP_NUM_UBOS, sizeof(*offs));
         /* the mip table up to the last slot the variant reads (2v) */
         const uint32_t nslots = v->mip_used ? 32u - (uint32_t)__builtin_clz(v->mip_used) : 0;
         const uint32_t pbytes = nslots ? RP_MIP_TABLE + nslots * RP_MIP_SLOT_BYTES : RP_PARAM_BYTES;
-        uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff);
-        if (!ubos || !offs || !pb) {
+        uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff); /* zeroed */
+        if (!pb) {
             snprintf(err, err_size, "%s: out of memory", p->name);
             goto out_free;
         }
-        memset(pb, 0, pbytes);
         uint32_t *pw = (uint32_t *)pb;
         pw[RP_PARAM_BASE_VERTEX / 4] = (uint32_t)dr->base_vertex;
         for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
@@ -8775,8 +8774,6 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     }
     ret = 1;
 out_free:
-    free(ubos);
-    free(offs);
 out:
     if (!ret) {
         ps->failed = true;

@@ -51,6 +51,13 @@ int main(int argc, char **argv) {
     assert(!malum_blur_consumer(0, 0, 0));
     assert(malum_blur_consumer(27, 27, 11) && malum_blur_consumer(27, 11, 27));
     assert(!malum_blur_consumer(27, 26, 28));
+    // switch words: whole words only, any separator, no word in an empty file
+    assert(malum_switch_word("rpwbdiag", "rpwbdiag") && malum_switch_word("x,rpwbdiag\n", "rpwbdiag"));
+    assert(malum_switch_word("a b\trpwbdiag\r\n", "rpwbdiag") &&
+           malum_switch_word("wsair wsairall", "wsair"));
+    assert(!malum_switch_word("wsairall", "wsair") && !malum_switch_word("xrpwbdiag", "rpwbdiag"));
+    assert(!malum_switch_word("rpwbdia", "rpwbdiag") && !malum_switch_word("", "rpwbdiag"));
+    assert(!malum_switch_word("rpwb", "") && malum_switch_word("apprange", "apprange"));
     if (argc == 2 && !strcmp(argv[1], "disabled")) {
         int calls = 0;
         gIsWindowServer = 1;

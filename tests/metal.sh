@@ -7,7 +7,7 @@ python3 -B - "$B" <<'PYTEST'
 import os, pathlib, sys
 image = pathlib.Path(sys.argv[1]).read_bytes()
 diagnostics = os.environ.get("MALUM_GRAPHICS_DIAGNOSTICS", "0") == "1"
-for flag in ("off", "trace", "perf_reset", "perf_frames", "present_timing"):
+for flag in ("off", "on", "trace", "perf_reset", "perf_frames", "present_timing"):
     path = ("/private/tmp/malum_" + flag).encode() + b"\0"
     if (path in image) != diagnostics:
         sys.exit(f"Unexpected diagnostic flag in driver configuration: {flag}")
