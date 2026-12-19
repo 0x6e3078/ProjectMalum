@@ -1,9 +1,9 @@
 /* Destination reads without framebuffer fetch, offline. The iOS
  * Simulator's Core Animation binds a pass's own colour target as texture
  * 0 and reads it at the pixel (air-unit/self_read.ll). Such a slot reads
- * the target's memory directly, with no TFU copy of the target. A sampled
- * texture that is not the target, or the "selfcopy" A/B, still gets a
- * copy for the TMU. Each submitted job is validated. */
+ * the target's memory directly, with no TFU copy of the target. Another
+ * texture, a read of the target at another pixel, or the "selfcopy" A/B
+ * still gets a copy for the TMU. Each submitted job is validated. */
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 
@@ -30,13 +30,13 @@ static bool validating_submit_cl(void *ctx, const struct mf_submit_cl *s) {
 static const uint8_t *bitcode;
 static size_t bitcode_size;
 
-static struct mfrp_pipeline *pipeline(uint32_t format) {
+static struct mfrp_pipeline *pipeline(uint32_t format, const char *fs) {
     struct mfrp_pipeline_desc d = {.vs_bitcode = bitcode,
                                    .vs_size = bitcode_size,
                                    .vs_name = "self_vertex",
                                    .fs_bitcode = bitcode,
                                    .fs_size = bitcode_size,
-                                   .fs_name = "self_fragment",
+                                   .fs_name = fs,
                                    .color[0] = {.pixel_format = format, .write_mask = 15},
                                    .rasterization_enabled = 1,
                                    .sample_count = 1,
@@ -106,8 +106,9 @@ int main(void) {
     } formats[] = {{115, 8}, {80, 4}, {65, 4}};
     for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
         const uint32_t format = formats[i].format, cpp = formats[i].cpp;
-        struct mfrp_pipeline *p = pipeline(format);
-        CHECK(p);
+        struct mfrp_pipeline *p = pipeline(format, "self_fragment");
+        struct mfrp_pipeline *n = pipeline(format, "neighbour_fragment");
+        CHECK(p && n);
         const uint32_t size = ((96 * cpp + 63) & ~63u) * 80;
         struct mf_bo *target = mf_bo_create(&g_dev, size, "target");
         struct mf_bo *other = mf_bo_create(&g_dev, size, "texture");
@@ -122,11 +123,15 @@ int main(void) {
         /* another texture is copied for the TMU as before */
         CHECK(draw_once(p, format, cpp, target, other, false, &self) == 1);
         CHECK(self == 0);
+        /* the target read at another pixel, which this job may have stored already: copied */
+        CHECK(draw_once(n, format, cpp, target, target, false, &self) == 1);
+        CHECK(self == 0);
         mfrp_pipeline_destroy(p);
+        mfrp_pipeline_destroy(n);
         mf_bo_destroy(&g_dev, target);
         mf_bo_destroy(&g_dev, other);
     }
     mf_device_finish(&g_dev);
-    puts("PASS a pass's own target read as a texture is read from memory, other textures are copied");
+    puts("PASS a pass's own target read at the pixel is read from memory, other reads are copied");
     return 0;
 }

@@ -416,7 +416,7 @@ typedef const void *(*mfrp_ws_lookup)(void *ctx, uint32_t handle, uint32_t va, s
 void mfrp_ws_bound_draws(struct mfrp_pass *pass, mfrp_ws_lookup lookup, void *ctx);
 int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size);
-/* Bit t: fragment texture t is read without a sampler and is a colour attachment of the pass,
+/* Bit t: fragment texture t is only read at the fragment's own pixel and is a colour attachment of the pass,
  * so mfrp_draw reads it from the target's memory (0 with copy_self_reads, before the pipeline
  * is translated, and for multisampled or layered passes). Callers that set raster_fragment_mask
  * before mfrp_draw_ready add these bits. */
