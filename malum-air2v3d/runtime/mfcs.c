@@ -106,11 +106,30 @@ int mfcs_set_shader_cache_dir(const char *dir) {
     return ok;
 }
 
+/* The driver log (under g_lock): MFCS_LOG names it; otherwise, if /private/tmp/mfcs_log_on
+ * exists, /private/tmp/mfcs_<pid>.log. Processes launched without the caller's environment
+ * (XPC services such as the iOS Simulator's SimMetalHost) can be logged only the second way.
+ * Tried once per process; failures leave the log off. */
+static void open_log_locked(void) {
+    static bool tried;
+    if (g_log || tried) return;
+    tried = true;
+    const char *path = getenv("MFCS_LOG");
+    if (path) {
+        g_log = fopen(path, "a");
+        return;
+    }
+    if (access("/private/tmp/mfcs_log_on", F_OK) != 0) return;
+    char name[64];
+    snprintf(name, sizeof(name), "/private/tmp/mfcs_%d.log", (int)getpid());
+    g_log = fopen(name, "a");
+}
+
 int mfcs_init(uint32_t conn) {
     pthread_mutex_lock(&g_lock);
     if (!g_inited) {
         g_inited = true;
-        if (!g_log && getenv("MFCS_LOG")) g_log = fopen(getenv("MFCS_LOG"), "a");
+        open_log_locked();
         g_kio_used = &g_kio;
         g_ok = mf_iokit_attach(&g_kio, conn, g_log) && mf_device_init(&g_dev, &mf_iokit_ops, &g_kio) &&
                finish_init_locked();
@@ -129,7 +148,7 @@ int mfcs_init_backend(const struct mf_backend_ops *ops, void *backend) {
     rp_drain_locked();
     shadow_cache_clear_locked();
     g_inited = true;
-    if (!g_log && getenv("MFCS_LOG")) g_log = fopen(getenv("MFCS_LOG"), "a");
+    open_log_locked();
     g_kio_used = ops == &mf_iokit_ops ? (struct mf_iokit *)backend : NULL;
     g_ok = mf_device_init(&g_dev, ops, backend) && finish_init_locked();
     int ok = g_ok;
