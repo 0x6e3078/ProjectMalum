@@ -81,6 +81,7 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `pi5_v3d_wspin` | `50` | Completion waiter spin time in microseconds. |
 | `pi5_v3d_pipe` | `1` | Lets compatible jobs overlap binning and rendering. |
 | `pi5_v3d_d4` | `1` | Skips redundant cache maintenance for buffers with no CPU mapping. |
+| `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | Does nothing for now. HDMI audio was removed while it's reimplemented, and `1` only logs that it isn't built. |

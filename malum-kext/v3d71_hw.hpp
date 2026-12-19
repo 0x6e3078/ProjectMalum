@@ -42,6 +42,9 @@ struct PerfStats {
     uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */
     uint64_t timeout_jobs;   /* v2 jobs lost to a deadline */
     uint64_t last_failure;   /* QUERY_QUEUE word [6] of the most recent failure */
+    uint64_t soft_faults;    /* page-table faults running control lists were let past */
+    uint64_t soft_fault_jobs;
+    uint64_t soft_muted_jobs; /* jobs whose later faults no longer woke the driver */
 };
 
 void query_info(DeviceInfo &out) noexcept;

@@ -92,6 +92,7 @@ void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size) {
         const uint64_t at = w->q[MALUM_QUEUE_DETAIL + 1], bo = w->q[MALUM_QUEUE_DETAIL + 2];
         MF_APPEND("; GPU: %s after %llu us", malum_fail_name(reason),
                   (unsigned long long)w->q[MALUM_QUEUE_DETAIL + 3]);
+        if ((d >> 8) & 0xff) MF_APPEND(" (%u page faults absorbed before)", (unsigned)((d >> 8) & 0xff));
         if (flags & MALUM_FAILF_VA) {
             MF_APPEND(", fault at 0x%08llx", (unsigned long long)at);
             if (flags & (MALUM_FAILF_IN_BO | MALUM_FAILF_PAST_BO | MALUM_FAILF_FREED))

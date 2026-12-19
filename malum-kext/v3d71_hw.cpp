@@ -8,6 +8,7 @@
 #include "v3d_address_index.hpp"
 #include "v3d_recovery.hpp"
 #include "v3d_failure.hpp"
+#include "v3d_mmu_fault.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
@@ -238,6 +239,7 @@ struct State {
     uint32_t self_test_pass, self_test_mbps;
     uint32_t csd_self_test_pass, csd_gflops_x10;
     IrqState irq;
+    SoftFaults soft; /* hw_lock */
     bool d4_opt_enabled;
     bool pipe_enabled;
     uint32_t qspin_us;
@@ -447,8 +449,8 @@ void clear_irq_state(uint32_t core_mask, uint32_t hub_mask) noexcept {
  * sub-microsecond latency. If the job exceeds fast_spin_us, unmasks only the waited bits
  * under g.irq.lock and sleeps cleanly until v3d_core_isr / v3d_hub_isr wakes us or
  * deadline_abs expires, then re-masks before returning. */
-bool wait_v3d_events(uint32_t core_mask, uint32_t hub_mask, uint64_t deadline_abs, uint32_t poll_timeout_us,
-                     uint32_t &out_core, uint32_t &out_hub) noexcept {
+bool wait_hw_events(uint32_t core_mask, uint32_t hub_mask, uint64_t deadline_abs, uint32_t poll_timeout_us,
+                    uint32_t &out_core, uint32_t &out_hub) noexcept {
     out_core = 0u;
     out_hub = 0u;
 
@@ -558,6 +560,59 @@ bool wait_v3d_events(uint32_t core_mask, uint32_t hub_mask, uint64_t deadline_ab
             (void)kpi_thread_block(nullptr);
         }
     }
+}
+
+/* Called between waits, IRQs disarmed. Writing MMU_CTL back as read (without the TLB clear
+ * command) leaves its control bits as they are and acknowledges the latched fault status, as
+ * mmu_flush_all's write does between jobs; without it the status would raise the next wait. */
+void acknowledge_page_fault(uint32_t ctl) noexcept {
+    g.hub.wr32(kMmuCtl, ctl & ~kMmuCtlTlbClear);
+    g.hub.wr32(kHubIntClr, kHubIntMmuPti);
+}
+
+/* A page-table fault of a running control list (v3d_mmu_fault.hpp): takes it out of h;
+ * true when nothing else is left to report and the wait goes on. */
+bool absorb_page_fault(uint32_t core_mask, uint32_t c, uint32_t &h) noexcept {
+    const bool cl = (core_mask & (kIntFrDone | kIntFlDone)) != 0u;
+    if (!g.soft.absorbable(h, kHubIntMmuPti, kHubIntMmuErr, cl)) return false;
+    const uint32_t ctl = g.hub.rd32(kMmuCtl);
+    const uint32_t vio = g.hub.rd32(kMmuVioAddr);
+    acknowledge_page_fault(ctl);
+    h &= ~kHubIntMmuPti;
+    g.soft.take();
+    uint64_t held = 0;
+    if (g.soft.log.admit(now_usec(), held)) {
+        klog("[malum:gpu] MMU fault absorbed: pte invalid at va=0x%llx while %s, job seq=%llu fault %u, "
+             "ctl=0x%08x (%llu absorbed in all, %llu logs held back)%s\n",
+             static_cast<unsigned long long>(fault_address(vio, g.va_width)),
+             fault_phase((core_mask & kIntFrDone) != 0u, (core_mask & kIntFlDone) != 0u,
+                         (core_mask & kIntCsdDoneV7) != 0u),
+             static_cast<unsigned long long>(g.soft.seqno), g.soft.absorbed, ctl,
+             static_cast<unsigned long long>(__atomic_load_n(&g.soft.total, __ATOMIC_RELAXED)),
+             static_cast<unsigned long long>(held),
+             g.soft.silenced(cl) ? "; its further faults no longer wake the driver" : "");
+    }
+    return (c | h) == 0u;
+}
+
+bool wait_v3d_events(uint32_t core_mask, uint32_t hub_mask, uint64_t deadline_abs, uint32_t poll_timeout_us,
+                     uint32_t &out_core, uint32_t &out_hub) noexcept {
+    const bool cl = (core_mask & (kIntFrDone | kIntFlDone)) != 0u;
+    return wait_past_faults(
+        g.soft, cl, kHubIntMmuPti, hub_mask, poll_timeout_us, now_usec,
+        [&](uint32_t hub, uint32_t poll, uint32_t &got_hub) noexcept {
+            const bool got = wait_hw_events(core_mask, hub, deadline_abs, poll, out_core, out_hub);
+            got_hub = out_hub;
+            return got;
+        },
+        [&](uint32_t &got_hub) noexcept {
+            const bool more = absorb_page_fault(core_mask, out_core, got_hub);
+            out_hub = got_hub;
+            return more;
+        },
+        []() noexcept {
+            if (g.hub.rd32(kHubIntSts) & kHubIntMmuPti) acknowledge_page_fault(g.hub.rd32(kMmuCtl));
+        });
 }
 
 void setup_irqs() noexcept {
@@ -1093,6 +1148,7 @@ void retire_tiles(BclExecState &job, bool idle) noexcept {
 
 bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
     if (!begin_job_locked()) return false;
+    g.soft.begin(0u);
     const uint64_t t0 = now_usec();
 
     uint64_t render_us = 0;
@@ -1310,6 +1366,11 @@ bool init() noexcept {
     (void)kpi_PE_parse_boot_argn("pi5_v3d_pipe", &pipe_arg, sizeof(pipe_arg));
     g.pipe_enabled = (pipe_arg != 0);
 
+    int mmu_fatal_arg = 0; /* 1: every GPU MMU fault fails its job (v3d_mmu_fault.hpp) */
+    (void)kpi_PE_parse_boot_argn("pi5_v3d_mmu_fatal", &mmu_fatal_arg, sizeof(mmu_fatal_arg));
+    g.soft.fatal = (mmu_fatal_arg != 0);
+    g.soft.log = LogGate{32u, 10000000u, 0u, 0u, 0u};
+
     int qspin_arg = static_cast<int>(kDefaultQueueSpinUs);
     (void)kpi_PE_parse_boot_argn("pi5_v3d_qspin", &qspin_arg, sizeof(qspin_arg));
     if (qspin_arg < 0) qspin_arg = 0;
@@ -1325,8 +1386,9 @@ bool init() noexcept {
     setup_irqs();
 
     g.online = true;
-    klog("[malum:gpu] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
-         static_cast<unsigned long long>(kV3dPtPhys), static_cast<unsigned long long>(kV3dScratchPhys));
+    klog("[malum:gpu] 4 MiB MMU active (pt=0x%llx scratch=0x%llx), page-table faults of control lists %s\n",
+         static_cast<unsigned long long>(kV3dPtPhys), static_cast<unsigned long long>(kV3dScratchPhys),
+         g.soft.fatal ? "fail the job (pi5_v3d_mmu_fatal=1)" : "are absorbed");
 
     kpi_IOLockLock(g.hw_lock);
     kpi_IOLockLock(g.lock);
@@ -2053,7 +2115,8 @@ const char *job_type_name(uint8_t type) noexcept {
 LogGate g_failure_log{48u, 10000000u, 0u, 0u, 0u}; /* worker thread */
 
 /* The QUERY_QUEUE detail of a failed job, and its kernel log (worker thread only). */
-FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t reset_flags) noexcept {
+FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t reset_flags,
+                            uint32_t soft_faults) noexcept {
     FailRecord r{};
     r.seqno = job.seqno;
     r.owner = job.owner;
@@ -2074,7 +2137,7 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
         }
         kpi_IOLockUnlock(g.lock);
     }
-    r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs);
+    r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs) | (uint64_t{soft_faults & 0xffu} << 8);
     r.words[1] = (flags & MALUM_FAILF_VA) ? va : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca : n.ct1ca;
     r.words[2] = handle | (uint64_t{rel} << 32);
     r.words[3] = n.phase_us;
@@ -2082,7 +2145,7 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
     uint64_t held = 0;
     if (!g_failure_log.admit(now_usec(), held)) return r;
     klog("[malum:gpu] job seq=%llu %s owner=%p FAILED %s after %lluus%s reset=%s (%llu ok, %llu failed) "
-         "irq_timeouts=%llu, %llu failure logs held back\n",
+         "irq_timeouts=%llu, %u page-table faults absorbed before, %llu failure logs held back\n",
          static_cast<unsigned long long>(job.seqno), job_type_name(job.type),
          reinterpret_cast<void *>(job.owner), malum_fail_name(n.reason),
          static_cast<unsigned long long>(n.phase_us),
@@ -2092,7 +2155,7 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
                                        : "none",
          static_cast<unsigned long long>(__atomic_load_n(&g.recovery.completed, __ATOMIC_RELAXED)),
          static_cast<unsigned long long>(__atomic_load_n(&g.recovery.failed, __ATOMIC_RELAXED)),
-         static_cast<unsigned long long>(g.irq.timeouts), static_cast<unsigned long long>(held));
+         static_cast<unsigned long long>(g.irq.timeouts), soft_faults, static_cast<unsigned long long>(held));
     if (!n.regs) return r;
     klog("[malum:gpu]   ct0 cs=%x ca=%x ea=%x  ct1 cs=%x ca=%x ea=%x  sts=%x hub=%x waited=%x/%x bpca=%x "
          "bpcs=%x\n",
@@ -2285,11 +2348,13 @@ void worker_thread(void *) noexcept {
 
         bool paired = false;
         bool ok = !job.cancelled && g.online;
-        uint32_t reset_flags = 0u;
+        uint32_t reset_flags = 0u, soft_faults = 0u;
         if (!job.cancelled && !g.online) note_failure(cur_bcl.note, MALUM_FAIL_OFFLINE, 0u, 0u, 0u);
         if (ok) {
             kpi_IOLockLock(g.hw_lock);
             const uint64_t resets_before = recovery_count();
+            /* faults of a binning run ahead count against the job it overlaps */
+            g.soft.begin(job.seqno);
             if (job.type == kJobTfu || job.type == kJobCsd) {
                 uint64_t dt = 0;
                 ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt) : submit_csd_locked(job.csd, &dt);
@@ -2548,12 +2613,14 @@ void worker_thread(void *) noexcept {
             }
             if (recovery_count() != resets_before) reset_flags |= MALUM_FAILF_RESET;
             if (g.recovery.blocked()) reset_flags |= MALUM_FAILF_BLOCKED;
+            soft_faults = g.soft.reported();
             kpi_IOLockUnlock(g.hw_lock);
         } else {
             retire_tiles(cur_bcl, true);
         }
         const bool failed = !ok && !job.cancelled;
-        const FailRecord why = failed ? describe_failure(job, cur_bcl.note, reset_flags) : FailRecord{};
+        const FailRecord why =
+            failed ? describe_failure(job, cur_bcl.note, reset_flags, soft_faults) : FailRecord{};
 
         for (uint32_t i = 0; i < nspans; ++i) {
             if (spans[i].post_sync) {
@@ -2848,6 +2915,9 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
     out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
+    out.soft_faults = __atomic_load_n(&g.soft.total, __ATOMIC_RELAXED);
+    out.soft_fault_jobs = __atomic_load_n(&g.soft.jobs, __ATOMIC_RELAXED);
+    out.soft_muted_jobs = __atomic_load_n(&g.soft.muted, __ATOMIC_RELAXED);
     if (QueueStorage *s = __atomic_load_n(&q.storage, __ATOMIC_ACQUIRE)) {
         out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);
         out.timeout_jobs = __atomic_load_n(&s->timeouts, __ATOMIC_RELAXED);

@@ -105,7 +105,8 @@ enum { MALUM_QUEUE_PAIRED = 5, MALUM_QUEUE_WORDS = 6 };
 // about that job when it failed on the GPU (zeros otherwise, or once its record
 // has aged out). A failed WAIT_SEQNO cannot carry them: MIG returns no outputs
 // with an error. Kernels without this ignore the input and return six words.
-//   [6] reason | flags << 16 | CT0CS[15:0] << 32 | CT1CS[15:0] << 48
+//   [6] reason | faults << 8 | flags << 16 | CT0CS[15:0] << 32 | CT1CS[15:0] << 48,
+//       faults: page-table faults the job ran past before it failed (255 = more)
 //   [7] the faulting GPU address, or the control list address at a timeout
 //   [8] buffer handle | offset into it, or bytes past its end, << 32
 //   [9] microseconds the failing phase had run
