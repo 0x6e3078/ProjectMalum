@@ -163,6 +163,27 @@ static bool led_wrap() {
     return true;
 }
 
+static bool rtc_write_limiter() {
+    rtc::WriteLimiter w{};
+    const uint64_t t0 = 1000000000ULL;
+    CHECK(w.should_write(1800000000u, t0)); /* first write */
+    w.record(1800000000u, t0);
+    CHECK(!w.should_write(1800000000u, t0 + 100000u));        /* same second, 0.1 s later */
+    CHECK(!w.should_write(1800000001u, t0 + 1000000u));       /* the clock simply moved on */
+    CHECK(!w.should_write(1800000002u, t0 + 1000000u));       /* 1 s off the prediction */
+    CHECK(w.should_write(1800000003u, t0 + 1000000u));        /* 2 s step */
+    CHECK(w.should_write(1799999998u, t0 + 1000000u));        /* 3 s back */
+    CHECK(!w.should_write(1800000004u, t0 + 4999999u));       /* rounded prediction 1800000005 */
+    CHECK(w.should_write(1800000005u, t0 + 5000000u));        /* window over */
+    CHECK(w.should_write(1800000000u, t0 - 1u));              /* clock went backwards: write */
+    CHECK(w.should_write(0xFFFFFFFFu, t0 + 1u));              /* no overflow at the top */
+    w.record(0xFFFFFFFFu, t0 + 1u);
+    CHECK(!w.should_write(0xFFFFFFFFu, t0 + 2u));
+    CHECK(w.should_write(0u, t0 + 2u));
+    static_assert(rtc::kWriteDebounceUs == 5000000ULL && rtc::kWriteStepSec == 2u);
+    return true;
+}
+
 static bool rtc_reply() {
     CHECK(board::rtc_reply(0x80000004u, 0, 0));
     CHECK(board::rtc_reply(0x80000004u, 5, 0));
@@ -545,6 +566,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "led_pulses")) return led_pulses() ? 0 : 1;
     if (!std::strcmp(argv[1], "led_wrap")) return led_wrap() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_reply")) return rtc_reply() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_write_limiter")) return rtc_write_limiter() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_opt_in")) return charge_opt_in() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_invalid")) return charge_invalid() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_clamp")) return charge_clamp() ? 0 : 1;

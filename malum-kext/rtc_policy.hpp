@@ -87,4 +87,35 @@ struct AlarmEnableProp {
     }
 };
 
+/* Write-back debounce for setGMTTimeOfDay/setUTCTimeOfDay. timed and NTP retry their adjustments
+ * in bursts, and each write is a VideoCore mailbox round trip. Within kWriteDebounceUs of the last
+ * write, skip one that lands less than kWriteStepSec from where the RTC already is (the last value
+ * written plus the elapsed time, rounded to whole seconds). A real step, such as the first NTP sync
+ * or a change in System Settings, is always written. The first write and any after the window are
+ * always written. Follows Pectin's WriteLimiter (github.com/Cosmo/pectin, drivers/rtc/rtc_bcm2712.hpp,
+ * 3c57ff2) by Cosmo. */
+inline constexpr uint64_t kWriteDebounceUs = 5000000ULL;
+inline constexpr uint32_t kWriteStepSec = 2u;
+
+struct WriteLimiter {
+    bool written{false};
+    uint32_t last_epoch{0u};
+    uint64_t last_us{0u};
+
+    constexpr bool should_write(uint32_t epoch, uint64_t now_us) const noexcept {
+        if (!written || now_us < last_us) return true;
+        const uint64_t elapsed_us = now_us - last_us;
+        if (elapsed_us >= kWriteDebounceUs) return true;
+        const uint64_t predicted = static_cast<uint64_t>(last_epoch) + (elapsed_us + 500000ULL) / 1000000ULL;
+        const uint64_t diff = epoch >= predicted ? epoch - predicted : predicted - epoch;
+        return diff >= kWriteStepSec;
+    }
+
+    constexpr void record(uint32_t epoch, uint64_t now_us) noexcept {
+        written = true;
+        last_epoch = epoch;
+        last_us = now_us;
+    }
+};
+
 } // namespace ravyn::rtc
