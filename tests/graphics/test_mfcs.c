@@ -4296,6 +4296,11 @@ test_vertex_stride(const char *dir)
       int good = ps && mfrp_draw(ps, &st, &d0, err, sizeof(err));
       const uint32_t want = lay ? lay : ast, used = mfrp_debug_last_vb_stride();
       CHECK(!good || used == want, "vst %s: attribute record stride %u (want %u)", cn, used, want);
+      /* the mirror bound: attributes at 0 and 8, each at most 16 bytes, per vertex */
+      struct mfrp_buffer_reads rd = { 0 };
+      CHECK(!good || (mfrp_buffer_reads(&st, 0, 0, &rd) && rd.stride == want && rd.fetch_lo == 0 &&
+                      rd.fetch_hi == 24 && !rd.per_instance),
+            "vst %s: buffer 0 reads stride %u bytes %u..%u", cn, rd.stride, rd.fetch_lo, rd.fetch_hi);
       if (ps && !good) {
          mfrp_pass_abort(ps);
          ps = NULL;

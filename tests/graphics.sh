@@ -7,7 +7,7 @@ tests="$root/build/tests/graphics"
 mkdir -p "$tests/out/test"
 cd "$tests"
 python3 -B "$root/tests/graphics/test_shaders.py"
-for name in probe packets geometry texture_access transfer integral vblur_window display damage draw pixels blend fragment_inputs blit layers resources raster arguments desktop diagnostics; do
+for name in probe packets geometry texture_access transfer mirror_range integral vblur_window display damage draw pixels blend fragment_inputs blit layers resources raster arguments desktop diagnostics; do
     xcrun clang -std=c11 -O2 -Wall -Werror -fsanitize=undefined,address \
         -I"$out/generated" -I"$root/malum-metal" -I"$root/malum-metal/freestanding" \
         -I"$out/../mesa/src" -I"$out/mesa-build/src/broadcom/cle" "$root/tests/graphics/test_$name.c" -o "$name"
@@ -64,6 +64,12 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" \
     "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./clip
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/mirror_bounds.ll" -o mirror_bounds.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_mirror_bounds.c" -o mirror_bounds "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./mirror_bounds
 
 for name in register_intervals byte_dot v3d71_cl mfws; do
     xcrun clang $CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=all "$root/tests/graphics/test_$name.c" -o "$name" \

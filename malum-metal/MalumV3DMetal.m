@@ -106,6 +106,7 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "raster.h"
 #include "arguments.h"
 #include "transfer.h"
+#include "mirror_range.h"
 #include "integral.h"
 #include "vblur_window.h"
 
@@ -4801,23 +4802,70 @@ static void rv_buf_writeback(MalumV3DBuffer *b) {
     }
     rv_mir_unlock();
 }
+/* Copies [r.lo, r.hi) of a host buffer into its mirror. The caller syncs the mirror. */
+static void rv_buf_upload_range(MalumV3DBuffer *b, MalumByteRange r) {
+    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    r = malum_range_clip(r.lo, r.hi, b->_length);
+    if (malum_range_is_empty(r)) return;
+    rv_mir_lock();
+    memcpy((uint8_t *)b->_mirMap + r.lo, (const uint8_t *)b->_contents + r.lo, (size_t)(r.hi - r.lo));
+    rv_mir_unlock();
+}
+/* an indexed draw's vertex fetch from a mirrored buffer, or its reads through a bounded pointer
+ * argument (ptr): their extent depends on the indices, which are read from the index buffer's
+ * mirror once that is uploaded (rv_ws_air_upload) */
+struct rv_mirror_fetch {
+    NSUInteger vb, ib; /* entries of the set */
+    uint64_t voff, ioff, count;
+    uint32_t stride, lo, hi;
+    int64_t base;
+    uint8_t isz, restart;
+    /* ptr: [voff, voff + malum_affine_end(pc, pv, pi, psh, plim, V, I)), V from the indices */
+    uint8_t ptr, psh, plim;
+    uint8_t tally,
+        slot; /* diagnostics: the pipeline's gRvMirTally entry + 1 (0: none), vertex n / fragment 16 + n */
+    uint64_t pc, pv, pi, I;
+};
 /* a set of mirrored buffers a GPU job uses */
 struct rv_mirror_set {
     MalumV3DBuffer **b;
     NSUInteger n, cap, uploaded;
+    /* WindowServer AIR passes (ranged): per entry, the bytes the pass's draws can read
+     * (rv_ws_air_note_draw); an entry noted with rv_mirror_note reads all of its buffer */
+    MalumByteRange *rng;
+    struct rv_mirror_fetch *fx;
+    NSUInteger nfx, capfx;
+    uint8_t ranged;
 };
-static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+/* b's entry, added if new (-1: not mirrored, or out of memory) */
+static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return -1;
     for (NSUInteger i = 0; i < ms->n; ++i)
-        if (ms->b[i] == b) return;
+        if (ms->b[i] == b) return (NSInteger)i;
     if (ms->n == ms->cap) {
         NSUInteger cap = ms->cap ? ms->cap * 2 : 8;
         MalumV3DBuffer **nb = realloc(ms->b, cap * sizeof(*nb));
-        if (!nb) return;
+        if (!nb) return -1;
         ms->b = nb;
+        if (ms->ranged) {
+            MalumByteRange *nr = realloc(ms->rng, cap * sizeof(*nr));
+            if (!nr) return -1;
+            ms->rng = nr;
+        }
         ms->cap = cap;
     }
-    ms->b[ms->n++] = [b retain];
+    if (ms->ranged) ms->rng[ms->n] = malum_range_empty();
+    ms->b[ms->n] = [b retain];
+    return (NSInteger)ms->n++;
+}
+/* the bytes of b's entry the job reads grow by r */
+static NSInteger rv_mirror_note_range(struct rv_mirror_set *ms, MalumV3DBuffer *b, MalumByteRange r) {
+    const NSInteger i = rv_mirror_slot(ms, b);
+    if (i >= 0 && ms->ranged) malum_range_add(&ms->rng[i], r);
+    return i;
+}
+static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+    if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length));
 }
 static void rv_mirror_upload(struct rv_mirror_set *ms) {
     for (NSUInteger i = 0; i < ms->n; ++i)
@@ -4840,7 +4888,11 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
     for (NSUInteger i = 0; i < ms->n; ++i)
         [ms->b[i] release];
     free(ms->b);
+    free(ms->rng);
+    free(ms->fx);
+    const uint8_t ranged = ms->ranged;
     memset(ms, 0, sizeof(*ms));
+    ms->ranged = ranged;
 }
 
 /* MTLSharedTextureHandle and the Foundation objects that describe a shared texture's surface */
@@ -15087,6 +15139,7 @@ typedef struct {
     bool needsShader;             /* no compositor implementation of this draw */
     char spec[96];                /* the fragment function's specialised name (QuartzCore's variant) */
     struct mfcs_constants vc, fc; /* the vertex / fragment function's constants (d.vs_/fs_constants) */
+    uint8_t mirTally; /* diagnostics: its gRvMirTally entry + 1, 0xff none (0: not looked up yet) */
 } RvWsAir;
 static int rv_ws_air_fs(const char *fn) {
     static const char *const k[] = {
@@ -15330,7 +15383,98 @@ static void rv_ws_air_prepare(MalumV3DRenderPipelineState *pso, id desc) {
 }
 static struct {
     uint64_t draws, passes, compiling, declined, lost;
+    uint64_t mirCopied, mirSkipped; /* mirror bytes copied at pass ends, and not copied (rv_ws_air_upload) */
 } gRvAirStat;
+/* Diagnostics builds only: per pipeline (by function names), the mirror bytes its draws ask for,
+ * as whole or tail copies and as bounded ranges, logged with the periodic AIR statistics. They are
+ * counted per draw and slot before a pass merges ranges, so they overstate the bytes copied; they
+ * show where the copies come from. why: P pointer argument without a bound, U pipeline not
+ * translated, V buffer viewed as a texture or target, B base vertex without indices, I no index
+ * mirror or no room, E bound not evaluable for the draw (wrap limit, indices not uploaded). */
+enum { RV_MIR_TALLY_N = 48 };
+enum {
+    RV_MIR_WHY_PTR = 1,
+    RV_MIR_WHY_UNKNOWN = 2,
+    RV_MIR_WHY_VIEW = 4,
+    RV_MIR_WHY_BASE = 8,
+    RV_MIR_WHY_INDEX = 16,
+    RV_MIR_WHY_EVAL = 32
+};
+static struct {
+    char vn[24], fn[40];
+    uint64_t tail, bound, draws;
+    uint32_t slots; /* slots copied to the end or whole: vertex n is bit n, fragment n bit 16 + n */
+    uint8_t why;
+} gRvMirTally[RV_MIR_TALLY_N];
+static unsigned gRvMirTallyN;
+/* w's entry + 1, 0 without one (not a diagnostics build, or the table is full) */
+static unsigned rv_mir_tally_of(RvWsAir *w) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !w) return 0;
+    if (w->mirTally) return w->mirTally == 0xff ? 0u : w->mirTally;
+    char vn[sizeof(gRvMirTally[0].vn)], fn[sizeof(gRvMirTally[0].fn)];
+    snprintf(vn, sizeof(vn), "%s", w->vn);
+    snprintf(fn, sizeof(fn), "%s", w->fn);
+    unsigned t = 0;
+    for (unsigned k = 0; k < gRvMirTallyN && !t; ++k)
+        if (!strcmp(gRvMirTally[k].vn, vn) && !strcmp(gRvMirTally[k].fn, fn)) t = k + 1;
+    if (!t && gRvMirTallyN < RV_MIR_TALLY_N) {
+        memcpy(gRvMirTally[gRvMirTallyN].vn, vn, sizeof(vn));
+        memcpy(gRvMirTally[gRvMirTallyN].fn, fn, sizeof(fn));
+        t = ++gRvMirTallyN;
+    }
+    w->mirTally = t ? (uint8_t)t : 0xff;
+    return t;
+}
+static void rv_mir_tally_add(unsigned t, MalumByteRange r, int tail, unsigned slot, unsigned why) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !t || t > gRvMirTallyN) return;
+    const uint64_t n = malum_range_is_empty(r) ? 0 : r.hi - r.lo;
+    if (!tail) {
+        gRvMirTally[t - 1].bound += n;
+        return;
+    }
+    gRvMirTally[t - 1].tail += n;
+    if (slot < 32) gRvMirTally[t - 1].slots |= 1u << slot;
+    gRvMirTally[t - 1].why |= (uint8_t)why;
+}
+/* the six pipelines asking for the most whole or tail bytes */
+static void rv_mir_tally_log(void) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !gRvMirTallyN) return;
+    char b[480];
+    size_t n = (size_t)snprintf(b, sizeof(b), "mirror tails (KB whole-or-tail/bounded, draws, slots, why):");
+    uint64_t used = 0;
+    for (unsigned r = 0; r < 6; ++r) {
+        unsigned best = RV_MIR_TALLY_N;
+        for (unsigned k = 0; k < gRvMirTallyN; ++k)
+            if (!((used >> k) & 1) &&
+                (best == RV_MIR_TALLY_N || gRvMirTally[k].tail > gRvMirTally[best].tail))
+                best = k;
+        if (best == RV_MIR_TALLY_N || !gRvMirTally[best].tail) break;
+        used |= 1ull << best;
+        const uint8_t y = gRvMirTally[best].why;
+        char why[8];
+        unsigned wn = 0;
+        const char *letters = "PUVBIE";
+        for (unsigned l = 0; l < 6; ++l)
+            if ((y >> l) & 1) why[wn++] = letters[l];
+        why[wn] = 0;
+        if (n < sizeof(b))
+            n += (size_t)snprintf(b + n, sizeof(b) - n, " %.18s+%.22s %llu/%llu %llu %x %s;",
+                                  gRvMirTally[best].vn, gRvMirTally[best].fn,
+                                  (unsigned long long)(gRvMirTally[best].tail >> 10),
+                                  (unsigned long long)(gRvMirTally[best].bound >> 10),
+                                  (unsigned long long)gRvMirTally[best].draws, gRvMirTally[best].slots, why);
+    }
+    rv_ws_air_log("%s", b);
+}
+/* A pointer argument at 'off' bounded by the translation (mfrp_buffer_reads ptr_*), for vertex
+ * indices up to V and instance indices up to I: [off, off + end), or the rest of the buffer when
+ * the bound does not hold for these (tail set). */
+static MalumByteRange rv_ptr_reads(uint64_t off, uint64_t c, uint64_t v, uint64_t i, unsigned sh,
+                                   unsigned lim, uint64_t V, uint64_t I, uint64_t len, int *tail) {
+    uint64_t end;
+    *tail = !malum_affine_end(c, v, i, sh, lim, V, I, &end);
+    return *tail ? malum_range_clip(off, len, len) : malum_range_clip(off, malum_sat_add(off, end), len);
+}
 static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why) {
     static int sLogs = 0;
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
@@ -15358,6 +15502,257 @@ static void rv_ws_air_compiling(MalumV3DRenderPipelineState *pso) {
  * reads when the command buffer executes, as on Apple's GPUs); setBytes data is copied at the
  * draw. */
 #define RV_AIR_PASS_DRAWS 256u
+/* Uploads the pass's mirrors before its final job. Ranged (the default; malum_off word
+ * "mirrange" restores whole copies), each buffer gets only the bytes its draws can read
+ * (rv_ws_air_note_draw: binding offsets, reference argument sizes, vertex fetch extents, index
+ * ranges); an indexed draw's vertex extent comes from the indices as uploaded, i.e. exactly the
+ * ones the GPU reads. The rest of a mirror keeps older bytes, which no draw of the pass reads.
+ * Entries uploaded at a split (rv_mirror_prepare_render) were copied whole and stay as they are.
+ * Coherency and lifetime are unchanged: the same mirror, the same wait before the copy, the same
+ * sync after it, still a snapshot of host memory taken when the pass ends. */
+static void rv_ws_air_upload(struct rv_mirror_set *ms, int ranged) {
+    const NSUInteger from = ms->uploaded;
+    if (from >= ms->n) return;
+    MalumByteRange *done = ranged && ms->ranged && ms->rng ? calloc(ms->n, sizeof(*done)) : NULL;
+    if (!done) {
+        for (NSUInteger i = from; i < ms->n; ++i)
+            gRvAirStat.mirCopied += ms->b[i]->_length;
+        rv_mirror_prepare_render(ms);
+        return;
+    }
+    for (NSUInteger i = from; i < ms->n; ++i) {
+        rv_buf_upload_range(ms->b[i], ms->rng[i]);
+        done[i] = malum_range_clip(ms->rng[i].lo, ms->rng[i].hi, ms->b[i]->_length);
+    }
+    int scanned = 0, sAny = 0;
+    NSUInteger sIb = 0;
+    uint64_t sOff = 0, sCount = 0;
+    uint8_t sIsz = 0, sRestart = 0;
+    uint32_t sMin = 0, sMax = 0;
+    for (NSUInteger f = 0; f < ms->nfx; ++f) {
+        const struct rv_mirror_fetch *x = &ms->fx[f];
+        if (x->vb < from) continue; /* uploaded whole at a split */
+        MalumV3DBuffer *vb = ms->b[x->vb], *ib = ms->b[x->ib];
+        const uint64_t vlen = vb->_length;
+        /* without the indices: all of it (a fetch), the rest after the binding (a pointer) */
+        MalumByteRange want = malum_range_clip(x->ptr ? x->voff : 0, vlen, vlen);
+        int tail = 1;
+        const uint64_t ibytes = malum_sat_mul(x->count, x->isz);
+        const MalumByteRange idx = malum_range_clip(x->ioff, malum_sat_add(x->ioff, ibytes), ib->_length);
+        uint64_t kmin = 0, kmax = 0;
+        /* the indices the GPU reads: all of them in this pass's upload of the index buffer */
+        if (x->ib >= from && ibytes && !malum_range_is_empty(idx) && idx.hi - idx.lo == ibytes &&
+            !malum_range_is_empty(done[x->ib]) && done[x->ib].lo <= idx.lo && idx.hi <= done[x->ib].hi) {
+            /* the draw's other records scan the same indices */
+            if (!scanned || x->ib != sIb || x->ioff != sOff || x->count != sCount || x->isz != sIsz ||
+                x->restart != sRestart) {
+                scanned = 1;
+                sIb = x->ib;
+                sOff = x->ioff;
+                sCount = x->count;
+                sIsz = x->isz;
+                sRestart = x->restart;
+                sAny = malum_index_bounds((const uint8_t *)ib->_mirMap + idx.lo, x->count, x->isz, x->restart,
+                                          &sMin, &sMax);
+            }
+            if (!sAny) {
+                want = malum_range_empty(); /* only restarts: no vertex is fetched or shaded */
+                tail = 0;
+            } else if (x->ptr) {
+                /* vertex_id is an index plus the base vertex; not less than the index either way */
+                const uint64_t V = (uint64_t)sMax + (x->base > 0 ? (uint64_t)x->base : 0u);
+                want = rv_ptr_reads(x->voff, x->pc, x->pv, x->pi, x->psh, x->plim, V, x->I, vlen, &tail);
+            } else if (malum_base_vertex(sMin, sMax, x->base, &kmin, &kmax)) {
+                want = malum_fetch_range(x->voff, x->stride, x->lo, x->hi, kmin, kmax, vlen);
+                tail = 0;
+            }
+        }
+        rv_mir_tally_add(x->tally, want, tail, x->slot, x->ptr ? RV_MIR_WHY_EVAL : RV_MIR_WHY_INDEX);
+        if (malum_range_is_empty(want)) continue;
+        const MalumByteRange had = done[x->vb];
+        malum_range_add(&done[x->vb], want);
+        if (malum_range_is_empty(had)) {
+            rv_buf_upload_range(vb, done[x->vb]);
+        } else {
+            rv_buf_upload_range(vb, (MalumByteRange){done[x->vb].lo, had.lo});
+            rv_buf_upload_range(vb, (MalumByteRange){had.hi, done[x->vb].hi});
+        }
+    }
+    for (NSUInteger i = from; i < ms->n; ++i) {
+        MalumV3DBuffer *b = ms->b[i];
+        const uint64_t copied = malum_range_is_empty(done[i]) ? 0 : done[i].hi - done[i].lo;
+        gRvAirStat.mirCopied += copied;
+        gRvAirStat.mirSkipped += b->_length - copied;
+        if (!copied) continue;
+        uint64_t sh = b->_mirHandle;
+        IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+    }
+    ms->uploaded = ms->n;
+    free(done);
+}
+/* Records what one recorded AIR draw can read of each mirrored buffer it uses (mir) in the
+ * pass's set. Reads follow mfrp_buffer_reads: a pointer argument the translation bounds reads up
+ * to its bound for the draw's largest vertex and instance index (an indexed draw's from its
+ * indices at upload), any other one the rest of the buffer after its binding. Anything else it
+ * does not bound - an untranslated pipeline, a buffer viewed as a texture or target, a base
+ * vertex without indices, a missing index mirror - reads all of the buffer. */
+static void rv_ws_air_note_draw(MalumV3DRenderCommandEncoder *e, RvWsAir *w, const struct mfrp_draw_state *st,
+                                const struct mfrp_draw *dr, const struct rv_mirror_set *mir,
+                                MalumV3DTexture *dst, MalumV3DBuffer *ib) {
+    struct rv_mirror_set *ms = e->_airMir;
+    if (!ms->ranged) {
+        for (NSUInteger m = 0; m < mir->n; ++m)
+            rv_mirror_note(ms, mir->b[m]);
+        return;
+    }
+    const unsigned t = rv_mir_tally_of(w);
+    if (t) ++gRvMirTally[t - 1].draws;
+    const uint64_t isz = dr->index_type == 1 ? 4u : 2u;
+    const uint64_t i0 = (uint64_t)dr->index.offset + (uint64_t)dr->vertex_start * isz;
+    /* every instance index, and the base instance (Metal's instance_id includes it) */
+    const uint64_t I = (uint64_t)dr->base_instance + (dr->instance_count ? dr->instance_count - 1u : 0u);
+    enum { RV_PEND = 2 * 2 * 16 };
+    struct rv_mirror_fetch pend[RV_PEND]; /* indexed per-vertex fetches and pointer reads; vb: their entry */
+    unsigned npend = 0;
+    for (NSUInteger m = 0; m < mir->n; ++m) {
+        MalumV3DBuffer *b = mir->b[m];
+        const uint64_t len = b->_length;
+        BOOL whole = dst->_parentBuf == b;
+        for (int i = 0; i < 16 && !whole; ++i) {
+            MalumV3DTexture *vt = e->_textures.vertex[i], *ft = e->_textures.fragment[i];
+            whole = (vt && vt->_parentBuf == b) || (ft && ft->_parentBuf == b);
+        }
+        unsigned why = whole ? RV_MIR_WHY_VIEW : 0u, wslot = 32;
+        MalumByteRange r = malum_range_empty();
+        const unsigned firstPend = npend;
+        for (unsigned s = 0; s < 2 && !whole; ++s) {
+            for (unsigned i = 0; i < 16 && !whole; ++i) {
+                const struct mfcs_buffer *bb = s ? &st->fs.buffers[i] : &st->vs.buffers[i];
+                if ((s ? e->_fbufs[i] : e->_vbufs[i]) != b || bb->bytes || !bb->handle) continue;
+                struct mfrp_buffer_reads rd;
+                if (!mfrp_buffer_reads(st, s, i, &rd)) {
+                    whole = YES;
+                    why |= RV_MIR_WHY_UNKNOWN;
+                    break;
+                }
+                const uint64_t off = bb->offset;
+                const unsigned slot = s * 16u + i;
+                if (rd.arg_end != UINT64_MAX || !rd.ptr_bounded) {
+                    const MalumByteRange a = malum_arg_range(off, rd.arg_end, len);
+                    rv_mir_tally_add(t, a, rd.arg_end == UINT64_MAX, slot, RV_MIR_WHY_PTR);
+                    malum_range_add(&r, a);
+                } else if (!rd.ptr_v || !dr->vertex_count || !dr->instance_count || !dr->indexed) {
+                    /* the largest vertex index: none shaded, or vertex_start + vertex_count - 1 */
+                    int tail = 1;
+                    unsigned twhy = RV_MIR_WHY_BASE;
+                    MalumByteRange a = malum_range_clip(off, len, len);
+                    const uint64_t V = rd.ptr_v && dr->vertex_count
+                                           ? (uint64_t)dr->vertex_start + dr->vertex_count - 1u
+                                           : 0u;
+                    if (!(rd.ptr_v && dr->vertex_count && dr->instance_count && dr->base_vertex)) {
+                        twhy = RV_MIR_WHY_EVAL;
+                        a = rv_ptr_reads(off, rd.ptr_c, rd.ptr_v, rd.ptr_i, rd.ptr_shift, rd.ptr_limit, V, I,
+                                         len, &tail);
+                    }
+                    rv_mir_tally_add(t, a, tail, slot, twhy);
+                    malum_range_add(&r, a);
+                } else if (ib && npend < RV_PEND) {
+                    pend[npend++] =
+                        (struct rv_mirror_fetch){.voff = off,
+                                                 .ioff = i0,
+                                                 .count = dr->vertex_count,
+                                                 .base = dr->base_vertex,
+                                                 .isz = (uint8_t)isz,
+                                                 .restart = dr->primitive == 2 || dr->primitive == 4,
+                                                 .ptr = 1,
+                                                 .psh = rd.ptr_shift,
+                                                 .plim = rd.ptr_limit,
+                                                 .tally = (uint8_t)t,
+                                                 .slot = (uint8_t)slot,
+                                                 .pc = rd.ptr_c,
+                                                 .pv = rd.ptr_v,
+                                                 .pi = rd.ptr_i,
+                                                 .I = I};
+                } else {
+                    whole = YES;
+                    why |= RV_MIR_WHY_INDEX;
+                    wslot = slot;
+                }
+                if (whole || rd.fetch_hi <= rd.fetch_lo || !dr->vertex_count || !dr->instance_count) continue;
+                if (rd.per_instance) {
+                    const uint64_t kmax = (uint64_t)dr->base_instance + dr->instance_count - 1u;
+                    malum_range_add(
+                        &r, malum_fetch_range(off, rd.stride, rd.fetch_lo, rd.fetch_hi, 0, kmax, len));
+                } else if (!dr->indexed) {
+                    const uint64_t k0 = dr->vertex_start;
+                    if (dr->base_vertex) {
+                        whole = YES;
+                        why |= RV_MIR_WHY_BASE;
+                        wslot = slot;
+                    } else {
+                        malum_range_add(&r, malum_fetch_range(off, rd.stride, rd.fetch_lo, rd.fetch_hi, k0,
+                                                              k0 + dr->vertex_count - 1u, len));
+                    }
+                } else if (ib && npend < RV_PEND) {
+                    pend[npend++] =
+                        (struct rv_mirror_fetch){.voff = off,
+                                                 .ioff = i0,
+                                                 .count = dr->vertex_count,
+                                                 .stride = rd.stride,
+                                                 .lo = rd.fetch_lo,
+                                                 .hi = rd.fetch_hi,
+                                                 .base = dr->base_vertex,
+                                                 .isz = (uint8_t)isz,
+                                                 .restart = dr->primitive == 2 || dr->primitive == 4,
+                                                 .tally = (uint8_t)t,
+                                                 .slot = (uint8_t)slot};
+                } else {
+                    whole = YES;
+                    why |= RV_MIR_WHY_INDEX;
+                    wslot = slot;
+                }
+            }
+        }
+        if (dr->indexed && ib == b && dr->vertex_count)
+            malum_range_add(&r,
+                            malum_range_clip(i0, malum_sat_add(i0, (uint64_t)dr->vertex_count * isz), len));
+        if (whole) {
+            npend = firstPend;
+            r = malum_range_clip(0, len, len);
+            rv_mir_tally_add(t, r, 1, wslot, why);
+        }
+        const NSInteger vi = rv_mirror_note_range(ms, b, r);
+        for (unsigned k = firstPend; k < npend; ++k)
+            pend[k].vb = vi < 0 ? (NSUInteger)-1 : (NSUInteger)vi;
+    }
+    if (!npend) return;
+    /* The index buffer is mirrored when this draw has fetches or pointer reads to bound
+     * (rv_ws_air_draw notes it in mir), so it has an entry now. Without one, or without room,
+     * they read all of their buffer. */
+    NSInteger ii = -1;
+    for (NSUInteger i = 0; i < ms->n; ++i)
+        if (ms->b[i] == ib) ii = (NSInteger)i;
+    for (unsigned k = 0; k < npend; ++k) {
+        const NSUInteger vi = pend[k].vb;
+        if (vi == (NSUInteger)-1) continue;
+        if (ii >= 0 && ms->nfx == ms->capfx) {
+            const NSUInteger cap = ms->capfx ? ms->capfx * 2 : 32;
+            struct rv_mirror_fetch *nf = realloc(ms->fx, cap * sizeof(*nf));
+            if (nf) {
+                ms->fx = nf;
+                ms->capfx = cap;
+            }
+        }
+        if (ii < 0 || ms->nfx == ms->capfx) {
+            const MalumByteRange all = malum_range_clip(0, ms->b[vi]->_length, ms->b[vi]->_length);
+            rv_mir_tally_add(t, all, 1, pend[k].slot, RV_MIR_WHY_INDEX);
+            malum_range_add(&ms->rng[vi], all);
+            continue;
+        }
+        pend[k].ib = (NSUInteger)ii;
+        ms->fx[ms->nfx++] = pend[k];
+    }
+}
 static const void *rv_ws_air_uploaded(void *ctx, uint32_t handle, uint32_t va, size_t *size) {
     const struct rv_mirror_set *ms = ctx;
     for (NSUInteger i = 0; ms && i < ms->uploaded; ++i) {
@@ -15387,7 +15782,7 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
             if (b->_iosurface) mfrp_desktop_barrier();
             mfrp_wait_resource(b->_mirHandle);
         }
-        rv_mirror_prepare_render(e->_airMir);
+        rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
     }
     if (gIsWindowServer && dst && dst->_width >= 1280 && dst->_height >= 720 && !rv_off_word("airbbox"))
         mfrp_ws_bound_draws(pass, rv_ws_air_uploaded, e->_airMir);
@@ -15432,11 +15827,14 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         rv_ws_air_log(
             "AIR: %llu draws in %llu passes (last: %u draws, %llu us); hand path: %llu draws while their "
             "variant compiled, %llu declined; %llu lost in failed passes; mfrp: %llu translations, %llu "
-            "variant compiles, %u queued, %u compile thread(s)",
+            "variant compiles, %u queued, %u compile thread(s); mirrors: %llu KB copied, %llu KB not",
             (unsigned long long)gRvAirStat.draws, (unsigned long long)gRvAirStat.passes, n,
             (unsigned long long)us, (unsigned long long)gRvAirStat.compiling,
             (unsigned long long)gRvAirStat.declined, (unsigned long long)gRvAirStat.lost,
-            (unsigned long long)nTr, (unsigned long long)nCo, nQ, nTh);
+            (unsigned long long)nTr, (unsigned long long)nCo, nQ, nTh,
+            (unsigned long long)(gRvAirStat.mirCopied >> 10),
+            (unsigned long long)(gRvAirStat.mirSkipped >> 10));
+        rv_mir_tally_log();
     }
 }
 /* One WindowServer draw with the pipeline's AIR, into the encoder's AIR pass: returns NO (with
@@ -15652,7 +16050,10 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                                                    (uint32_t)dst->_width, (uint32_t)dst->_height,
                                                    (uint32_t)dst->_pitch, rv_sd_region});
         }
-        if (!e->_airMir) e->_airMir = (struct rv_mirror_set *)calloc(1, sizeof(struct rv_mirror_set));
+        if (!e->_airMir) {
+            e->_airMir = (struct rv_mirror_set *)calloc(1, sizeof(struct rv_mirror_set));
+            if (e->_airMir) e->_airMir->ranged = 1;
+        }
         if (e->_airMir) mfrp_pass_set_prepare_split(e->_airPass, rv_mirror_prepare_render, e->_airMir);
     }
     if (!mfrp_draw((struct mfrp_pass *)e->_airPass, &st, &dr, err, sizeof(err))) {
@@ -15661,10 +16062,10 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         rv_ws_air_decline(pso, err);
         return NO;
     }
-    for (NSUInteger i = 0; i < mir.n; ++i) {
-        if (e->_airMir)
-            rv_mirror_note(e->_airMir, mir.b[i]);
-        else {
+    if (e->_airMir) {
+        rv_ws_air_note_draw(e, w, &st, &dr, &mir, dst, indexed ? (MalumV3DBuffer *)ibObj : nil);
+    } else {
+        for (NSUInteger i = 0; i < mir.n; ++i) {
             mfrp_desktop_barrier();
             rv_buf_upload(mir.b[i]);
         }
