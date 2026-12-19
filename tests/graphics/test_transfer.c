@@ -68,4 +68,29 @@ int main(void) {
     malum_copy_rows(p, host, p.host, input + p.offset, p.texture);
     assert(!memcmp(host, input + 9, 168));
     printf("PASS %u texture boxes and stride, overflow and contiguous checks\n", cases);
+
+    // TFU copies address the image a texture view starts at, not its
+    // root's first byte: slice 1 of a 2D array, then mip 1 of a chain.
+    MalumTfuCopy tfu;
+    const MalumTfuImage root = {0x100000, 0, 1024}, slice = {0x100000, 1024 * 300, 1024},
+                        mip = {0x200000, 0x4c000, 512};
+    assert(malum_tfu_copy_plan(root, root, 256, 300, &tfu));
+    assert(tfu.iia == 0x100000 && tfu.ioa == 0x100000 && tfu.iis == 256);
+    assert(tfu.ios == (300u << 16 | 256u) && tfu.ioc == 256u << 16);
+    assert(malum_tfu_copy_plan(slice, mip, 128, 150, &tfu));
+    assert(tfu.iia == 0x100000 + 1024 * 300 && tfu.ioa == 0x200000 + 0x4c000);
+    assert(tfu.iis == 256 && tfu.ioc == 128u << 16 && tfu.ios == (150u << 16 | 128u));
+    // Unaligned starts, short or odd pitches, empty, oversized and
+    // wrapping copies are left to the shader copy.
+    assert(!malum_tfu_copy_plan((MalumTfuImage){0x100000, 4, 1024}, root, 16, 16, &tfu));
+    assert(!malum_tfu_copy_plan(root, (MalumTfuImage){0x100000, 1024 * 300, 1022}, 16, 16, &tfu));
+    assert(!malum_tfu_copy_plan(root, root, 257, 1, &tfu));
+    assert(!malum_tfu_copy_plan(root, root, 0, 1, &tfu) && !malum_tfu_copy_plan(root, root, 1, 0, &tfu));
+    assert(!malum_tfu_copy_plan((MalumTfuImage){0x100000, 0, 4 << 16}, root, 1, 1, &tfu));
+    assert(!malum_tfu_copy_plan(root, root, 1, 0x10000, &tfu));
+    const MalumTfuImage top = {0xfff00000u, 0xffc00, 1024};
+    assert(!malum_tfu_copy_plan(top, root, 256, 2, &tfu));
+    assert(!malum_tfu_copy_plan((MalumTfuImage){0, 0, 1024}, root, 1, 1, &tfu));
+    assert(malum_tfu_copy_plan(top, root, 256, 1, &tfu) && tfu.iia == 0xfffffc00u);
+    puts("PASS TFU copies of texture views start at the view");
 }
