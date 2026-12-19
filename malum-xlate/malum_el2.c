@@ -18,15 +18,33 @@
 #define UART_BASE MALUM_UART_BASE
 #define GICD_BASE 0x107fff9000ULL
 #define GICC_BASE 0x107fffa000ULL
+#define MAX_CPUS 4
+#define EL2_DRAM_HI_BOUND 0x200000000ULL
+#elif defined(TARGET_RK3588)
+#include "rk3588_topology.h"
+#ifndef MALUM_UART_BASE
+#define MALUM_UART_BASE 0xfeb50000ULL /* RK3588 UART2 (DW-8250, 1.5 Mbaud) */
+#endif
+#ifndef MALUM_BOOT_MPIDR
+#define MALUM_BOOT_MPIDR 0x000ULL
+#endif
+#ifndef MALUM_ALLOWED_MPIDR_MASK
+#define MALUM_ALLOWED_MPIDR_MASK 0x01u /* Default: cpu_l0 (0x000) only */
+#endif
+#define UART_BASE MALUM_UART_BASE
+#define GICD_BASE 0xfe600000ULL
+#define GICR_BASE 0xfe680000ULL
+#define MAX_CPUS RK3588_MAX_CPUS
+#define EL2_DRAM_HI_BOUND 0xec000000ULL
 #else
 #define UART_BASE 0x09000000ULL
+#define MAX_CPUS 4
 #endif
 
 #define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
 #define BOOT_ARGS_PA    0x48280000ULL
 #define RAMDISK_PA 0x48400000ULL       /* malum_pack.py RD_PA */
 #define RAMDISK_STAGE_PA 0x08000000ULL /* malum_pack.py INITRD_STAGE_PA */
-#define MAX_CPUS        4
 
 #define HCR_IMO   (1ULL << 4)
 #define HCR_VI    (1ULL << 7)
@@ -48,10 +66,18 @@ static volatile uint32_t g_relay_active[MAX_CPUS];
 static volatile uint64_t g_relay_pulses[MAX_CPUS];
 
 static inline void uart_putc(char c) {
+#ifdef MALUM_UART_DW8250
+    volatile uint32_t *thr = (volatile uint32_t *)(UART_BASE + 0x00);
+    volatile uint32_t *lsr = (volatile uint32_t *)(UART_BASE + 0x14);
+    while ((*lsr & (1u << 5)) == 0u) {
+    } /* LSR.THRE */
+    *thr = (uint32_t)(unsigned char)c;
+#else
     volatile uint32_t *dr = (volatile uint32_t *)(UART_BASE + 0x00);
     volatile uint32_t *fr = (volatile uint32_t *)(UART_BASE + 0x18);
     while (*fr & (1u << 5)) {}
     *dr = (uint32_t)(unsigned char)c;
+#endif
 }
 
 static void uart_puts(const char *s) {
@@ -62,10 +88,17 @@ static void uart_puts(const char *s) {
 }
 
 static void uart_flush(void) {
+#ifdef MALUM_UART_DW8250
+    volatile uint32_t *lsr = (volatile uint32_t *)(UART_BASE + 0x14);
+    for (uint32_t i = 0; i < 1000000u && ((*lsr & (1u << 6)) == 0u); ++i) { /* LSR.TEMT */
+        __asm__ volatile("yield");
+    }
+#else
     volatile uint32_t *fr = (volatile uint32_t *)(UART_BASE + 0x18);
     for (uint32_t i = 0; i < 1000000u && (*fr & (1u << 3)); ++i) {
         __asm__ volatile("yield");
     }
+#endif
 }
 
 static void uart_hex(uint64_t v) {
@@ -88,8 +121,21 @@ static uint32_t g_unhandled_el0_logs = 0;
 static inline uint64_t el2_current_cpu(void) {
     uint64_t vmpidr = 0;
     __asm__ volatile("mrs %0, vmpidr_el2" : "=r"(vmpidr));
+#ifdef TARGET_RK3588
+    int slot = rk3588_mpidr_to_slot(vmpidr, MALUM_ALLOWED_MPIDR_MASK);
+    if (slot < 0) {
+        uart_puts("\n[RK3588-EL2 FATAL] Unexpected VMPIDR_EL2=");
+        uart_hex(vmpidr);
+        uart_puts("\n");
+        uart_flush();
+        for (;;)
+            __asm__ volatile("wfe");
+    }
+    return (uint64_t)slot;
+#else
     uint64_t cpu = vmpidr & 0xffULL;
     return (cpu < MAX_CPUS) ? cpu : 0ULL;
+#endif
 }
 
 static inline void el2_relay_clear(uint64_t cpu) {
@@ -99,16 +145,18 @@ static inline void el2_relay_clear(uint64_t cpu) {
     }
 }
 
+#if defined(TARGET_PI5) || defined(TARGET_RK3588)
+static inline uint64_t read_cntfrq(void) {
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
+    return v;
+}
+#endif
+
 #ifdef TARGET_PI5
 static inline uint64_t read_cntpct(void) {
     uint64_t v = 0;
     __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
-    return v;
-}
-
-static inline uint64_t read_cntfrq(void) {
-    uint64_t v = 0;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
     return v;
 }
 
@@ -209,6 +257,18 @@ static void el2_setup_cpu(uint64_t cpu_id) {
      * and EL0 os_unfair_lock/pthread_mutex. Trapping WFE caused a 5 us stall on every
      * contended kernel spinlock and trapped every userland WFE into EL2. */
     hcr |= HCR_TWI; /* HCR_EL2.VM remains 0 ALWAYS */
+#elif defined(TARGET_RK3588)
+    uint64_t hz = read_cntfrq();
+    if (hz != 24000000ULL) {
+        uart_puts("[RK3588-EL2 FATAL] Expected 24 MHz CNTFRQ, slot=");
+        uart_hex(cpu_id);
+        uart_puts(" CNTFRQ=");
+        uart_hex(hz);
+        uart_puts("\n");
+        uart_flush();
+        for (;;)
+            __asm__ volatile("wfe");
+    }
 #endif
     if (cpu_id < MAX_CPUS) {
         g_relay_hcr[cpu_id] = hcr;
@@ -219,7 +279,15 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("msr cntvoff_el2, %0" :: "r"(0ULL));
     __asm__ volatile("msr cptr_el2, %0" :: "r"(0x33ffULL));
     __asm__ volatile("msr vpidr_el2, %0" :: "r"(midr));
+#ifdef TARGET_RK3588
+    /* Preserve real hardware MPIDR_EL1 (Aff1 = 0..7) so XNU pe_fiq_init and AppleARMGICv3
+     * match GIC-600 GICR_TYPER affinity values and route SGIs natively. */
+    uint64_t hw_mpidr = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(hw_mpidr));
+    __asm__ volatile("msr vmpidr_el2, %0" ::"r"(hw_mpidr));
+#else
     __asm__ volatile("msr vmpidr_el2, %0" :: "r"(0x80000000ULL | cpu_id));
+#endif
 #ifdef TARGET_PI5
     /* Enable this core's banked GIC-400 PPI 27 (virtual timer), SGIs 0..15 and CPU interface. */
     volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
@@ -244,16 +312,19 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("isb");
 }
 
-#ifdef TARGET_PI5
-/* Clean physical address range [pa, pa+len) from CPU0's PIPT L1/L2/L3 caches to PoC
- * so secondary Cortex-A76 cores starting with SCTLR_EL1.M=0 (non-cacheable) see
- * CPU0's ResetHandlerData, CpuDataEntries, cpu_data_t, const_boot_args, and cpu_ttep! */
+#if defined(TARGET_PI5) || defined(TARGET_RK3588)
+/* Clean physical address range [pa, pa+len) from the boot CPU's PIPT caches to PoC
+ * so secondary cores starting with SCTLR_EL1.M=0 (non-cacheable) see ResetHandlerData,
+ * CpuDataEntries, cpu_data_t, const_boot_args, and cpu_ttep. */
 static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
-    uint64_t p = pa & ~63ULL;
+    uint64_t ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const uint64_t stride = 4ULL << ((ctr >> 16) & 0xfULL);
+    uint64_t p = pa & ~(stride - 1ULL);
     uint64_t end = pa + len;
     while (p < end) {
         __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
-        p += 64ULL;
+        p += stride;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
@@ -270,11 +341,11 @@ static void el2_flush_xnu_smp_handoff(void) {
     el2_clean_poc_range(cpu_ttep_pa,   0x100ULL);
 
     uint64_t entries_pa = *(volatile uint64_t *)(reset_data_pa + 8ULL);
-    if (entries_pa >= 0x40000000ULL && entries_pa < 0x200000000ULL) {
+    if (entries_pa >= 0x40000000ULL && entries_pa < EL2_DRAM_HI_BOUND) {
         el2_clean_poc_range(entries_pa, 0x200ULL);
         for (uint32_t i = 0; i < 32u; ++i) {
             uint64_t cd_pa = *(volatile uint64_t *)(entries_pa + (uint64_t)i * 16ULL);
-            if (cd_pa >= 0x40000000ULL && cd_pa < 0x200000000ULL) {
+            if (cd_pa >= 0x40000000ULL && cd_pa < EL2_DRAM_HI_BOUND) {
                 el2_clean_poc_range(cd_pa, 0x1000ULL);
             }
         }
@@ -341,6 +412,54 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[0] = 0ULL;
         } else if (fid == 0xc4000003ULL) {
             /* PSCI_CPU_ON(target_mpidr, entry_pa, context_id) */
+#ifdef TARGET_RK3588
+            uint64_t target_mpidr = tf->x[1];
+            uint64_t entry = tf->x[2];
+            uint64_t ctx = tf->x[3];
+            uart_puts("[EL2 SMP] PSCI_CPU_ON mpidr=");
+            uart_hex(target_mpidr);
+            uart_puts(" entry=");
+            uart_hex(entry);
+            uart_puts(" ctx=");
+            uart_hex(ctx);
+            uart_puts("\n");
+            int slot = -1;
+            int64_t admit = rk3588_validate_cpu_on(target_mpidr, MALUM_BOOT_MPIDR, MALUM_ALLOWED_MPIDR_MASK,
+                                                   g_cpu_entry, &slot);
+            if (admit == RK3588_PSCI_SUCCESS) {
+                const uint64_t u_slot = (uint64_t)slot;
+                g_cpu_ctx[u_slot] = ctx;
+                __asm__ volatile("dmb ishst" ::: "memory");
+                g_cpu_entry[u_slot] = entry;
+                __asm__ volatile("dsb ishst" ::: "memory");
+                __asm__ volatile("dc civac, %0\ndc civac, %1\ndsb sy" ::"r"(&g_cpu_ctx[u_slot]),
+                                 "r"(&g_cpu_entry[u_slot])
+                                 : "memory");
+                el2_flush_xnu_smp_handoff();
+                uint64_t psci_mpidr = target_mpidr & RK3588_MPIDR_AFF_MASK;
+                uint64_t rc = psci_smc4(0xc4000003ULL, psci_mpidr,
+                                        (uint64_t)(uintptr_t)el2_secondary_trampoline, u_slot);
+                uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc=");
+                uart_hex(rc);
+                uart_puts("\n");
+                if (rc != 0ULL && rc != (uint64_t)-4LL) {
+                    g_cpu_entry[u_slot] = 0ULL;
+                    g_cpu_ctx[u_slot] = 0ULL;
+                    __asm__ volatile("dc civac, %0\ndc civac, %1\ndsb sy" ::"r"(&g_cpu_ctx[u_slot]),
+                                     "r"(&g_cpu_entry[u_slot])
+                                     : "memory");
+                    tf->x[0] = rc;
+                } else {
+                    __asm__ volatile("sev" ::: "memory");
+                    tf->x[0] = 0ULL;
+                }
+            } else {
+                uart_puts("[EL2 SMP] PSCI_CPU_ON rejected rc=");
+                uart_hex((uint64_t)admit);
+                uart_puts("\n");
+                tf->x[0] = (uint64_t)admit;
+            }
+#else
             uint64_t target = tf->x[1] & 0xffULL;
             uint64_t entry  = tf->x[2];
             uint64_t ctx    = tf->x[3];
@@ -369,6 +488,7 @@ void el2_handle_sync(TrapFrame *tf) {
             } else {
                 tf->x[0] = (uint64_t)-2LL; /* INVALID_PARAMETERS */
             }
+#endif
         } else if (fid == RAVYN_HVC_BREADCRUMB) {
             uart_puts("[BREADCRUMB] id="); uart_hex(tf->x[1]);
             uart_puts(" a0="); uart_hex(tf->x[2]);
@@ -513,6 +633,84 @@ static void el2_check_ramdisk(void) {
 }
 #endif
 
+#ifdef TARGET_RK3588
+extern void _start(void);
+
+#if MALUM_BOOT_MPIDR != 0
+/* Reset core cpu_l0 (0x000) hands off boot to MALUM_BOOT_MPIDR (e.g. A76 0x400) via PSCI_CPU_ON
+ * and then powers itself down via PSCI_CPU_OFF so only the selected topology enters XNU. */
+void el2_rk3588_handoff_to_boot_cpu(void) {
+    uart_puts("\n[RK3588-EL2] Pivoting boot from cpu_l0 (0x0) -> target MPIDR=");
+    uart_hex(MALUM_BOOT_MPIDR);
+    uart_puts("\n");
+    uart_flush();
+    uint64_t rc = psci_smc4(0xc4000003ULL, MALUM_BOOT_MPIDR, (uint64_t)(uintptr_t)_start, 0ULL);
+    if (rc != 0ULL) {
+        uart_puts("[RK3588-EL2 FATAL] Boot pivot PSCI_CPU_ON failed rc=");
+        uart_hex(rc);
+        uart_puts("\n");
+        uart_flush();
+        for (;;)
+            __asm__ volatile("wfe");
+    }
+    /* Power down original reset core; if firmware returns, halt cleanly in WFE. */
+    (void)psci_smc4(0x84000002ULL, 0ULL, 0ULL, 0ULL);
+    for (;;)
+        __asm__ volatile("wfe");
+}
+#endif
+
+static void rk3588_log_cpu_and_gic_inventory(uint64_t slot) {
+    uint64_t midr = 0, mpidr = 0, mmfr0 = 0, pfr0 = 0, isar0 = 0, isar1 = 0, ctr = 0, cntfrq = 0;
+    __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    __asm__ volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(mmfr0));
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    __asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(isar1));
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(cntfrq));
+    uart_puts("[RK3588-EL2] slot=");
+    uart_hex(slot);
+    uart_puts(" MIDR=");
+    uart_hex(midr);
+    uart_puts(" MPIDR=");
+    uart_hex(mpidr);
+    uart_puts(" CNTFRQ=");
+    uart_hex(cntfrq);
+    uart_puts("\n[RK3588-EL2] MMFR0=");
+    uart_hex(mmfr0);
+    uart_puts(" PFR0=");
+    uart_hex(pfr0);
+    uart_puts(" CTR=");
+    uart_hex(ctr);
+    uart_puts("\n[RK3588-EL2] ISAR0=");
+    uart_hex(isar0);
+    uart_puts(" ISAR1=");
+    uart_hex(isar1);
+    uart_puts("\n");
+
+    volatile uint32_t *gicd = (volatile uint32_t *)GICD_BASE;
+    const uint64_t gicr_pa = GICR_BASE + (slot << 17);
+    volatile uint32_t *gicr_rd = (volatile uint32_t *)gicr_pa;
+    volatile uint32_t *gicr_sgi = (volatile uint32_t *)(gicr_pa + 0x10000ULL);
+    uint64_t typer = *(volatile uint64_t *)(gicr_pa + 0x08ULL);
+    uart_puts("[RK3588-EL2] GICD_CTLR=");
+    uart_hex(gicd[0]);
+    uart_puts(" GICR_TYPER=");
+    uart_hex(typer);
+    uart_puts(" WAKER=");
+    uart_hex(gicr_rd[0x14 / 4]);
+    uart_puts("\n[RK3588-EL2] GICR_IGROUPR0=");
+    uart_hex(gicr_sgi[0x80 / 4]);
+    uart_puts(" ISENABLER0=");
+    uart_hex(gicr_sgi[0x100 / 4]);
+    uart_puts(" IPRIORITYR6=");
+    uart_hex(gicr_sgi[0x418 / 4]);
+    uart_puts("\n");
+}
+#endif
+
 void el2_secondary_main(uint64_t cpu_id) {
     if (cpu_id >= MAX_CPUS) { for (;;) __asm__ volatile("wfe"); }
     while (g_cpu_entry[cpu_id] == 0) {
@@ -522,12 +720,15 @@ void el2_secondary_main(uint64_t cpu_id) {
     uint64_t entry = g_cpu_entry[cpu_id];
     uint64_t ctx   = g_cpu_ctx[cpu_id];
     el2_setup_cpu(cpu_id);
+#ifdef TARGET_RK3588
+    rk3588_log_cpu_and_gic_inventory(cpu_id);
+#endif
     uart_puts("[EL2 SMP] Secondary CPU online -> EL1 cpu="); uart_hex(cpu_id); uart_puts("\n");
     enter_el1_kernel(entry, ctx);
 }
 
 void el2_main(void) {
-    for (int i = 0; i < MAX_CPUS; ++i) {
+    for (uint32_t i = 0; i < MAX_CPUS; ++i) {
         g_cpu_entry[i]    = 0ULL;
         g_cpu_ctx[i]      = 0ULL;
         g_relay_hcr[i]    = 0ULL;
@@ -543,6 +744,41 @@ void el2_main(void) {
     g_unhandled_el0_logs = 0u;
 
     uart_puts("\n============================================================\n");
+#ifdef TARGET_RK3588
+    int boot_slot = rk3588_mpidr_to_slot(MALUM_BOOT_MPIDR, MALUM_ALLOWED_MPIDR_MASK);
+    if (boot_slot < 0) {
+        uart_puts("[RK3588-EL2 FATAL] MALUM_BOOT_MPIDR not in MALUM_ALLOWED_MPIDR_MASK\n");
+        uart_flush();
+        for (;;)
+            __asm__ volatile("wfe");
+    }
+    uart_puts("[RK3588-M27-EL2] Radxa ROCK 5B (RK3588) EL2 Micro-Hypervisor Online!\n");
+    uart_puts("[RK3588-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2 | boot_mpidr=");
+    uart_hex(MALUM_BOOT_MPIDR);
+    uart_puts(" mask=");
+    uart_hex(MALUM_ALLOWED_MPIDR_MASK);
+    uart_puts("\n");
+
+    el2_setup_cpu((uint64_t)boot_slot);
+    rk3588_log_cpu_and_gic_inventory((uint64_t)boot_slot);
+
+#ifdef MALUM_M0_PROBE_ONLY
+    uart_puts("[RK3588-M0] Hardware inventory complete; halting cleanly (no XNU entry).\n");
+    uart_puts("============================================================\n");
+    uart_flush();
+    for (;;)
+        __asm__ volatile("wfe");
+#endif
+
+    uart_puts("[RK3588-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
+    uart_hex(KERNEL_ENTRY_PA);
+    uart_puts(" boot_args=");
+    uart_hex(BOOT_ARGS_PA);
+    uart_puts("\n");
+    uart_puts("============================================================\n");
+    uart_flush();
+    enter_el1_kernel(KERNEL_ENTRY_PA, BOOT_ARGS_PA);
+#else
     uart_puts("[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!\n");
     uart_puts("[PI5-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2\n");
 
@@ -565,4 +801,5 @@ void el2_main(void) {
     uart_puts("============================================================\n");
 
     enter_el1_kernel(KERNEL_ENTRY_PA, BOOT_ARGS_PA);
+#endif
 }

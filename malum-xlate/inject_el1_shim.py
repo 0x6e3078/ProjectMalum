@@ -48,6 +48,35 @@ IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0A7E38, 0xD0005EA8  # sleh_irq
 INIT_DIST_VA = 0xFFFFFE0007FB06CC  # AppleARMGICv2::initSharedInterface + 4
 INIT_CPU_VA = 0xFFFFFE0007FB0730  # AppleARMGICv2::initBankedInterface + 4
 
+# sleh_fiq data-layout fingerprint right after IAR_VA: proves tpidr_el1[408]->rtcPop[+112] and VMA2_RTCLOCK_INTR
+SLEH_FIQ_RTCPOP_VA = 0xFFFFFE000A0A81B4
+SLEH_FIQ_RTCPOP_ORIG = (
+    0xD538D093,  # mrs x19, tpidr_el1
+    0xF940CE68,  # ldr x8, [x19, #408]
+    0x12800009,  # mov w9, #0xffffffff
+    0xB9007109,  # str w9, [x8, #112]
+    0x94002588,  # bl  0xfffffe000a0b17e4 (VMA2_RTCLOCK_INTR)
+)
+
+# 26B131 PL011 pe_serial_functions (0xfffffe00079c10e8): full verified instructions of all 5 functions.
+# Used when --uart dw8250 redirects XNU's serial console to RK3588 DW-APB-UART (g_pl011_base @ 0xfffffe000ac7d9c0).
+PL011_BASE_VA = 0xFFFFFE000AC7D9C0
+PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
+    # rd0 (RX data): adrp x8, 0xac7d000; ldr x8, [x8, #2496]; ldr w8, [x8]; and w0, w8, #0xff; ret
+    (0xFFFFFE000A7F99D0, (0x90002428, 0xF944E108, 0xB9400108, 0x12001D00, 0xD65F03C0), "malum_dw8250_rd0"),
+    # rr0 (RX ready): adrp; ldr; ldr w8, [x8, #24]; mov w9, #1; bic w0, w9, w8, lsr #4; ret
+    (0xFFFFFE000A7F99E4, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681120, 0xD65F03C0),
+     "malum_dw8250_rr0"),
+    # td0 (TX data): adrp; ldr; str w0, [x8]; ret
+    (0xFFFFFE000A7F99FC, (0x90002428, 0xF944E108, 0xB9000100, 0xD65F03C0), "malum_dw8250_td0"),
+    # tr0 (TX ready): adrp; ldr; ldr w8, [x8, #24]; mov w9, #1; bic w0, w9, w8, lsr #5; ret
+    (0xFFFFFE000A7F9A0C, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681520, 0xD65F03C0),
+     "malum_dw8250_tr0"),
+    # uart_init: adrp; ldr; mov w9, #0x300; str w9, [x8, #48]; mov w9, #0x70; str w9, [x8, #44]; mov w9, #0x301
+    (0xFFFFFE000A7F9A24, (0x90002428, 0xF944E108, 0x52806009, 0xB9003109, 0x52800E09, 0xB9002D09, 0x52806029),
+     "malum_dw8250_init"),
+)
+
 # XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26B131
 CSR_ACTIVE_CONFIG_VA = 0xFFFFFE000794A3F8
 CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A84A814
@@ -159,7 +188,7 @@ def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
 ENTRY(ravyn_arm64e_el1_shim)
 SECTIONS {{
   . = {SHIM_VA:#x};
-  .text : {{ *(.text.entry) *(.text.gicv2) *(.text*) *(.rodata*) }}
+  .text : {{ *(.text.entry) *(.text.gicv2) *(.text.uart) *(.text*) *(.rodata*) }}
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
 }}
 """
@@ -263,11 +292,83 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         wr32(kc, HOOK_VA + i * 4, insn)
 
 
+def check_sleh_fiq_layout(kc: bytearray) -> None:
+    """Verify the 26B131 sleh_fiq cpu_data->rtcPop (+112) and VMA2_RTCLOCK_INTR layout."""
+    got = struct.unpack_from(f"<{len(SLEH_FIQ_RTCPOP_ORIG)}I", kc, off(SLEH_FIQ_RTCPOP_VA))
+    if got != SLEH_FIQ_RTCPOP_ORIG:
+        raise RuntimeError(
+            f"unexpected sleh_fiq rtcPop layout at {SLEH_FIQ_RTCPOP_VA:#x}: "
+            f"{[hex(w) for w in got]} != {[hex(w) for w in SLEH_FIQ_RTCPOP_ORIG]}"
+        )
+
+
+def _adrp_ldr_target(pc: int, adrp: int, ldr: int) -> int | None:
+    """Decode an ADRP Xn, page + LDR Xn, [Xn, #uimm*8] pair to its target VA."""
+    if (adrp & 0x9F000000) != 0x90000000 or (ldr & 0xFFC00000) != 0xF9400000:
+        return None
+    rd = adrp & 31
+    if ((ldr >> 5) & 31) != rd:
+        return None
+    imm = (((adrp >> 5) & 0x7FFFF) << 2) | ((adrp >> 29) & 3)
+    if imm & (1 << 20):
+        imm -= 1 << 21
+    page = (pc & ~0xFFF) + (imm << 12)
+    return page + (((ldr >> 10) & 0xFFF) * 8)
+
+
+def ensure_uart_hooks(
+    kc: bytearray,
+    syms: dict[str, int],
+    *,
+    uart_mode: str,
+    allow_already_patched: bool = False,
+) -> int:
+    """Apply (--uart dw8250) or verify/restore (--uart pl011) the 5 XNU PL011 console hooks.
+
+    Validates all surrounding original instructions, the g_pl011_base VA reference, and branch
+    target bounds before mutating any byte. Returns the number of patched sites.
+    """
+    if uart_mode not in ("pl011", "dw8250"):
+        raise ValueError(f"unsupported uart mode: {uart_mode!r}")
+
+    lo, hi = SHIM_VA, CACHE_VA
+    plan: list[tuple[int, int]] = []
+    for va, orig, sym in PL011_UART_HOOKS:
+        if off(va) + len(orig) * 4 > len(kc):
+            raise RuntimeError(f"PL011 site {va:#x} exceeds kernelcache length {len(kc):#x}")
+        got = struct.unpack_from(f"<{len(orig)}I", kc, off(va))
+        tgt = branch_target(va, got[0])
+        is_orig = got == orig
+        is_patched = allow_already_patched and tgt is not None and lo <= tgt < hi and got[1:] == orig[1:]
+        if not (is_orig or is_patched):
+            raise RuntimeError(f"unexpected PL011 console site {va:#x}: {[hex(w) for w in got]}")
+        if is_orig and _adrp_ldr_target(va, orig[0], orig[1]) != PL011_BASE_VA:
+            raise RuntimeError(f"PL011 site {va:#x} does not reference g_pl011_base {PL011_BASE_VA:#x}")
+
+        if uart_mode == "dw8250":
+            if sym not in syms:
+                raise RuntimeError(f"missing DW-8250 shim symbol {sym!r}")
+            dest = syms[sym]
+            if not (lo <= dest < hi):
+                raise RuntimeError(f"DW-8250 symbol {sym} @ {dest:#x} outside [{lo:#x}, {hi:#x})")
+            delta = (dest - va) >> 2
+            if not (-(1 << 25) <= delta < (1 << 25)):
+                raise RuntimeError(f"DW-8250 branch {va:#x} -> {dest:#x} exceeds +-128 MiB range")
+            plan.append((va, enc_b(va, dest)))
+        elif is_patched:
+            plan.append((va, orig[0]))
+
+    for va, word in plan:
+        wr32(kc, va, word)
+    return len(plan) if uart_mode == "dw8250" else 0
+
+
 def check_fresh(kc: bytearray) -> None:
     for va, exp in ((PE_VA, PE_ORIG), (IAR_VA, IAR_ORIG), (EOIR_VA, EOIR_ORIG), (IRQ_VA, IRQ_ORIG)):
         got = rd32(kc, va)
         if got != exp:
             raise RuntimeError(f"unexpected original instruction at {va:#x}: {got:#010x} != {exp:#010x}")
+    check_sleh_fiq_layout(kc)
 
 
 def check_injected(kc: bytearray) -> int:
@@ -722,6 +823,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="permit CSR_ALLOW_KERNEL_DEBUGGER (0x8), which is rejected by default because debug=0x14e hangs boot",
     )
+    ap.add_argument(
+        "--uart",
+        choices=("pl011", "dw8250"),
+        default="pl011",
+        help="XNU serial console backend: pl011 (default, Pi 5 / QEMU) or dw8250 (RK3588 UART2)",
+    )
     return ap
 
 
@@ -743,6 +850,7 @@ def main(argv: list[str] | None = None) -> None:
     kc = bytearray(args.kc_in.read_bytes())
     if args.reinject:
         old_end = check_injected(kc)
+        check_sleh_fiq_layout(kc)
         kc[off(SHIM_VA):off(old_end)] = b"\0" * (old_end - SHIM_VA)
         install(kc, shim, syms)
         halt_va, halt_patched = ensure_halt_psci(kc, allow_already_patched=True)
@@ -763,6 +871,9 @@ def main(argv: list[str] | None = None) -> None:
             assemble_hw_crypt(args.work_dir),
             csr_config=active_csr,
         )
+    uart_patched = ensure_uart_hooks(kc, syms, uart_mode=args.uart, allow_already_patched=args.reinject)
+    if args.uart == "dw8250":
+        print(f"[EL1-SHIM] DW-8250 UART console: redirected {uart_patched} PL011 pe_serial_functions")
     cache_new = ensure_cache_support(kc, cache_code, cache_syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
           f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")
@@ -772,7 +883,7 @@ def main(argv: list[str] | None = None) -> None:
     os.replace(tmp, args.kc_out)
     tramp = (SHIM_VA + len(shim) + 63) & ~63
     print(f"[EL1-SHIM] {len(shim)} B @ {SHIM_VA:#x}, trampolines @ {tramp:#x}, "
-          f"csr={active_csr:#x} ({format_csr_flags(active_csr)}), "
+          f"uart={args.uart}, csr={active_csr:#x} ({format_csr_flags(active_csr)}), "
           f"{'reinjected' if args.reinject else 'injected'} -> {args.kc_out}")
 
 

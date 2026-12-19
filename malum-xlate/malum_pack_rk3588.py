@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""Pack macOS 27.2.1 (26B131) vma2 for bare-metal Radxa ROCK 5B (RK3588, 16 GB) boot via U-Boot booti.
+
+Produces a standard ARM64 Linux Image (Stage-1 relocator + EL2 micro-hypervisor + optional
+TrustCache, Apple DeviceTree, boot_args, and translated kernelcache), a sibling JSON build
+manifest (<out>.manifest.json), and a checked U-Boot boot script (<out>.boot.cmd).
+
+Supports --m0-probe (Stage-1 + EL2 hardware inventory without entering XNU) and explicit CPU
+topologies (--cpu-set a55-1|a55-4|a76-4|all). Keeps malum_pack.py (Pi 5) untouched.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import tempfile
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from appledt import DeviceTree
+from nvram import NVRAMBootSpec, empty_bank
+
+SRC = Path(__file__).resolve().parent
+WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / (
+    "DeviceTree.vma2macosap.bin"
+)
+
+# Virtual/physical alignment invariant:
+#   PHYS_BASE % 0x4000 == 0 AND (PHYS_BASE & 0x01ffffff) == (VIRT_BASE & 0x01ffffff) == 0x01004000
+VIRT_BASE = 0xFFFFFE0007004000
+PHYS_BASE = 0x43004000
+MEM_SIZE = 0xA8000000  # Managed + panic window ends at 0xeb004000 (< 0xec000000 RK3588 reserved/MMIO)
+PANIC_SIZE = 0x200000  # 2 MiB unmanaged /pram panic log at top of DRAM window
+DRAM_CEILING = 0xEC000000
+
+# Reserved firmware/loader/EL2 regions (low DRAM window)
+TFA_REGION = (0x00000000, 0x00200000)
+UBOOT_REGION = (0x00200000, 0x08400000)
+OPTEE_REGION = (0x08400000, 0x0A400000)
+INITRD_STAGE_PA = 0x10000000  # Preloaded external RAMDisk (max 384 MiB -> <= 0x28000000)
+UBOOT_IMAGE_PA = 0x28000000  # U-Boot loads kernel_rk3588_macos27.img here (well above OP-TEE)
+EL2_STACKS_REGION = (0x4005F000, 0x4007F000)  # 8 x 16 KiB descending from 0x4007f000
+EL2_PA = 0x40080000
+EL2_MAX_MEM = 0x20000  # 128 KiB reserved for EL2 image + .bss
+FDT_COPY_PA = 0x40100000
+FDT_COPY_MAX = 0x100000  # 1 MiB private copy of firmware FDT outside XNU managed RAM
+
+# XNU boot payload layout
+KC_PA = PHYS_BASE
+DT_PA = 0x48200000
+BA_PA = 0x48280000
+TC_PA = 0x48300000
+RD_PA = 0x48400000
+STAGE1_LIMIT = 0x2000
+
+# RK3588 SoC MMIO (mainline rk3588s.dtsi)
+ARM_IO_BASE = 0xFE000000
+ARM_IO_SIZE = 0x01000000
+GICD_PA = 0xFE600000
+GICD_SIZE = 0x10000
+GICR_PA = 0xFE680000
+GICR_SIZE = 0x100000  # 8 x 128 KiB redistributors
+GIC_ITS_PA = 0xFE620000
+GIC_ITS_SIZE = 0x20000
+UART2_PA = 0xFEB50000
+UART2_SIZE = 0x1000
+RK3588_TIMEBASE_HZ = 24_000_000
+
+MH_MAGIC_64 = 0xFEEDFACF
+CPU_TYPE_ARM64 = 0x0100000C
+LC_SEGMENT_64 = 0x19
+PT_LOAD = 1
+
+
+@dataclass(frozen=True)
+class CpuTopology:
+    name: str
+    mpidrs: tuple[int, ...]
+    boot_mpidr: int
+    allowed_mask: int
+
+
+CPU_SETS: dict[str, CpuTopology] = {
+    "a55-1": CpuTopology("a55-1", (0x000,), 0x000, 0x01),
+    "a55-4": CpuTopology("a55-4", (0x000, 0x100, 0x200, 0x300), 0x000, 0x0F),
+    "a76-4": CpuTopology("a76-4", (0x400, 0x500, 0x600, 0x700), 0x400, 0xF0),
+    "all": CpuTopology("all", (0x000, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700), 0x000, 0xFF),
+}
+
+
+def align64(n: int) -> int:
+    return (n + 63) & ~63
+
+
+def crc32_ieee(data: bytes) -> int:
+    """IEEE 802.3 CRC-32 matching ARMv8.2-A hardware CRC32X/CRC32B in Stage-1."""
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_ramdisk_header(data: bytes) -> tuple[int, int]:
+    """Identify and validate the RAMDisk header magic (GPT 'EFI PART' or raw APFS 'NXSB')."""
+    if len(data) < 0x1000:
+        raise ValueError(f"RAMDisk too small: {len(data)} bytes")
+    if data[0x200:0x208] == b"EFI PART":
+        return 0x200, struct.unpack_from("<Q", b"EFI PART", 0)[0]
+    if data[0x20:0x24] == b"NXSB":
+        return 0x20, struct.unpack_from("<Q", data, 0x20)[0]
+    raise ValueError("RAMDisk lacks GPT ('EFI PART' @ +0x200) and APFS ('NXSB' @ +0x20) magic")
+
+
+def parse_macho_vm_span(kc: bytes) -> int:
+    """Return the exact VM span (max(vmaddr + vmsize) - VIRT_BASE) from Mach-O LC_SEGMENT_64."""
+    if len(kc) < 32:
+        raise ValueError("kernelcache too small to contain Mach-O header")
+    magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", kc, 0)
+    if magic != MH_MAGIC_64 or cputype != CPU_TYPE_ARM64:
+        raise ValueError(f"not an arm64 Mach-O kernelcache (magic={magic:#x}, cputype={cputype:#x})")
+    p = 32
+    max_end = VIRT_BASE
+    found = False
+    for _ in range(ncmds):
+        if p + 8 > len(kc):
+            raise ValueError("truncated Mach-O load commands")
+        cmd, cmdsize = struct.unpack_from("<2I", kc, p)
+        if cmdsize < 8 or p + cmdsize > len(kc):
+            raise ValueError("invalid Mach-O load command size")
+        if cmd == LC_SEGMENT_64:
+            if cmdsize < 72:
+                raise ValueError("truncated LC_SEGMENT_64")
+            name, vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<16s4Q", kc, p + 8)
+            seg = name.rstrip(b"\0").decode("latin1")
+            if vmaddr < VIRT_BASE:
+                raise ValueError(f"segment {seg} vmaddr {vmaddr:#x} < VIRT_BASE {VIRT_BASE:#x}")
+            if filesize and fileoff != vmaddr - VIRT_BASE:
+                raise ValueError(
+                    f"segment {seg} fileoff {fileoff:#x} != vmaddr - VIRT_BASE {vmaddr - VIRT_BASE:#x}"
+                )
+            if fileoff + filesize > len(kc):
+                raise ValueError(f"segment {seg} exceeds kernelcache file length")
+            end = vmaddr + vmsize
+            if end > max_end:
+                max_end = end
+            found = True
+        p += cmdsize
+    if not found:
+        raise ValueError("kernelcache contains no LC_SEGMENT_64 commands")
+    return max(max_end - VIRT_BASE, len(kc))
+
+
+def elf_load_footprint(elf_path: Path) -> tuple[int, int]:
+    """Return (memsz_span, rwx_count) across PT_LOAD segments of an AArch64 ELF."""
+    data = elf_path.read_bytes()
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise ValueError(f"not a 64-bit little-endian ELF: {elf_path}")
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    lo, hi, rwx = None, 0, 0
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_flags, _, p_vaddr, _, _, p_memsz, _ = struct.unpack_from("<IIQQQQQQ", data, off)
+        if p_type != PT_LOAD:
+            continue
+        if (p_flags & 7) == 7:
+            rwx += 1
+        if lo is None or p_vaddr < lo:
+            lo = p_vaddr
+        if p_vaddr + p_memsz > hi:
+            hi = p_vaddr + p_memsz
+    if lo is None:
+        raise ValueError(f"ELF has no PT_LOAD segments: {elf_path}")
+    return hi - lo, rwx
+
+
+def check_phys_virt_alignment(phys_base: int = PHYS_BASE, virt_base: int = VIRT_BASE) -> None:
+    """Enforce XNU's 16 KiB alignment and matching 32 MiB block-offset invariant."""
+    if phys_base % 0x4000 != 0:
+        raise ValueError(f"PHYS_BASE {phys_base:#x} is not 16 KiB aligned")
+    if (phys_base & 0x01FFFFFF) != (virt_base & 0x01FFFFFF):
+        raise ValueError(
+            f"PHYS_BASE {phys_base:#x} 32 MiB offset ({phys_base & 0x01ffffff:#x}) "
+            f"!= VIRT_BASE offset ({virt_base & 0x01ffffff:#x})"
+        )
+
+
+def validate_memory_layout(
+    *,
+    el2_mem_sz: int,
+    img_sz: int,
+    kc_vm_span: int,
+    dt_sz: int,
+    tc_sz: int,
+    rd_sz: int,
+    m0_probe: bool = False,
+    phys_base: int = PHYS_BASE,
+    mem_size: int = MEM_SIZE,
+) -> tuple[dict[str, tuple[int, int]], int, int, int]:
+    """Validate all source, reserved, and destination physical intervals against overlaps & bounds.
+
+    Returns (intervals, top_kd, panic_pa, managed_mem).
+    """
+    check_phys_virt_alignment(phys_base, VIRT_BASE)
+    if el2_mem_sz <= 0 or el2_mem_sz > EL2_MAX_MEM:
+        raise ValueError(f"EL2 image+BSS {el2_mem_sz:#x} exceeds reserved {EL2_MAX_MEM:#x}")
+
+    dram_end = phys_base + mem_size
+    if dram_end > DRAM_CEILING:
+        raise ValueError(f"DRAM window end {dram_end:#x} exceeds RK3588 safe ceiling {DRAM_CEILING:#x}")
+
+    panic_pa = dram_end - PANIC_SIZE
+    managed_mem = mem_size - PANIC_SIZE
+    if panic_pa % 0x4000 != 0:
+        raise ValueError(f"panic_pa {panic_pa:#x} is not 16 KiB aligned")
+
+    intervals: dict[str, tuple[int, int]] = {
+        "tfa_bl31": TFA_REGION,
+        "uboot_fdt": UBOOT_REGION,
+        "optee_secure": OPTEE_REGION,
+        "uboot_image_load": (UBOOT_IMAGE_PA, UBOOT_IMAGE_PA + align64(img_sz)),
+        "el2_stacks": EL2_STACKS_REGION,
+        "el2_image_bss": (EL2_PA, EL2_PA + el2_mem_sz),
+        "fdt_copy": (FDT_COPY_PA, FDT_COPY_PA + FDT_COPY_MAX),
+        "rk3588_reserved_mmio": (DRAM_CEILING, 0x100000000),
+    }
+    if rd_sz > 0:
+        intervals["uboot_initrd_load"] = (INITRD_STAGE_PA, INITRD_STAGE_PA + align64(rd_sz))
+
+    top_kd = ((BA_PA + 0x10000) + 0x3FFFFF) & ~0x3FFFFF
+    if not m0_probe:
+        if kc_vm_span <= 0:
+            raise ValueError("kernelcache VM span must be > 0")
+        if dt_sz <= 0:
+            raise ValueError("DeviceTree size must be > 0")
+        if tc_sz <= 0:
+            raise ValueError("TrustCache size must be > 0")
+        top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
+        if top_kd + 0x1000000 > panic_pa:
+            raise ValueError(f"boot payloads end at {top_kd:#x}, < 16 MiB below panic_pa {panic_pa:#x}")
+        intervals["kernelcache_vm"] = (KC_PA, KC_PA + kc_vm_span)
+        intervals["apple_dt"] = (DT_PA, DT_PA + align64(dt_sz))
+        intervals["boot_args"] = (BA_PA, BA_PA + 0x1000)
+        intervals["trustcache"] = (TC_PA, TC_PA + align64(tc_sz))
+        if rd_sz > 0:
+            intervals["ramdisk_dst"] = (RD_PA, RD_PA + align64(rd_sz))
+        intervals["xnu_free_ram"] = (top_kd, panic_pa)
+        intervals["panic_region"] = (panic_pa, dram_end)
+
+    ordered = sorted(intervals.items(), key=lambda kv: (kv[1][0], kv[1][1]))
+    for name, (start, end) in ordered:
+        if start >= end:
+            raise ValueError(f"empty or inverted interval {name}: [{start:#x}, {end:#x})")
+    for (n1, (s1, e1)), (n2, (s2, e2)) in zip(ordered, ordered[1:]):
+        if e1 > s2:
+            raise ValueError(f"interval overlap: {n1} [{s1:#x}, {e1:#x}) overlaps {n2} [{s2:#x}, {e2:#x})")
+
+    return intervals, top_kd, panic_pa, managed_mem
+
+
+def unwrap_trustcache(raw_tc: bytes) -> bytes:
+    """Unwrap an IM4P TrustCache if needed and wrap raw v1/v2 TrustCache in the external module header."""
+    if len(raw_tc) >= 8 and struct.unpack_from("<II", raw_tc, 0) == (1, 8):
+        return raw_tc
+    payload = raw_tc
+    if raw_tc[:1] == b"\x30":
+        def _tlv(b: bytes, o: int) -> tuple[int, int, int]:
+            t = b[o]
+            o += 1
+            length = b[o]
+            o += 1
+            if length & 0x80:
+                nb = length & 0x7F
+                length = int.from_bytes(b[o : o + nb], "big")
+                o += nb
+            return t, o, o + length
+
+        _, pos, end = _tlv(raw_tc, 0)
+        elems = []
+        while pos < end:
+            t, vs, ve = _tlv(raw_tc, pos)
+            elems.append((t, raw_tc[vs:ve]))
+            pos = ve
+        if len(elems) < 4 or elems[0][1] != b"IM4P" or elems[3][0] != 0x04:
+            raise ValueError("malformed IM4P TrustCache")
+        payload = elems[3][1]
+    if len(payload) >= 4 and struct.unpack_from("<I", payload, 0)[0] in (1, 2):
+        return struct.pack("<II", 1, 8) + payload
+    raise ValueError("unrecognized TrustCache format")
+
+
+def patch_rk3588_dt(
+    dt_bytes: bytes,
+    *,
+    topo: CpuTopology,
+    tc_sz: int,
+    rd_sz: int,
+    managed_mem: int,
+    panic_pa: int,
+    keep_rtc: bool = False,
+) -> tuple[bytes, int]:
+    """Patch vma2 DeviceTree for RK3588 and return (serialized_dt, firmware_fdt_offset)."""
+    dt = DeviceTree(dt_bytes)
+    dt.resolve_placeholders()
+
+    dt.set_u32("/device-tree", "clock-frequency", RK3588_TIMEBASE_HZ)
+    dt.set("/device-tree", "platform-name", b"vma2macos\x00")
+    dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
+    dt.put_u64("/device-tree/chosen", "dram-size", MEM_SIZE)
+    dt.put("/device-tree/chosen", "dram-type", b"LPDDR4X\x00")
+    dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
+    dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
+    dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
+    dt.put("/device-tree/chosen", "debug-ack-timeout", struct.pack("<I", 5000))
+
+    dt.nodes.get("/device-tree/defaults", {}).pop("has-xart", None)
+    dt.nodes.get("/device-tree/defaults", {}).pop("force-sep-nonce", None)
+    dt.nodes.get("/device-tree/filesystems-props", {}).pop("isc_size", None)
+
+    nv_spec = NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)
+    dt.put("/device-tree/chosen", "nvram-proxy-data", empty_bank(nv_spec))
+    dt.put("/device-tree/chosen", "nvram-bank-size", struct.pack("<I", 0x4000))
+    dt.put("/device-tree/chosen", "nvram-bank-count", struct.pack("<I", 1))
+    dt.put("/device-tree/chosen", "nvram-current-bank", struct.pack("<I", 0))
+    dt.put("/device-tree/chosen", "nvram-total-size", struct.pack("<I", 0x4000))
+
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed_mem))
+    dt.set("/device-tree/pram", "reg", struct.pack("<QQ", panic_pa, PANIC_SIZE))
+    dt.set("/device-tree/chosen", "embedded-panic-log-size", struct.pack("<I", PANIC_SIZE))
+    dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, tc_sz))
+    if rd_sz > 0:
+        dt.put("/device-tree/chosen/memory-map", "RAMDisk", struct.pack("<QQ", RD_PA, rd_sz))
+        dt.put("/device-tree/chosen", "boot-ramdmg-size", struct.pack("<Q", rd_sz))
+        dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_sz))
+        dt.put("/device-tree/chosen", "apfs-preboot-uuid", b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00")
+
+    dt.set("/device-tree/product", "product-name", b"Radxa ROCK 5B\x00")
+    dt.set("/device-tree/product", "product-description", b"Radxa ROCK 5B running Project Malum\x00")
+    dt.put("/device-tree/product", "product-soc-name", b"Rockchip RK3588\x00")
+    if "/device-tree/product/util" in dt.nodes:
+        del dt.nodes["/device-tree/product/util"]
+        if "/device-tree/product/util" in dt.children.get("/device-tree/product", []):
+            dt.children["/device-tree/product"].remove("/device-tree/product/util")
+
+    # Configure /cpus strictly from the authoritative CpuTopology table
+    ncpus = len(topo.mpidrs)
+    for i in range(ncpus, 32):
+        p_cpu = f"/device-tree/cpus/cpu{i}"
+        if p_cpu in dt.nodes:
+            del dt.nodes[p_cpu]
+            if p_cpu in dt.children.get("/device-tree/cpus", []):
+                dt.children["/device-tree/cpus"].remove(p_cpu)
+    for idx, mpidr in enumerate(topo.mpidrs):
+        p_cpu = f"/device-tree/cpus/cpu{idx}"
+        clk_hz = 2_400_000_000 if mpidr >= 0x400 else 1_800_000_000
+        dt.set(p_cpu, "reg", struct.pack("<I", mpidr))
+        dt.set(p_cpu, "cpu-id", struct.pack("<I", idx))
+        dt.set(p_cpu, "clock-frequency", struct.pack("<Q", clk_hz))
+        dt.set(p_cpu, "timebase-frequency", struct.pack("<Q", RK3588_TIMEBASE_HZ))
+        dt.set(p_cpu, "fixed-frequency", struct.pack("<Q", RK3588_TIMEBASE_HZ))
+        dt.set(p_cpu, "state", b"running\x00" if mpidr == topo.boot_mpidr else b"waiting\x00")
+
+    # RK3588 MMIO window 0xfe000000..0xff000000 (GIC-600 + UART2)
+    dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))
+    dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", UART2_PA - ARM_IO_BASE, UART2_SIZE))
+    dt.set("/device-tree/arm-io/gic", "compatible", b"gic,vmapple1\x00ARM,gicv3\x00")
+    dt.set(
+        "/device-tree/arm-io/gic",
+        "reg",
+        struct.pack(
+            "<QQQQQQ",
+            GICD_PA - ARM_IO_BASE,
+            GICD_SIZE,
+            GICR_PA - ARM_IO_BASE,
+            GICR_SIZE,
+            GIC_ITS_PA - ARM_IO_BASE,
+            GIC_ITS_SIZE,
+        ),
+    )
+
+    drops = [
+        "pcie",
+        "aes",
+        "avp-ctrr",
+        "avp-rtc",
+        "avp-sealed-registers",
+        "gfx",
+        "pl061-buttons",
+        "pvpanic",
+        "iosurface-mapper",
+    ]
+    if not keep_rtc:
+        drops.append("pl031-rtc")
+    for drop in drops:
+        dp = f"/device-tree/arm-io/{drop}"
+        if dp in dt.children.get("/device-tree/arm-io", []):
+            dt.children["/device-tree/arm-io"].remove(dp)
+            del dt.nodes[dp]
+    if "/device-tree/port-virtual-1" in dt.children.get("/device-tree", []):
+        dt.children["/device-tree"].remove("/device-tree/port-virtual-1")
+        del dt.nodes["/device-tree/port-virtual-1"]
+
+    dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
+    dt_blob, dt_offs = dt.serialize_indexed()
+    off_fdt, fdt_len = dt_offs["/device-tree/chosen/firmware-fdt"]
+    if off_fdt % 4 or fdt_len != 16 or dt_blob[off_fdt : off_fdt + fdt_len] != bytes(16):
+        raise ValueError("invalid /chosen/firmware-fdt reservation in DeviceTree")
+    return dt_blob, off_fdt
+
+
+def build_boot_args(
+    *,
+    dt_sz: int,
+    managed_mem: int,
+    top_kd: int,
+    topo: CpuTopology,
+    rd_sz: int,
+    extra_args: str,
+) -> bytes:
+    ba = bytearray(0x1000)
+    struct.pack_into("<HH", ba, 0, 2, 2)
+    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, managed_mem, top_kd)
+    dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
+    struct.pack_into("<Q", ba, 0x60, dt_va)
+    struct.pack_into("<I", ba, 0x68, dt_sz)
+
+    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw"]
+    parts.append(f"cpus={len(topo.mpidrs)}")
+    if rd_sz > 0:
+        parts.append("rd=disk1s1 -s")
+    if extra_args.strip():
+        parts.append(extra_args.strip())
+    cmdline = " ".join(parts).encode("ascii")
+    if len(cmdline) > 1023:
+        raise ValueError(f"boot-args too long ({len(cmdline)} > 1023)")
+    ba[0x6C : 0x6C + len(cmdline)] = cmdline
+    struct.pack_into("<Q", ba, 0x470, 0)
+    struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
+    return bytes(ba)
+
+
+def compile_el2(work: Path, topo: CpuTopology, *, m0_probe: bool) -> tuple[bytes, int]:
+    """Cross-compile malum_el2.{S,c} for TARGET_RK3588 and return (raw_bin, elf_memsz)."""
+    elf = work / f"vma2_el2_rk3588_{topo.name}{'_m0' if m0_probe else ''}.elf"
+    binf = elf.with_suffix(".bin")
+    env = os.environ.copy()
+    env.pop("CPPFLAGS", None)
+    cmd = [
+        "aarch64-linux-gnu-gcc",
+        "-ffreestanding",
+        "-nostdlib",
+        "-Os",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-mcpu=cortex-a76",
+        "-DTARGET_RK3588",
+        "-DMALUM_UART_DW8250",
+        f"-DMALUM_UART_BASE={UART2_PA:#x}ULL",
+        f"-DMALUM_BOOT_MPIDR={topo.boot_mpidr:#x}ULL",
+        f"-DMALUM_ALLOWED_MPIDR_MASK={topo.allowed_mask:#x}u",
+        *(["-DMALUM_M0_PROBE_ONLY"] if m0_probe else []),
+        "-Wl,-T," + str(SRC / "malum_el2.ld"),
+        str(SRC / "malum_el2.S"),
+        str(SRC / "malum_el2.c"),
+        "-o",
+        str(elf),
+    ]
+    subprocess.run(cmd, env=env, check=True)
+    memsz, rwx = elf_load_footprint(elf)
+    if rwx != 0:
+        raise RuntimeError(f"EL2 ELF contains {rwx} RWX PT_LOAD segment(s)")
+    subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], env=env, check=True)
+    return binf.read_bytes(), memsz
+
+
+def build_stage1(
+    *,
+    total_sz: int,
+    el2_off: int,
+    el2_sz: int,
+    tc_off: int,
+    tc_sz: int,
+    dt_off: int,
+    dt_sz: int,
+    off_fdt: int,
+    ba_off: int,
+    ba_sz: int,
+    kc_off: int,
+    kc_sz: int,
+    rd_sz: int,
+    rd_magic_off: int,
+    rd_magic_u64: int,
+    rd_crc32: int,
+    top_kd: int,
+    m0_probe: bool,
+) -> bytes:
+    """Assemble and link stage1_rk3588.S with explicit layout defines."""
+    defs = {
+        "S1_TOTAL_SZ": total_sz,
+        "S1_UART2_PA": UART2_PA,
+        "S1_FDT_COPY_PA": FDT_COPY_PA,
+        "S1_FDT_COPY_MAX": FDT_COPY_MAX,
+        "S1_EL2_PA": EL2_PA,
+        "S1_EL2_OFF": el2_off,
+        "S1_EL2_COPY_SZ": align64(el2_sz),
+        "S1_TC_PA": TC_PA,
+        "S1_TC_OFF": tc_off,
+        "S1_TC_COPY_SZ": align64(tc_sz),
+        "S1_DT_PA": DT_PA,
+        "S1_DT_OFF": dt_off,
+        "S1_DT_COPY_SZ": align64(dt_sz),
+        "S1_OFF_FDT": off_fdt,
+        "S1_BA_PA": BA_PA,
+        "S1_BA_OFF": ba_off,
+        "S1_BA_COPY_SZ": align64(ba_sz),
+        "S1_KC_PA": KC_PA,
+        "S1_KC_OFF": kc_off,
+        "S1_KC_COPY_SZ": align64(kc_sz),
+        "S1_INITRD_STAGE_PA": INITRD_STAGE_PA,
+        "S1_RD_PA": RD_PA,
+        "S1_RD_SZ": rd_sz,
+        "S1_RD_COPY_SZ": align64(rd_sz),
+        "S1_RD_MAGIC_OFF": rd_magic_off,
+        "S1_RD_MAGIC_U64": rd_magic_u64,
+        "S1_RD_CRC32": rd_crc32,
+        "S1_PHYS_BASE": PHYS_BASE,
+        "S1_TOP_KD": top_kd,
+        "S1_M0_PROBE": 1 if m0_probe else 0,
+    }
+    env = os.environ.copy()
+    env.pop("CPPFLAGS", None)
+    with tempfile.TemporaryDirectory() as td:
+        elf_file = Path(td) / "stage1_rk3588.elf"
+        bin_file = Path(td) / "stage1_rk3588.bin"
+        ld_file = Path(td) / "s1.ld"
+        ld_file.write_text(
+            "ENTRY(_start) SECTIONS { . = 0x80000; .text : { *(.text.boot) *(.text*) *(.rodata*) } "
+            "/DISCARD/ : { *(.comment) *(.eh_frame*) } }"
+        )
+        subprocess.run(
+            [
+                "aarch64-linux-gnu-gcc",
+                "-ffreestanding",
+                "-nostdlib",
+                "-march=armv8.2-a",
+                *(f"-D{k}={v:#x}" for k, v in defs.items()),
+                "-Wl,-T," + str(ld_file),
+                str(SRC / "stage1_rk3588.S"),
+                "-o",
+                str(elf_file),
+            ],
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            ["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
+            env=env,
+            check=True,
+        )
+        blob = bin_file.read_bytes()
+    if len(blob) > STAGE1_LIMIT:
+        raise ValueError(f"Stage-1 blob {len(blob)} B exceeds limit {STAGE1_LIMIT:#x}")
+    return blob
+
+
+def render_uboot_script(img_name: str, img_sz: int, rd_name: str | None, rd_sz: int) -> str:
+    lines = [
+        "# Checked U-Boot boot script for Radxa ROCK 5B (RK3588) — Project Malum",
+        f"if fatload mmc 1:1 {UBOOT_IMAGE_PA:#x} {img_name}; then",
+        f'  if test "${{filesize}}" != "{img_sz:x}"; then',
+        f'    echo "FATAL: {img_name} size mismatch (expected {img_sz:#x}, got 0x${{filesize}})"',
+        "    false",
+        "  fi",
+        "else",
+        f'  echo "FATAL: fatload {img_name} failed"',
+        "  false",
+        "fi",
+    ]
+    if rd_name and rd_sz > 0:
+        lines.extend(
+            [
+                f"if fatload mmc 1:1 {INITRD_STAGE_PA:#x} {rd_name}; then",
+                f'  if test "${{filesize}}" != "{rd_sz:x}"; then',
+                f'    echo "FATAL: {rd_name} size mismatch (expected {rd_sz:#x}, got 0x${{filesize}})"',
+                "    false",
+                "  fi",
+                "else",
+                f'  echo "FATAL: fatload {rd_name} failed"',
+                "  false",
+                "fi",
+            ]
+        )
+    lines.append(f"booti {UBOOT_IMAGE_PA:#x} - ${{fdtcontroladdr}}")
+    return "\n".join(lines) + "\n"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--cpu-set", choices=sorted(CPU_SETS), default="a55-1", help="RK3588 CPU topology")
+    ap.add_argument("--m0-probe", action="store_true", help="Build M0 hardware inventory image (halts before XNU)")
+    ap.add_argument("--kc", type=Path, default=WORK / "vma2_arm64_e_rk3588.img", help="Translated/shimmed kernelcache")
+    ap.add_argument("--dt", type=Path, default=DT_IN, help="Input Apple DeviceTree.vma2macosap.bin")
+    ap.add_argument("--trustcache", type=Path, default=None, help="Restore or external TrustCache (.trustcache)")
+    ap.add_argument("--with-ramdisk", type=Path, default=None, help="External RAMDisk file to verify & relocate")
+    ap.add_argument("--build-id", default="26B131", help="Build identity recorded in manifest (e.g. 26B131)")
+    ap.add_argument("--keep-rtc", action="store_true", help="Retain /arm-io/pl031-rtc (default: dropped per M1 contract)")
+    ap.add_argument("--extra-args", default="", help="Additional XNU boot-args")
+    ap.add_argument("--work-dir", type=Path, default=WORK, help="Scratch directory for EL2 compilation")
+    ap.add_argument("--out", type=Path, default=WORK / "kernel_rk3588_macos27.img", help="Output ARM64 Image path")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    topo = CPU_SETS[args.cpu_set]
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+
+    el2_blob, el2_memsz = compile_el2(args.work_dir, topo, m0_probe=args.m0_probe)
+    rd_bytes = args.with_ramdisk.read_bytes() if args.with_ramdisk else b""
+    rd_sz = len(rd_bytes)
+    rd_magic_off, rd_magic_u64, rd_crc32 = (0, 0, 0)
+    if rd_sz > 0:
+        rd_magic_off, rd_magic_u64 = check_ramdisk_header(rd_bytes)
+        rd_crc32 = crc32_ieee(rd_bytes)
+
+    kc_blob = b""
+    kc_vm_span = 0
+    tc_blob = b""
+    dt_blob = b""
+    off_fdt = 0
+    ba_blob = b""
+
+    if not args.m0_probe:
+        if not args.kc.is_file():
+            raise SystemExit(f"kernelcache not found: {args.kc}")
+        if args.trustcache is None or not args.trustcache.is_file():
+            raise SystemExit("--trustcache is required for non-M0 builds")
+        kc_blob = args.kc.read_bytes()
+        kc_vm_span = parse_macho_vm_span(kc_blob)
+        tc_blob = unwrap_trustcache(args.trustcache.read_bytes())
+
+        # Compute tentative panic/managed layout to populate DT, then verify all intervals strictly
+        managed_mem = MEM_SIZE - PANIC_SIZE
+        panic_pa = PHYS_BASE + MEM_SIZE - PANIC_SIZE
+        dt_blob, off_fdt = patch_rk3588_dt(
+            args.dt.read_bytes(),
+            topo=topo,
+            tc_sz=len(tc_blob),
+            rd_sz=rd_sz,
+            managed_mem=managed_mem,
+            panic_pa=panic_pa,
+            keep_rtc=args.keep_rtc,
+        )
+        top_kd_est = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
+        ba_blob = build_boot_args(
+            dt_sz=len(dt_blob),
+            managed_mem=managed_mem,
+            top_kd=top_kd_est,
+            topo=topo,
+            rd_sz=rd_sz,
+            extra_args=args.extra_args,
+        )
+
+    el2_off = STAGE1_LIMIT
+    tc_off = el2_off + align64(len(el2_blob))
+    dt_off = tc_off + align64(len(tc_blob))
+    ba_off = dt_off + align64(len(dt_blob))
+    kc_off = ba_off + align64(len(ba_blob))
+    total_sz = kc_off + align64(len(kc_blob))
+
+    intervals, top_kd, panic_pa, managed_mem = validate_memory_layout(
+        el2_mem_sz=el2_memsz,
+        img_sz=total_sz,
+        kc_vm_span=kc_vm_span,
+        dt_sz=len(dt_blob),
+        tc_sz=len(tc_blob),
+        rd_sz=rd_sz,
+        m0_probe=args.m0_probe,
+    )
+
+    stage1_blob = build_stage1(
+        total_sz=total_sz,
+        el2_off=el2_off,
+        el2_sz=len(el2_blob),
+        tc_off=tc_off,
+        tc_sz=len(tc_blob),
+        dt_off=dt_off,
+        dt_sz=len(dt_blob),
+        off_fdt=off_fdt,
+        ba_off=ba_off,
+        ba_sz=len(ba_blob),
+        kc_off=kc_off,
+        kc_sz=len(kc_blob),
+        rd_sz=rd_sz,
+        rd_magic_off=rd_magic_off,
+        rd_magic_u64=rd_magic_u64,
+        rd_crc32=rd_crc32,
+        top_kd=top_kd,
+        m0_probe=args.m0_probe,
+    )
+
+    out = bytearray(total_sz)
+    out[0 : len(stage1_blob)] = stage1_blob
+    out[el2_off : el2_off + len(el2_blob)] = el2_blob
+    if not args.m0_probe:
+        out[tc_off : tc_off + len(tc_blob)] = tc_blob
+        out[dt_off : dt_off + len(dt_blob)] = dt_blob
+        out[ba_off : ba_off + len(ba_blob)] = ba_blob
+        out[kc_off : kc_off + len(kc_blob)] = kc_blob
+
+    tmp_out = args.out.with_name(args.out.name + ".tmp")
+    tmp_out.write_bytes(out)
+    os.replace(tmp_out, args.out)
+
+    rd_name = args.with_ramdisk.name if args.with_ramdisk else None
+    uboot_cmd = render_uboot_script(args.out.name, len(out), rd_name, rd_sz)
+    cmd_path = args.out.with_suffix(".boot.cmd")
+    cmd_path.write_text(uboot_cmd)
+
+    manifest = {
+        "target": "radxa-rock-5b-rk3588",
+        "mode": "m0-probe" if args.m0_probe else "m1-xnu",
+        "build_id": args.build_id,
+        "uart": {"kind": "dw8250", "pa": hex(UART2_PA), "baud": 1500000},
+        "cpu_set": {
+            "name": topo.name,
+            "mpidrs": [hex(m) for m in topo.mpidrs],
+            "boot_mpidr": hex(topo.boot_mpidr),
+            "allowed_mask": hex(topo.allowed_mask),
+        },
+        "rtc_dropped": not args.keep_rtc,
+        "output": {"path": args.out.name, "size": len(out), "sha256": sha256_bytes(bytes(out))},
+        "components": {
+            "stage1": {"size": len(stage1_blob), "sha256": sha256_bytes(stage1_blob)},
+            "el2": {"size": len(el2_blob), "memsz": el2_memsz, "sha256": sha256_bytes(el2_blob)},
+            **({} if args.m0_probe else {
+                "kernelcache": {"size": len(kc_blob), "vm_span": kc_vm_span, "sha256": sha256_bytes(kc_blob)},
+                "devicetree": {"size": len(dt_blob), "sha256": sha256_bytes(dt_blob)},
+                "trustcache": {"size": len(tc_blob), "sha256": sha256_bytes(tc_blob)},
+            }),
+            **({} if rd_sz == 0 else {
+                "ramdisk": {
+                    "name": rd_name,
+                    "size": rd_sz,
+                    "sha256": sha256_bytes(rd_bytes),
+                    "crc32": hex(rd_crc32),
+                    "magic_offset": hex(rd_magic_off),
+                }
+            }),
+        },
+        "intervals": {k: [hex(s), hex(e)] for k, (s, e) in sorted(intervals.items(), key=lambda kv: kv[1][0])},
+    }
+    manifest_path = args.out.with_suffix(".manifest.json")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+    print(
+        f"[RK3588] Packed {args.out} ({len(out) / (1024 * 1024):.2f} MiB) | mode={manifest['mode']} | "
+        f"cpu-set={topo.name} | rd={rd_sz >> 20} MiB"
+    )
+    print(f"[RK3588] Manifest -> {manifest_path}")
+    print(f"[RK3588] U-Boot   -> {cmd_path}")
+
+
+if __name__ == "__main__":
+    main()
