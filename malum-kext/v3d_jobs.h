@@ -101,6 +101,57 @@ typedef struct {
 // The optional sixth queue statistic counts completed render/compute pairs.
 enum { MALUM_QUEUE_PAIRED = 5, MALUM_QUEUE_WORDS = 6 };
 
+// QUERY_QUEUE with one input, a seqno of the caller's own, appends four words
+// about that job when it failed on the GPU (zeros otherwise, or once its record
+// has aged out). A failed WAIT_SEQNO cannot carry them: MIG returns no outputs
+// with an error. Kernels without this ignore the input and return six words.
+//   [6] reason | faults << 8 | flags << 16 | CT0CS[15:0] << 32 | CT1CS[15:0] << 48,
+//       faults: page-table faults the job ran past before it failed (255 = more)
+//   [7] the faulting GPU address, or the control list address at a timeout
+//   [8] buffer handle | offset into it, or bytes past its end, << 32
+//   [9] microseconds the failing phase had run
+enum { MALUM_QUEUE_DETAIL = 6, MALUM_QUEUE_DETAIL_WORDS = 10 };
+
+enum MalumJobFailure {
+    MALUM_FAIL_NONE,
+    MALUM_FAIL_OFFLINE,      // driver offline: not run
+    MALUM_FAIL_BLOCKED,      // within 1 s of a failed reset: not run
+    MALUM_FAIL_FLUSH,        // the GPU MMU flush before it timed out
+    MALUM_FAIL_BCL_MMU,      // MMU fault while binning
+    MALUM_FAIL_BCL_OOM,      // binner out of tile memory and overflow
+    MALUM_FAIL_BCL_TIMEOUT,  // binning ran past its deadline
+    MALUM_FAIL_RCL_MMU,      // MMU fault while rendering
+    MALUM_FAIL_RCL_TIMEOUT,  // rendering ran past its deadline
+    MALUM_FAIL_CLEAN,        // the L2T clean after it timed out
+    MALUM_FAIL_PIPE_MMU,     // MMU fault while it rendered beside the next job's binning
+    MALUM_FAIL_PIPE_TIMEOUT, // deadline while it rendered beside the next job's binning
+    MALUM_FAIL_PREV,         // binned ahead, lost with the job before it
+    MALUM_FAIL_PAIR_MMU,     // MMU fault while paired with a compute job
+    MALUM_FAIL_PAIR_TIMEOUT, // deadline while paired with a compute job
+    MALUM_FAIL_TFU,
+    MALUM_FAIL_CSD,
+    MALUM_FAIL_COUNT
+};
+
+enum {
+    MALUM_FAILF_VA = 1,       // [7] is the faulting address
+    MALUM_FAILF_IN_BO = 2,    // ... inside buffer [8]
+    MALUM_FAILF_PAST_BO = 4,  // ... past the end of buffer [8]
+    MALUM_FAILF_FREED = 8,    // ... inside buffer [8], released since
+    MALUM_FAILF_LISTED = 16,  // buffer [8] is in the job's buffer list
+    MALUM_FAILF_MOVING = 32,  // the control list was still advancing at the timeout
+    MALUM_FAILF_RESET = 64,   // the GPU was reset after the failure
+    MALUM_FAILF_BLOCKED = 128 // ... and that reset failed
+};
+
+static inline const char *malum_fail_name(unsigned reason) {
+    static const char *const names[MALUM_FAIL_COUNT] = {
+        "none",        "offline",  "recovery-blocked", "mmu-flush",   "bcl-mmu",  "bcl-oom",
+        "bcl-timeout", "rcl-mmu",  "rcl-timeout",      "cache-clean", "pipe-mmu", "pipe-timeout",
+        "prev-job",    "pair-mmu", "pair-timeout",     "tfu",         "csd"};
+    return reason < MALUM_FAIL_COUNT ? names[reason] : "?";
+}
+
 #ifdef __cplusplus
 #define MALUM_JOB_CHECK static_assert
 #else

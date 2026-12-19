@@ -112,6 +112,24 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
     return kIOReturnSuccess;
 }
 
+// A WAIT_SEQNO that did not succeed: the job, the wait and the queue at that moment.
+void log_wait_failure(uint64_t seqno, uint64_t timeout_us, uint64_t waited_us, IOReturn rc, uintptr_t owner,
+                      const v3d::QueueStatus &st) noexcept {
+    static uint32_t logs = 0;
+    const uint32_t n = __atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED);
+    if (n >= 32u && (n % 256u) != 0u) return;
+    v3d::QueueStatus job;
+    v3d::query_queue(job, seqno, owner);
+    klog("[malum:gpu] WAIT seq=%llu -> 0x%x after %lluus of %lluus: completed=%llu submitted=%llu queued=%u "
+         "last_failed=%llu failed_jobs=%llu reason=%s (%u waits failed)\n",
+         static_cast<unsigned long long>(seqno), static_cast<uint32_t>(rc),
+         static_cast<unsigned long long>(waited_us), static_cast<unsigned long long>(timeout_us),
+         static_cast<unsigned long long>(st.completed), static_cast<unsigned long long>(st.submitted),
+         st.queued, static_cast<unsigned long long>(st.last_failed),
+         static_cast<unsigned long long>(st.failed_jobs),
+         malum_fail_name(static_cast<unsigned>(job.detail[0] & 0xffu)), n + 1u);
+}
+
 IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
@@ -206,38 +224,53 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             return v3d::get_or_map_scanout_gpu_va(0, fb.phys_addr, fb.size, buffer);
         });
     case MALUM_WAIT_SEQNO:    /* WAIT_SEQNO: scalarIn[0] = seqno, [1] = timeout_us (0 = poll) */
-    case MALUM_QUERY_QUEUE: { /* QUERY_QUEUE */
+    case MALUM_QUERY_QUEUE: { /* QUERY_QUEUE, optionally scalarIn[0] = own seqno for its failure detail */
         v3d::QueueStatus st;
         mem_zero(&st, sizeof(st));
         bool done = true;
+        uint64_t waited_us = 0;
+        const bool about_job =
+            selector == MALUM_QUERY_QUEUE && args->scalarInput && args->scalarInputCount == 1u;
         if (selector == MALUM_WAIT_SEQNO) {
             if (!valid_wait_input(args->scalarInput, args->scalarInputCount)) return kIOReturnBadArgument;
             const bool release = args->scalarInputCount == 3 && args->scalarInput[2] == MALUM_WAIT_RELEASE &&
                                  args->scalarInput[1] != 0;
+            const uint64_t t0 = now_usec();
             done =
                 v3d::wait_seqno(args->scalarInput[0], args->scalarInput[1], st, release ? uc_owner(self) : 0);
+            waited_us = now_usec() - t0;
         } else {
-            v3d::query_queue(st);
+            v3d::query_queue(st, about_job ? args->scalarInput[0] : 0u, uc_owner(self));
         }
-        /* scalarOut: [0] completed, [1] submitted, [2] last_failed, [3] failed_jobs, [4] queued */
+        /* scalarOut: [0] completed, [1] submitted, [2] last_failed, [3] failed_jobs, [4] queued, [5] paired,
+         * then for QUERY_QUEUE of one seqno [6..9] why it failed (v3d_jobs.h) */
         if (args->scalarOutput) {
-            const uint64_t v[MALUM_QUEUE_WORDS] = {st.completed,   st.submitted, st.last_failed,
-                                                   st.failed_jobs, st.queued,    st.paired};
-            const uint32_t n =
-                args->scalarOutputCount < MALUM_QUEUE_WORDS ? args->scalarOutputCount : MALUM_QUEUE_WORDS;
+            static_assert(uint32_t{MALUM_QUEUE_DETAIL} == uint32_t{MALUM_QUEUE_WORDS});
+            const uint64_t v[MALUM_QUEUE_DETAIL_WORDS] = {
+                st.completed, st.submitted, st.last_failed, st.failed_jobs, st.queued,
+                st.paired,    st.detail[0], st.detail[1],   st.detail[2],   st.detail[3]};
+            const uint32_t words =
+                about_job ? uint32_t{MALUM_QUEUE_DETAIL_WORDS} : uint32_t{MALUM_QUEUE_WORDS};
+            const uint32_t n = args->scalarOutputCount < words ? args->scalarOutputCount : words;
             for (uint32_t i = 0; i < n; ++i)
                 args->scalarOutput[i] = v[i];
             args->scalarOutputCount = n;
         }
-        if (selector == MALUM_WAIT_SEQNO) {
-            if (!done)
-                return args->scalarInput[0] > st.submitted ? kIOReturnBadArgument
-                                                           : static_cast<IOReturn>(0xe00002d6U);
-            if (st.outcome == v3d::JobOutcome::Cancelled) return kIOReturnAborted;
-            if (st.outcome == v3d::JobOutcome::Expired) return kIOReturnNotFound;
-            if (st.outcome != v3d::JobOutcome::Succeeded) return kIOReturnIOError;
-        }
-        return kIOReturnSuccess;
+        if (selector != MALUM_WAIT_SEQNO) return kIOReturnSuccess;
+        IOReturn rc = kIOReturnSuccess;
+        if (!done)
+            rc = args->scalarInput[0] > st.submitted ? kIOReturnBadArgument
+                                                     : static_cast<IOReturn>(0xe00002d6U);
+        else if (st.outcome == v3d::JobOutcome::Cancelled)
+            rc = kIOReturnAborted;
+        else if (st.outcome == v3d::JobOutcome::Expired)
+            rc = kIOReturnNotFound;
+        else if (st.outcome != v3d::JobOutcome::Succeeded)
+            rc = kIOReturnIOError;
+        /* a poll (timeout 0) of a running job is not a failure */
+        if (rc != kIOReturnSuccess && rc != kIOReturnBadArgument && (done || args->scalarInput[1] != 0))
+            log_wait_failure(args->scalarInput[0], args->scalarInput[1], waited_us, rc, uc_owner(self), st);
+        return rc;
     }
     case MALUM_ACQUIRE_SCANOUT: { /* SCANOUT_ACQUIRE */
         if (args->scalarInputCount != 1u || !args->scalarInput || !args->scalarOutput ||
@@ -540,7 +573,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(30u);
+    auto *dict = kpi_OSDictionary_withCapacity(36u);
     if (!dict) return;
     auto put_u64 = [dict](const char *key, uint64_t val) noexcept {
         if (OSObject *n = kpi_OSNumber_withNumber(val, 64u)) {
@@ -579,6 +612,12 @@ void update_perf_stats() noexcept {
     put_u64("MalumPrimaryRejectResolveUs", p.rejection.resolve_us);
     put_u64("recoveryCount", cur.recoveries);
     put_u64("V3DFailedResetCount", cur.failed_resets);
+    put_u64("V3DMmuFaultJobs", cur.mmu_fault_jobs);
+    put_u64("V3DTimeoutJobs", cur.timeout_jobs);
+    put_u64("V3DLastFailure", cur.last_failure); /* QUERY_QUEUE word [6] */
+    put_u64("V3DSoftMmuFaults", cur.soft_faults);
+    put_u64("V3DSoftMmuFaultJobs", cur.soft_fault_jobs);
+    put_u64("V3DSoftMmuMutedJobs", cur.soft_muted_jobs);
     kpi_IORegistryEntry_setPropObj(live.current(), "PerformanceStatistics",
                                    reinterpret_cast<OSObject *>(dict));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(dict));
