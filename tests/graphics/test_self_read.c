@@ -108,7 +108,8 @@ int main(void) {
         const uint32_t format = formats[i].format, cpp = formats[i].cpp;
         struct mfrp_pipeline *p = pipeline(format, "self_fragment");
         struct mfrp_pipeline *n = pipeline(format, "neighbour_fragment");
-        CHECK(p && n);
+        struct mfrp_pipeline *u = pipeline(format, "ushort_fragment");
+        CHECK(p && n && u);
         const uint32_t size = ((96 * cpp + 63) & ~63u) * 80;
         struct mf_bo *target = mf_bo_create(&g_dev, size, "target");
         struct mf_bo *other = mf_bo_create(&g_dev, size, "texture");
@@ -116,6 +117,9 @@ int main(void) {
         uint32_t self;
         /* the pass's own target: read from its memory, nothing copied */
         CHECK(draw_once(p, format, cpp, target, target, false, &self) == 0);
+        CHECK(self == 1);
+        /* the same with ushort coordinates and level */
+        CHECK(draw_once(u, format, cpp, target, target, false, &self) == 0);
         CHECK(self == 1);
         /* the A/B switch keeps the copy */
         CHECK(draw_once(p, format, cpp, target, target, true, &self) == 1);
@@ -128,6 +132,7 @@ int main(void) {
         CHECK(self == 0);
         mfrp_pipeline_destroy(p);
         mfrp_pipeline_destroy(n);
+        mfrp_pipeline_destroy(u);
         mf_bo_destroy(&g_dev, target);
         mf_bo_destroy(&g_dev, other);
     }

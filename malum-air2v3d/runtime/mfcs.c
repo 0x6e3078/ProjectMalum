@@ -5200,43 +5200,149 @@ static void rp_scan_textures(nir_shader *s, uint32_t *tex_mask, uint32_t *smp_ma
     }
 }
 
-/* Whether 's' is channel 'chan' of the fragment's position, as an integer:
- * f2u32 / f2i32 (after an optional floor or truncation) of position.x or .y. */
-static bool rp_is_own_coord(nir_scalar s, unsigned chan) {
-    s = nir_scalar_chase_movs(s);
-    if (!nir_scalar_is_alu(s) ||
-        (nir_scalar_alu_op(s) != nir_op_f2u32 && nir_scalar_alu_op(s) != nir_op_f2i32))
-        return false;
-    s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
-    if (nir_scalar_is_alu(s) &&
-        (nir_scalar_alu_op(s) == nir_op_ffloor || nir_scalar_alu_op(s) == nir_op_ftrunc))
-        s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
-    if (!nir_scalar_is_intrinsic(s)) return false;
+/* The fragment position channel 's' reads, or -1. */
+static int rp_position_chan(nir_scalar s) {
+    if (!nir_scalar_is_intrinsic(s)) return -1;
     nir_intrinsic_instr *in = nir_def_as_intrinsic(s.def);
     switch (in->intrinsic) {
     case nir_intrinsic_load_frag_coord:
     case nir_intrinsic_load_pixel_coord:
-        return s.comp == chan;
+        return (int)s.comp;
     case nir_intrinsic_load_deref: {
         nir_deref_instr *d = nir_src_as_deref(in->src[0]);
         nir_variable *v = d ? nir_deref_instr_get_variable(d) : NULL;
         return v && d->deref_type == nir_deref_type_var && v->data.mode == nir_var_shader_in &&
-               v->data.location == VARYING_SLOT_POS && s.comp == chan;
+                       v->data.location == VARYING_SLOT_POS
+                   ? (int)s.comp
+                   : -1;
     }
     case nir_intrinsic_load_input:
     case nir_intrinsic_load_interpolated_input:
-        return nir_intrinsic_io_semantics(in).location == VARYING_SLOT_POS &&
-               nir_intrinsic_component(in) + s.comp == chan;
+        return nir_intrinsic_io_semantics(in).location == VARYING_SLOT_POS
+                   ? (int)(nir_intrinsic_component(in) + s.comp)
+                   : -1;
     default:
-        return false;
+        return -1;
+    }
+}
+
+static bool rp_is_float_const(nir_scalar s, double *v) {
+    s = nir_scalar_chase_movs(s);
+    if (!nir_scalar_is_const(s)) return false;
+    *v = nir_scalar_as_float(s);
+    return true;
+}
+
+/* Whether integer coordinate 's' is channel 'chan' of the fragment's own
+ * pixel: a float-to-integer conversion (f2u / f2i, 16 or 32 bits) of
+ * position.x or .y, which is at the pixel centre n + 0.5. Between them:
+ * integer widening or narrowing to 16 bits or more and masks of at least
+ * 16 bits (pixel coordinates are below 65536), and floor, truncation and
+ * added constants in [-0.5, 0.5), which all keep n. Not a conversion to
+ * half first: n + 0.5 is not a half beyond 1024. */
+static bool rp_is_own_coord(nir_scalar s, unsigned chan) {
+    s = nir_scalar_chase_movs(s);
+    for (unsigned depth = 0; depth < 8 && nir_scalar_is_alu(s); depth++) {
+        const nir_op op = nir_scalar_alu_op(s);
+        if ((op == nir_op_u2u32 || op == nir_op_i2i32 || op == nir_op_u2u16 || op == nir_op_i2i16) &&
+            s.def->bit_size >= 16) {
+            s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            continue;
+        }
+        if (op == nir_op_iand) {
+            const nir_scalar a = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            const nir_scalar b = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+            const nir_scalar k = nir_scalar_is_const(a) ? a : b;
+            if (!nir_scalar_is_const(k) || (nir_scalar_as_uint(k) & 0xffffu) != 0xffffu) return false;
+            s = nir_scalar_is_const(a) ? b : a;
+            continue;
+        }
+        break;
+    }
+    if (!nir_scalar_is_alu(s)) return false;
+    const nir_op cv = nir_scalar_alu_op(s);
+    if (cv != nir_op_f2u32 && cv != nir_op_f2i32 && cv != nir_op_f2u16 && cv != nir_op_f2i16) return false;
+    s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+    double off = 0;
+    for (unsigned depth = 0; depth < 8 && nir_scalar_is_alu(s); depth++) {
+        const nir_op op = nir_scalar_alu_op(s);
+        if (op == nir_op_ffloor || op == nir_op_ftrunc) {
+            s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            continue;
+        }
+        double k;
+        if (op == nir_op_fadd && s.def->bit_size == 32) {
+            const nir_scalar a = nir_scalar_chase_alu_src(s, 0), b = nir_scalar_chase_alu_src(s, 1);
+            if (rp_is_float_const(b, &k)) {
+                s = nir_scalar_chase_movs(a);
+            } else if (rp_is_float_const(a, &k)) {
+                s = nir_scalar_chase_movs(b);
+            } else {
+                return false;
+            }
+            off += k;
+            if (!(off >= -0.5 && off < 0.5)) return false;
+            continue;
+        }
+        break;
+    }
+    return s.def->bit_size == 32 && rp_position_chan(s) == (int)chan;
+}
+
+/* Whether 's' is a constant zero, maybe converted (the templates are not
+ * constant-folded yet). */
+static bool rp_is_zero(nir_scalar s) {
+    for (unsigned depth = 0; depth < 4; depth++) {
+        s = nir_scalar_chase_movs(s);
+        if (nir_scalar_is_const(s)) return nir_scalar_as_uint(s) == 0;
+        if (!nir_scalar_is_alu(s)) return false;
+        const nir_op op = nir_scalar_alu_op(s);
+        if (op != nir_op_u2u32 && op != nir_op_i2i32 && op != nir_op_u2u16 && op != nir_op_i2i16 &&
+            op != nir_op_f2u32 && op != nir_op_f2i32)
+            return false;
+        s = nir_scalar_chase_alu_src(s, 0);
+    }
+    return false;
+}
+
+/* A short text for what 's' computes, for the log (rp_scan_own_pixel's refusals). */
+static void rp_describe(nir_scalar s, char *buf, size_t size, unsigned depth) {
+    if (!size) return;
+    buf[0] = 0;
+    s = nir_scalar_chase_movs(s);
+    if (depth > 5) {
+        snprintf(buf, size, "...");
+    } else if (nir_scalar_is_const(s)) {
+        snprintf(buf, size, "0x%llx", (unsigned long long)nir_scalar_as_uint(s));
+    } else if (nir_scalar_is_intrinsic(s)) {
+        const int pc = rp_position_chan(s);
+        if (pc >= 0)
+            snprintf(buf, size, "position.%c", "xyzw"[pc & 3]);
+        else
+            snprintf(buf, size, "%s.%u", nir_intrinsic_infos[nir_scalar_intrinsic_op(s)].name, s.comp);
+    } else if (nir_scalar_is_alu(s)) {
+        const nir_op op = nir_scalar_alu_op(s);
+        size_t n = (size_t)snprintf(buf, size, "%s(", nir_op_infos[op].name);
+        for (unsigned i = 0; i < nir_op_infos[op].num_inputs && n + 1 < size; i++) {
+            if (i) n += (size_t)snprintf(buf + n, size - n, ", ");
+            if (n + 1 >= size) break;
+            rp_describe(nir_scalar_chase_alu_src(s, i), buf + n, size - n, depth + 1);
+            n += strlen(buf + n);
+        }
+        if (n + 1 < size) snprintf(buf + n, size - n, ")");
+    } else {
+        snprintf(buf, size, "%s", nir_def_instr(s.def)->type == nir_instr_type_phi ? "phi" : "?");
     }
 }
 
 /* Fragment texture slots that are only read (read(), no sampler) at the
  * fragment's own pixel, level 0: a destination read in place of
- * framebuffer fetch. Size queries do not count as reads. */
-static uint32_t rp_scan_own_pixel(nir_shader *s) {
-    uint32_t seen = 0, bad = 0;
+ * framebuffer fetch. Size queries do not count as reads. 'why' gets the
+ * first refused read(), or else the first sample(), and its coordinates. */
+static uint32_t rp_scan_own_pixel(nir_shader *s, char *why, size_t why_size) {
+    uint32_t seen = 0, bad = 0, described = 0;
+    char sampled_why[1024] = "";
+    if (why_size) why[0] = 0;
     nir_foreach_function_impl(impl, s) {
         nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
@@ -5246,18 +5352,48 @@ static uint32_t rp_scan_own_pixel(nir_shader *s) {
                 const uint32_t tb = 1u << (t->texture_index & 31);
                 seen |= tb;
                 const int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+                if (t->op != nir_texop_txf) {
+                    bad |= tb;
+                    /* the first sample() of each slot, said when no read() is refused */
+                    const size_t used = strlen(sampled_why);
+                    if (why_size && !(described & tb) && ci >= 0 && used + 1 < sizeof(sampled_why)) {
+                        char x[160], y[160];
+                        described |= tb;
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 0), x, sizeof(x), 0);
+                        y[0] = 0;
+                        if (t->src[ci].src.ssa->num_components > 1)
+                            rp_describe(nir_get_scalar(t->src[ci].src.ssa, 1), y, sizeof(y), 0);
+                        snprintf(sampled_why + used, sizeof(sampled_why) - used,
+                                 "%stex %u sampled (texop %d) at (%s%s%s)", used ? "; " : "",
+                                 t->texture_index, (int)t->op, x, y[0] ? ", " : "", y);
+                    }
+                    continue;
+                }
                 const int li = nir_tex_instr_src_index(t, nir_tex_src_lod);
-                const bool ok =
-                    t->op == nir_texop_txf && t->sampler_dim == GLSL_SAMPLER_DIM_2D && !t->is_array &&
-                    nir_tex_instr_src_index(t, nir_tex_src_offset) < 0 && ci >= 0 &&
-                    t->src[ci].src.ssa->num_components == 2 &&
-                    (li < 0 || (nir_src_is_const(t->src[li].src) && nir_src_as_uint(t->src[li].src) == 0)) &&
-                    rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 0), 0) &&
-                    rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 1), 1);
-                if (!ok) bad |= tb;
+                const bool shape = t->sampler_dim == GLSL_SAMPLER_DIM_2D && !t->is_array &&
+                                   nir_tex_instr_src_index(t, nir_tex_src_offset) < 0 && ci >= 0 &&
+                                   t->src[ci].src.ssa->num_components == 2 &&
+                                   (li < 0 || rp_is_zero(nir_get_scalar(t->src[li].src.ssa, 0)));
+                const bool ok = shape && rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 0), 0) &&
+                                rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 1), 1);
+                if (ok) continue;
+                bad |= tb;
+                if (why_size && !why[0]) {
+                    if (!shape) {
+                        snprintf(why, why_size,
+                                 "tex %u: read() of an array, offset, level or %u-D coordinate",
+                                 t->texture_index, ci >= 0 ? t->src[ci].src.ssa->num_components : 0);
+                    } else {
+                        char x[160], y[160];
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 0), x, sizeof(x), 0);
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 1), y, sizeof(y), 0);
+                        snprintf(why, why_size, "tex %u read at (%s, %s)", t->texture_index, x, y);
+                    }
+                }
             }
         }
     }
+    if (why_size && !why[0]) snprintf(why, why_size, "%s", sampled_why);
     return seen & ~bad;
 }
 
@@ -5599,14 +5735,21 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     rp_scan_buffer_bounds(p->vs.tmpl, &p->vs.ptr_ok_mask, p->vs.ptr);
     rp_scan_buffer_bounds(p->fs.tmpl, &p->fs.ptr_ok_mask, p->fs.ptr);
     rp_scan_tmu(p->fs.tmpl, &p->fs.tmu_tex_mask, &p->fs.tmu_smp_mask, p->fs.tmu_tex_smp);
-    p->fs.own_pixel_mask = rp_scan_own_pixel(p->fs.tmpl);
-    logf_(
-        "mfrp: pipeline %s: VS %u / FS %u LLVM instructions, %u varyings, RTs %u, buffers vs 0x%x fs 0x%x, "
-        "textures vs 0x%x fs 0x%x (read at the pixel 0x%x), fb fetch 0x%x, attributes %u (AIR translated in "
-        "%llu ms)",
-        p->name, p->vs.info.instructions, p->fs.info.instructions, vary.count, p->nrt, p->vs.info.buffer_mask,
-        p->fs.info.buffer_mask, p->vs.tex_mask, p->fs.tex_mask, p->fs.own_pixel_mask,
-        p->fs.info.fb_fetch_mask, p->nattrs, (unsigned long long)(t_air / 1000));
+    char own_why[1024];
+    p->fs.own_pixel_mask = rp_scan_own_pixel(p->fs.tmpl, own_why, sizeof(own_why));
+    logf_("mfrp: pipeline %s: VS %u / FS %u LLVM instructions, %u varyings, RTs %u, buffers vs 0x%x fs 0x%x, "
+          "textures vs 0x%x fs 0x%x (read at the pixel 0x%x%s%s), fb fetch 0x%x, attributes %u (AIR "
+          "translated in "
+          "%llu ms)",
+          p->name, p->vs.info.instructions, p->fs.info.instructions, vary.count, p->nrt,
+          p->vs.info.buffer_mask, p->fs.info.buffer_mask, p->vs.tex_mask, p->fs.tex_mask,
+          p->fs.own_pixel_mask, own_why[0] ? "; not: " : "", own_why, p->fs.info.fb_fetch_mask, p->nattrs,
+          (unsigned long long)(t_air / 1000));
+    /* The whole fragment shader of a refused read(), for working out new
+     * own-pixel forms: MFCS_LOG_NIR, or a file /private/tmp/mfcs_log_nir. */
+    if (own_why[0] && !strstr(own_why, " sampled ") && g_log &&
+        (getenv("MFCS_LOG_NIR") || access("/private/tmp/mfcs_log_nir", F_OK) == 0))
+        nir_print_shader(p->fs.tmpl, g_log);
     if (hit) {
         ralloc_free(p->vs.tmpl);
         ralloc_free(p->fs.tmpl);
