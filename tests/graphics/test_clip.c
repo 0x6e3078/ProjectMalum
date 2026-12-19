@@ -104,6 +104,56 @@ int main(void)
    mf_bo_destroy(&g_dev, vb);
    puts("PASS pipeline without a fragment function: depth only, no colour writes, draw validates");
 
+   /* The same through the AIR disk cache (the empty fragment stage stored and read back) and
+    * deferred translation, for 1 and 2 targets, 4x with alpha to coverage / one, depth +
+    * stencil, each with several variant keys. */
+   char dir[] = "/tmp/malum-clip-XXXXXX";
+   if (!mkdtemp(dir) || !mfcs_set_shader_cache_dir(dir)) {
+      fprintf(stderr, "no AIR disk cache for the depth-only round trip\n");
+      return 1;
+   }
+   struct mfrp_pipeline_desc shapes[4] = { d, d, d, d };
+   shapes[1].color[1] = (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 15 };
+   shapes[2] = shapes[1];
+   shapes[2].sample_count = 4;
+   shapes[2].alpha_to_coverage = shapes[2].alpha_to_one = 1;
+   shapes[3].color[0].pixel_format = 115;
+   shapes[3].depth_format = shapes[3].stencil_format = 260;
+   unsigned variants = 0;
+   for (unsigned s = 0; s < 4; s++) {
+      uint8_t digest[32];
+      size_t stored = 0;
+      void *entry = NULL;
+      for (unsigned round = 0; round < 3; round++) {
+         struct mfrp_pipeline_desc e = shapes[s];
+         e.defer_translation = round == 2;
+         p = mfrp_pipeline_create(&e, err, sizeof(err));
+         if (!p || !rp_ensure_translated(p, err, sizeof(err))) {
+            fprintf(stderr, "depth-only shape %u round %u failed: %s\n", s, round, err);
+            return 1;
+         }
+         if (round == 0) entry = rp_disk_key(&e, digest) ? mf_air_cache_read(&g_dev, digest, &stored) : NULL;
+         for (unsigned k = 0; k < 3; k++) {
+            struct rp_key vk = { .points = k == 1, .raster_fragment_mask = k == 2 };
+            v = rp_get_variant(p, &vk, err, sizeof(err));
+            fs = v ? (const void *)v->rp.fs.prog_data : NULL;
+            if (!fs || fs->num_inputs || !fs->writes_z_from_fep) {
+               fprintf(stderr, "depth-only shape %u round %u key %u failed: %s\n", s, round, k, err);
+               return 1;
+            }
+            variants++;
+         }
+         mfrp_pipeline_destroy(p);
+      }
+      free(entry);
+      if (!entry || !stored) {
+         fprintf(stderr, "depth-only shape %u was not stored in the AIR disk cache\n", s);
+         return 1;
+      }
+   }
+   printf("PASS pipelines without a fragment function through the AIR disk cache and deferred "
+          "translation (%u variants)\n", variants);
+
    d.rasterization_enabled = 0;
    if (mfrp_pipeline_create(&d, err, sizeof(err)) || !strstr(err, "rasterization disabled")) {
       fprintf(stderr, "vertex-only pipeline was not refused: %s\n", err);
