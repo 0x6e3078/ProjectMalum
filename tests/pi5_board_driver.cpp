@@ -7,6 +7,7 @@
 #include "rtc_policy.hpp"
 #include "nvme_smart.hpp"
 #include "sd_cid.hpp"
+#include "sd_reader_info.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -388,6 +389,45 @@ static bool nvme_smart_refresh() {
 }
 
 
+static bool sd_reader_info() {
+    using namespace ravyn::sd;
+    const uint8_t v101[8] = {0x00, 0x25, 0x00, 0x00}, v110[8] = {0x01, 0x25, 0x00, 0x00};
+    const uint8_t v200[8] = {0x02, 0x35, 0x00, 0x00}, v300[8] = {0x02, 0x35, 0x80, 0x00};
+    const uint8_t v4[8] = {0x02, 0x35, 0x84, 0x00}, v5[8] = {0x02, 0x35, 0x80, 0x43};
+    const uint8_t v8[8] = {0x02, 0x35, 0x81, 0x00}, v9[8] = {0x02, 0x35, 0x81, 0x40};
+    CHECK(!std::strcmp(spec_version(v101), "1.01"));
+    CHECK(!std::strcmp(spec_version(v110), "1.10"));
+    CHECK(!std::strcmp(spec_version(v200), "2.00"));
+    CHECK(!std::strcmp(spec_version(v300), "3.00"));
+    CHECK(!std::strcmp(spec_version(v4), "4.xx"));
+    CHECK(!std::strcmp(spec_version(v5), "5.xx"));
+    CHECK(!std::strcmp(spec_version(v8), "8.xx"));
+    CHECK(!std::strcmp(spec_version(v9), "9.xx"));
+    CHECK(!std::strcmp(spec_version(nullptr), ""));
+
+    CHECK(!std::strcmp(card_type(64ULL << 30, true), "SDXC"));
+    CHECK(!std::strcmp(card_type(32ULL << 30, true), "SDHC"));
+    CHECK(!std::strcmp(card_type(2ULL << 30, false), "SD"));
+
+    const uint32_t resp[4] = {0x5678A181u, 0x30121234u, 0x38453453u, 0x001b534du};
+    CHECK(cid_serial(resp) == 0x12345678u);
+    CHECK(cid_application_id(resp) == 0x534du);
+    char date[8];
+    cid_date(resp, date);
+    CHECK(!std::strcmp(date, "2024-01"));
+    const uint32_t dec[4] = {0x0000018Cu, 0u, 0u, 0x001b0000u};
+    cid_date(dec, date);
+    CHECK(!std::strcmp(date, "2024-12"));
+    CHECK(cid_application_id(dec) == 0u);
+    const uint32_t bad0[4] = {0x00000180u, 0u, 0u, 0x001b7f41u}, bad13[4] = {0x0000018Du, 0u, 0u, 0u};
+    cid_date(bad0, date);
+    CHECK(date[0] == 0);
+    cid_date(bad13, date);
+    CHECK(date[0] == 0);
+    CHECK(cid_application_id(bad0) == 0u); /* 0x7f is not printable */
+    return true;
+}
+
 static bool sd_cid_decode() {
     /* Real Pi 5 bench Samsung card: CID=001b534d:38453453 (MID=0x1b, OID="SM", PNM="8E4S0", PRV=1.2) */
     const uint32_t resp[4] = {0x00001801u, 0x30120000u, 0x38453453u, 0x001b534du};
@@ -554,6 +594,7 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;
+    if (!std::strcmp(argv[1], "sd_reader_info")) return sd_reader_info() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_card_detect")) return sd_card_detect() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;

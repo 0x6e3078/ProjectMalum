@@ -17,6 +17,7 @@
 #include "led_bcm2712.hpp"
 #include "partition_map.hpp"
 #include "sd_cid.hpp"
+#include "sd_reader_info.hpp"
 #include "sd_retune.hpp"
 #include "storage_props.hpp"
 #include "vc_mailbox.hpp"
@@ -167,6 +168,9 @@ struct Controller {
     IOService *svc;
     const char *mode_name;
     sd::CardIdentity ident;
+    uint32_t cid[4]; /* raw CMD2 response, for the Card Reader serial and date */
+    uint8_t scr[8];  /* ACMD51 SCR, valid when has_scr */
+    bool has_scr;
 
     /* Bus error recovery (sd_retune.hpp). speed_mode stays None during card init so the init
      * ladder keeps its own fallback; it is set once the final mode is chosen. */
@@ -183,6 +187,7 @@ struct Controller {
 Controller g_ctl{};
 CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
+void update_reader_card(bool present) noexcept; /* Card Reader nodes, below */
 
 inline uint32_t *instance_gen_ref(void *self) noexcept {
     return reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(self) + kCardGenOffset);
@@ -988,6 +993,9 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     const uint32_t cid3 = cid_resp[3];
     const uint32_t cid2 = cid_resp[2];
     g_ctl.ident = sd::decode_sdhci_cid(cid_resp, g_ctl.sdhc);
+    for (uint32_t i = 0; i < 4u; ++i)
+        g_ctl.cid[i] = cid_resp[i];
+    g_ctl.has_scr = false;
 
     if (!send_cmd(3u, 0u, kResp48, resp)) {
         klog("[RAVYN-SDHCI] CMD3 failed\n");
@@ -1029,6 +1037,9 @@ bool init_card_pass(bool allow_uhs_1v8) noexcept {
     if (send_cmd(55u, g_ctl.rca, kResp48, resp) && read_small_pio(51u, 0u, 8u, scr)) {
         /* SCR[33] = byte 3 bit 1 -> SET_BLOCK_COUNT (CMD23) supported */
         g_ctl.has_cmd23 = ((scr[3] & 0x02u) != 0u);
+        for (uint32_t i = 0; i < 8u; ++i)
+            g_ctl.scr[i] = scr[i];
+        g_ctl.has_scr = true;
         klog("[RAVYN-SDHCI] SCR=%02x%02x%02x%02x cmd23=%d\n",
              scr[0], scr[1], scr[2], scr[3], g_ctl.has_cmd23 ? 1 : 0);
     }
@@ -1634,12 +1645,14 @@ bool publish_block_device(bool register_now) noexcept {
     if (!register_now) {
         g_ctl.publish_deferred = true;
         klog("[RAVYN-SDHCI] card is not the startup disk -> deferring registration until after root\n");
+        update_reader_card(true);
         return true;
     }
     kpi_IOService_registerService(svc, 0u);
     klog("[RAVYN-SDHCI] Registered IOBlockStorageDevice gen=%u '%s' (%llu MiB, %s, ro=%d, removable=%d)\n",
          gen, g_ctl.ident.product, static_cast<unsigned long long>(g_ctl.capacity_bytes >> 20),
          g_ctl.is_root_card ? "internal" : "external", g_ctl.read_only ? 1 : 0, g_ctl.removable ? 1 : 0);
+    update_reader_card(true);
     return true;
 }
 
@@ -1659,6 +1672,7 @@ void unpublish_block_device(const char *reason) noexcept {
     g_ctl.publish_deferred = false;
     kpi_IOLockUnlock(g_ctl.lock);
     if (old) kpi_IOService_terminate(old, 0u);
+    update_reader_card(false);
     klog("[RAVYN-SDHCI] SD slot unpublished (%s) -> powered off\n", reason ? reason : "removed");
 }
 
@@ -1719,6 +1733,124 @@ void hotplug_monitor_thread(void *) noexcept {
             }
         }
     }
+}
+
+/* System Information > Card Reader, opt-in with malum_sd_sysinfo=1. SPCardReaderReporter lists
+ * the reader when IOServiceMatching("AppleSDXC") finds a controller, and reads the card from the
+ * child AppleSDXCSlot's "Card Present" and "Card Characteristics". So publish a registered
+ * RavynPi5SDXC (AppleSDXC subclass on an IOService vtable; no kext matches IOProviderClass AppleSDXC)
+ * with a RavynPi5SDXCSlot child that is never registered, so AppleSDXCBlockStorageDevice cannot
+ * match it. The block device keeps its IOResources parent. From Pectin (3c57ff2). */
+CustomMetaClass g_sdxc_meta{}, g_slot_meta{};
+IOService *g_sdxc_slot = nullptr;
+bool g_reader_tried = false;
+
+const OSMetaClass *sdxc_getMetaClass(const void *) noexcept {
+    return g_sdxc_meta.as_meta();
+}
+const OSMetaClass *slot_getMetaClass(const void *) noexcept {
+    return g_slot_meta.as_meta();
+}
+
+void dict_set_num(OSObject *d, const char *key, uint64_t val, uint32_t bits) noexcept {
+    if (OSObject *n = kpi_OSNumber_withNumber(val, bits)) {
+        kpi_OSDictionary_setObject(d, key, n);
+        kpi_OSObject_release(n);
+    }
+}
+
+/* SPCardReaderController reads vendor-id/device-id/revision-id as 64-bit NSData. */
+void set_u64_data(IOService *svc, const char *key, uint64_t val) noexcept {
+    if (OSData *d = kpi_OSData_withBytes(&val, sizeof(val))) {
+        kpi_IORegistryEntry_setPropObj(svc, key, reinterpret_cast<OSObject *>(d));
+        kpi_OSObject_release(reinterpret_cast<OSObject *>(d));
+    }
+}
+
+IOService *new_reader_node(CustomMetaClass &meta, const OSMetaClass *(*get_meta)(const void *),
+                           const char *name) noexcept {
+    uint64_t *vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
+    void *obj = kpi_IOMallocData(kInstanceSize);
+    if (!vptr || !obj) return nullptr;
+    set_vslot(vptr, kpi::kSlotDtorD1, dtor_noop);
+    set_vslot(vptr, kpi::kSlotDtorD0, dtor_noop);
+    set_vslot(vptr, kpi::kSlotGetMetaClass, get_meta);
+    mem_zero(obj, kInstanceSize);
+    auto *svc = static_cast<IOService *>(obj);
+    kpi_IOService_ctor(svc, meta.as_meta());
+    install_vptr(svc, vptr);
+    kpi_OSMetaClass_instanceConstructed(meta.as_meta());
+    if (!kpi_IOService_init(svc, nullptr)) return nullptr;
+    kpi_IORegistryEntry_setName(svc, name, nullptr);
+    return svc;
+}
+
+/* Call without g_ctl.lock held: allocates OSDictionary/OSString/OSNumber objects. */
+void update_reader_card(bool present) noexcept {
+    IOService *slot = __atomic_load_n(&g_sdxc_slot, __ATOMIC_ACQUIRE);
+    if (!slot) return;
+    OSObject *cc = kpi_OSDictionary_withCapacity(10u);
+    if (cc && present) {
+        uint32_t cid[4];
+        for (uint32_t i = 0; i < 4u; ++i)
+            cid[i] = g_ctl.cid[i];
+        char date[8];
+        sd::cid_date(cid, date);
+        storage_props::dict_set_str(cc, "Card Type", sd::card_type(g_ctl.capacity_bytes, g_ctl.sdhc));
+        storage_props::dict_set_str(cc, "Product Name", g_ctl.ident.pnm);
+        if (const uint16_t app = sd::cid_application_id(cid)) dict_set_num(cc, "Application ID", app, 16u);
+        dict_set_num(cc, "Manufacturer ID", g_ctl.ident.mid, 64u);
+        storage_props::dict_set_str(cc, "Manufacturing Date", date);
+        if (g_ctl.ident.valid)
+            storage_props::dict_set_str(cc, "Product Revision Level", g_ctl.ident.revision);
+        if (g_ctl.has_scr)
+            storage_props::dict_set_str(cc, "Specification Version", sd::spec_version(g_ctl.scr));
+        dict_set_num(cc, "Serial Number", sd::cid_serial(cid), 32u);
+    }
+    if (cc) {
+        kpi_IORegistryEntry_setPropObj(slot, "Card Characteristics", cc);
+        kpi_OSObject_release(cc);
+    }
+    kpi_IORegistryEntry_setPropBool(slot, "Card Present", present);
+}
+
+void ensure_reader_nodes() noexcept {
+    if (g_reader_tried) return;
+    g_reader_tried = true;
+    int on = 0;
+    if (!kpi_PE_parse_boot_argn("malum_sd_sysinfo", &on, sizeof(on)) || on != 1) return;
+    const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.driver.AppleSDXC");
+    if (krc != 0 || !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_AppleSDXC) ||
+        !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_AppleSDXCSlot)) {
+        klog("[RAVYN-SDHCI] AppleSDXC load rc=0x%x -> no Card Reader nodes\n", krc);
+        return;
+    }
+    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    const bool ok =
+        g_sdxc_meta.init("RavynPi5SDXC", &kpi_gMetaClass_AppleSDXC, kInstanceSize, mc_alloc) &&
+        g_slot_meta.init("RavynPi5SDXCSlot", &kpi_gMetaClass_AppleSDXCSlot, kInstanceSize, mc_alloc);
+    if (mod) kpi_OSMetaClass_postModLoad(mod);
+    IOService *resources = kpi_IOService_getResourceService();
+    IOService *ctrl = ok ? new_reader_node(g_sdxc_meta, sdxc_getMetaClass, "AppleSDXC") : nullptr;
+    IOService *slot = ctrl ? new_reader_node(g_slot_meta, slot_getMetaClass, "AppleSDXCSlot") : nullptr;
+    if (!resources || !slot) {
+        klog("[RAVYN-SDHCI] Card Reader nodes: setup failed\n");
+        return;
+    }
+    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5SDXC");
+    storage_props::publish(ctrl, {nullptr, nullptr, nullptr, nullptr, nullptr, "Secure Digital", "Internal"});
+    set_u64_data(ctrl, "vendor-id", 0x14e4ULL); /* Broadcom */
+    set_u64_data(ctrl, "device-id", 0x2712ULL); /* BCM2712 */
+    set_u64_data(ctrl, "revision-id", mbox::board_revision() & 0xFu);
+    if (!kpi_IOService_attach(ctrl, resources)) return;
+    kpi_IOService_start(ctrl, resources);
+    kpi_IORegistryEntry_setPropStr(slot, "IOClass", "RavynPi5SDXCSlot");
+    kpi_IORegistryEntry_setPropBool(slot, "Card Present", false);
+    if (!kpi_IOService_attach(slot, ctrl)) return;
+    kpi_IOService_start(slot, ctrl);
+    __atomic_store_n(&g_sdxc_slot, slot, __ATOMIC_RELEASE);
+    kpi_IOService_registerService(ctrl, 0u);
+    klog("[RAVYN-SDHCI] Card Reader nodes published (AppleSDXC 0x14e4:0x2712)\n");
 }
 
 bool setup_hardware() noexcept {
@@ -1784,6 +1916,10 @@ bool register_service() noexcept {
 }
 
 void root_device_resolved() noexcept {
+    if (g_ctl.hw_ready) {
+        ensure_reader_nodes();
+        update_reader_card(__atomic_load_n(&g_ctl.online, __ATOMIC_ACQUIRE));
+    }
     if (g_ctl.online && g_ctl.publish_deferred && g_ctl.svc) {
         g_ctl.publish_deferred = false;
         klog("[RAVYN-SDHCI] root device resolved -> registering deferred microSD now\n");
