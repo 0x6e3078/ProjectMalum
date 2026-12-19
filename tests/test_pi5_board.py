@@ -71,6 +71,9 @@ class TestPi5Board(unittest.TestCase):
     def test_rtc_reply(self):
         self.run_case("rtc_reply")
 
+    def test_rtc_write_limiter(self):
+        self.run_case("rtc_write_limiter")
+
     def test_charge_opt_in(self):
         self.run_case("charge_opt_in")
 

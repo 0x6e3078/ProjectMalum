@@ -37,6 +37,8 @@ bool g_logged_read = false;
 uint32_t g_bbat_uv = 0, g_min_uv = 0;
 bool g_bbat_ok = false;
 AlarmEnableProp g_alarm_prop{};
+WriteLimiter g_write_limiter{};
+uint64_t g_writes_skipped = 0u;
 
 Battery publish_epoch(IOService *svc, uint32_t epoch) noexcept {
     const bool plausible = epoch_plausible(epoch);
@@ -82,10 +84,21 @@ long rtc_getGMTTimeOfDay(void *) noexcept {
     return static_cast<long>(epoch);
 }
 
+/* Skipped writes are counted in RTCWritesSkipped, not logged: they come in bursts. */
+bool skip_write(uint32_t epoch, uint64_t now_us) noexcept {
+    if (g_write_limiter.should_write(epoch, now_us)) return false;
+    ++g_writes_skipped;
+    if (g_rtc_svc) kpi_IORegistryEntry_setPropU64(g_rtc_svc, "RTCWritesSkipped", g_writes_skipped, 64u);
+    return true;
+}
+
 void rtc_setGMTTimeOfDay(void *, long secs) noexcept {
     if (secs < 0L || static_cast<uint64_t>(secs) > 0xFFFFFFFFULL) return;
     const uint32_t epoch = static_cast<uint32_t>(secs);
+    const uint64_t now = now_usec();
+    if (skip_write(epoch, now)) return;
     const bool ok = write_epoch(epoch);
+    if (ok) g_write_limiter.record(epoch, now);
     klog("[PI5-RTC] setGMTTimeOfDay(%u) -> %s\n", epoch, ok ? "OK" : "FAIL");
 }
 
@@ -104,7 +117,10 @@ void rtc_getUTCTimeOfDay(void *, unsigned long *secs, unsigned int *microsecs) n
 void rtc_setUTCTimeOfDay(void *, unsigned long secs, unsigned int) noexcept {
     if (static_cast<uint64_t>(secs) > 0xFFFFFFFFULL) return;
     const uint32_t epoch = static_cast<uint32_t>(secs);
+    const uint64_t now = now_usec();
+    if (skip_write(epoch, now)) return;
     const bool ok = write_epoch(epoch);
+    if (ok) g_write_limiter.record(epoch, now);
     klog("[PI5-RTC] setUTCTimeOfDay(%u) -> %s\n", epoch, ok ? "OK" : "FAIL");
 }
 
