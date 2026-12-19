@@ -88,6 +88,8 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |
 | `pi5_hdmi_probe` | `0` | Logs HDMI hardware state at startup. |
 | `pi5_kms` | `1` | `1` lets the kext program BCM2712 HDMI modes itself ([how that engine was written](../docs/CLEANROOM-HDMI.md)). `0` leaves the mode to the firmware. |
+| `malum_hb` | `0` | `1` starts the freeze probe: a read-only thread that sleeps 100 ms at a time and logs `[malum:heartbeat]` lines for late timer wakeups (`LATE`), an interrupt pending in the GIC that the CPU doesn't see (`NOIRQ`), a virtual timer more than 20 ms overdue (`TMR`), and an `HB` summary every 60 s. `pi5_hb` is accepted too; `malum_hb=0` wins over `pi5_hb=1`. |
+| `pi5_hb` | `0` | Pectin's name for `malum_hb`, accepted as an alias. |
 | `pi5_res` | Unset | Optional `WxH` override for the framebuffer resolution, e.g. `1920x1080` or `1280x720`. |
 
 > [!WARNING]

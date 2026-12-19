@@ -15,6 +15,7 @@
 #include "boot_device.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "freeze_probe.hpp"
 #include "wifi_bcm43455.hpp"
 #include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
@@ -207,6 +208,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::pcie2diag::log_state("after RP1 drivers");
             /* Last, so every driver it quiesces at halt/restart already exists. */
             ravyn::shutdown::register_quiesce();
+            /* Opt-in (malum_hb=1): read-only GIC/timer heartbeat thread for silent freezes. */
+            (void)ravyn::freeze_probe::start();
 
             stages.boot_init_ms = elapsed_ms(t_boot);
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
