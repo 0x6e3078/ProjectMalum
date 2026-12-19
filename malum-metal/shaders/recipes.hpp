@@ -1,7 +1,7 @@
 #pragma once
 
 // Fixed pipelines use the layouts and shading model from Cam396's graphics work.
-// See licenses/cam396.txt. Compile against the pinned Mesa API.
+// See LICENSE at the repository root (MIT). Compile against the pinned Mesa API.
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"

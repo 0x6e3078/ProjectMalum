@@ -7,7 +7,13 @@ Derived patches and companion source forks preserve their respective upstream li
 
 The [pectin](https://github.com/Cosmo/pectin/tree/b428f5c76b7e488dc79ac4d1be0ee3519b90302e)
 graphics sources, tests, GPU and HDMI drivers are copyright 2026 pectin contributors
-under the [MIT license](licenses/pectin.txt). They include work derived from
+under the [MIT license](licenses/pectin.txt). The same applies to every other file
+whose header says it was ported from Pectin, at the commit it names (for example
+the power button, NVMe host memory buffer, SD hot-plug, Wi-Fi and `tools/boot/`
+ports). Ports into existing files that do not carry a header credit name the Pectin
+commit in their commit message instead: the FairPlay text-crypter stub in
+`malum-xlate/inject_el1_shim.py` and the `/product/util`, `machine-timeouts` and `/pram`
+device-tree changes in `malum-xlate/malum_pack.py` (Pectin 967b21c). They include work derived from
 [Cam396's original Project Malum](LICENSE).
 The shared request definitions live in `malum-kext/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
@@ -19,6 +25,31 @@ and [LLVM and compiler-rt](licenses/llvm.txt) notices. These notices ship
 inside the signed bundle. The fixed shader recipes and manifest come from the same
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
+
+### Generated AIR headers in `malum-air2v3d/runtime/`
+
+`mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h` and
+`mfcs_mip3d_air.h` hold byte arrays of AIR (LLVM bitcode). They are compiled
+output of this repository's own Metal sources, `mfcs_copy_bytes.metal`,
+`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin). They are
+not Apple-authored shaders and contain no Apple source code. Apple's Metal
+front end only did the compilation, through `-[MTLFunction bitcodeData]` in
+[mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m). They are under the same
+MIT terms as their sources.
+
+To regenerate them, build the generator on an Apple silicon Mac and run it once
+per header from the repository root:
+
+```sh
+xcrun clang -framework Foundation -framework Metal tests/graphics/mfcs/mip_air_gen.m -o build/mip_air_gen
+build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip_air.h
+build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D
+build/mip_air_gen malum-air2v3d/runtime/mfcs_fill_buffer.metal malum-air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL
+build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
+```
+
+The bytes depend on the macOS Metal compiler version, so review the diff after a
+macOS or Xcode update.
 
 ## Pectin installer
 
@@ -41,6 +72,50 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## HakiOS / DarwinTV AIR front end (host tool, fetched)
+
+[`malum-metal/air/build_air_host.sh`](malum-metal/air/build_air_host.sh) builds, on a
+Linux host, the AIR-to-NIR front end of
+[HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) as imported and ported to
+Mesa 27 by [DarwinTV](https://github.com/elkir0/darwintv/tree/14c2b4894156ecd74c9a6cb4854db53e2a293688/tools/gpu/air).
+It fetches `tools/gpu/air/` at the pinned commit
+`14c2b4894156ecd74c9a6cb4854db53e2a293688` into a scratch tree. Those files are
+`Copyright © 2026 HakiOS contributors` under the MIT license
+(`SPDX-License-Identifier: MIT`) and keep their notices. They are not committed here
+and are not part of the Metal plug-in. DarwinTV's `tools/gpu/metal/` is APSL-2.0 and
+is not used. `malum-metal/air/airspec.c` is Malum's own (MIT).
+
+The experimental `malum-metal/rwa/` tree, which is outside the build, compiles the
+same `tools/gpu/air/` files, including HakiOS's Metal-over-Gallium `air_metal.c`, into
+`libmalum_rwa.a` and `malum_gpud`. `malum-metal/rwa/patches/0001-v3d-widen-half-outputs.txt`
+modifies `air_metal.c` and stays under its MIT license. Anyone who distributes those
+binaries must include the HakiOS MIT notice with them.
+
+## Wi-Fi and Bluetooth firmware (not distributed)
+
+The CYW43455 drivers need Infineon (Cypress) / Broadcom firmware. No firmware is in
+this repository. The user supplies it:
+
+- Wi-Fi: `brcmfmac43455-sdio.bin`, `.txt` (NVRAM) and `.clm_blob`. Either
+  `malum_pack.py --wifi-firmware-dir <dir>` copies them into the packed boot image
+  (boot RAM at `0x42e00000`, for `malum_wifi=native`), or the
+  `malum-wifi` tool loads them from a directory on the running system (default
+  `en1` driver).
+- Bluetooth: `BCM4345C0.hcd`. `malum_pack.py --bt-hcd <file>` copies it into the
+  packed boot image (boot RAM at `0x42ef0000`, for `malum_bt=1`).
+
+Raspberry Pi OS ships these files in
+[RPi-Distro/firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree)
+(`debian/config/brcm80211/cypress/cyfmac43455-sdio-*`) and
+[RPi-Distro/bluez-firmware](https://github.com/RPi-Distro/bluez-firmware)
+(`debian/firmware/broadcom/BCM4345C0.hcd`). Their redistribution terms are in those
+packages' `debian/copyright` and licence files, and in
+[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)'s
+`LICENCE.cypress` and `LICENCE.broadcom_bcm43xx`. The firmware is not covered by
+this repository's MIT license. A boot image packed with `--wifi-firmware-dir` or
+`--bt-hcd` contains the firmware, so anyone who shares that image must follow those
+terms.
+
 ## Companion Source Forks
 
 1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**
@@ -48,6 +123,7 @@ and both projects' MIT notices.
    - Pinned base commit: `60aa4ff4b16a54ef8cc1a9ea656b8a827b3419b7` (`darwin`)
    - License: Apple Public Source License 2.0 (`APSL-2.0`) and component open-source licenses present in the upstream tree (`bsd/`, `osfmk/`, `iokit/`, `libkern/`, `Kernel/Extensions/`, `Developer/`).
    - Exported x86-64/ARM64 patches in `patches/` and `arm64/docs/` derived from this tree remain subject to those upstream component licenses.
+   - `tools/prepare-mac-v80-backport.py` is a legacy x86-64 Monterey generator that is not used by the Pi 5 build. It embeds a header template and source fragments derived from XNU `security/mac_policy.h`, `mac_base.c` and `mac_internal.h` (Copyright Apple Inc., with FreeBSD TrustedBSD MAC Framework portions). The script and its output, `patches/monterey-mac-v80-initial.patch`, are under `APSL-2.0`, as its header states.
 
 2. **ravynOS EFI Loader / EDK2 (`src/efiloader`, branch `macos-bringup`)**
    - Upstream repository: `https://github.com/ravynsoft/efiloader.git`
@@ -82,3 +158,37 @@ and both projects' MIT notices.
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+
+## License map for scanners
+
+[`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not
+MIT, in the [REUSE](https://reuse.software/spec-3.3/) format, so that license
+scanners can tell those files apart from the MIT sources. Its entries use
+`precedence = "override"`, so the license and copyright notices quoted inside a
+patch's context lines do not change the result. Summary:
+
+| Files | SPDX license expression |
+|---|---|
+| `patches/*.patch`, `arm64/docs/*.patch` (ravynOS / XNU / Apple kexts / plktool / hfs / `kcdata.py`), unless listed below | `APSL-2.0` |
+| `patches/ravynos-drivers-build.patch` | `APSL-2.0 AND APSL-1.1` |
+| `patches/ravynos-macos-bringup-xnu.patch` | `APSL-2.0 AND APSL-1.1 AND MIT` |
+| `patches/shared-region-fixes-and-attribution.patch` | `APSL-2.0 AND MIT` |
+| `arm64/docs/qemu-pi5-core.patch`, `arm64/docs/qemu-recovery-pl050.patch` | `GPL-2.0-or-later` |
+| `arm64/docs/qemu-pi5-ramfb.patch`, `arm64/docs/qemu-pi5-core-recovery-disk.patch` | `GPL-2.0-or-later AND GPL-2.0-only` |
+| `arm64/docs/hfsprogs-host-source.patch` | `APSL-2.0` |
+| `patches/efi-native-nvram-20261025.patch` | `BSD-2-Clause-Patent` |
+| `patches/efiloader-vmware.patch` | `BSD-2-Clause-Patent AND MIT` |
+| `patches/recovery-disk-root.patch` (Apple `rc.cdrom` from Catalina recovery media; upstream terms not yet verified) | `LicenseRef-Apple-rc-cdrom-unverified` |
+| Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
+| `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
+| `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
+
+Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
+x86-64 and QEMU bring-up records.
+
+Files with their own `SPDX-License-Identifier` header, such as
+`malum-xlate/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else
+is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
+is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
+covers every tracked patch and names only files that exist.
