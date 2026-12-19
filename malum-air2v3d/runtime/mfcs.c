@@ -123,6 +123,13 @@ static void open_log_locked(void) {
     char name[64];
     snprintf(name, sizeof(name), "/private/tmp/mfcs_%d.log", (int)getpid());
     g_log = fopen(name, "a");
+    if (!g_log) return;
+    /* Such a process's stderr goes nowhere, and that is where Mesa reports what it cannot
+     * compile just before it aborts ("Unknown NIR ALU inst: ..."): send it to the log too, and
+     * keep the log line-buffered so an abort does not drop the lines before it. */
+    setvbuf(g_log, NULL, _IOLBF, 0);
+    fflush(stderr);
+    dup2(fileno(g_log), STDERR_FILENO);
 }
 
 int mfcs_init(uint32_t conn) {
