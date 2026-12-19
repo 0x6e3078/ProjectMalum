@@ -5135,6 +5135,8 @@ struct rp_stage {
     uint32_t tmu_tex_mask, tmu_smp_mask;
     /* fragment: the argument samplers each such slot is sampled with (rp_canonical_key) */
     uint32_t tmu_tex_smp[MFCS_MAX_TEXTURES];
+    /* fragment: texture slots read only at the fragment's own pixel (rp_scan_own_pixel) */
+    uint32_t own_pixel_mask;
 };
 
 // Full set of resource bindings baked into the vertex shader. Both the
@@ -5241,6 +5243,203 @@ static void rp_scan_textures(nir_shader *s, uint32_t *tex_mask, uint32_t *smp_ma
             }
         }
     }
+}
+
+/* The fragment position channel 's' reads, or -1. */
+static int rp_position_chan(nir_scalar s) {
+    if (!nir_scalar_is_intrinsic(s)) return -1;
+    nir_intrinsic_instr *in = nir_def_as_intrinsic(s.def);
+    switch (in->intrinsic) {
+    case nir_intrinsic_load_frag_coord:
+    case nir_intrinsic_load_pixel_coord:
+        return (int)s.comp;
+    case nir_intrinsic_load_deref: {
+        nir_deref_instr *d = nir_src_as_deref(in->src[0]);
+        nir_variable *v = d ? nir_deref_instr_get_variable(d) : NULL;
+        return v && d->deref_type == nir_deref_type_var && v->data.mode == nir_var_shader_in &&
+                       v->data.location == VARYING_SLOT_POS
+                   ? (int)s.comp
+                   : -1;
+    }
+    case nir_intrinsic_load_input:
+    case nir_intrinsic_load_interpolated_input:
+        return nir_intrinsic_io_semantics(in).location == VARYING_SLOT_POS
+                   ? (int)(nir_intrinsic_component(in) + s.comp)
+                   : -1;
+    default:
+        return -1;
+    }
+}
+
+static bool rp_is_float_const(nir_scalar s, double *v) {
+    s = nir_scalar_chase_movs(s);
+    if (!nir_scalar_is_const(s)) return false;
+    *v = nir_scalar_as_float(s);
+    return true;
+}
+
+/* Whether integer coordinate 's' is channel 'chan' of the fragment's own
+ * pixel: a float-to-integer conversion (f2u / f2i, 16 or 32 bits) of
+ * position.x or .y, which is at the pixel centre n + 0.5. Between them:
+ * integer widening or narrowing to 16 bits or more and masks of at least
+ * 16 bits (pixel coordinates are below 65536), and floor, truncation and
+ * added constants in [-0.5, 0.5), which all keep n. Not a conversion to
+ * half first: n + 0.5 is not a half beyond 1024. */
+static bool rp_is_own_coord(nir_scalar s, unsigned chan) {
+    s = nir_scalar_chase_movs(s);
+    for (unsigned depth = 0; depth < 8 && nir_scalar_is_alu(s); depth++) {
+        const nir_op op = nir_scalar_alu_op(s);
+        if ((op == nir_op_u2u32 || op == nir_op_i2i32 || op == nir_op_u2u16 || op == nir_op_i2i16) &&
+            s.def->bit_size >= 16) {
+            s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            continue;
+        }
+        if (op == nir_op_iand) {
+            const nir_scalar a = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            const nir_scalar b = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+            const nir_scalar k = nir_scalar_is_const(a) ? a : b;
+            if (!nir_scalar_is_const(k) || (nir_scalar_as_uint(k) & 0xffffu) != 0xffffu) return false;
+            s = nir_scalar_is_const(a) ? b : a;
+            continue;
+        }
+        break;
+    }
+    if (!nir_scalar_is_alu(s)) return false;
+    const nir_op cv = nir_scalar_alu_op(s);
+    if (cv != nir_op_f2u32 && cv != nir_op_f2i32 && cv != nir_op_f2u16 && cv != nir_op_f2i16) return false;
+    s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+    double off = 0;
+    for (unsigned depth = 0; depth < 8 && nir_scalar_is_alu(s); depth++) {
+        const nir_op op = nir_scalar_alu_op(s);
+        if (op == nir_op_ffloor || op == nir_op_ftrunc) {
+            s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+            continue;
+        }
+        double k;
+        if (op == nir_op_fadd && s.def->bit_size == 32) {
+            const nir_scalar a = nir_scalar_chase_alu_src(s, 0), b = nir_scalar_chase_alu_src(s, 1);
+            if (rp_is_float_const(b, &k)) {
+                s = nir_scalar_chase_movs(a);
+            } else if (rp_is_float_const(a, &k)) {
+                s = nir_scalar_chase_movs(b);
+            } else {
+                return false;
+            }
+            off += k;
+            if (!(off >= -0.5 && off < 0.5)) return false;
+            continue;
+        }
+        break;
+    }
+    return s.def->bit_size == 32 && rp_position_chan(s) == (int)chan;
+}
+
+/* Whether 's' is a constant zero, maybe converted (the templates are not
+ * constant-folded yet). */
+static bool rp_is_zero(nir_scalar s) {
+    for (unsigned depth = 0; depth < 4; depth++) {
+        s = nir_scalar_chase_movs(s);
+        if (nir_scalar_is_const(s)) return nir_scalar_as_uint(s) == 0;
+        if (!nir_scalar_is_alu(s)) return false;
+        const nir_op op = nir_scalar_alu_op(s);
+        if (op != nir_op_u2u32 && op != nir_op_i2i32 && op != nir_op_u2u16 && op != nir_op_i2i16 &&
+            op != nir_op_f2u32 && op != nir_op_f2i32)
+            return false;
+        s = nir_scalar_chase_alu_src(s, 0);
+    }
+    return false;
+}
+
+/* A short text for what 's' computes, for the log (rp_scan_own_pixel's refusals). */
+static void rp_describe(nir_scalar s, char *buf, size_t size, unsigned depth) {
+    if (!size) return;
+    buf[0] = 0;
+    s = nir_scalar_chase_movs(s);
+    if (depth > 5) {
+        snprintf(buf, size, "...");
+    } else if (nir_scalar_is_const(s)) {
+        snprintf(buf, size, "0x%llx", (unsigned long long)nir_scalar_as_uint(s));
+    } else if (nir_scalar_is_intrinsic(s)) {
+        const int pc = rp_position_chan(s);
+        if (pc >= 0)
+            snprintf(buf, size, "position.%c", "xyzw"[pc & 3]);
+        else
+            snprintf(buf, size, "%s.%u", nir_intrinsic_infos[nir_scalar_intrinsic_op(s)].name, s.comp);
+    } else if (nir_scalar_is_alu(s)) {
+        const nir_op op = nir_scalar_alu_op(s);
+        size_t n = (size_t)snprintf(buf, size, "%s(", nir_op_infos[op].name);
+        for (unsigned i = 0; i < nir_op_infos[op].num_inputs && n + 1 < size; i++) {
+            if (i) n += (size_t)snprintf(buf + n, size - n, ", ");
+            if (n + 1 >= size) break;
+            rp_describe(nir_scalar_chase_alu_src(s, i), buf + n, size - n, depth + 1);
+            n += strlen(buf + n);
+        }
+        if (n + 1 < size) snprintf(buf + n, size - n, ")");
+    } else {
+        snprintf(buf, size, "%s", nir_def_instr(s.def)->type == nir_instr_type_phi ? "phi" : "?");
+    }
+}
+
+/* Fragment texture slots that are only read (read(), no sampler) at the
+ * fragment's own pixel, level 0: a destination read in place of
+ * framebuffer fetch. Size queries do not count as reads. 'why' gets the
+ * first refused read(), or else the first sample(), and its coordinates. */
+static uint32_t rp_scan_own_pixel(nir_shader *s, char *why, size_t why_size) {
+    uint32_t seen = 0, bad = 0, described = 0;
+    char sampled_why[1024] = "";
+    if (why_size) why[0] = 0;
+    nir_foreach_function_impl(impl, s) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_tex) continue;
+                nir_tex_instr *t = nir_instr_as_tex(instr);
+                if (t->op == nir_texop_txs || t->op == nir_texop_query_levels) continue;
+                const uint32_t tb = 1u << (t->texture_index & 31);
+                seen |= tb;
+                const int ci = nir_tex_instr_src_index(t, nir_tex_src_coord);
+                if (t->op != nir_texop_txf) {
+                    bad |= tb;
+                    /* the first sample() of each slot, said when no read() is refused */
+                    const size_t used = strlen(sampled_why);
+                    if (why_size && !(described & tb) && ci >= 0 && used + 1 < sizeof(sampled_why)) {
+                        char x[160], y[160];
+                        described |= tb;
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 0), x, sizeof(x), 0);
+                        y[0] = 0;
+                        if (t->src[ci].src.ssa->num_components > 1)
+                            rp_describe(nir_get_scalar(t->src[ci].src.ssa, 1), y, sizeof(y), 0);
+                        snprintf(sampled_why + used, sizeof(sampled_why) - used,
+                                 "%stex %u sampled (texop %d) at (%s%s%s)", used ? "; " : "",
+                                 t->texture_index, (int)t->op, x, y[0] ? ", " : "", y);
+                    }
+                    continue;
+                }
+                const int li = nir_tex_instr_src_index(t, nir_tex_src_lod);
+                const bool shape = t->sampler_dim == GLSL_SAMPLER_DIM_2D && !t->is_array &&
+                                   nir_tex_instr_src_index(t, nir_tex_src_offset) < 0 && ci >= 0 &&
+                                   t->src[ci].src.ssa->num_components == 2 &&
+                                   (li < 0 || rp_is_zero(nir_get_scalar(t->src[li].src.ssa, 0)));
+                const bool ok = shape && rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 0), 0) &&
+                                rp_is_own_coord(nir_get_scalar(t->src[ci].src.ssa, 1), 1);
+                if (ok) continue;
+                bad |= tb;
+                if (why_size && !why[0]) {
+                    if (!shape) {
+                        snprintf(why, why_size,
+                                 "tex %u: read() of an array, offset, level or %u-D coordinate",
+                                 t->texture_index, ci >= 0 ? t->src[ci].src.ssa->num_components : 0);
+                    } else {
+                        char x[160], y[160];
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 0), x, sizeof(x), 0);
+                        rp_describe(nir_get_scalar(t->src[ci].src.ssa, 1), y, sizeof(y), 0);
+                        snprintf(why, why_size, "tex %u read at (%s, %s)", t->texture_index, x, y);
+                    }
+                }
+            }
+        }
+    }
+    if (why_size && !why[0]) snprintf(why, why_size, "%s", sampled_why);
+    return seen & ~bad;
 }
 
 /* Which fragment texture slots are only ever sampled/read in ways the TMU path
@@ -5604,11 +5803,21 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     rp_scan_buffer_bounds(p->vs.tmpl, &p->vs.ptr_ok_mask, p->vs.ptr);
     rp_scan_buffer_bounds(p->fs.tmpl, &p->fs.ptr_ok_mask, p->fs.ptr);
     rp_scan_tmu(p->fs.tmpl, &p->fs.tmu_tex_mask, &p->fs.tmu_smp_mask, p->fs.tmu_tex_smp);
+    char own_why[1024];
+    p->fs.own_pixel_mask = rp_scan_own_pixel(p->fs.tmpl, own_why, sizeof(own_why));
     logf_("mfrp: pipeline %s: VS %u / FS %u LLVM instructions, %u varyings, RTs %u, buffers vs 0x%x fs 0x%x, "
-          "textures vs 0x%x fs 0x%x, fb fetch 0x%x, attributes %u (AIR translated in %llu ms)",
+          "textures vs 0x%x fs 0x%x (read at the pixel 0x%x%s%s), fb fetch 0x%x, attributes %u (AIR "
+          "translated in "
+          "%llu ms)",
           p->name, p->vs.info.instructions, p->fs.info.instructions, vary.count, p->nrt,
           p->vs.info.buffer_mask, p->fs.info.buffer_mask, p->vs.tex_mask, p->fs.tex_mask,
-          p->fs.info.fb_fetch_mask, p->nattrs, (unsigned long long)(t_air / 1000));
+          p->fs.own_pixel_mask, own_why[0] ? "; not: " : "", own_why, p->fs.info.fb_fetch_mask, p->nattrs,
+          (unsigned long long)(t_air / 1000));
+    /* The whole fragment shader of a refused read(), for working out new
+     * own-pixel forms: MFCS_LOG_NIR, or a file /private/tmp/mfcs_log_nir. */
+    if (own_why[0] && !strstr(own_why, " sampled ") && g_log &&
+        (getenv("MFCS_LOG_NIR") || access("/private/tmp/mfcs_log_nir", F_OK) == 0))
+        nir_print_shader(p->fs.tmpl, g_log);
     if (hit) {
         ralloc_free(p->vs.tmpl);
         ralloc_free(p->fs.tmpl);
@@ -8101,6 +8310,16 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", d->width, d->height, nrt);
         goto fail;
     }
+    /* which memory each pass renders to: the draws' "unit" lines name the textures they read */
+    for (unsigned i = 0; g_log && i < nrt; i++) {
+        const struct mfrp_attachment *a = &d->color[i];
+        if (a->pixel_format)
+            logf_(
+                "mfrp: pass begins %ux%u: colour %u fmt %u %ux%u pitch %u off %u handle %u va 0x%x, load %u "
+                "store %u",
+                d->width, d->height, i, a->pixel_format, a->width, a->height, a->pitch, a->offset, a->handle,
+                a->va, a->load, a->store);
+    }
     pthread_mutex_unlock(&g_lock);
     return ps;
 
@@ -8499,6 +8718,46 @@ static void rp_record_clip(const struct mfrp_pass *ps, struct rp_qc_bounds *q, c
         q->clip = (struct mf_rect){d->sc_x0, d->sc_y0, d->sc_x1, d->sc_y1};
 }
 
+/* Texture slots the draw only reads (no sampler) that are also a colour
+ * attachment of the pass. The iOS Simulator's pipelines have no
+ * framebuffer fetch, so Core Animation and RenderBox bind the pass's own
+ * target as a texture and read it at the pixel's position. These slots
+ * read the target's memory directly (raster_fragment_mask). That memory
+ * holds what the job loads into the tile buffer, the same content the copy
+ * held. Before, each such pass copied its whole target to a UIF shadow
+ * with the TFU (21 MB for a 1472x1792 RGBA16F glass shape layer), and the
+ * fragment shader read texels with alpha 0 from that copy everywhere.
+ * SDF unions lost the shapes before them, so glass tiles lost their
+ * outer rims and corners, and the rims Core Animation composites over
+ * the drawable came out black.
+ * Only slots the function reads at the fragment's own pixel qualify
+ * (rp_scan_own_pixel). That pixel's tile is not stored until all its
+ * fragments are done, so every read sees what the job loaded. A read at
+ * another pixel could see a tile this job has already stored, so such a
+ * slot keeps the copy. */
+static bool rp_is_attachment(const struct mfrp_pass *ps, const struct mfcs_texture *bt) {
+    for (unsigned i = 0; bt->handle && i < ps->nrt; i++) {
+        const struct mf_surface *s = &ps->rts[i].surf;
+        if (s->bo && s->bo->handle == bt->handle && s->bo->offset == bt->va && s->offset == bt->offset &&
+            s->stride == bt->pitch)
+            return true;
+    }
+    return false;
+}
+
+uint32_t mfrp_self_read_mask(const struct mfrp_pass *ps, const struct mfrp_draw_state *st) {
+    const struct mfrp_pipeline *p = st->pipeline;
+    if (!ps || !p || st->copy_self_reads || ps->samples != 1 || ps->layers != 1) return 0;
+    uint32_t mask = 0;
+    for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
+        const struct mfcs_texture *bt = &st->fs.textures[t];
+        if ((p->fs.tex_mask & p->fs.own_pixel_mask & (1u << t)) && bt->kind == MFCS_TEX_2D &&
+            bt->layers <= 1 && rp_is_attachment(ps, bt))
+            mask |= 1u << t;
+    }
+    return mask;
+}
+
 int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size) {
     err[0] = 0;
@@ -8529,7 +8788,8 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     }
     struct rp_key key;
     memset(&key, 0, sizeof(key));
-    key.raster_fragment_mask = st->raster_fragment_mask & p->fs.tex_mask;
+    const uint32_t self_reads = mfrp_self_read_mask(ps, st);
+    key.raster_fragment_mask = (st->raster_fragment_mask | self_reads) & p->fs.tex_mask;
     if (!rp_stage_key(p, &p->vs, &st->vs, key.vertex.format, key.vertex.swizzle, key.vertex.sampler, "vertex",
                       err, err_size) ||
         !rp_stage_key(p, &p->fs, &st->fs, key.fs_tex, key.fs_swz, key.fs_smp, "fragment", err, err_size))
@@ -8642,6 +8902,19 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
                                       st->fs.textures[t].height);
         logf_("mfrp:  draw %s v%u (%u vertices, %u instances) fs textures%s", p->name, v->serial,
               dr->vertex_count, dr->instance_count, tl);
+        logf_("mfrp:   viewport %.1f,%.1f %.1fx%.1f, scissor %s%u,%u %ux%u", st->viewport[0], st->viewport[1],
+              st->viewport[2], st->viewport[3], st->has_scissor ? "" : "off ", st->scissor[0], st->scissor[1],
+              st->scissor[2], st->scissor[3]);
+        for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
+            if (key.raster_fragment_mask & (1u << t))
+                logf_("mfrp:   tex %u (handle %u) is read from memory%s", t, st->fs.textures[t].handle,
+                      (self_reads & (1u << t)) ? ": it is a colour attachment of this pass" : "");
+            else if ((p->fs.tex_mask & (1u << t)) && rp_is_attachment(ps, &st->fs.textures[t]))
+                logf_("mfrp:   tex %u (handle %u) is a colour attachment of this pass, %s: copied", t,
+                      st->fs.textures[t].handle,
+                      st->copy_self_reads                  ? "selfcopy"
+                      : (p->fs.own_pixel_mask & (1u << t)) ? "multisampled or layered"
+                                                           : "not only read at the pixel");
     }
     struct mf_draw_rt rts[MF_MAX_RTS];
     memset(rts, 0, sizeof(rts));
@@ -8828,8 +9101,15 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         struct mfcs_texture bt_eff = *bt;
         if (!p->fs.read_only) bt_eff.owned_bo = 0;
         if (un->smp != 0xff && (!sk || sk->mip == 0) && bt_eff.levels > 1) bt_eff.levels = 1;
+        const uint32_t copies = ps->nshadow;
         tb->surface = rp_shadow(ps, &bt_eff, mf, err, err_size);
         if (!tb->surface) goto out_free;
+        if (g_log)
+            logf_("mfrp:   unit %u reads va 0x%x+%u, %u level(s), gen %llu, mip %d: %s", u, bt->va,
+                  bt->offset, bt_eff.levels, (unsigned long long)bt->gen, sk ? sk->mip : -1,
+                  ps->nshadow == copies           ? "the copy this pass already has"
+                  : ps->shadow[copies].needs_copy ? "copied before the job runs"
+                                                  : "a cached copy of this generation");
         rp_sampler_state(tb, sk);
         tb->swizzle_explicit = true;
         swz_compose(sw, swz_norm(bt->swizzle));

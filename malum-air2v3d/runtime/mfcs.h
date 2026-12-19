@@ -383,6 +383,9 @@ struct mfrp_draw_state {
     uint8_t depth_bounds;
     float depth_bounds_min, depth_bounds_max;
     uint32_t raster_fragment_mask; /* bit t: FS samples slot t directly from linear GPU storage */
+    /* 1: a texture that is also a colour attachment of the pass is copied for the TMU before the
+    * job, as other textures are, instead of being read from the target (mfrp_self_read_mask) */
+    uint8_t copy_self_reads;
 };
 
 struct mfrp_draw {
@@ -417,6 +420,11 @@ typedef const void *(*mfrp_ws_lookup)(void *ctx, uint32_t handle, uint32_t va, s
 void mfrp_ws_bound_draws(struct mfrp_pass *pass, mfrp_ws_lookup lookup, void *ctx);
 int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size);
+/* Bit t: fragment texture t is only read at the fragment's own pixel and is a colour attachment of the pass,
+ * so mfrp_draw reads it from the target's memory (0 with copy_self_reads, before the pipeline
+ * is translated, and for multisampled or layered passes). Callers that set raster_fragment_mask
+ * before mfrp_draw_ready add these bits. */
+uint32_t mfrp_self_read_mask(const struct mfrp_pass *pass, const struct mfrp_draw_state *st);
 /* 1 when the pipeline's vertex or fragment function can store to memory. Valid after a successful
  * mfrp_draw with it (the pipeline is translated by then). */
 int mfrp_pipeline_writes_memory(const struct mfrp_pipeline *p);
