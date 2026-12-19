@@ -91,6 +91,28 @@ class TestCacheLink(unittest.TestCase):
         self.assertIn(0xD53B0029, words)  # mrs x9, ctr_el0: the stride comes from DminLine
         self.assertNotIn(0x91020000, words)  # add x0, x0, #0x80: no fixed 128-byte stride
 
+    def test_kernel_references_resolve(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            code, _ = m.link_cache_support(Path(td))
+        words = struct.unpack(f"<{len(code) // 4}I", code)
+        branches, data = set(), set()
+        for i, w in enumerate(words):
+            pc = m.CACHE_VA + 4 * i
+            target = m.branch_target(pc, w)
+            if target is not None:
+                branches.add(target)
+            if (w & 0x9F000000) == 0x90000000:  # adrp, then ldr x / add on the same register
+                imm = (((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3)
+                page = (pc & ~0xFFF) + ((imm - (1 << 21) if imm & (1 << 20) else imm) << 12)
+                nxt = words[i + 1]
+                lo12 = ((nxt >> 10) & 0xFFF) * (8 if (nxt & 0xFFC00000) == 0xF9400000 else 1)
+                data.add(page + lo12)
+        globals_ = {v for k, v in m.CACHE_DEFSYMS.items() if not k.endswith(("_resume", "_next", "_unmap"))}
+        self.assertEqual(data, globals_)
+        resumes = {v for k, v in m.CACHE_DEFSYMS.items() if k.endswith(("_resume", "_next", "_unmap"))}
+        self.assertLessEqual(resumes, branches)
+        self.assertEqual(m.CACHE_DEFSYMS["a76_wimg_to_pte_resume"], m.WIMG_TO_PTE_VA + 4)
+
 
 if __name__ == "__main__":
     unittest.main()

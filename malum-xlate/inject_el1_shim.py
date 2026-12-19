@@ -406,6 +406,7 @@ def assemble_hw_crypt(work: Path) -> bytes:
 
 # Cortex-A76 cache maintenance (a76_cache.S). Each hook: (site VA, original words from the site on, the
 # a76_cache.S symbol the site's first word branches to). Ported from Pectin (Cosmo/pectin 967b21c).
+WIMG_TO_PTE_VA = 0xFFFFFE000A082488
 CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # CleanPoC_DcacheRegion_internal: dsb sy; mov x9, #0x7f; ... lsr x1, x1, #7; dc civac, x0; add x0, x0, #0x80
     (0xFFFFFE0009ECD56C, (0xD5033F9F, 0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
@@ -413,8 +414,21 @@ CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # CleanPoC_DcacheRegion_nobarrier: the same 128-byte loop without the barriers
     (0xFFFFFE0009ECD5B8, (0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
                           0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region_nobarrier"),
+    # _wimg_to_pte: mov x8, x0; mov x0, #0x1c; movk x0, #0x60, lsl #48; and w8, w8, #0xff
+    (WIMG_TO_PTE_VA, (0xAA0003E8, 0xD2800380, 0xF2E00C00, 0x12001D08), "a76_wimg_to_pte_hook"),
 )
-CACHE_DEFSYMS: dict[str, int] = {}  # kernel addresses a76_cache.S refers to
+# Kernel addresses a76_cache.S refers to. The six globals are the ones pmap's own phystokv() (ptov_table
+# {pa, va, len} x 8, then gPhysBase/gVirtBase/real_phys_size) and pa_valid() (vm_first/last_phys) read
+# in 26B131, at these addresses and with this layout.
+CACHE_DEFSYMS: dict[str, int] = {
+    "a76_vm_first_phys": 0xFFFFFE0007930150,
+    "a76_vm_last_phys": 0xFFFFFE0007930158,
+    "a76_ptov_table": 0xFFFFFE00078A5110,
+    "a76_real_phys_size": 0xFFFFFE00078A51D0,
+    "a76_gphys_base": 0xFFFFFE000796D210,
+    "a76_gvirt_base": 0xFFFFFE0007969508,
+    "a76_wimg_to_pte_resume": WIMG_TO_PTE_VA + 4,
+}
 
 
 def link_cache_support(work: Path) -> tuple[bytes, dict[str, int]]:
