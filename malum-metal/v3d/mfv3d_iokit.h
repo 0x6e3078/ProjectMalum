@@ -50,6 +50,12 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
 bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64_t seqno, bool post);
 /* uAPI v2 wait for a submitted seqno; false on timeout or GPU failure. */
 bool mf_iokit_wait_seqno(struct mf_iokit *k, uint64_t seqno);
+/* uAPI v2 TFU (SUBMIT_TFU2): queued behind this client's earlier jobs, so it
+ * reads what they wrote and later jobs read what it writes, without a wait.
+ * Pre-syncs the BOs outside s->bo_pre_nosync_mask now. A job that needs a
+ * post-sync (a CPU-visible destination) is refused: returns 0 without
+ * submitting, as on failure. Returns the seqno (> 0) otherwise. */
+uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tfu *s);
 
 #ifdef __cplusplus
 }

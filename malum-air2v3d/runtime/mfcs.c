@@ -75,6 +75,16 @@ static inline uint32_t rp_last_kr(void) {
 static inline uint64_t rp_last_job_us(void) {
     return g_kio_used ? g_kio_used->last_job_us : 0u;
 }
+/* mfrp_set_async: shadow copies join the kernel's in-order job queue, and a
+ * pass only waits for earlier passes where the CPU or an unordered job needs
+ * their results. Off unless a caller turns it on. */
+static int g_rp_async;
+void mfrp_set_async(int on) {
+    __atomic_store_n(&g_rp_async, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+static inline bool rp_ordered(void) {
+    return __atomic_load_n(&g_rp_async, __ATOMIC_RELAXED) && g_kio_used && g_kio_used->queued_compute;
+}
 static struct mf_device g_dev;
 static bool g_inited, g_ok;
 static struct mf_bo *g_scratch;
@@ -6693,6 +6703,9 @@ struct mfrp_pass {
     struct mfrp_ticket *ticket;
     struct mf_submit_cl submitted;
     uint64_t receipt;
+    /* the last queued shadow copy (rp_ordered) not yet followed by one of the
+     * pass's own jobs, which would complete after it */
+    uint64_t copy_receipt;
     bool post_sync;
     struct mf_job job;
     struct mf_job_pool *pool;
@@ -7034,11 +7047,21 @@ static void shadow_cache_unpin_locked(struct shadow_cache_ent *ent) {
     }
 }
 
+/* One shadow copy. With 'queued' (rp_ordered, a GPU-only destination) it joins
+ * the kernel queue and its seqno goes there; otherwise it has run on return. */
+static bool tfu_submit_locked(const struct mf_submit_tfu *tfu, uint64_t *queued) {
+    if (!queued) return g_dev.ops->submit_tfu(g_dev.backend, tfu);
+    const uint64_t seq = mf_iokit_submit_tfu_async(g_kio_used, tfu);
+    if (seq) *queued = seq;
+    return seq != 0;
+}
+
 static int tfu_fill_shadow_locked(const struct mf_surface *src_l0, const struct mf_surface *dst_l0,
                                   uint32_t levels, uint32_t copy_mask,
                                   const uint32_t level_offset[MFCS_MAX_LEVELS],
                                   const uint32_t level_pitch[MFCS_MAX_LEVELS], const struct mf_miptree *mt,
-                                  uint32_t width, uint32_t height, uint32_t mtl, char *err, size_t err_size) {
+                                  uint32_t width, uint32_t height, uint32_t mtl, uint64_t *queued, char *err,
+                                  size_t err_size) {
     if (mf_perf_tracing() && width >= 1280 && height >= 720)
         mf_perf_trace("S%u.%u/f%u/%ux%u/l%u/c%u", src_l0->bo->handle, src_l0->offset, mtl, width, height,
                       levels, (unsigned)src_l0->bo->no_sync);
@@ -7066,7 +7089,7 @@ static int tfu_fill_shadow_locked(const struct mf_surface *src_l0, const struct 
                 return 0;
             }
             if (tfu.bo_handles[1]) tfu.bo_pre_nosync_mask |= (1u << 1);
-            if (!g_dev.ops->submit_tfu(g_dev.backend, &tfu)) {
+            if (!tfu_submit_locked(&tfu, queued)) {
                 snprintf(err, err_size, "mip level %u copy for sampling failed (%ux%u, format %u)", l,
                          dst.width, dst.height, mtl);
                 mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
@@ -7076,7 +7099,7 @@ static int tfu_fill_shadow_locked(const struct mf_surface *src_l0, const struct 
         mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
         return 1;
     }
-    if (!mf_tfu_raster_to_uif(&g_dev, src_l0, dst_l0, &tfu) || !g_dev.ops->submit_tfu(g_dev.backend, &tfu)) {
+    if (!mf_tfu_raster_to_uif(&g_dev, src_l0, dst_l0, &tfu) || !tfu_submit_locked(&tfu, queued)) {
         snprintf(err, err_size, "texture copy for sampling failed (%ux%u, format %u)", width, height, mtl);
         mf_perf_record_shadow_tfu(mf_perf_now_ns() - t0);
         return 0;
@@ -7110,7 +7133,7 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
                     mf_surface_init_raster(&src, &raster, bt->offset, bt->width, bt->height, bt->pitch, mf);
                     if (!tfu_fill_shadow_locked(&src, &ent->dst, lvls, dirty, ent->level_offset,
                                                 ent->level_pitch, &ent->mt, bt->width, bt->height,
-                                                bt->pixel_format, err, err_size)) {
+                                                bt->pixel_format, NULL, err, err_size)) {
                         ent->valid = false;
                         return 0;
                     }
@@ -7161,7 +7184,7 @@ static int shadow_acquire_and_copy_locked(const struct mfcs_texture *bt, enum mf
         lpit[l] = bt->level_pitch[l];
     }
     if (!tfu_fill_shadow_locked(&src_surf, &dst_surf, lvls, UINT32_MAX, loff, lpit, &mt, bt->width,
-                                bt->height, bt->pixel_format, err, err_size)) {
+                                bt->height, bt->pixel_format, NULL, err, err_size)) {
         rp_bo_give_locked(dst_bo);
         return 0;
     }
@@ -7430,6 +7453,11 @@ static void rp_release_shadows_locked(struct mfrp_pass *ps) {
 }
 
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
+    /* A pass that fails or is dropped after queueing a copy: the shadow goes
+     * back to the pool, or is sampled by an unqueued compute job, only once
+     * the copy is done. */
+    if (ps->copy_receipt && g_kio_used) (void)mf_iokit_wait_seqno(g_kio_used, ps->copy_receipt);
+    ps->copy_receipt = 0;
     mf_job_destroy(&ps->job);
     for (unsigned i = 0; i < 2; ++i)
         if (ps->zs_scratch[i]) rp_bo_give_locked(ps->zs_scratch[i]);
@@ -7524,6 +7552,18 @@ void mfrp_wait_resource(uint32_t handle) {
     pthread_mutex_lock(&g_lock);
     rp_wait_handle_locked(handle);
     pthread_mutex_unlock(&g_lock);
+}
+
+int mfrp_resource_busy(uint32_t handle) {
+    if (!handle || !in_flight_count) return 0;
+    pthread_mutex_lock(&g_lock);
+    int busy = 0;
+    for (unsigned i = 0; i < in_flight_count && !busy; ++i)
+        for (const struct rp_chunk *c = in_flight[i]->wraps; c && !busy; c = c->next)
+            for (uint32_t b = 0; b < c->used && !busy; ++b)
+                busy = c->bo[b].handle == handle;
+    pthread_mutex_unlock(&g_lock);
+    return busy;
 }
 
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
@@ -7649,12 +7689,16 @@ static int rp_copy_shadows(struct mfrp_pass *ps, char *err, size_t err_size) {
     for (; ps->nshadow_copied < ps->nshadow; ps->nshadow_copied++) {
         struct rp_shadow *sh = &ps->shadow[ps->nshadow_copied];
         if (!sh->needs_copy) continue;
-        rp_wait_storage_locked(sh->handle, sh->src.bo->offset, sh->src.bo->shared_read,
-                               sh->src.bo->surface_id);
+        /* A queued copy runs after the queued jobs that write its source. The
+         * job that samples it is submitted after it, and it keeps the shadow. */
+        uint64_t *queued = rp_ordered() && sh->dst.bo->no_sync ? &ps->copy_receipt : NULL;
+        if (!queued)
+            rp_wait_storage_locked(sh->handle, sh->src.bo->offset, sh->src.bo->shared_read,
+                                   sh->src.bo->surface_id);
         const uint32_t dirty = sh->cache_ent ? shadow_dirty_for_view(sh->cache_ent, sh->levels) : 0;
         if (!tfu_fill_shadow_locked(&sh->src, &sh->dst, sh->levels, dirty ? dirty : UINT32_MAX,
                                     sh->level_offset, sh->level_pitch, &sh->mt, sh->width, sh->height,
-                                    sh->mtl, err, err_size))
+                                    sh->mtl, queued, err, err_size))
             return 0;
         sh->needs_copy = false;
         if (sh->cache_ent) {
@@ -7696,7 +7740,13 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     // All client allocations are in wraps. Recheck here because another
     // encoder can submit between two draws. Job-private allocations remain
     // in the pool and are never handed out until the receipt is complete.
-    for (const struct rp_chunk *c = ps->wraps; c && in_flight_count; c = c->next)
+    // Ordered (rp_ordered), the kernel runs this job after the earlier ones and
+    // does its cache maintenance in between (MALUM_JOB_CACHE_SYNC, which also
+    // keeps its binning from overlapping the previous render). Only a job that
+    // syncs from user space here, before it is queued, still waits.
+    const bool ordered =
+        rp_ordered() && !sub->prefer_userspace_sync && sub->bo_handle_count <= MALUM_JOB_BUFFERS;
+    for (const struct rp_chunk *c = ps->wraps; c && in_flight_count && !ordered; c = c->next)
         for (uint32_t b = 0; b < c->used; ++b)
             rp_wait_storage_locked(c->bo[b].handle, c->bo[b].offset, c->bo[b].shared_read,
                                    c->bo[b].surface_id);
@@ -7714,7 +7764,9 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
             return false;
         }
         ps->submitted = *sub;
+        ps->copy_receipt = 0; /* the receipt retires after the copies */
         __atomic_add_fetch(&ps->ticket->outstanding, 1u, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&ps->ticket->queued, 1u, __ATOMIC_RELAXED);
         in_flight[in_flight_count] = ps;
         ++in_flight_count;
 #if MALUM_GRAPHICS_DIAGNOSTICS
@@ -7724,6 +7776,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
         return true;
     }
     bool ok = g_dev.ops->submit_cl(g_dev.backend, sub);
+    if (ok) ps->copy_receipt = 0; /* the job ran after the copies */
     rp_mark_store(ps, ok);
     return ok;
 }
@@ -8084,7 +8137,9 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
 static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfcs_texture *bt,
                                           enum mf_format mf, char *err, size_t err_size) {
     const uint32_t lvls = bt->levels > 1 ? bt->levels : 1;
-    rp_wait_storage_locked(bt->handle, bt->va, bt->owned_bo, bt->surface_id);
+    /* Ordered, the copy (rp_copy_shadows) and the job that samples a cached
+     * one both run after the queued jobs that write the texture. */
+    if (!rp_ordered()) rp_wait_storage_locked(bt->handle, bt->va, bt->owned_bo, bt->surface_id);
     for (uint32_t i = 0; i < ps->nshadow; i++) {
         const struct rp_shadow *sh = &ps->shadow[i];
         if (sh->handle == bt->handle && sh->offset == bt->offset && sh->pitch == bt->pitch &&
