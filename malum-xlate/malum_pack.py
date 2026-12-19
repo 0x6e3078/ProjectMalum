@@ -11,6 +11,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48200000 : vma2_pi5.dt (Apple DeviceTree patched for BCM2712 GIC-400 + PL011 + 24 MHz)
   - 0x48280000 : vma2_boot_args.bin (populated with real HDMI framebuffer from VC Mailbox!)
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
+  - top - 5 MiB: 1 MiB /pram panic log (in dram-size, not VM-managed), then the 4 MiB fallback framebuffer
 """
 import argparse, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
@@ -43,6 +44,8 @@ RADIO_FW_LIMIT = 0x42F00000
 PHYS_BASE      = 0x42F04000
 VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
+FB_RESERVE = 0x400000         # 4 MiB fallback framebuffer at the top of RAM, outside dram-size
+PANIC_SIZE = 0x100000         # 1 MiB panic log (/pram) just below it, inside dram-size, outside /memory
 TC_PA     = 0x42F04000
 KC_PA     = 0x43004000
 DT_PA     = 0x48200000
@@ -118,6 +121,83 @@ def set_pi5_timebase(dt: DeviceTree) -> None:
         dt.put_u64(cpu, "fixed-frequency", 24_000_000)
 
 
+def drop_product_util(dt: DeviceTree) -> bool:
+    """Remove /product/util, the Apple Virtual Platform util-storage region map; True if it was there.
+
+    Only AppleVirtIOUtilStorageDevice uses it, and that matches a VirtIO device the Pi does not have.
+    But AppleNVMe.framework reports panic-log access as soon as IODeviceTree:/product/util exists, so
+    DumpPanic asks for the NVMe panic-log namespace service, which no driver publishes, and _os_crash()es
+    on every launch (KeepAlive restarts it about every 2 min). Without the node it looks for a panic-log
+    partition in IOMedia, finds none and carries on. Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    path = "/device-tree/product/util"
+    if path not in dt.nodes:
+        return False
+    dt.children["/device-tree/product"].remove(path)
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        pending.extend(dt.children.pop(current, ()))
+        del dt.nodes[current]
+    return True
+
+
+DEBUG_ACK_PS = 1_000_000_000_000  # 1 s
+
+
+def set_debug_ack_timeout(dt: DeviceTree) -> None:
+    """Set the DebuggerXCallEnter ack timeout to 1 s in /chosen/machine-timeouts.
+
+    Timebase-unit machine timeouts are u64 picoseconds (XNU converts them with
+    nanoseconds_to_absolutetime); the -scale factors are u32. vma2's /machine-timeouts has
+    debug-ack-scale = 0, so debug_ack_timeout resolves to 0 and DebuggerXCallEnter() falls back to
+    24,000,000 timebase ticks: 1 s at 24 MHz, but only 0.44 s if the timebase is 54 MHz. Setting 1 s
+    explicitly keeps it at 1 s whatever the timebase. The /chosen scale replaces the base 0 rather
+    than multiplying it, so both properties are needed. Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    chosen, path = "/device-tree/chosen", "/device-tree/chosen/machine-timeouts"
+    if path not in dt.nodes:
+        dt.nodes[path] = {"name": Property("name", b"machine-timeouts\x00")}
+        dt.children[chosen].append(path)
+        dt.children[path] = []
+    dt.set(path, "debug-ack", struct.pack("<Q", DEBUG_ACK_PS))
+    dt.set(path, "debug-ack-scale", struct.pack("<I", 1))
+
+
+def panic_region_layout(mem_size: int, fb_reserve: int = FB_RESERVE) -> tuple[int, int, int]:
+    """Return (panic_pa, managed_mem, dram_size) for a persistent panic log at the top of RAM.
+
+    The region sits the way iBoot places it on a Mac: inside DRAM as XNU sees it (/chosen dram-base ..
+    dram-base + dram-size) but outside the range the VM manages (boot_args memSize, /memory reg). Both
+    matter. pmap maps VM_WIMG_WCOMB as Normal non-cacheable only when is_dram_addr(pa) and as Device-GRE
+    otherwise, and check_for_panic_log() bzero()s the region early in PE_create_console(), where a DC ZVA
+    on Device memory takes an alignment fault before there is a console. Inside the managed range it
+    would be handed out as free pages. So it is carved from the top of the managed range, directly below
+    the fallback framebuffer, which stays outside dram-size as before. arm_init checks that dram-size
+    equals boot_args memSizeActual, so memSizeActual covers the region too.
+    Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    fb_pa = PHYS_BASE + mem_size - fb_reserve
+    panic_pa = fb_pa - PANIC_SIZE
+    managed_mem = panic_pa - PHYS_BASE
+    dram_size = managed_mem + PANIC_SIZE
+    if panic_pa % 0x4000 or panic_pa <= RD_PA:
+        raise ValueError(f"panic region {panic_pa:#x} is misaligned or overlaps the boot payloads")
+    return panic_pa, managed_mem, dram_size
+
+
+def set_panic_region(dt: DeviceTree, panic_pa: int) -> None:
+    """Point /pram at the panic region and size it in /chosen.
+
+    XNU's check_for_panic_log() maps /pram reg[0] (u64 PA) for /chosen embedded-panic-log-size (u32)
+    bytes and points gPanicBase/panic_info at it. vma2's template has /pram reg = 0 and no size, so both
+    stay NULL, debug_buf_size is 0 and SavePanicInfo() faults writing the header through panic_info
+    (a nested abort and no panic log). Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    dt.set("/device-tree/pram", "reg", struct.pack("<QQ", panic_pa, PANIC_SIZE))
+    dt.set("/device-tree/chosen", "embedded-panic-log-size", struct.pack("<I", PANIC_SIZE))
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
@@ -153,9 +233,9 @@ def main():
 
     uart_pa = CONSOLE_UART_PA[args.console]
     mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
-    fb_width, fb_height, fb_stride, fb_reserve = 1024, 768, 4096, 4 * 1024 * 1024
+    fb_width, fb_height, fb_stride, fb_reserve = 1024, 768, 4096, FB_RESERVE
     fb_fallback_pa = PHYS_BASE + mem_size - fb_reserve
-    managed_mem = mem_size - fb_reserve
+    panic_pa, managed_mem, dram_size = panic_region_layout(mem_size, fb_reserve)
 
     # 1. Compile vma2_el2_pi5.bin with -DTARGET_PI5 (RP1 UART0 @ 0x1c00030000 + Aff1 PSCI)
     ld_script = SRC / "malum_el2.ld"
@@ -294,16 +374,19 @@ def main():
     kc_blob = KC_IMG.read_bytes()
     rd_sz = RD_IMG.stat().st_size if args.with_ramdisk else 0
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3fffff) & ~0x3fffff
+    if top_kd + 0x1000000 > panic_pa:
+        raise SystemExit(f"Boot payloads end at {top_kd:#x}, too close to the panic region at {panic_pa:#x}")
 
     set_pi5_timebase(dt)
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
-    dt.put_u64("/device-tree/chosen", "dram-size", managed_mem)
+    dt.put_u64("/device-tree/chosen", "dram-size", dram_size)
     # System Information > Memory reads /chosen "dram-type". Every BCM2712 Pi 5 ships LPDDR4X.
     dt.put("/device-tree/chosen", "dram-type", b"LPDDR4X\x00")
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
     dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
+    set_debug_ack_timeout(dt)
     # Pi 5 has no Apple SEP / iBoot System Container (iSC): DELETE has-xart completely
     # (IOKit deserializes 4-byte DT props as non-NULL OSData even if 0x00000000!) so
     # apfs_boot_util (mount-phase-1) cleanly skips the iSC xART volume mount!
@@ -317,6 +400,9 @@ def main():
     dt.put("/device-tree/chosen", "nvram-current-bank", struct.pack("<I", 0))
     dt.put("/device-tree/chosen", "nvram-total-size", struct.pack("<I", 0x4000))
     dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed_mem))
+    set_panic_region(dt, panic_pa)
+    print(f"[PI5-M27] DT: /pram reg={panic_pa:#x}+{PANIC_SIZE:#x} (top of DRAM, unmanaged), "
+          f"dram-size=memSizeActual={dram_size:#x}, memSize={managed_mem:#x}")
     dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, len(tc_blob)))
     dt.put("/device-tree/chosen/memory-map", "Framebuffer", struct.pack("<QQ", fb_fallback_pa, fb_reserve))
 
@@ -332,6 +418,8 @@ def main():
     dt.set("/device-tree/product", "product-name", b"Raspberry Pi 5\x00")
     dt.set("/device-tree/product", "product-description", b"Raspberry Pi 5 running Project Malum\x00")
     dt.put("/device-tree/product", "product-soc-name", b"Broadcom BCM2712\x00")
+    if drop_product_util(dt):
+        print("[PI5-M27] DT: dropped /product/util (no AVP util storage on Pi 5)")
 
     # 4 Cortex-A76 cores (vmpidr_el2 virtualizes MPIDR=0..3 so cpuN/reg stays 0..3!)
     for i in range(4, 32):
@@ -454,7 +542,7 @@ def main():
         raise SystemExit(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")
     ba[0x6c:0x6c + len(cmdline)] = cmdline
     struct.pack_into("<Q", ba, 0x470, 0)
-    struct.pack_into("<Q", ba, 0x478, managed_mem)
+    struct.pack_into("<Q", ba, 0x478, dram_size)  # memSizeActual must equal /chosen dram-size
 
     # 4. Pack Stage-1 ARM64 Linux Image header + payloads into kernel_2712.img
     stage1_sz = 0x2000
