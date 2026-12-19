@@ -87,7 +87,7 @@ ranges: dict[str, list[str]] = {}
 for line in diff.splitlines():
     if line.startswith("+++ b/"):
         f = line[6:]
-        if re.match(r"^(malum-kext|malum-xlate|malum-metal|malum-air2v3d)/", f) and not re.search(
+        if re.match(r"^(malum-kext|malum-xlate|malum-metal|malum-air2v3d|malum-audio)/", f) and not re.search(
             r"(v3d_packet_v71_pack|v3d71_shaders_gen)\.h$", f
         ):
             cur_file = f
