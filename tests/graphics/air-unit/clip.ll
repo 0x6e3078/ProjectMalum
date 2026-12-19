@@ -42,6 +42,18 @@ define <{ <4 x half>, float }> @depth_fragment() {
   ret <{ <4 x half>, float }> <{ <4 x half> zeroinitializer, float 0.25 }>
 }
 
+; [[front_facing]] taken as an 8-bit integer and truncated to a bool: the bool-to-bool
+; conversion must not become b2i1, which the V3D compiler cannot emit.
+define <4 x float> @facing_fragment(i8 %facing) {
+  %front = trunc i8 %facing to i1
+  %side = select i1 %front, float 1.0, float -1.0
+  %wide = zext i1 %front to i32
+  %wf = uitofp i32 %wide to float
+  %c0 = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %side, i32 0
+  %c1 = insertelement <4 x float> %c0, float %wf, i32 1
+  ret <4 x float> %c1
+}
+
 !air.vertex = !{!0, !11}
 !0 = !{ptr @clip_vertex, !1, !4}
 !1 = !{!2, !3}
@@ -50,7 +62,7 @@ define <{ <4 x half>, float }> @depth_fragment() {
 !4 = !{!5, !6}
 !5 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4"}
 !6 = !{i32 1, !"air.vertex_input", !"air.location_index", i32 1, i32 1, !"air.arg_type_name", !"ushort2"}
-!air.fragment = !{!7, !15}
+!air.fragment = !{!7, !15, !19}
 !7 = !{ptr @clip_fragment, !8, !10}
 !8 = !{!9}
 !9 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
@@ -63,3 +75,6 @@ define <{ <4 x half>, float }> @depth_fragment() {
 !16 = !{!17, !18}
 !17 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"half4"}
 !18 = !{!"air.depth", !"air.depth_qualifier", !"air.any", !"air.arg_type_name", !"float"}
+!19 = !{ptr @facing_fragment, !8, !20}
+!20 = !{!21}
+!21 = !{i32 0, !"air.front_facing", !"air.arg_type_name", !"bool"}

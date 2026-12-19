@@ -252,7 +252,8 @@ struct mfrp_pipeline_desc {
     const void *vs_bitcode;
     size_t vs_size;
     const char *vs_name;
-    const void *fs_bitcode; /* NULL: no fragment function */
+    /* NULL (fs_size 0): no fragment function - depth and stencil only, no colour written */
+    const void *fs_bitcode;
     size_t fs_size;
     const char *fs_name;
     const struct mfrp_linked_function *vs_linked, *fs_linked; /* vertex/fragmentLinkedFunctions */
@@ -261,6 +262,7 @@ struct mfrp_pipeline_desc {
     uint32_t depth_format, stencil_format; /* MTLPixelFormat, 0 = none */
     uint32_t sample_count; /* rasterSampleCount: 1, or 4 for 4x multisampled passes (V3D has no other) */
     uint8_t alpha_to_coverage, alpha_to_one; /* alphaToCoverageEnabled, alphaToOneEnabled */
+    /* rasterizationEnabled; 0 (vertex function only) is refused */
     uint8_t rasterization_enabled;
     uint8_t has_vertex_desc;
     struct mfrp_vertex_attr attr[MFRP_MAX_ATTRS];
