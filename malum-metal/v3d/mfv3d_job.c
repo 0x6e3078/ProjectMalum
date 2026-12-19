@@ -794,15 +794,28 @@ static void emit_reloc_u32(struct mf_cl *cl, struct mf_bo *bo, uint32_t offset) 
 
 struct new_bos {
     const struct mf_job *job;
+    uint64_t in_job;          /* bo_bit of every BO in the job's list */
+    const struct mf_bo *last; /* the BO noted last */
     const struct mf_bo *seen[160];
     uint32_t nseen, fresh;
 };
 
+/* One of 64 bits for a BO's identity as mf_job_add_bo matches it (the handle, or for a BO
+ * without one the pointer): BOs that match have the same bit, so a clear bit in a list's
+ * mask means no BO of the list matches. */
+static inline uint64_t bo_bit(const struct mf_bo *bo) {
+    const uint64_t k = bo->handle ? (uint64_t)bo->handle : (uint64_t)(uintptr_t)bo >> 4;
+    return 1ull << ((k * 0x9E3779B97F4A7C15ull) >> 58);
+}
+
 static void note_bo(struct new_bos *nb, const struct mf_bo *bo) {
-    if (!bo) return;
+    /* a shader's uniforms name the same UBO over and over: that one is counted already */
+    if (!bo || bo == nb->last) return;
+    nb->last = bo;
     /* the same identity mf_job_add_bo uses */
-    for (uint32_t i = 0; i < nb->job->bo_count; i++)
-        if (nb->job->bos[i] == bo || (bo->handle && nb->job->bos[i]->handle == bo->handle)) return;
+    if (nb->in_job & bo_bit(bo))
+        for (uint32_t i = 0; i < nb->job->bo_count; i++)
+            if (nb->job->bos[i] == bo || (bo->handle && nb->job->bos[i]->handle == bo->handle)) return;
     for (uint32_t i = 0; i < nb->nseen; i++)
         if (nb->seen[i] == bo || (bo->handle && nb->seen[i]->handle == bo->handle)) return;
     if (nb->nseen < sizeof(nb->seen) / sizeof(nb->seen[0])) nb->seen[nb->nseen++] = bo;
@@ -813,6 +826,10 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *dra
     struct new_bos nb;
     nb.job = job;
     nb.nseen = nb.fresh = 0;
+    nb.in_job = 0;
+    nb.last = NULL;
+    for (uint32_t i = 0; i < job->bo_count; i++)
+        nb.in_job |= bo_bit(job->bos[i]);
     const struct mf_render_pipeline *p = draw->pipeline;
     const struct mf_shader *shaders[5] = {&p->cs, &p->vs, &p->fs, &p->gs_bin, &p->gs};
     for (int s = 0; s < (p->has_gs ? 5 : 3); s++) {
