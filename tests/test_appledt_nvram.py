@@ -109,6 +109,36 @@ class TestDeviceTree(unittest.TestCase):
         self.assertEqual(tree.get(path, "debug-ack-scale"), struct.pack("<I", 1))
         self.assertEqual(tree.get("/device-tree/machine-timeouts", "debug-ack-scale"), bytes(4))
 
+    def test_panic_region_layout(self):
+        import malum_pack as mp
+
+        self.assertEqual(mp.PANIC_SIZE, 0x100000)
+        for mem_size in (mp.MEM_SIZE, 0x1BC000000):
+            fb_pa = mp.PHYS_BASE + mem_size - mp.FB_RESERVE
+            panic_pa, managed, dram = mp.panic_region_layout(mem_size)
+            self.assertEqual(panic_pa % 0x4000, 0)
+            self.assertEqual(panic_pa + mp.PANIC_SIZE, fb_pa)  # directly below the fallback framebuffer
+            self.assertEqual(mp.PHYS_BASE + managed, panic_pa)  # VM-managed RAM ends where it starts
+            self.assertEqual(dram, mem_size - mp.FB_RESERVE)  # dram-size is unchanged by the carve-out
+            self.assertGreater(panic_pa, mp.RD_PA)
+        with self.assertRaises(ValueError):
+            mp.panic_region_layout(mp.MEM_SIZE, mp.FB_RESERVE + 0x1000)
+
+    def test_panic_region_device_tree(self):
+        import malum_pack as mp
+
+        pram = node([prop("name", b"pram\0"), prop("reg", bytes(16)), prop("device_type", b"pram\0")])
+        chosen = node([prop("name", b"chosen\0")])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [chosen, pram]))
+        panic_pa, _, _ = mp.panic_region_layout(0x1BC000000)
+        mp.set_panic_region(dt, panic_pa)
+        tree = appledt.DeviceTree(dt.serialize())
+        self.assertEqual(tree.get("/device-tree/pram", "reg"), struct.pack("<QQ", 0x1FEA04000, 0x100000))
+        self.assertEqual(tree.get("/device-tree/chosen", "embedded-panic-log-size"), struct.pack("<I", 0x100000))
+        no_pram = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [chosen]))
+        with self.assertRaises(KeyError):
+            mp.set_panic_region(no_pram, panic_pa)
+
     def test_round_trip_is_identical(self) -> None:
         blob = sample_dt()
         self.assertEqual(appledt.DeviceTree(blob).serialize(), blob)
