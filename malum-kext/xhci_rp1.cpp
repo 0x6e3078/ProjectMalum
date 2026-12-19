@@ -20,6 +20,7 @@
 #include "quiesce_policy.hpp"
 #include "usb_protocol.hpp"
 #include "usb_bulk_storage.hpp"
+#include "hid_report_fixup.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::xhci {
@@ -1441,6 +1442,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                                      &rep_got) &&
                     rep_got >= 16u) {
                     h->report_desc_len = static_cast<uint16_t>(rep_got);
+                    if (h->proto == 1u && hid::fix_keyboard_logical_max(h->report_desc, h->report_desc_len,
+                                                                        sizeof(h->report_desc))) {
+                        klog("[RAVYN-USB] HID slot=%u if#%u: keyboard Logical Maximum made unsigned (%uB -> "
+                             "%uB)\n",
+                             static_cast<uint32_t>(slot_id), static_cast<uint32_t>(cur_if_num), rep_got,
+                             static_cast<uint32_t>(h->report_desc_len));
+                    }
                     if (alloc_dma_page(h->ep_ring) && alloc_dma_page(h->report_buf)) {
                         /* Configure Interrupt-IN endpoint in xHCI */
                         mem_zero(hc.in_ctx.nc_va, 1024u);
