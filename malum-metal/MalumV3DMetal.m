@@ -93,6 +93,7 @@ extern size_t IOSurfaceGetBytesPerElementOfPlane(void *surface, size_t planeInde
 extern void *CFRetain(void *cf);
 extern void CFRelease(void *cf);
 extern void *IOSurfaceCopyValue(void *buffer, void *key);
+extern void *IOSurfaceCreate(void *properties);
 extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 
 #include "v3d/iokit_probe.h"
@@ -953,6 +954,11 @@ struct rv_cb_op {
     int kind; /* RV_OP_ENCODER (obj: MalumV3DRecEncoder), RV_OP_WAIT, RV_OP_SIGNAL (obj: event) */
     id obj;   /* retained */
     uint64_t value;
+    /* RV_OP_WAIT from -encodeWaitForEvent:value:timeout: (0: no time limit); the deadline is set
+     * when the queue reaches the wait (host seconds), armed once the wake-ups are requested */
+    uint32_t timeoutMs;
+    BOOL armed;
+    double deadline;
 };
 enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 @class MalumV3DCommandBuffer;
@@ -4790,6 +4796,20 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
     memset(ms, 0, sizeof(*ms));
 }
 
+/* MTLSharedTextureHandle and the Foundation objects that describe a shared texture's surface */
+@interface NSObject (MalumSharedTextureHints)
+- (id)initWithIOSurface:(void *)surface label:(NSString *)label;
+- (void *)ioSurface;
+- (id)initWithUnsignedLongLong:(unsigned long long)v;
+- (unsigned long long)unsignedLongLongValue;
+- (void)setObject:(id)obj forKey:(id)key;
+- (id)objectForKey:(id)key;
+- (void)setTextureType:(NSUInteger)type;
+- (void)setPixelFormat:(NSUInteger)format;
+- (void)setWidth:(NSUInteger)width;
+- (void)setHeight:(NSUInteger)height;
+@end
+
 @implementation MalumV3DTexture
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -4865,6 +4885,15 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
 - (BOOL)isAliasable { return NO; }
 - (void)makeAliasable { }
 - (BOOL)isShareable { return _iosurface != NULL; }
+/* A handle to the texture's IOSurface. MTLSharedTextureHandle finds the handle's device from the
+ * surface's creation properties (kMetalRegistryID), which only the surfaces of
+ * -newSharedTextureWithDescriptor: carry here: for any other texture it gives nil, as Apple's
+ * drivers do for a texture on the client's own IOSurface. */
+- (id)newSharedTextureHandle {
+    if (!_iosurface || _viewOf) return nil;
+    id cls = objc_getClass("MTLSharedTextureHandle");
+    return cls ? [[cls alloc] initWithIOSurface:_iosurface label:_label] : nil;
+}
 - (id)parentTexture {
     return _viewOf;
 }
@@ -5856,6 +5885,26 @@ static void rv_event_when(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint
     rv_ev_unlock();
     if (poll) dispatch_async_f(dispatch_get_global_queue(0, 0), NULL, rv_ev_poll_work);
     rv_ev_fire(e); /* signalled between the check and the insert */
+}
+/* Takes back one rv_event_when(e, at, fn, ctx) that has not run yet (a wait that timed out, so
+ * that a value never reached does not keep the shared-event poller going). YES: it will not run,
+ * the caller owns ctx again; NO: it has run or is about to. */
+static BOOL rv_event_forget(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint64_t), void *ctx) {
+    struct rv_ev_listen *found = NULL;
+    rv_ev_lock();
+    for (struct rv_ev_listen **pp = &gEvListen; *pp; pp = &(*pp)->next) {
+        struct rv_ev_listen *l = *pp;
+        if (l->ev == e && l->at == at && l->fn == fn && l->ctx == ctx) {
+            *pp = l->next;
+            found = l;
+            break;
+        }
+    }
+    rv_ev_unlock();
+    if (!found) return NO;
+    [found->ev release];
+    free(found);
+    return YES;
 }
 
 @implementation MalumV3DEvent
@@ -11547,6 +11596,9 @@ static BOOL rv_cb_add_op(MalumV3DCommandBuffer *cb, int kind, id obj, uint64_t v
     op->kind = kind;
     op->obj = obj ? [obj retain] : nil;
     op->value = value;
+    op->timeoutMs = 0;
+    op->armed = NO;
+    op->deadline = 0.0;
     return YES;
 }
 static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
@@ -11772,6 +11824,41 @@ static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
 }
 
+/* A bounded wait (-encodeWaitForEvent:value:timeout:) that has not been satisfied: YES once its
+ * time is up (the work after it then runs, as on a GPU whose wait expires), NO while the queue
+ * must keep waiting. The first call starts the clock and asks for one wake-up when the event
+ * gets there and one at the deadline, whichever comes first runs the queue again. */
+extern uint64_t dispatch_time(uint64_t when, int64_t delta);
+extern void dispatch_after_f(uint64_t when, MalumDispatchQueue queue, void *context, void (*work)(void *));
+static void rv_q_wake_timer(void *ctx) {
+    rv_q_wake(ctx, 0);
+}
+static BOOL rv_cb_wait_timed_out(struct rv_cb_op *op, MalumV3DCommandQueue *q) {
+    const double now = rv_host_seconds();
+    if (!op->armed) {
+        op->armed = YES;
+        op->deadline = now + (double)op->timeoutMs / 1000.0;
+        rv_event_when((MalumV3DEvent *)op->obj, op->value, rv_q_wake, [q retain]);
+        /* 1 ms after the deadline: a timer never fires early, so its run sees the time is up */
+        dispatch_after_f(dispatch_time(0 /* DISPATCH_TIME_NOW */, ((int64_t)op->timeoutMs + 1) * 1000000),
+                         dispatch_get_global_queue(0, 0), [q retain], rv_q_wake_timer);
+        return NO;
+    }
+    if (now < op->deadline) return NO;
+    if (rv_event_forget((MalumV3DEvent *)op->obj, op->value, rv_q_wake, q)) [q release];
+    static int sLogs = 0;
+    if (sLogs < 16) {
+        ++sLogs;
+        char b[200];
+        snprintf(b, sizeof(b),
+                 "encodeWaitForEvent:value:timeout: value %llu not reached within %u ms (event at %llu): "
+                 "the work after it runs",
+                 (unsigned long long)op->value, op->timeoutMs,
+                 (unsigned long long)rv_event_value((MalumV3DEvent *)op->obj));
+        malum_public_log(b);
+    }
+    return YES;
+}
 static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
     while (cb->_rvPc < cb->_rvNops) {
         struct rv_cb_op *op = &cb->_rvOps[cb->_rvPc];
@@ -11779,8 +11866,11 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
         if (op->kind == RV_OP_WAIT) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
             if (rv_event_value(ev) < op->value) {
-                rv_event_when(ev, op->value, rv_q_wake, [q retain]);
-                return NO;
+                if (!op->timeoutMs) {
+                    rv_event_when(ev, op->value, rv_q_wake, [q retain]);
+                    return NO;
+                }
+                if (!rv_cb_wait_timed_out(op, q)) return NO;
             }
         } else if (op->kind == RV_OP_SIGNAL) {
             rv_event_signal((MalumV3DEvent *)op->obj, op->value, YES);
@@ -12164,8 +12254,15 @@ static int gMalumCommitLog = 0;
  * dead-lock the common pattern "encode wait, commit, signal from the CPU later". WindowServer
  * never defers (its compositor presents at -commit): an unreached wait is reported there. */
 - (void)encodeWaitForEvent:(id)ev value:(uint64_t)val {
+    [self encodeWaitForEvent:ev value:val timeout:0];
+}
+/* The same wait with a time limit in milliseconds (the selector the iOS Simulator's Metal host
+ * replays waits with; it has no public header, the unit is taken to be milliseconds): when the
+ * value has not been reached by then, the work after the wait runs anyway. 0 waits without a
+ * limit, like -encodeWaitForEvent:value:. */
+- (void)encodeWaitForEvent:(id)ev value:(uint64_t)val timeout:(uint32_t)timeoutMs {
     rv_render_barrier(self);
-    MALUM_TRACE("cb waitEv ev=%p val=%llu", ev, (unsigned long long)val);
+    MALUM_TRACE("cb waitEv ev=%p val=%llu timeout=%u", ev, (unsigned long long)val, timeoutMs);
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;
     const uint64_t cur = rv_event_value((MalumV3DEvent *)ev);
     if (!gIsWindowServer && _status < 2 && (cur < val || rv_cb_defers(self))) {
@@ -12180,7 +12277,8 @@ static int gMalumCommitLog = 0;
                          (unsigned long long)val, (unsigned long long)cur);
                 malum_public_log(b);
             }
-            rv_cb_add_op(self, RV_OP_WAIT, ev, val);
+            if (rv_cb_add_op(self, RV_OP_WAIT, ev, val))
+                self->_rvOps[self->_rvNops - 1].timeoutMs = timeoutMs;
             return;
         }
     }
@@ -13523,15 +13621,68 @@ typedef struct {
 }
 @end
 
+/* The iOS Simulator's Metal host. CoreSimulator runs two SimMetalHost XPC services per booted
+ * device ("SimMetalHost (<device>: render-server)" for the simulated backboardd, "SimMetalHost
+ * (<device>: default)" for the simulated apps); each replays the simulated device's Metal calls
+ * on this one. They differ from applications in two ways, both limited to them:
+ * - they stop before replaying anything unless the host device is in an Apple GPU family
+ *   (rv_claims_apple_families);
+ * - the simulated CoreAnimation's shader libraries are iOS Simulator metallibs, which Metal's
+ *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
+#include "metallib_retag.h"
+static BOOL rv_is_sim_metal_host(void) {
+    static int sIs = -1;
+    int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
+    if (is < 0) {
+        is = malum_has_prefix(getprogname(), "SimMetalHost") ? 1 : 0;
+        __atomic_store_n(&sIs, is, __ATOMIC_RELAXED);
+    }
+    return is ? YES : NO;
+}
+/* processes that get Apple1..Apple7 from -supportsFamily: (applications get Common1 only) */
+static BOOL rv_claims_apple_families(void) {
+    return rv_is_sim_metal_host();
+}
+static void rv_sim_host_note(void) {
+    static int sLogged = 0;
+    if (__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED)) return;
+    char b[200];
+    snprintf(b, sizeof(b),
+             "%s: iOS Simulator Metal host: Apple GPU families 1-7 reported, simulator metallibs "
+             "loaded as macOS",
+             getprogname());
+    malum_public_log(b);
+}
+/* A copy of a library's data with its header retagged as macOS, as dispatch data (Metal's
+ * library builder maps the argument with the dispatch data API: an NSMutableData crashed there),
+ * or nil when data needs no retag. The caller releases it. */
+static id rv_sim_retagged_library_data(id data) {
+    if (!data || ![data respondsToSelector:@selector(length)] || ![data respondsToSelector:@selector(bytes)])
+        return nil;
+    const NSUInteger len = [data length];
+    if (len < MALUM_MTLB_HEADER_MIN) return nil;
+    const uint8_t *src = (const uint8_t *)[data bytes];
+    if (!malum_mtlb_needs_macos_retag(src, len)) return nil;
+    uint8_t *copy = (uint8_t *)malloc(len);
+    if (!copy) return nil;
+    memcpy(copy, src, len);
+    malum_mtlb_retag_macos(copy, len);
+    id dd = dispatch_data_create(copy, len, nil, nil /* DISPATCH_DATA_DESTRUCTOR_DEFAULT: copies */);
+    free(copy);
+    if (dd) rv_sim_host_note();
+    return dd;
+}
+
 @implementation RavynV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
 /* MTLAddDevice sends these to every new device in a process that runs code built for another platform
  * (Maps is one), so that libraries for that platform can be loaded. Without them Maps aborts on an
- * unrecognized selector while registering the device. Our compiler takes AIR from any platform. */
+ * unrecognized selector while registering the device. Our compiler takes AIR from any platform.
+ * The iOS Simulator's Metal host replays another platform's libraries, so it always allows them. */
 - (BOOL)allowLibrariesFromOtherPlatforms {
-    return _allowLibrariesFromOtherPlatforms;
+    return _allowLibrariesFromOtherPlatforms || rv_is_sim_metal_host();
 }
 - (void)setAllowLibrariesFromOtherPlatforms:(BOOL)allow {
     _allowLibrariesFromOtherPlatforms = allow;
@@ -13756,7 +13907,15 @@ typedef struct {
      * Common2 and Common3 more than this device has (counting occlusion queries, indirect
      * command buffers): applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
-    return family == 3001 ? YES : NO;
+    if (family == 3001) return YES;
+    /* The iOS Simulator's Metal host asks for Apple1 to Apple8 (1001-1008) and gives up on the
+     * host GPU unless one of them is supported; Apple1-Apple7 is the set the simulator was
+     * brought up with on this device. Its other capability queries get the usual answers. */
+    if (family >= 1001 && family <= 1007 && rv_claims_apple_families()) {
+        rv_sim_host_note();
+        return YES;
+    }
+    return NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this
  * device lacks (BC or PVRTC texture compression) */
@@ -14284,13 +14443,105 @@ static BOOL rv_x420_layout(uintptr_t root, uintptr_t base, size_t alloc, size_t 
     (void)slice;
     return [self newTextureWithDescriptor:desc iosurface:iosurface plane:plane];
 }
-- (id)newSharedTextureWithDescriptor:(id)desc {
-    return [self newTextureWithDescriptor:desc];
+/* Shared textures live in an IOSurface, imported like any client surface
+ * (-newTextureWithDescriptor:iosurface:plane:), so a texture made from the handle in another
+ * process maps the same memory. The surface's creation properties carry what the other side
+ * needs: kMetalRegistryID (MTLSharedTextureHandle resolves the handle's device from it; without
+ * it the handle cannot be made) and the texture's pixel format and size. 2D textures with one
+ * mipmap level and one sample only (Apple's drivers also refuse mipmapped shared textures). */
+static id rv_number(unsigned long long v) {
+    id cls = objc_getClass("NSNumber");
+    return cls ? [[cls alloc] initWithUnsignedLongLong:v] : nil;
 }
-/* Sharing a texture by handle requires cross-process import support. */
+static void rv_dict_set_u64(id dict, NSString *key, unsigned long long v) {
+    id n = rv_number(v);
+    if (!n) return;
+    [dict setObject:n forKey:key];
+    [n release];
+}
+static BOOL rv_dict_get_u64(id dict, NSString *key, unsigned long long *v) {
+    id n = dict ? [dict objectForKey:key] : nil;
+    if (!n || ![n respondsToSelector:@selector(unsignedLongLongValue)]) return NO;
+    *v = [n unsignedLongLongValue];
+    return YES;
+}
+static void rv_shared_texture_refused(const char *what, const char *why) {
+    static int sLogs = 0;
+    if (sLogs >= 16) return;
+    ++sLogs;
+    char b[200];
+    snprintf(b, sizeof(b), "%s: %s: nil", what, why);
+    malum_public_log(b);
+}
+- (id)newSharedTextureWithDescriptor:(id)desc {
+    static const char kWhat[] = "newSharedTextureWithDescriptor:";
+    if (!desc || !rv_tex_desc_ok(desc, YES, kWhat)) return nil;
+    const NSUInteger pf = [desc pixelFormat], w = [desc width], h = [desc height];
+    const size_t bpp = malum_bpp(pf);
+    if (rv_msg_u(desc, @selector(mipmapLevelCount), 1) != 1 ||
+        rv_msg_u(desc, @selector(sampleCount), 1) != 1) {
+        rv_shared_texture_refused(kWhat, "only one mipmap level and one sample can be shared");
+        return nil;
+    }
+    if (!w || !h || !bpp || malum_block_side(pf) > 1 || (pf >= 500u && pf <= 551u)) {
+        rv_shared_texture_refused(kWhat, "pixel format has no single-plane IOSurface layout");
+        return nil;
+    }
+    id dictCls = objc_getClass("NSMutableDictionary");
+    id props = dictCls ? [[dictCls alloc] init] : nil;
+    if (!props) return nil;
+    rv_dict_set_u64(props, @"IOSurfaceWidth", w);
+    rv_dict_set_u64(props, @"IOSurfaceHeight", h);
+    rv_dict_set_u64(props, @"IOSurfaceBytesPerElement", bpp);
+    rv_dict_set_u64(props, @"kMetalRegistryID", [self registryID]);
+    rv_dict_set_u64(props, @"kMetalTexturePixelFormat", pf);
+    rv_dict_set_u64(props, @"kMetalTextureWidth", w);
+    rv_dict_set_u64(props, @"kMetalTextureHeight", h);
+    [props setObject:@"Metal" forKey:@"IOSurfaceName"];
+    void *surface = IOSurfaceCreate(props);
+    [props release];
+    if (!surface) {
+        rv_shared_texture_refused(kWhat, "IOSurfaceCreate failed");
+        return nil;
+    }
+    id tex = [self newTextureWithDescriptor:desc iosurface:surface plane:0];
+    CFRelease(surface); /* the texture holds its own reference */
+    return tex;
+}
+/* The texture behind a handle from -newSharedTextureHandle (this or another process): the same
+ * IOSurface, described by the creation properties -newSharedTextureWithDescriptor: gave it. */
 - (id)newSharedTextureWithHandle:(id)h {
-    (void)h;
-    return nil;
+    static const char kWhat[] = "newSharedTextureWithHandle:";
+    void *surface = h && [h respondsToSelector:@selector(ioSurface)] ? [h ioSurface] : NULL;
+    if (!surface) return nil;
+    id hdev = [h respondsToSelector:@selector(device)] ? [h device] : nil;
+    if (hdev && hdev != self &&
+        (![hdev respondsToSelector:@selector(registryID)] || [hdev registryID] != [self registryID])) {
+        rv_shared_texture_refused(kWhat, "the handle belongs to another GPU");
+        return nil;
+    }
+    id props = (id)IOSurfaceCopyValue(surface, (void *)@"CreationProperties");
+    unsigned long long pf = 0, w = 0, ht = 0;
+    const BOOL described = rv_dict_get_u64(props, @"kMetalTexturePixelFormat", &pf) &&
+                           rv_dict_get_u64(props, @"kMetalTextureWidth", &w) &&
+                           rv_dict_get_u64(props, @"kMetalTextureHeight", &ht);
+    if (props) CFRelease(props);
+    if (!described || !pf || !w || !ht) {
+        rv_shared_texture_refused(kWhat, "the surface has no shared texture description");
+        return nil;
+    }
+    id descCls = objc_getClass("MTLTextureDescriptor");
+    id desc = descCls ? [[descCls alloc] init] : nil;
+    if (!desc) return nil;
+    [desc setTextureType:2u /* MTLTextureType2D */];
+    [desc setPixelFormat:(NSUInteger)pf];
+    [desc setWidth:(NSUInteger)w];
+    [desc setHeight:(NSUInteger)ht];
+    id tex = [self newTextureWithDescriptor:desc iosurface:surface plane:0];
+    [desc release];
+    id label = [h respondsToSelector:@selector(label)] ? [h label] : nil;
+    if (tex && label) [tex setLabel:label];
+    return tex;
 }
 /* Applications (not WindowServer): libraries come from Apple's Metal front end in the base
  * class (_MTLDevice) - real MTLLibrary / MTLFunction objects for metallibs, stitched
@@ -15519,6 +15770,13 @@ static void malum_warn_stub_library(void) {
     return [self newDefaultLibrary];
 }
 - (id)newLibraryWithData:(id)data error:(NSError **)err {
+    if (RV_APP_LIBS && rv_is_sim_metal_host()) {
+        id retagged = rv_sim_retagged_library_data(data);
+        rv_lib1_fn f_ = retagged ? (rv_lib1_fn)rv_base_imp(@selector(newLibraryWithData:error:)) : NULL;
+        id lib = f_ ? f_(self, @selector(newLibraryWithData:error:), retagged, err) : nil;
+        if (retagged) [retagged release];
+        if (f_) return lib;
+    }
     RV_BASE_LIB1(newLibraryWithData:error:, data);
     (void)data;
     if (err) *err = nil;
