@@ -8,10 +8,12 @@
  */
 
 #include "display_bcm2712.hpp"
+#include "boot_device.hpp"
 #include "display_modes.hpp"
 #include "display_software_frame.hpp"
 #include "display_swap.hpp"
 #include "display_scanout.hpp"
+#include "display_underscan.hpp"
 #include "hvs_plane.hpp"
 #include "display_firmware_scanout.hpp"
 #include "hdmi_kms_bcm2712.hpp"
@@ -105,6 +107,8 @@ struct DisplayState {
     uint32_t hvs_active_slot = 0u;
     uint32_t hvs_primary[8]{};
     Raster scan_layout{}; // shared by the desktop flip and later cursor-only lists
+    underscan::Setting underscan{};   // boot-arg fallback, independent of WindowServer
+    scanout::Rect swap_destination{}; // layer 0 of the last swap: the Displays slider
     platform::UncachedDmaRegion cursor_memory{};
     cursor::Storage cursor_storage{};
     cursor::Snapshot pointer{};
@@ -245,9 +249,16 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     const uint32_t base = kHvs6DlistOff + slot * 4u;
 
     const unsigned filter = filter_address(d.secondary);
-    const hvs::Desktop desktop(d.hvs_primary, d.scan_layout, d.fb.width, d.fb.height, d.port, filter);
+    // Underscan scales the desktop into a smaller target and moves it; the HVS paints the rest black.
+    const Raster source = d.scan_layout.width ? d.scan_layout : Raster{d.fb.width, d.fb.height, d.fb.stride};
+    const auto fit = underscan::layout(d.fb.width, d.fb.height, d.underscan, d.swap_destination, source);
+    const auto &area = fit.desktop;
+    const bool full = area.covers(d.fb.width, d.fb.height);
+    const hvs::Desktop desktop(d.hvs_primary, full ? d.scan_layout : source, area.width, area.height, d.port,
+                               filter);
     for (unsigned i = 0; i < desktop.size; ++i)
-        g_hvs.wr32(base + 4 * i, desktop.words[i]);
+        g_hvs.wr32(base + 4 * i,
+                   i == 1 ? underscan::shift_position(desktop.words[i], area.x, area.y) : desktop.words[i]);
 
     auto &storage = d.cursor_storage;
     if (upload) {
@@ -258,8 +269,10 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     storage.images[(slot - slot_a) / kListWords] = storage.current;
     // The HVS scales the original bitmap; the plane keeps the sampling phase when clipped.
     const auto address = d.cursor_memory.phys + storage.current * cursor::bank_bytes;
-    const cursor::Plane pointer(d.pointer, d.fb.width, d.fb.height, address, d.hvs_primary[0], d.port,
-                                filter);
+    auto image = d.pointer;
+    image.rect = underscan::cursor_rect(fit.outer, d.fb.width, d.fb.height, d.pointer.rect, d.pointer.width,
+                                        d.pointer.height);
+    const cursor::Plane pointer(image, d.fb.width, d.fb.height, address, d.hvs_primary[0], d.port, filter);
     const uint32_t overlay = base + 4 * desktop.size;
     for (unsigned i = 0; i < pointer.size; ++i)
         g_hvs.wr32(overlay + 4 * i, pointer.words[i]);
@@ -358,6 +371,14 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         klog("[malum:hvs] ch%u is not scanning out (status=0x%08x): no HVS lists, HW cursor disabled\n",
              d.hvs_ch, g_hvs.rd32(hvs_status_reg(d.hvs_ch)));
         return;
+    }
+    // cmdline.txt can be edited on any computer, so it overrides the packed boot-args.
+    const char *underscan_arg = d.secondary ? "malum_underscan1" : "malum_underscan";
+    d.underscan = {};
+    const char *const sources[] = {kpi_PE_boot_args(), bootdev::firmware_cmdline()};
+    for (const char *args : sources) {
+        if (underscan::from_boot_args(args, underscan_arg, d.underscan) == underscan::Arg::Invalid)
+            klog("[malum:hvs] %s ignored: use a percent (2.5), h,v or l,t,r,b pixels\n", underscan_arg);
     }
     if (d.cursor_memory.valid()) {
         /* hot-plug re-init: same cursor buffer and image, new channel / primary plane */
@@ -1168,6 +1189,10 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
 
     OSObject *timing_arr = kpi_OSArray_withCapacity(d.mode_count ? d.mode_count : 1u);
     OSObject *pref_arr = kpi_OSArray_withCapacity(1u);
+    // EDID rarely declares an overscanning TV, so Displays would hide its Underscan slider.
+    uint32_t underscan_ui = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_underscan_ui", &underscan_ui, sizeof(underscan_ui));
+    const auto scan = underscan_ui ? modes::ScanInformation::Overscanned : modes::ScanInformation::Unknown;
     if (timing_arr) {
         for (uint32_t i = 0; i < d.mode_count; ++i) {
             const auto &m = d.modes[i];
@@ -1176,7 +1201,7 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
                 {m.timing_id, m.width, m.height, m.refresh_mhz, m.h_blank, m.h_fp, m.h_sw, m.v_blank, m.v_fp,
                  m.v_sw, m.pclk_hz, (m.flags & mbox::kEdidFlagHPos) != 0,
                  (m.flags & mbox::kEdidFlagVPos) != 0, (m.flags & mbox::kEdidFlagHasDtd) != 0, m.preferred},
-                td);
+                td, scan);
             OSObject *te = kpi_IOAVVideoTimingElement_withData(&td, 2u, 4u);
             if (!te) continue;
             auto *raw = reinterpret_cast<uint8_t *>(te);
@@ -1377,6 +1402,25 @@ static void submit_cursor(MfbUcState &client, const cursor::Update &update) noex
     if (surface) kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
 }
 
+// QuartzCore applies the Underscan slider by shrinking layer 0's destination and leaves the
+// scaling to the display controller. The property shows the last one for debugging.
+static void place_desktop(DisplayState &d, scanout::Rect r) noexcept {
+    kpi_IOLockLock(d.fb_lock);
+    const auto &o = d.swap_destination;
+    const bool moved = o.x != r.x || o.y != r.y || o.width != r.width || o.height != r.height;
+    if (moved) {
+        d.swap_destination = r;
+        commit_planes_locked(d);
+    }
+    kpi_IOLockUnlock(d.fb_lock);
+    if (moved && g_prov_instance)
+        kpi_IORegistryEntry_setPropU64(static_cast<IOService *>(g_prov_instance),
+                                       d.secondary ? "MalumSwapDestination1" : "MalumSwapDestination",
+                                       uint64_t(uint16_t(r.x)) << 48 | uint64_t(uint16_t(r.y)) << 32 |
+                                           uint64_t(uint16_t(r.width)) << 16 | uint16_t(r.height),
+                                       64u);
+}
+
 IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size) noexcept {
     auto &d = *st->display;
     if (!in || in_size < 0x108u) return kIOReturnBadArgument;
@@ -1407,6 +1451,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             }
         }
         if (updates & cursor::mask) submit_cursor(*st, cursor::Update::read(in));
+        if ((updates & ~disabled & 1u) && d.fb_lock) place_desktop(d, underscan::swap_destination(in));
         for (uint32_t i = 0; i < 4u; ++i) {
             if (updates & (1u << i)) st->last_surface_id[i] = (disabled & (1u << i)) ? 0u : sids[i];
         }

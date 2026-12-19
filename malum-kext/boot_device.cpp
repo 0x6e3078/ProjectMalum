@@ -81,6 +81,7 @@ struct State {
     uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
     bool have_eth_mac;     /* ethernet@100000 carried local-mac-address / mac-address */
     uint8_t eth_mac[6];
+    char *cmdline; /* /chosen bootargs, NUL-terminated; on the heap, the kext's RW segment is small */
 };
 State g{};
 
@@ -167,6 +168,10 @@ const char *transport_name(Transport t) noexcept {
  * The last root=PARTUUID= token wins. */
 void parse_bootargs(const uint8_t *s, uint32_t len) noexcept {
     constexpr uint32_t kTokLen = sizeof(kPartUuidToken) - 1u;
+    if (!g.cmdline && len < 4096u && (g.cmdline = static_cast<char *>(kpi_IOMallocData(len + 1u)))) {
+        mem_copy(g.cmdline, s, len);
+        g.cmdline[len] = '\0';
+    }
     uint32_t i = 0;
     while (i < len && s[i]) {
         while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
@@ -623,6 +628,10 @@ bool ethernet_mac(uint8_t out_mac[6]) noexcept {
     if (!out_mac || !g.fdt_ok || !g.have_eth_mac) return false;
     mem_copy(out_mac, g.eth_mac, sizeof(g.eth_mac));
     return true;
+}
+
+const char *firmware_cmdline() noexcept {
+    return g.fdt_ok && g.cmdline ? g.cmdline : "";
 }
 
 bool entry_is_recorded_root(const uint8_t *e) noexcept {
