@@ -139,6 +139,28 @@ def drop_product_util(dt: DeviceTree) -> bool:
     return True
 
 
+DEBUG_ACK_PS = 1_000_000_000_000  # 1 s
+
+
+def set_debug_ack_timeout(dt: DeviceTree) -> None:
+    """Set the DebuggerXCallEnter ack timeout to 1 s in /chosen/machine-timeouts.
+
+    Timebase-unit machine timeouts are u64 picoseconds (XNU converts them with
+    nanoseconds_to_absolutetime); the -scale factors are u32. vma2's /machine-timeouts has
+    debug-ack-scale = 0, so debug_ack_timeout resolves to 0 and DebuggerXCallEnter() falls back to
+    24,000,000 timebase ticks: 1 s at 24 MHz, but only 0.44 s if the timebase is 54 MHz. Setting 1 s
+    explicitly keeps it at 1 s whatever the timebase. The /chosen scale replaces the base 0 rather
+    than multiplying it, so both properties are needed. Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    chosen, path = "/device-tree/chosen", "/device-tree/chosen/machine-timeouts"
+    if path not in dt.nodes:
+        dt.nodes[path] = {"name": Property("name", b"machine-timeouts\x00")}
+        dt.children[chosen].append(path)
+        dt.children[path] = []
+    dt.set(path, "debug-ack", struct.pack("<Q", DEBUG_ACK_PS))
+    dt.set(path, "debug-ack-scale", struct.pack("<I", 1))
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
@@ -325,6 +347,7 @@ def main():
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
     dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
+    set_debug_ack_timeout(dt)
     # Pi 5 has no Apple SEP / iBoot System Container (iSC): DELETE has-xart completely
     # (IOKit deserializes 4-byte DT props as non-NULL OSData even if 0x00000000!) so
     # apfs_boot_util (mount-phase-1) cleanly skips the iSC xART volume mount!

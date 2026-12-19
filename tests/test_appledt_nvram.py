@@ -93,6 +93,22 @@ class TestDeviceTree(unittest.TestCase):
         self.assertEqual(tree.get("/device-tree/product", "product-name"), b"x\0")
         self.assertFalse(drop_product_util(tree))
 
+    def test_debug_ack_timeout(self):
+        from malum_pack import set_debug_ack_timeout
+
+        timeouts = node([prop("name", b"machine-timeouts\0"), prop("debug-ack-scale", bytes(4))])
+        chosen = node([prop("name", b"chosen\0")])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [timeouts, chosen]))
+        set_debug_ack_timeout(dt)
+        set_debug_ack_timeout(dt)  # idempotent: one node, same values
+        tree = appledt.DeviceTree(dt.serialize())
+        path = "/device-tree/chosen/machine-timeouts"
+        self.assertEqual(tree.children["/device-tree/chosen"], [path])
+        self.assertEqual(tree.get(path, "name"), b"machine-timeouts\0")
+        self.assertEqual(tree.get(path, "debug-ack"), struct.pack("<Q", 10**12))  # 1 s in picoseconds
+        self.assertEqual(tree.get(path, "debug-ack-scale"), struct.pack("<I", 1))
+        self.assertEqual(tree.get("/device-tree/machine-timeouts", "debug-ack-scale"), bytes(4))
+
     def test_round_trip_is_identical(self) -> None:
         blob = sample_dt()
         self.assertEqual(appledt.DeviceTree(blob).serialize(), blob)
