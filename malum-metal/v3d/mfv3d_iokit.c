@@ -53,6 +53,67 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log) {
     return true;
 }
 
+/* A failed wait: keep what was waited for, and ask the kernel what happened to the job (a failed
+ * WAIT_SEQNO itself returns no outputs; kernels without the detail return six words). */
+static void note_failed_wait(struct mf_iokit *k, uint64_t seqno, kern_return_t kr, uint64_t waited_ns) {
+    struct mf_wait_note *w = &k->last_wait;
+    memset(w, 0, sizeof(*w));
+    w->seqno = seqno;
+    w->kr = (uint32_t)kr;
+    w->timeout_us = k->wait_timeout_us;
+    w->waited_us = waited_ns / 1000u;
+    uint32_t n = MALUM_QUEUE_DETAIL_WORDS;
+    if (IOConnectCallScalarMethod(k->conn, MALUM_QUERY_QUEUE, &seqno, 1, w->q, &n) == KERN_SUCCESS)
+        w->words = n;
+}
+
+void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size) {
+    if (!size) return;
+    buf[0] = 0;
+    const struct mf_wait_note *w = &k->last_wait;
+    if (!w->seqno) return;
+    size_t len = 0;
+#define MF_APPEND(...)                                                                                       \
+    do {                                                                                                     \
+        if (len < size) {                                                                                    \
+            const int m = snprintf(buf + len, size - len, __VA_ARGS__);                                      \
+            if (m > 0) len += (size_t)m;                                                                     \
+        }                                                                                                    \
+    } while (0)
+    MF_APPEND("; job %llu waited %llu of %u us", (unsigned long long)w->seqno,
+              (unsigned long long)w->waited_us, w->timeout_us);
+    if (w->words >= MALUM_QUEUE_WORDS)
+        MF_APPEND(", queue done %llu sent %llu queued %llu last failed %llu (%llu)",
+                  (unsigned long long)w->q[0], (unsigned long long)w->q[1], (unsigned long long)w->q[4],
+                  (unsigned long long)w->q[2], (unsigned long long)w->q[3]);
+    const uint64_t d = w->words >= MALUM_QUEUE_DETAIL_WORDS ? w->q[MALUM_QUEUE_DETAIL] : 0;
+    if (d) {
+        const unsigned reason = (unsigned)(d & 0xff), flags = (unsigned)((d >> 16) & 0xffff);
+        const uint64_t at = w->q[MALUM_QUEUE_DETAIL + 1], bo = w->q[MALUM_QUEUE_DETAIL + 2];
+        MF_APPEND("; GPU: %s after %llu us", malum_fail_name(reason),
+                  (unsigned long long)w->q[MALUM_QUEUE_DETAIL + 3]);
+        if (flags & MALUM_FAILF_VA) {
+            MF_APPEND(", fault at 0x%08llx", (unsigned long long)at);
+            if (flags & (MALUM_FAILF_IN_BO | MALUM_FAILF_PAST_BO | MALUM_FAILF_FREED))
+                MF_APPEND(" %s0x%x %s handle %u%s", (flags & MALUM_FAILF_PAST_BO) ? "" : "+",
+                          (unsigned)(bo >> 32),
+                          (flags & MALUM_FAILF_PAST_BO) ? "past the end of"
+                          : (flags & MALUM_FAILF_FREED) ? "into released"
+                                                        : "into",
+                          (unsigned)bo, (flags & MALUM_FAILF_LISTED) ? "" : " (not in the job's list)");
+        } else if (at) {
+            MF_APPEND(", list at 0x%08llx%s", (unsigned long long)at,
+                      (flags & MALUM_FAILF_MOVING) ? " still moving" : " stuck");
+        }
+        MF_APPEND(", ct0cs 0x%x ct1cs 0x%x%s", (unsigned)((d >> 32) & 0xffff), (unsigned)(d >> 48),
+                  (flags & MALUM_FAILF_BLOCKED) ? ", reset FAILED"
+                  : (flags & MALUM_FAILF_RESET) ? ", GPU reset"
+                                                : "");
+    }
+#undef MF_APPEND
+    if (len >= size) buf[size - 1] = 0;
+}
+
 /* v2: wait for a seqno; true if it retired and did not fail on the GPU. */
 static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     uint64_t in[3] = {seqno, k->wait_timeout_us, MALUM_WAIT_RELEASE}, out[5] = {0};
@@ -60,13 +121,16 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr =
         IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, k->queued_compute ? 3 : 2, out, &no);
-    mf_perf_record_kcall(MF_PERF_K_WAIT, mf_perf_now_ns() - t0, 0);
+    const uint64_t waited_ns = mf_perf_now_ns() - t0;
+    mf_perf_record_kcall(MF_PERF_K_WAIT, waited_ns, 0);
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
+        note_failed_wait(k, seqno, kr, waited_ns);
         return false;
     }
     if (out[2] == seqno) {       /* last_failed */
         k->last_kr = 0xe00002ca; /* kIOReturnIOError, as v1 reports a GPU failure */
+        note_failed_wait(k, seqno, (kern_return_t)0xe00002ca, waited_ns);
         return false;
     }
     return true;
@@ -182,6 +246,7 @@ static bool sync_handles(struct mf_iokit *k, const uint32_t *handles, uint32_t n
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
                                   bool *out_need_post_sync) {
     if (out_need_post_sync) *out_need_post_sync = false;
+    k->last_wait.seqno = 0; /* an error message must not describe an earlier wait */
     if (s->bo_handle_count > MALUM_JOB_BUFFERS) return 0;
     MalumQueuedCl r2;
     memset(&r2, 0, sizeof(r2));
@@ -305,6 +370,7 @@ static bool io_submit_tfu(void *ctx, const struct mf_submit_tfu *s) {
 
 static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     struct mf_iokit *k = ctx;
+    k->last_wait.seqno = 0;
     if (!sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_pre_nosync_mask)) return false;
     MalumCsdJob req;
     memcpy(req.cfg, s->cfg, sizeof(req.cfg));

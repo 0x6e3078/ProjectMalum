@@ -72,6 +72,14 @@ static void rp_wait_access_locked(uint32_t handle, uint32_t va, bool shared_read
 static inline uint32_t rp_last_kr(void) {
     return g_kio_used ? (uint32_t)g_kio_used->last_kr : 0u;
 }
+/* "; ..." about the job when the last submit failed in its wait, else "" */
+static const char *rp_wait_why(char *buf, size_t size) {
+    if (g_kio_used)
+        mf_iokit_describe_wait(g_kio_used, buf, size);
+    else if (size)
+        buf[0] = 0;
+    return buf;
+}
 static inline uint64_t rp_last_job_us(void) {
     return g_kio_used ? g_kio_used->last_job_us : 0u;
 }
@@ -4606,11 +4614,12 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     if (ok) {
         const uint64_t t0 = mf_perf_now_ns();
         if (!cs_run_sliced(v, &d, &job_us, &slices)) {
+            char why[300];
             snprintf(
                 err, err_size,
-                "%s: CSD submit failed (kr 0x%x) in slice %u, %ux%ux%u x local %ux%ux%u, %.0f us per group",
+                "%s: CSD submit failed (kr 0x%x) in slice %u, %ux%ux%u x local %ux%ux%u, %.0f us per group%s",
                 p->name, rp_last_kr(), slices, d.all_x, d.all_y, d.all_z, key.local[0], key.local[1],
-                key.local[2], v->us_per_wg);
+                key.local[2], v->us_per_wg, rp_wait_why(why, sizeof(why)));
             ok = 0;
         }
         mf_perf_record_csd(mf_perf_now_ns() - t0, p->name);
@@ -7785,7 +7794,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         return 0;
     }
     if (!rp_submit_render(ps, &sub)) {
-        snprintf(err, err_size, "render job submit failed (kr 0x%x)", rp_last_kr());
+        char why[300];
+        snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
+                 rp_wait_why(why, sizeof(why)));
         return 0;
     }
     mf_perf_record_mfrp(mf_perf_now_ns() - t0, &ps->job, reason, 0);
@@ -8899,7 +8910,9 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
             snprintf(err, err_size, "render job encoding failed (%u BOs)", ps->job.bo_count);
             ok = 0;
         } else if (!rp_submit_render(ps, &sub)) {
-            snprintf(err, err_size, "render job submit failed (kr 0x%x)", rp_last_kr());
+            char why[300];
+            snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
+                     rp_wait_why(why, sizeof(why)));
             ok = 0;
         } else {
             rp_zs_invalidate(ps);

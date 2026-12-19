@@ -15,6 +15,17 @@
 extern "C" {
 #endif
 
+/* The last WAIT_SEQNO that failed: what was waited for, how long, and what the kernel then
+ * reported about the queue and the job (QUERY_QUEUE of that seqno, v3d_jobs.h). */
+struct mf_wait_note {
+    uint64_t seqno; /* 0: no failed wait since the last submit */
+    uint32_t kr;
+    uint32_t timeout_us;
+    uint64_t waited_us;
+    uint32_t words; /* how many of q[] the kernel filled */
+    uint64_t q[MALUM_QUEUE_DETAIL_WORDS];
+};
+
 struct mf_iokit {
     uint32_t service; /* io_service_t */
     uint32_t conn;    /* io_connect_t */
@@ -27,7 +38,11 @@ struct mf_iokit {
     bool borrowed;           /* conn belongs to someone else (mf_iokit_attach) */
     uint64_t last_seqno;
     uint32_t wait_timeout_us; /* WAIT_SEQNO timeout for synchronous submits (default 2 s) */
+    struct mf_wait_note last_wait;
 };
+
+/* "; ..." describing k->last_wait for an error message, or "" (always NUL-terminated). */
+void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size);
 
 extern const struct mf_backend_ops mf_iokit_ops;
 

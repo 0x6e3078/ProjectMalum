@@ -39,6 +39,9 @@ struct PerfStats {
     uint64_t alloc_bytes;
     uint64_t recoveries;
     uint64_t failed_resets;
+    uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */
+    uint64_t timeout_jobs;   /* v2 jobs lost to a deadline */
+    uint64_t last_failure;   /* QUERY_QUEUE word [6] of the most recent failure */
 };
 
 void query_info(DeviceInfo &out) noexcept;
@@ -100,6 +103,7 @@ struct QueueStatus {
     uint32_t queued;
     uint64_t paired;
     JobOutcome outcome; // For the requested sequence only. Separate from queue statistics.
+    uint64_t detail[MALUM_QUEUE_DETAIL_WORDS - MALUM_QUEUE_DETAIL]; // why it failed, see v3d_jobs.h
 };
 
 enum class V2Result : uint32_t { kOk = 0, kBadArgs, kRejected, kQueueFull, kOffline };
@@ -111,7 +115,9 @@ V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno)
 /* Wait until job 'seqno' has retired, or timeout_us has passed (0 = just poll).
  * Returns true when retired; 'st' is filled either way. */
 bool wait_seqno(uint64_t seqno, uint64_t timeout_us, QueueStatus &st, uintptr_t release_owner = 0) noexcept;
-void query_queue(QueueStatus &st) noexcept;
+/* Queue statistics; with a seqno also its outcome, and its failure detail when the
+ * job was owner's. */
+void query_queue(QueueStatus &st, uint64_t seqno = 0, uintptr_t owner = kKernelOwner) noexcept;
 /* Cancel the owner's queued v2 jobs and wait for its running one (client close). */
 void quiesce_owner(uintptr_t owner) noexcept;
 

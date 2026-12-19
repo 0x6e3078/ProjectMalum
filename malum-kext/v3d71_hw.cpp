@@ -7,6 +7,7 @@
 #include "v3d_conversion.hpp"
 #include "v3d_address_index.hpp"
 #include "v3d_recovery.hpp"
+#include "v3d_failure.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
@@ -119,6 +120,9 @@ inline constexpr uint32_t kCleCt0Cs  = 0x00100u;
 inline constexpr uint32_t kCleCt1Cs  = 0x00104u;
 inline constexpr uint32_t kCleCt0Ea = 0x00108u;
 inline constexpr uint32_t kCleCt0Ca = 0x00110u;
+/* CT1 registers sit 4 bytes above their CT0 twins, as CS, QBA and QEA do here */
+inline constexpr uint32_t kCleCt1Ea = kCleCt0Ea + 4u;
+inline constexpr uint32_t kCleCt1Ca = kCleCt0Ca + 4u;
 inline constexpr uint32_t kCleCt0Qts = 0x0015cu;
 inline constexpr uint32_t kCleCt0Qba = 0x00160u;
 inline constexpr uint32_t kCleCt1Qba = 0x00164u;
@@ -248,6 +252,51 @@ struct State {
 };
 
 State g{};
+
+/* What the hardware showed when a job failed, read before any reset. The first cause
+ * wins; it travels with the job's binning state, so a job binned ahead keeps its own. */
+struct FailNote {
+    uint8_t reason; /* MalumJobFailure */
+    uint8_t flags;  /* MALUM_FAILF_MOVING */
+    bool regs;      /* the registers below were read */
+    uint32_t csts, hsts;
+    uint32_t ct0cs, ct1cs, ct0ca, ct1ca, ct0ea, ct1ea;
+    uint32_t int_sts, hub_sts, mmu_ctl, vio, bpca, bpcs;
+    uint64_t phase_us;
+};
+
+enum : uint8_t { kProbeNone = 0, kProbeCt0 = 1, kProbeCt1 = 2 };
+
+void note_failure(FailNote &n, uint8_t reason, uint32_t csts, uint32_t hsts, uint64_t phase_us,
+                  uint8_t probe = kProbeNone) noexcept {
+    if (n.reason) return;
+    n.reason = reason;
+    n.csts = csts;
+    n.hsts = hsts;
+    n.phase_us = phase_us;
+    if (!g.online || g.recovery.blocked()) return; /* the core may not answer */
+    n.regs = true;
+    n.ct0cs = g.core0.rd32(kCleCt0Cs);
+    n.ct1cs = g.core0.rd32(kCleCt1Cs);
+    n.ct0ca = g.core0.rd32(kCleCt0Ca);
+    n.ct1ca = g.core0.rd32(kCleCt1Ca);
+    n.ct0ea = g.core0.rd32(kCleCt0Ea);
+    n.ct1ea = g.core0.rd32(kCleCt1Ea);
+    n.int_sts = g.core0.rd32(kCtlIntSts);
+    n.bpca = g.core0.rd32(kPtbBpca);
+    n.bpcs = g.core0.rd32(kPtbBpcs);
+    n.hub_sts = g.hub.rd32(kHubIntSts);
+    n.mmu_ctl = g.hub.rd32(kMmuCtl);
+    n.vio = g.hub.rd32(kMmuVioAddr);
+    if (probe == kProbeNone) return;
+    /* a timed-out list that still advances was slow, one that does not is stuck */
+    udelay(1000u);
+    const bool moved =
+        (probe & kProbeCt0) ? g.core0.rd32(kCleCt0Ca) != n.ct0ca : g.core0.rd32(kCleCt1Ca) != n.ct1ca;
+    if (moved) n.flags |= MALUM_FAILF_MOVING;
+}
+
+ReleasedRanges<32> g_released; /* g.lock */
 
 // Sample time before status so a descheduled thread still observes completion.
 bool await_clear(MmioRegion &bank, uint32_t reg, uint32_t mask) noexcept {
@@ -818,6 +867,7 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     if (!bo) return false;
 
     const uint32_t start_page = bo->gpu_va >> 12;
+    g_released.add(handle, bo->gpu_va, static_cast<uint32_t>(bo->size_bytes));
     PageTable{g.pt}.clear(start_page, bo->num_pages_4k);
     publish_page_edits();
     const PageRange reservation{start_page, start_page + bo->va_alloc_pages};
@@ -938,6 +988,7 @@ struct BclExecState {
     uint64_t t0;
     uint64_t busy_us;
     uint64_t deadline;
+    FailNote note; /* why the job failed: binning, or any later phase */
 };
 
 bool use_tile_reserve(BclExecState &job) noexcept {
@@ -993,6 +1044,7 @@ bool finish_bcl_hw(const ClJobReq &req, BclExecState &st) noexcept {
             wait_v3d_events(kIntFlDone | kIntOutOMem, kHubIntMmuErr, st.deadline, poll_rem_us, csts, hsts);
         if (!got) break;
         if ((hsts & kHubIntMmuErr) != 0u) {
+            note_failure(st.note, MALUM_FAIL_BCL_MMU, csts, hsts, now_usec() - st.t0);
             klog("[malum:gpu] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n", hsts,
                  g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
             st.ok = false;
@@ -1001,6 +1053,7 @@ bool finish_bcl_hw(const ClJobReq &req, BclExecState &st) noexcept {
         }
         if ((csts & kIntOutOMem) != 0u) {
             if (!use_tile_reserve(st) && !alloc_dyn_oom_for_bcl(st)) {
+                note_failure(st.note, MALUM_FAIL_BCL_OOM, csts, hsts, now_usec() - st.t0);
                 st.ok = false;
                 st.active = false;
                 return false;
@@ -1017,6 +1070,7 @@ bool finish_bcl_hw(const ClJobReq &req, BclExecState &st) noexcept {
             poll_rem_us = elapsed >= 500000ULL ? 0u : static_cast<uint32_t>(500000ULL - elapsed);
         }
     }
+    note_failure(st.note, MALUM_FAIL_BCL_TIMEOUT, 0u, 0u, now_usec() - st.t0, kProbeCt0);
     klog("[malum:gpu] BCL timeout ct0cs=0x%08x sts=0x%08x ct0ca=0x%08x ct0ea=0x%08x bpca=0x%08x bpcs=0x%08x "
          "bcl=0x%08x..0x%08x qms=0x%x oom=%u\n",
          g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts), g.core0.rd32(kCleCt0Ca), g.core0.rd32(kCleCt0Ea),
@@ -1889,10 +1943,21 @@ struct QueuedJob {
     uint32_t bo_handles[kV2MaxJobBos];
 };
 
+/* QUERY_QUEUE detail words of a recent failure (v3d_jobs.h) */
+struct FailRecord {
+    uint64_t seqno;
+    uintptr_t owner;
+    uint64_t words[MALUM_QUEUE_DETAIL_WORDS - MALUM_QUEUE_DETAIL];
+};
+inline constexpr uint32_t kFailRecords = 16u;
+
 struct QueueStorage {
     QueuedJob ring[kQueueDepth];
     uint64_t paired;
     CompletionHistory<4 * kQueueDepth> history;
+    FailRecord failures[kFailRecords];
+    uint32_t next_failure;
+    uint64_t mmu_faults, timeouts, last_failure; /* read without q.lock by query_perf_stats */
 };
 
 struct JobQueue {
@@ -1947,6 +2012,122 @@ void unpin_locked(const QueuedJob &j) noexcept {
     }
 }
 
+/* The buffer a faulting GPU address lies in or has run past (within 16 groups), or the
+ * released one it lay in (g.lock). Returns MALUM_FAILF_* bits. */
+uint32_t classify_va_locked(uint64_t va, const QueuedJob &job, uint32_t &handle, uint32_t &rel,
+                            const BoEntry *&hit) noexcept {
+    handle = rel = 0u;
+    hit = nullptr;
+    if (!g.addresses || !g.bos || va >= BufferIndex::extent) return 0u;
+    auto listed = [&job](uint32_t h) noexcept -> uint32_t {
+        for (uint32_t i = 0; i < job.bo_count; ++i)
+            if (job.bo_handles[i] == h) return MALUM_FAILF_LISTED;
+        return 0u;
+    };
+    const uint64_t group = va / BufferIndex::stride;
+    if (!g.addresses->entries[group]) {
+        if (const auto *r = g_released.find(static_cast<uint32_t>(va))) {
+            handle = r->handle;
+            rel = static_cast<uint32_t>(va) - r->va;
+            return MALUM_FAILF_FREED | listed(r->handle);
+        }
+    }
+    for (uint64_t back = 0; back < 16u && back <= group; ++back) {
+        const uint16_t token = g.addresses->entries[group - back];
+        if (!token || token > kMaxBos) continue;
+        const BoEntry &bo = g.bos[token - 1u];
+        if (!bo.used || va < bo.gpu_va) continue;
+        const uint64_t end = uint64_t{bo.gpu_va} + bo.size_bytes;
+        handle = bo.handle;
+        hit = &bo;
+        rel = static_cast<uint32_t>(va < end ? va - bo.gpu_va : va - end);
+        return (va < end ? MALUM_FAILF_IN_BO : MALUM_FAILF_PAST_BO) | listed(bo.handle);
+    }
+    return 0u;
+}
+
+const char *job_type_name(uint8_t type) noexcept {
+    return type == kJobCl ? "CL" : type == kJobCsd ? "CSD" : "TFU";
+}
+
+LogGate g_failure_log{48u, 10000000u, 0u, 0u, 0u}; /* worker thread */
+
+/* The QUERY_QUEUE detail of a failed job, and its kernel log (worker thread only). */
+FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t reset_flags) noexcept {
+    FailRecord r{};
+    r.seqno = job.seqno;
+    r.owner = job.owner;
+    uint32_t flags = reset_flags | n.flags;
+    const uint64_t va = fault_address(n.vio, g.va_width);
+    uint32_t handle = 0u, rel = 0u, size = 0u, pins = 0u, kind = 0u;
+    bool own = false;
+    if ((n.hsts & kHubIntMmuErr) != 0u && n.regs) {
+        flags |= MALUM_FAILF_VA;
+        kpi_IOLockLock(g.lock);
+        const BoEntry *bo = nullptr;
+        flags |= classify_va_locked(va, job, handle, rel, bo);
+        if (bo) {
+            size = static_cast<uint32_t>(bo->size_bytes);
+            pins = bo->pins;
+            kind = bo->kind;
+            own = bo->owner == job.owner;
+        }
+        kpi_IOLockUnlock(g.lock);
+    }
+    r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs);
+    r.words[1] = (flags & MALUM_FAILF_VA) ? va : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca : n.ct1ca;
+    r.words[2] = handle | (uint64_t{rel} << 32);
+    r.words[3] = n.phase_us;
+
+    uint64_t held = 0;
+    if (!g_failure_log.admit(now_usec(), held)) return r;
+    klog("[malum:gpu] job seq=%llu %s owner=%p FAILED %s after %lluus%s reset=%s (%llu ok, %llu failed) "
+         "irq_timeouts=%llu, %llu failure logs held back\n",
+         static_cast<unsigned long long>(job.seqno), job_type_name(job.type),
+         reinterpret_cast<void *>(job.owner), malum_fail_name(n.reason),
+         static_cast<unsigned long long>(n.phase_us),
+         (flags & MALUM_FAILF_MOVING) ? " (control list still moving)" : "",
+         (flags & MALUM_FAILF_BLOCKED) ? "FAILED"
+         : (flags & MALUM_FAILF_RESET) ? "done"
+                                       : "none",
+         static_cast<unsigned long long>(__atomic_load_n(&g.recovery.completed, __ATOMIC_RELAXED)),
+         static_cast<unsigned long long>(__atomic_load_n(&g.recovery.failed, __ATOMIC_RELAXED)),
+         static_cast<unsigned long long>(g.irq.timeouts), static_cast<unsigned long long>(held));
+    if (!n.regs) return r;
+    klog("[malum:gpu]   ct0 cs=%x ca=%x ea=%x  ct1 cs=%x ca=%x ea=%x  sts=%x hub=%x waited=%x/%x bpca=%x "
+         "bpcs=%x\n",
+         n.ct0cs, n.ct0ca, n.ct0ea, n.ct1cs, n.ct1ca, n.ct1ea, n.int_sts, n.hub_sts, n.csts, n.hsts, n.bpca,
+         n.bpcs);
+    if (!(flags & MALUM_FAILF_VA)) return r;
+    const char *where = "no buffer near";
+    if (flags & MALUM_FAILF_IN_BO)
+        where = "inside";
+    else if (flags & MALUM_FAILF_PAST_BO)
+        where = "past the end of";
+    else if (flags & MALUM_FAILF_FREED)
+        where = "inside released";
+    klog("[malum:gpu]   mmu ctl=%x vio=%x va=0x%llx: %s h=%u 0x%x%s size=0x%x kind=%u pins=%u %s%s\n",
+         n.mmu_ctl, n.vio, static_cast<unsigned long long>(va), where, handle, rel,
+         (flags & MALUM_FAILF_PAST_BO) ? " bytes" : "", size, kind, pins,
+         (flags & MALUM_FAILF_LISTED) ? "listed" : "NOT in the job's list",
+         (flags & (MALUM_FAILF_IN_BO | MALUM_FAILF_PAST_BO)) && !own ? ", another client's" : "");
+    return r;
+}
+
+void remember_failure_locked(const FailRecord &r) noexcept {
+    QueueStorage &s = *q.storage;
+    s.failures[s.next_failure++ % kFailRecords] = r;
+    const auto reason = static_cast<uint32_t>(r.words[0] & 0xffu);
+    if (mmu_failure(reason)) __atomic_add_fetch(&s.mmu_faults, 1ULL, __ATOMIC_RELAXED);
+    if (timeout_failure(reason)) __atomic_add_fetch(&s.timeouts, 1ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&s.last_failure, r.words[0], __ATOMIC_RELAXED);
+}
+
+inline uint64_t recovery_count() noexcept {
+    return __atomic_load_n(&g.recovery.completed, __ATOMIC_RELAXED) +
+           __atomic_load_n(&g.recovery.failed, __ATOMIC_RELAXED);
+}
+
 struct SyncSpan {
     void *kvaddr;
     size_t size;
@@ -1969,7 +2150,7 @@ inline bool is_pure_tile_scratch(const BoEntry &bo, const QueuedJob &job) noexce
 
 // Both engines use the same address space and cache. Dispatch only adjacent
 // disjoint jobs. Wait for both completion bits before cleaning or unpinning.
-bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us) noexcept {
+bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us, FailNote &note) noexcept {
     clear_irq_state(kIntFrDone | kIntCsdDoneV7, kHubIntMmuErr);
     const uint64_t start = now_usec();
     const uint64_t deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
@@ -1983,14 +2164,25 @@ bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us) noe
         const uint32_t left = elapsed >= 500000 ? 0u : static_cast<uint32_t>(500000 - elapsed);
         uint32_t core = 0, hub = 0;
         if (!wait_v3d_events(pending, kHubIntMmuErr, deadline, left, core, hub) || (hub & kHubIntMmuErr) ||
-            !(core & pending))
+            !(core & pending)) {
+            const bool mmu = (hub & kHubIntMmuErr) != 0u;
+            note_failure(note, mmu ? MALUM_FAIL_PAIR_MMU : MALUM_FAIL_PAIR_TIMEOUT, core, hub,
+                         now_usec() - start, !mmu && (pending & kIntFrDone) ? kProbeCt1 : kProbeNone);
+            klog("[malum:gpu] PAIR %s core=0x%08x hub=0x%08x pending=0x%x vio=0x%08x ct1cs=0x%08x "
+                 "csd=0x%08x\n",
+                 mmu ? "MMU FAULT" : "timeout", core, hub, pending, note.vio, note.ct1cs,
+                 g.core0.rd32(kCsdStatus));
             return false;
+        }
         const uint64_t end = now_usec() - start;
         if (core & kIntFrDone) render_us = end;
         if (core & kIntCsdDoneV7) compute_us = end;
         pending &= ~core;
     }
-    if (!clean_gpu_caches()) return false;
+    if (!clean_gpu_caches()) {
+        note_failure(note, MALUM_FAIL_CLEAN, 0u, 0u, now_usec() - start);
+        return false;
+    }
     ++g.csd_jobs;
     // Charge just the tail to compute so elapsed busy time is counted once.
     if (compute_us > render_us) __atomic_add_fetch(&g.busy_csd_us, compute_us - render_us, __ATOMIC_RELAXED);
@@ -2005,6 +2197,7 @@ void worker_thread(void *) noexcept {
     bool has_pref = false;
     SyncSpan spans[kV2MaxJobBos];
     uint32_t stats_logs = 0u;
+    uint32_t slow_logs = 0u;
 
     for (;;) {
         uint32_t nspans = 0u;
@@ -2092,17 +2285,23 @@ void worker_thread(void *) noexcept {
 
         bool paired = false;
         bool ok = !job.cancelled && g.online;
+        uint32_t reset_flags = 0u;
+        if (!job.cancelled && !g.online) note_failure(cur_bcl.note, MALUM_FAIL_OFFLINE, 0u, 0u, 0u);
         if (ok) {
             kpi_IOLockLock(g.hw_lock);
+            const uint64_t resets_before = recovery_count();
             if (job.type == kJobTfu || job.type == kJobCsd) {
                 uint64_t dt = 0;
                 ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt) : submit_csd_locked(job.csd, &dt);
+                /* their own FAIL lines carry the registers, read before the reset */
+                if (!ok) cur_bcl.note.reason = job.type == kJobTfu ? MALUM_FAIL_TFU : MALUM_FAIL_CSD;
             } else {
                 /* a binning that ran ahead and failed was followed by a reset already */
                 bool did_reset = !cur_bcl.ok;
                 if (!did_reset && !hw_usable_locked()) {
                     did_reset = true;
                     cur_bcl.ok = false;
+                    note_failure(cur_bcl.note, MALUM_FAIL_BLOCKED, 0u, 0u, 0u);
                 }
                 bool reset_ok = !g.recovery.blocked();
                 const bool cur_has_bcl = (job.cl.bcl_start != 0u && job.cl.bcl_end > job.cl.bcl_start);
@@ -2111,6 +2310,7 @@ void worker_thread(void *) noexcept {
                 /* Phase 1: BCL for cur (skipped if already completed during previous job's RCL) */
                 if (cur_has_bcl && cur_bcl.ok && !cur_bcl.done) {
                     if (!cur_bcl.active) cur_bcl.ok = g.mappings.synchronize(mmu_flush_all);
+                    if (!cur_bcl.ok) note_failure(cur_bcl.note, MALUM_FAIL_FLUSH, 0u, 0u, 0u);
                     if (cur_bcl.ok && !cur_bcl.active) {
                         invalidate_gpu_caches();
                         clear_irq_state(kIntFlDone | kIntOutOMem, kHubIntMmuErr);
@@ -2124,7 +2324,10 @@ void worker_thread(void *) noexcept {
 
                 uint64_t render_us = 0;
                 /* Phase 2: RCL for cur, optionally overlapped with CT0 BCL of the next CL job */
-                if (ok && cur_has_rcl) ok = g.mappings.synchronize(mmu_flush_all);
+                if (ok && cur_has_rcl) {
+                    ok = g.mappings.synchronize(mmu_flush_all);
+                    if (!ok) note_failure(cur_bcl.note, MALUM_FAIL_FLUSH, 0u, 0u, 0u);
+                }
                 if (ok && cur_has_rcl) {
                     if (g.pipe_enabled && !cur_bcl.overflow.regions() &&
                         __atomic_load_n(&q.count_atomic, __ATOMIC_ACQUIRE) > 0u) {
@@ -2160,7 +2363,7 @@ void worker_thread(void *) noexcept {
 
                     invalidate_gpu_caches();
                     if (paired) {
-                        ok = run_pair(job.cl, pref.csd, render_us);
+                        ok = run_pair(job.cl, pref.csd, render_us, cur_bcl.note);
                     } else if (has_pref) {
                         clear_irq_state(kIntFrDone | kIntFlDone | kIntOutOMem, kHubIntMmuErr);
                         uint64_t bcl_end_us = 0, render_end_us = 0;
@@ -2177,6 +2380,8 @@ void worker_thread(void *) noexcept {
                             if (rdone && pref_bcl.deferred_dyn_oom) {
                                 pref_bcl.deferred_dyn_oom = false;
                                 if (!alloc_dyn_oom_for_bcl(pref_bcl)) {
+                                    note_failure(pref_bcl.note, MALUM_FAIL_BCL_OOM, 0u, 0u,
+                                                 now_usec() - pref_bcl.t0);
                                     pref_bcl.ok = false;
                                     break;
                                 }
@@ -2194,6 +2399,8 @@ void worker_thread(void *) noexcept {
                                 wait_v3d_events(cmask, kHubIntMmuErr, rcl_deadline, poll_rem_us, csts, hsts);
                             if (!got) {
                                 if (!rdone) {
+                                    note_failure(cur_bcl.note, MALUM_FAIL_PIPE_TIMEOUT, 0u, 0u,
+                                                 now_usec() - rcl_t0, kProbeCt1);
                                     klog("[malum:gpu] RCL(pipe) timeout ct1cs=0x%08x ct0cs=0x%08x "
                                          "sts=0x%08x\n",
                                          g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCleCt0Cs),
@@ -2201,6 +2408,9 @@ void worker_thread(void *) noexcept {
                                     ok = false;
                                 }
                                 if (pref_bcl.active && !pref_bcl.done) {
+                                    note_failure(pref_bcl.note,
+                                                 rdone ? MALUM_FAIL_BCL_TIMEOUT : MALUM_FAIL_PREV, 0u, 0u,
+                                                 now_usec() - pref_bcl.t0, rdone ? kProbeCt0 : kProbeNone);
                                     klog("[malum:gpu] BCL(pipe) timeout ct0cs=0x%08x sts=0x%08x\n",
                                          g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
                                     pref_bcl.ok = false;
@@ -2208,6 +2418,13 @@ void worker_thread(void *) noexcept {
                                 break;
                             }
                             if ((hsts & kHubIntMmuErr) != 0u) {
+                                if (!rdone)
+                                    note_failure(cur_bcl.note, MALUM_FAIL_PIPE_MMU, csts, hsts,
+                                                 now_usec() - rcl_t0);
+                                if (pref_bcl.active && !pref_bcl.done)
+                                    note_failure(pref_bcl.note,
+                                                 rdone ? MALUM_FAIL_BCL_MMU : MALUM_FAIL_PIPE_MMU, csts, hsts,
+                                                 now_usec() - pref_bcl.t0);
                                 klog("[malum:gpu] PIPE MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x "
                                      "ct0cs=0x%08x\n",
                                      hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs),
@@ -2224,10 +2441,13 @@ void worker_thread(void *) noexcept {
                                 bcl_end_us = rdone && (csts & kIntFrDone) ? render_end_us : now_usec();
                             }
                             if ((csts & kIntOutOMem) && !use_tile_reserve(pref_bcl)) {
-                                if (!rdone)
+                                if (!rdone) {
                                     pref_bcl.deferred_dyn_oom = true;
-                                else if (!alloc_dyn_oom_for_bcl(pref_bcl))
+                                } else if (!alloc_dyn_oom_for_bcl(pref_bcl)) {
+                                    note_failure(pref_bcl.note, MALUM_FAIL_BCL_OOM, csts, hsts,
+                                                 now_usec() - pref_bcl.t0);
                                     pref_bcl.ok = false;
+                                }
                             }
                             if ((csts & kIntFlDone) != 0u) {
                                 pref_bcl.done = true;
@@ -2245,8 +2465,13 @@ void worker_thread(void *) noexcept {
                         // only when the prefetched job itself succeeds.
                         if (ok && rdone) render_us = render_end_us - rcl_t0;
                         pref_bcl.busy_us = bcl_tail_us(pref_bcl.t0, bcl_end_us, ok ? render_end_us : 0);
-                        if (rdone && !clean_gpu_caches()) ok = pref_bcl.ok = false;
+                        if (rdone && !clean_gpu_caches()) {
+                            note_failure(cur_bcl.note, MALUM_FAIL_CLEAN, 0u, 0u, now_usec() - rcl_t0);
+                            ok = pref_bcl.ok = false;
+                        }
                         if (!ok || !pref_bcl.ok) {
+                            /* the reset below also ends the binning that ran ahead */
+                            if (!ok) note_failure(pref_bcl.note, MALUM_FAIL_PREV, 0u, 0u, 0u);
                             did_reset = true;
                             reset_ok = reset_after_fault_locked();
                             retire_tiles(cur_bcl, reset_ok);
@@ -2269,6 +2494,8 @@ void worker_thread(void *) noexcept {
                         bool rdone = false;
                         if (got) {
                             if ((hsts & kHubIntMmuErr) != 0u) {
+                                note_failure(cur_bcl.note, MALUM_FAIL_RCL_MMU, csts, hsts,
+                                             now_usec() - rcl_t0);
                                 klog("[malum:gpu] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n", hsts,
                                      g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
                                 ok = false;
@@ -2277,7 +2504,13 @@ void worker_thread(void *) noexcept {
                                 rdone = true;
                             }
                         }
-                        if (!clean_gpu_caches()) ok = false;
+                        if (ok && !rdone)
+                            note_failure(cur_bcl.note, MALUM_FAIL_RCL_TIMEOUT, csts, hsts,
+                                         now_usec() - rcl_t0, kProbeCt1);
+                        if (!clean_gpu_caches()) {
+                            note_failure(cur_bcl.note, MALUM_FAIL_CLEAN, 0u, 0u, now_usec() - rcl_t0);
+                            ok = false;
+                        }
                         if (ok && !rdone) {
                             klog("[malum:gpu] RCL timeout ct1cs=0x%08x sts=0x%08x\n", g.core0.rd32(kCleCt1Cs),
                                  g.core0.rd32(kCtlIntSts));
@@ -2303,12 +2536,24 @@ void worker_thread(void *) noexcept {
                              static_cast<unsigned long long>(g.irq.hub_irqs),
                              static_cast<unsigned long long>(g.irq.timeouts));
                     }
+                    /* how close successful jobs come to the 500 ms per-phase deadline */
+                    if ((cur_bcl.busy_us > 100000u || render_us > 100000u) && slow_logs < 32u) {
+                        ++slow_logs;
+                        klog("[malum:gpu] slow job seq=%llu bcl=%lluus rcl=%lluus (deadline 500000us each)\n",
+                             static_cast<unsigned long long>(job.seqno),
+                             static_cast<unsigned long long>(cur_bcl.busy_us),
+                             static_cast<unsigned long long>(render_us));
+                    }
                 }
             }
+            if (recovery_count() != resets_before) reset_flags |= MALUM_FAILF_RESET;
+            if (g.recovery.blocked()) reset_flags |= MALUM_FAILF_BLOCKED;
             kpi_IOLockUnlock(g.hw_lock);
         } else {
             retire_tiles(cur_bcl, true);
         }
+        const bool failed = !ok && !job.cancelled;
+        const FailRecord why = failed ? describe_failure(job, cur_bcl.note, reset_flags) : FailRecord{};
 
         for (uint32_t i = 0; i < nspans; ++i) {
             if (spans[i].post_sync) {
@@ -2332,6 +2577,14 @@ void worker_thread(void *) noexcept {
         if (!ok && !job.cancelled) {
             q.last_failed = paired ? pref.seqno : job.seqno;
             q.failed_jobs += paired ? 2 : 1;
+        }
+        if (failed) {
+            remember_failure_locked(why);
+            if (paired) { /* the compute job shares the verdict */
+                FailRecord compute = why;
+                compute.seqno = pref.seqno;
+                remember_failure_locked(compute);
+            }
         }
         if (q.seqno_waiters > 0u) {
             kpi_IOLockWakeup(q.lock, &q.storage->history.completed, /*oneThread=*/false);
@@ -2432,6 +2685,13 @@ void snapshot_locked(QueueStatus &st, uint64_t seq) noexcept {
     st.paired = q.storage->paired;
 }
 
+/* Failure detail of one of the owner's own jobs (q.lock): other clients' addresses stay private. */
+void failure_detail_locked(QueueStatus &st, uint64_t seq, uintptr_t owner) noexcept {
+    if (!seq || st.outcome != JobOutcome::Failed) return;
+    for (const FailRecord &r : q.storage->failures)
+        if (r.seqno == seq && r.owner == owner) mem_copy(st.detail, r.words, sizeof(st.detail));
+}
+
 } // namespace
 
 V2Result submit_cl_v2(const ClJobReqV2 &req, uintptr_t owner, uint64_t *seqno) noexcept {
@@ -2474,11 +2734,12 @@ V2Result submit_tfu_v2(const TfuJobReqV2 &req, uintptr_t owner, uint64_t *seqno)
     return queue_job(job, seqno);
 }
 
-void query_queue(QueueStatus &st) noexcept {
+void query_queue(QueueStatus &st, uint64_t seqno, uintptr_t owner) noexcept {
     mem_zero(&st, sizeof(st));
     if (!q.worker_started) return;
     kpi_IOLockLock(q.lock);
-    snapshot_locked(st, 0);
+    snapshot_locked(st, seqno);
+    failure_detail_locked(st, seqno, owner);
     kpi_IOLockUnlock(q.lock);
 }
 
@@ -2587,6 +2848,11 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.csd_us = __atomic_load_n(&g.busy_csd_us, __ATOMIC_RELAXED);
     out.tfu_us = __atomic_load_n(&g.busy_tfu_us, __ATOMIC_RELAXED);
     out.alloc_bytes = __atomic_load_n(&g.bo_alloc_bytes, __ATOMIC_RELAXED);
+    if (QueueStorage *s = __atomic_load_n(&q.storage, __ATOMIC_ACQUIRE)) {
+        out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);
+        out.timeout_jobs = __atomic_load_n(&s->timeouts, __ATOMIC_RELAXED);
+        out.last_failure = __atomic_load_n(&s->last_failure, __ATOMIC_RELAXED);
+    }
 }
 
 }  // namespace ravyn::v3d
