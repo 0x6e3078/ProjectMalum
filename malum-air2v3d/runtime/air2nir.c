@@ -2558,6 +2558,7 @@ static bool emit_imageblock_call(struct ctx *c, LLVMValueRef inst, const char *n
 /* Numeric conversion between kinds 'f'/'s'/'u' (source k, destination dk)
  * and a destination bit size; bool (1-bit) on either side as Metal does it. */
 static nir_def *convert(nir_builder *b, nir_def *x, char k, char dk, unsigned bits) {
+    if (bits == 1 && x->bit_size == 1) return x;
     if (bits == 1)
         return k == 'f' ? nir_fneu(b, x, nir_imm_floatN_t(b, 0, x->bit_size))
                         : nir_ine(b, x, nir_imm_intN_t(b, 0, x->bit_size));
@@ -4181,7 +4182,12 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         type_shape(LLVMTypeOf(inst), &n, &bits, &f);
         nir_def *s = OPD(0);
         if (!s) break;
-        if (s->bit_size == 1)
+        /* a bool to a bool: our 1-bit value already is it (an argument such as
+         * [[front_facing]] is a 1-bit NIR bool whatever its AIR integer type, so a
+         * trunc of it to i1 lands here). b2i1 would be an op V3D cannot emit. */
+        if (s->bit_size == 1 && bits == 1)
+            set_def(c, inst, s);
+        else if (s->bit_size == 1)
             set_def(c, inst, op == LLVMSExt ? nir_ineg(b, nir_b2iN(b, s, bits)) : nir_b2iN(b, s, bits));
         else if (bits == 1)
             set_def(c, inst, nir_ine_imm(b, nir_iand_imm(b, s, 1), 0));

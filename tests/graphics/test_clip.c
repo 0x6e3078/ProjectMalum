@@ -11,7 +11,7 @@ int main(void)
    char err[256] = "";
    FILE *file = fopen("clip.bc", "rb");
    if (!file) return 1;
-   uint8_t bytes[16384];
+   static uint8_t bytes[65536];
    size_t n = fread(bytes, 1, sizeof(bytes), file);
    fclose(file);
    mf_offline_init(&gpu);
@@ -54,6 +54,34 @@ int main(void)
    }
    mfrp_pipeline_destroy(p);
    puts("PASS UChar2 numeric and integer fetch, explicit fragment depth and late depth test");
+
+   /* [[front_facing]] truncated to a bool (MeshGradient's colour pass did this): no b2i1 left
+    * for the V3D compiler, which aborts on it, in 1 and 2 target, 4x and RGBA16F variants */
+   struct mfrp_pipeline_desc ff = d;
+   ff.fs_name = "facing_fragment";
+   const uint32_t ff_fmts[3] = { 81, 115, 81 };
+   for (unsigned i = 0; i < 3; i++) {
+      ff.color[0].pixel_format = ff_fmts[i];
+      ff.color[1] = i == 2 ? (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 15 }
+                           : (struct mfrp_color_desc){ 0 };
+      ff.sample_count = i == 2 ? 4 : 1;
+      p = mfrp_pipeline_create(&ff, err, sizeof(err));
+      nir_shader *t = p ? rp_clone_template(&p->fs) : NULL;
+      bool b2i1 = false;
+      if (t)
+         nir_foreach_function_impl(impl, t)
+            nir_foreach_block(block, impl)
+               nir_foreach_instr(instr, block)
+                  b2i1 |= instr->type == nir_instr_type_alu && nir_instr_as_alu(instr)->op == nir_op_b2i1;
+      ralloc_free(t);
+      v = p ? rp_get_variant(p, &key, err, sizeof(err)) : NULL;
+      if (!t || b2i1 || !v) {
+         fprintf(stderr, "front-facing fragment %u failed (b2i1 %d): %s\n", i, b2i1, err);
+         return 1;
+      }
+      mfrp_pipeline_destroy(p);
+   }
+   puts("PASS a [[front_facing]] bool truncated to a bool compiles (no b2i1)");
 
    /* No fragment function (RenderBox's mesh gradient depth pass): depth only, the colour
     * attachment's writes and blending off, an empty fragment stage writing the rasterised Z. */
