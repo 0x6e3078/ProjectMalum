@@ -6829,13 +6829,19 @@ struct mfrp_pass {
 
 /* job pools (control lists, tile state) reused across passes */
 #define RP_MAX_POOLS 4
+/* Pools are held from mfrp_pass_begin until the pass retires, so passes
+ * still being encoded hold one too. A render server encodes on several
+ * threads at once; with only RP_MAX_POOLS slots its open passes used up
+ * every pool and new passes were refused and dropped (missing or stale
+ * content in the iOS Simulator). The in-flight queue keeps its own limit. */
+#define RP_POOL_SLOTS 16
 /* Keep one pool available for building the next pass. Submitted passes
  * retain their job, tile memory, uploads, pinned images and BO wrappers. */
 static struct mfrp_pass *in_flight[RP_MAX_POOLS - 1];
 static _Atomic unsigned in_flight_count;
 static void rp_retire_locked(void);
-static struct mf_job_pool *g_rp_pools[RP_MAX_POOLS];
-static bool g_rp_pool_busy[RP_MAX_POOLS];
+static struct mf_job_pool *g_rp_pools[RP_POOL_SLOTS];
+static bool g_rp_pool_busy[RP_POOL_SLOTS];
 
 /* A capacity break stores the current attachment and reloads it. Keep
  * layered, MSAA, depth/stencil and multiple-target apps on the large
@@ -6850,13 +6856,13 @@ static bool rp_compact(const struct mfrp_pass_desc *d, uint32_t nrt) {
 }
 
 static struct mf_job_pool *rp_pool_get(bool compact) {
-    /* Reuse a matching idle pool first. Keep the four-pool limit across
+    /* Reuse a matching idle pool first. Keep the slot limit across
     * both classes. Only resize an idle slot when all slots exist. */
-    unsigned empty = RP_MAX_POOLS, idle = RP_MAX_POOLS, pick = RP_MAX_POOLS;
-    for (unsigned i = 0; i < RP_MAX_POOLS; i++) {
+    unsigned empty = RP_POOL_SLOTS, idle = RP_POOL_SLOTS, pick = RP_POOL_SLOTS;
+    for (unsigned i = 0; i < RP_POOL_SLOTS; i++) {
         if (g_rp_pool_busy[i]) continue;
         if (!g_rp_pools[i]) {
-            if (empty == RP_MAX_POOLS) empty = i;
+            if (empty == RP_POOL_SLOTS) empty = i;
         } else if ((g_rp_pools[i]->bcl_size == 0) == compact) {
             pick = i;
             break;
@@ -6864,9 +6870,9 @@ static struct mf_job_pool *rp_pool_get(bool compact) {
             idle = i;
         }
     }
-    if (pick == RP_MAX_POOLS) {
-        pick = empty != RP_MAX_POOLS ? empty : idle;
-        if (pick == RP_MAX_POOLS) return NULL;
+    if (pick == RP_POOL_SLOTS) {
+        pick = empty != RP_POOL_SLOTS ? empty : idle;
+        if (pick == RP_POOL_SLOTS) return NULL;
         if (g_rp_pools[pick]) {
             mf_job_pool_finish(&g_dev, g_rp_pools[pick]);
         } else {
@@ -6883,7 +6889,7 @@ static struct mf_job_pool *rp_pool_get(bool compact) {
 }
 
 static void rp_pool_put(struct mf_job_pool *pool) {
-    for (unsigned i = 0; i < RP_MAX_POOLS; i++)
+    for (unsigned i = 0; i < RP_POOL_SLOTS; i++)
         if (g_rp_pools[i] == pool) g_rp_pool_busy[i] = false;
 }
 
