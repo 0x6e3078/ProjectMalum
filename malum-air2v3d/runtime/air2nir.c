@@ -2116,8 +2116,15 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     const unsigned nargs = LLVMGetNumArgOperands(call);
     struct aval *tex = get_tex(c, LLVMGetOperand(call, 0));
     /* op(0)=tex, op(1)=read_sampler, [op(2)=i32 mode if depth], coord, [layer/face], [offset], lod;
-    * multisampled: coord, sample, (an i32 1) */
-    unsigned idx = di.is_depth ? 3 : 2;
+    * multisampled: coord, sample, (an i32 1).
+    * Without the read sampler (the iOS Simulator's frameworks): op(0)=tex,
+    * coord, [layer/face], lod of the coordinate's type, then other operands;
+    * multisampled: coord, sample. Reading those with the layout above took
+    * the level as a 1-D coordinate: every read() returned texel (0, 0).
+    * Depth reads keep the first layout (no sampler-less one seen yet). */
+    const bool no_read_sampler = !di.is_depth && nargs > 1 &&
+                                 LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(call, 1))) != LLVMPointerTypeKind;
+    unsigned idx = no_read_sampler ? 1 : di.is_depth ? 3 : 2;
     nir_def *coord = getd(c, LLVMGetOperand(call, idx++));
     if (is_ms) {
         nir_def *sample = idx < nargs ? getd(c, LLVMGetOperand(call, idx)) : NULL;
@@ -2159,7 +2166,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     /* cube arrays: face, then the array index */
     nir_def *cube_index = is_cube_face && di.is_array ? getd(c, LLVMGetOperand(call, idx++)) : NULL;
     /* read_texture_cube has no offset operand; non-cube read has an offset operand before lod */
-    if (!is_cube_face && idx < nargs) idx++; /* skip offset (zero in Metal read()) */
+    if (!no_read_sampler && !is_cube_face && idx < nargs) idx++; /* skip offset (zero in Metal read()) */
     nir_def *lod = idx < nargs ? getd(c, LLVMGetOperand(call, idx)) : NULL;
     if (c->failed) return NULL;
     if (!tex || tex->kind != AV_TEXTURE) {

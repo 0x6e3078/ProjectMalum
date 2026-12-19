@@ -109,7 +109,8 @@ int main(void) {
         struct mfrp_pipeline *p = pipeline(format, "self_fragment");
         struct mfrp_pipeline *n = pipeline(format, "neighbour_fragment");
         struct mfrp_pipeline *u = pipeline(format, "ushort_fragment");
-        CHECK(p && n && u);
+        struct mfrp_pipeline *o = pipeline(format, "nosampler_fragment");
+        CHECK(p && n && u && o);
         const uint32_t size = ((96 * cpp + 63) & ~63u) * 80;
         struct mf_bo *target = mf_bo_create(&g_dev, size, "target");
         struct mf_bo *other = mf_bo_create(&g_dev, size, "texture");
@@ -120,6 +121,9 @@ int main(void) {
         CHECK(self == 1);
         /* the same with ushort coordinates and level */
         CHECK(draw_once(u, format, cpp, target, target, false, &self) == 0);
+        CHECK(self == 1);
+        /* without a read sampler: the coordinate is the position, not the level */
+        CHECK(draw_once(o, format, cpp, target, target, false, &self) == 0);
         CHECK(self == 1);
         /* the A/B switch keeps the copy */
         CHECK(draw_once(p, format, cpp, target, target, true, &self) == 1);
@@ -133,6 +137,7 @@ int main(void) {
         mfrp_pipeline_destroy(p);
         mfrp_pipeline_destroy(n);
         mfrp_pipeline_destroy(u);
+        mfrp_pipeline_destroy(o);
         mf_bo_destroy(&g_dev, target);
         mf_bo_destroy(&g_dev, other);
     }
