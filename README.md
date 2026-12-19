@@ -35,7 +35,8 @@ you care about.
 ## Known problems
 
 - No sound. HDMI audio was removed for now while it's reimplemented. Until it's back, videos with sound in
-  Safari (YouTube included) won't play.
+  Safari (YouTube included) won't play unless there's some output device. The
+  [null output device](malum-audio/README.md#null-output-device) gives them one that discards the audio.
 - Glass and blur materials (menu bar, Dock, popovers) can draw in the wrong place or not at all on the GPU path.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
@@ -102,6 +103,7 @@ The Metal checks need a Mac ([malum-metal](malum-metal/README.md#verification)).
 | [`malum-kext/`](malum-kext/README.md) | Pi 5 kernel drivers and the boot arguments they take |
 | [`malum-metal/`](malum-metal/README.md) | Metal driver plug-in and the 3D benchmark |
 | [`malum-air2v3d/`](malum-air2v3d/README.md) | AIR to V3D shader compiler |
+| [`malum-audio/`](malum-audio/README.md) | Null CoreAudio output device for apps that need one |
 | [`malum-bmc/`](malum-bmc/README.md) | Pico-based power cycling, UART console and netboot rig for testing |
 | [`scripts/`](scripts/check.sh), [`tests/`](tests/) | Host checks and unit tests |
 | [`docs/`](docs/) | Install guide, porting guide, translation notes, research archive |

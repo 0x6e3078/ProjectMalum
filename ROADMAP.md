@@ -87,6 +87,8 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 - [ ] `IOAudioEngine` over BCM2712 HDMI audio, giving CoreAudio stereo LPCM output. The goal is macOS system
   sounds, media playback and games over HDMI. An earlier driver was removed for now while it's reimplemented.
   Until it's back there's no sound, and videos with sound in Safari (YouTube included) won't play.
+- [ ] Stopgap: [`malum-audio/`](malum-audio/README.md)'s null output device, so apps that need an output
+  device have one. Built and tested on a Mac; not yet tried on the Pi.
 
 ## P3: beyond the Raspberry Pi 5
 

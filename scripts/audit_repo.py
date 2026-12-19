@@ -21,6 +21,7 @@ ACTIVE_DIRS = (
     "malum-xlate",
     "malum-metal",
     "malum-air2v3d",
+    "malum-audio",
     "malum-bmc",
     "scripts",
     "tests",
