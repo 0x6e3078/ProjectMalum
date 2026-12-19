@@ -11,6 +11,7 @@ one extracted from a booted kernel_2712 image). It checks that every hook site s
 the shim region, relocates the shim and its trampolines, ensures the PSCI halt/restart patch is
 present, and leaves the other one-time patches alone.
 Output is written atomically; the input is never modified in place unless --kc-out equals --kc-in.
+Both modes make sure AppleFairplayTextCrypter::start is stubbed (--reinject accepts an existing stub).
 """
 from __future__ import annotations
 
@@ -376,6 +377,39 @@ def ensure_halt_psci(
     return halt_va, True
 
 
+# AppleFairplayTextCrypter::start (com.apple.IOTextEncryptionFamily, exported as
+# __ZN24AppleFairplayTextCrypter5startEP9IOService). It matches IOResources and calls
+# waitForService("com_apple_driver_FairPlayIOKit", 30 s). FairPlayIOKit::start is stubbed (malum_xlate.py)
+# and its body holds the shim and the kext, so that wait always times out. start then fails, the match
+# category stays unmatched, and IOKit runs it again, for another 30 s, on every IOResources publish.
+TEXT_CRYPTER_START_VA = 0xFFFFFE000966EEA0
+TEXT_CRYPTER_START_ORIG = (0xD503245F, 0xD503237F, 0xD100C3FF)  # bti c; pacibsp; sub sp, sp, #0x30
+TEXT_CRYPTER_TIMEOUT_OFF = 0x3C
+TEXT_CRYPTER_TIMEOUT_ORIG = 0x528003C8  # mov w8, #30 (the waitForService timeout, in seconds)
+RET_FALSE = (0x52800000, 0xD65F03C0)  # mov w0, #0; ret
+
+
+def ensure_text_crypter_stub(kc: bytearray, *, allow_already_patched: bool = False) -> bool:
+    """Make AppleFairplayTextCrypter::start return false at once; return True if this call patched it.
+
+    bti c at +0 stays, so indirect calls still land. With allow_already_patched (--reinject) an
+    existing stub is accepted and left as it is.
+    """
+    va = TEXT_CRYPTER_START_VA
+    head = struct.unpack_from("<3I", kc, off(va))
+    timeout = rd32(kc, va + TEXT_CRYPTER_TIMEOUT_OFF)
+    if timeout != TEXT_CRYPTER_TIMEOUT_ORIG or head[0] != TEXT_CRYPTER_START_ORIG[0]:
+        raise RuntimeError(f"AppleFairplayTextCrypter::start @ {va:#x} is not the 26B131 function")
+    if head[1:] == RET_FALSE and allow_already_patched:
+        return False
+    if head != TEXT_CRYPTER_START_ORIG:
+        raise RuntimeError(
+            f"unexpected AppleFairplayTextCrypter::start prologue @ {va:#x}: {[hex(w) for w in head]}"
+        )
+    struct.pack_into("<2I", kc, off(va + 4), *RET_FALSE)
+    return True
+
+
 HW_CRYPT_VA = 0xFFFFFE00089A88E0
 HW_CRYPT_SIZE = 0x1E0
 HW_CRYPT_CALLS = {  # nop slot -> corecrypto AES-256 routine
@@ -541,6 +575,8 @@ def one_time_patches(
     # AES keyed by a fixed UID baked into hw_crypt.S, so keybag protection is not device-unique
     patch(HW_CRYPT_VA, 0xD503245F, struct.unpack(f"<{len(hw_crypt) // 4}I", hw_crypt))
     patch(halt_va, 0xD503237F, HALT_PSCI)  # pacibsp
+    # AppleFairplayTextCrypter::start -> false instead of a 30 s FairPlayIOKit wait per IOResources pass
+    ensure_text_crypter_stub(kc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -589,6 +625,9 @@ def main(argv: list[str] | None = None) -> None:
         install(kc, shim, syms)
         halt_va, halt_patched = ensure_halt_psci(kc, allow_already_patched=True)
         print(f"[EL1-SHIM] halt_all_cpus @ {halt_va:#x}: {'patched' if halt_patched else 'already patched'} (PSCI)")
+        tc_patched = ensure_text_crypter_stub(kc, allow_already_patched=True)
+        print(f"[EL1-SHIM] AppleFairplayTextCrypter::start @ {TEXT_CRYPTER_START_VA:#x}: "
+              f"{'patched' if tc_patched else 'already patched'} (return false)")
         if csr_override is not None:
             patch_csr_config(kc, csr_override, reinject=True)
         active_csr = read_csr_config(kc)
