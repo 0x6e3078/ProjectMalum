@@ -194,7 +194,7 @@ class TestWifiNative(unittest.TestCase):
             (fw_dir / "brcmfmac43455-sdio.txt").write_bytes(b_txt)
             (fw_dir / "brcmfmac43455-sdio.clm_blob").write_bytes(b_clm)
 
-            payload, desc = malum_pack.load_wifi_firmware(fw_dir)
+            payload, desc = malum_pack.load_wifi_firmware(fw_dir, require_pinned=False)
             self.assertEqual(payload, b_bin + b_txt + b_clm)
             self.assertEqual(len(desc), 32)
             pa, total, n_bin, n_txt, n_clm, crc = struct.unpack("<QQIIII", desc)
@@ -202,6 +202,32 @@ class TestWifiNative(unittest.TestCase):
             self.assertEqual(total, len(payload))
             self.assertEqual((n_bin, n_txt, n_clm), (len(b_bin), len(b_txt), len(b_clm)))
             self.assertEqual(crc, zlib.crc32(payload) & 0xFFFFFFFF)
+
+    def test_pack_wifi_firmware_pin(self) -> None:
+        import hashlib
+        from unittest import mock
+
+        self.assertEqual(len(malum_pack.WIFI_FW_SHA256), len(malum_pack.WIFI_FW_NAMES))
+        for digest in malum_pack.WIFI_FW_SHA256:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        with tempfile.TemporaryDirectory() as td:
+            fw_dir = Path(td)
+            blobs = [b"BIN" * 40, b"boardflags=0x1\n", b"CLM" * 30]
+            for name, blob in zip(malum_pack.WIFI_FW_NAMES, blobs):
+                (fw_dir / name).write_bytes(blob)
+            with self.assertRaisesRegex(SystemExit, "pinned"):
+                malum_pack.load_wifi_firmware(fw_dir)
+            pins = tuple(hashlib.sha256(b).hexdigest() for b in blobs)
+            with mock.patch.object(malum_pack, "WIFI_FW_SHA256", pins):
+                payload, _ = malum_pack.load_wifi_firmware(fw_dir)
+                self.assertEqual(payload, b"".join(blobs))
+                # A swapped file fails even though its own digest is one of the pins.
+                (fw_dir / malum_pack.WIFI_FW_NAMES[0]).write_bytes(blobs[2])
+                with self.assertRaisesRegex(SystemExit, "brcmfmac43455-sdio.bin"):
+                    malum_pack.load_wifi_firmware(fw_dir)
+        args = malum_pack.build_parser().parse_args(["--allow-unpinned-wifi-firmware"])
+        self.assertTrue(args.allow_unpinned_wifi_firmware)
+        self.assertFalse(malum_pack.build_parser().parse_args([]).allow_unpinned_wifi_firmware)
 
     def test_pack_cli_accepts_wifi_firmware_dir(self) -> None:
         parser = malum_pack.build_parser()

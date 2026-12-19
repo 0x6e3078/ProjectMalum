@@ -13,7 +13,7 @@ Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1f
   - 0x48400000 : Optional APFS Restore RAMDisk (if --ramdisk passed via initramfs @ 0x10000000)
   - top - 5 MiB: 1 MiB /pram panic log (in dram-size, not VM-managed), then the 4 MiB fallback framebuffer
 """
-import argparse, os, shutil, struct, subprocess, sys, tempfile, zlib
+import argparse, hashlib, os, shutil, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
@@ -53,12 +53,25 @@ BA_PA     = 0x48280000
 RD_PA     = 0x48400000
 
 
-def load_wifi_firmware(directory: Path) -> tuple[bytes, bytes]:
+WIFI_FW_NAMES = ("brcmfmac43455-sdio.bin", "brcmfmac43455-sdio.txt", "brcmfmac43455-sdio.clm_blob")
+# SHA-256 of the Raspberry Pi OS CYW43455 set the native driver was brought up on, in WIFI_FW_NAMES
+# order. Same pins as Pectin's pi5_wifi_fw=1 check (github.com/Cosmo/pectin, kernel/pack.py, 3c57ff2).
+WIFI_FW_SHA256 = (
+    "d608f866582519c0a28d86db43040f4f1b98dd1d153e72e9752586546b4a36c3",
+    "ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d",
+    "9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1",
+)
+
+
+def load_wifi_firmware(directory: Path, require_pinned: bool = True) -> tuple[bytes, bytes]:
     """Load external CYW43455 Wi-Fi firmware (bin, txt, clm_blob) for native Wi-Fi boot handoff.
+
+    With require_pinned, every file must match WIFI_FW_SHA256, so an image never carries a
+    firmware set the driver was not tested with.
 
     Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
     """
-    names = ("brcmfmac43455-sdio.bin", "brcmfmac43455-sdio.txt", "brcmfmac43455-sdio.clm_blob")
+    names = WIFI_FW_NAMES
     capacity = BT_HCD_PA - WIFI_FW_PA
     files: list[bytes] = []
     remaining = capacity
@@ -68,6 +81,10 @@ def load_wifi_firmware(directory: Path) -> tuple[bytes, bytes]:
             contents = source.read(remaining + 1)
         if not contents or len(contents) > remaining:
             raise SystemExit(f"Empty or oversized Wi-Fi firmware file: {path}")
+        digest = hashlib.sha256(contents).hexdigest()
+        if require_pinned and digest != WIFI_FW_SHA256[len(files)]:
+            raise SystemExit(f"{path} is not the pinned Pi 5 Wi-Fi firmware (sha256 {digest}); "
+                             "use the Raspberry Pi OS set or pass --allow-unpinned-wifi-firmware")
         files.append(contents)
         remaining -= len(contents)
     payload = b"".join(files)
@@ -274,6 +291,8 @@ def build_parser():
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
     ap.add_argument("--wifi-firmware-dir", type=Path, default=None,
                     help="Stage external CYW43455 bin/txt/clm_blob at 0x42e00000 for malum_wifi=native")
+    ap.add_argument("--allow-unpinned-wifi-firmware", action="store_true",
+                    help="stage a CYW43455 set from --wifi-firmware-dir that does not match the pinned SHA-256s")
     ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
     ap.add_argument("--bt-hcd", type=Path, default=None,
                     help="Optional path to external BCM4345C0.hcd firmware blob (staged at 0x42ef0000 for malum_bt=1)")
@@ -515,7 +534,8 @@ def main():
     wifi_native_mode = "malum_wifi=native" in extra_tokens
     wifi_payload, wifi_descriptor = b"", b""
     if args.wifi_firmware_dir is not None:
-        wifi_payload, wifi_descriptor = load_wifi_firmware(args.wifi_firmware_dir)
+        wifi_payload, wifi_descriptor = load_wifi_firmware(args.wifi_firmware_dir,
+                                                           not args.allow_unpinned_wifi_firmware)
         print(f"[PI5-M27] Wi-Fi firmware: PA={WIFI_FW_PA:#x}, bytes={len(wifi_payload)}, "
               f"CRC32={zlib.crc32(wifi_payload) & 0xFFFFFFFF:08x}")
     if wifi_native_mode or args.wifi_firmware_dir is not None:
