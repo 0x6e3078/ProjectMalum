@@ -131,6 +131,7 @@ extern int snprintf(char *str, size_t size, const char *fmt, ...);
 extern int open(const char *path, int oflag, ...);
 extern long write(int fd, const void *buf, size_t count);
 extern int close(int fd);
+extern int mkdir(const char *path, unsigned short mode);
 extern int getpid(void);
 extern uint64_t clock_gettime_nsec_np(int clock_id);
 #define RV_CLOCK_UPTIME_RAW 8
@@ -10433,6 +10434,32 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
     return NULL;
 }
 
+/* Diagnosis (diagnostic builds, the word "dumprt" in /private/tmp/malum_off): once a pass has run,
+ * a 16-bit float colour attachment of at least 64x64 goes to /private/tmp/malum_dump/ as raw rows
+ * without padding, at most 64 files per process. Waiting for the pass makes it synchronous. */
+static void rv_dump_attachment(MalumV3DTexture *t, NSUInteger level, NSUInteger image, unsigned index) {
+    static int sDumps;
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !t || sDumps >= 64 || !rv_off("dumprt")) return;
+    const NSUInteger pf = t->_pixelFormat;
+    if (pf != 25 && pf != 65 && pf != 115) return;
+    uint8_t *p = NULL;
+    NSUInteger pitch = 0, w = 0, h = 0;
+    rv_tex_sync_for_cpu(t);
+    if (!malum_tex_level(t, level, &p, &pitch, &w, &h) || w < 64 || h < 64) return;
+    p += image * h * pitch;
+    MalumV3DTexture *r = rv_tex_root(t);
+    char path[200];
+    (void)mkdir("/private/tmp/malum_dump", 0755);
+    snprintf(path, sizeof(path), "/private/tmp/malum_dump/%d-%02d-h%u-rt%u-%lux%lu-f%lu-l%lu.raw", getpid(),
+             sDumps++, r ? (unsigned)r->_boHandle : 0u, index, (unsigned long)w, (unsigned long)h,
+             (unsigned long)pf, (unsigned long)level);
+    const int fd = open(path, 0x0601, 0644);
+    if (fd < 0) return;
+    for (NSUInteger y = 0; y < h; ++y)
+        (void)write(fd, p + y * pitch, w * malum_bpp(pf));
+    close(fd);
+}
+
 @implementation MalumV3DAppRenderEncoder
 MALUM_COMMAND_ERRORS("render command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -11400,6 +11427,8 @@ RV_TILE_SETTERS
             if (_colorTexs[i]) {
                 rv_tex_finish_gpu_draw(_colorTexs[i], gIsWindowServer ? 1 : 0, i ? ++gMalumTexGen : stored);
                 rv_tex_damage_all(_colorTexs[i]);
+                if (MALUM_GRAPHICS_DIAGNOSTICS && _draws)
+                    rv_dump_attachment(_colorTexs[i], _colorLvl[i], _colorImg[i], i);
             }
             if (_resolveTexs[i] && _pd.color[i].resolve)
                 rv_tex_mark_gpu_wrote(_resolveTexs[i], gIsWindowServer ? 1 : 0);

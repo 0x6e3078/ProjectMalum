@@ -7956,6 +7956,16 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
         snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", d->width, d->height, nrt);
         goto fail;
     }
+    /* which memory each pass renders to: the draws' "unit" lines name the textures they read */
+    for (unsigned i = 0; g_log && i < nrt; i++) {
+        const struct mfrp_attachment *a = &d->color[i];
+        if (a->pixel_format)
+            logf_(
+                "mfrp: pass begins %ux%u: colour %u fmt %u %ux%u pitch %u off %u handle %u va 0x%x, load %u "
+                "store %u",
+                d->width, d->height, i, a->pixel_format, a->width, a->height, a->pitch, a->offset, a->handle,
+                a->va, a->load, a->store);
+    }
     pthread_mutex_unlock(&g_lock);
     return ps;
 
@@ -8496,6 +8506,9 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
                                       st->fs.textures[t].height);
         logf_("mfrp:  draw %s v%u (%u vertices, %u instances) fs textures%s", p->name, v->serial,
               dr->vertex_count, dr->instance_count, tl);
+        logf_("mfrp:   viewport %.1f,%.1f %.1fx%.1f, scissor %s%u,%u %ux%u", st->viewport[0], st->viewport[1],
+              st->viewport[2], st->viewport[3], st->has_scissor ? "" : "off ", st->scissor[0], st->scissor[1],
+              st->scissor[2], st->scissor[3]);
     }
     struct mf_draw_rt rts[MF_MAX_RTS];
     memset(rts, 0, sizeof(rts));
@@ -8682,8 +8695,15 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         struct mfcs_texture bt_eff = *bt;
         if (!p->fs.read_only) bt_eff.owned_bo = 0;
         if (un->smp != 0xff && (!sk || sk->mip == 0) && bt_eff.levels > 1) bt_eff.levels = 1;
+        const uint32_t copies = ps->nshadow;
         tb->surface = rp_shadow(ps, &bt_eff, mf, err, err_size);
         if (!tb->surface) goto out_free;
+        if (g_log)
+            logf_("mfrp:   unit %u reads va 0x%x+%u, %u level(s), gen %llu, mip %d: %s", u, bt->va,
+                  bt->offset, bt_eff.levels, (unsigned long long)bt->gen, sk ? sk->mip : -1,
+                  ps->nshadow == copies           ? "the copy this pass already has"
+                  : ps->shadow[copies].needs_copy ? "copied before the job runs"
+                                                  : "a cached copy of this generation");
         rp_sampler_state(tb, sk);
         tb->swizzle_explicit = true;
         swz_compose(sw, swz_norm(bt->swizzle));
