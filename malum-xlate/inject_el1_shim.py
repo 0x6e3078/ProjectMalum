@@ -8,8 +8,9 @@ original instruction, installs the shim, its hooks and the one-time boot patches
 
 --reinject replaces the shim in a kernelcache that already carries an injected shim (for example
 one extracted from a booted kernel_2712 image). It checks that every hook site still branches into
-the shim region, relocates the shim and its trampolines, ensures the PSCI halt/restart patch is
-present, and leaves the other one-time patches alone.
+the shim region, relocates the shim and its trampolines, ensures the PSCI halt/restart patch and the
+Cortex-A76 cache-maintenance hooks (a76_cache.S, fixed slot at the top of the shim region) are present,
+and leaves the other one-time patches alone.
 Output is written atomically; the input is never modified in place unless --kc-out equals --kc-in.
 Both modes make sure AppleFairplayTextCrypter::start is stubbed (--reinject accepts an existing stub).
 """
@@ -32,6 +33,8 @@ RET_OK_VA = 0xFFFFFE000A0A4C7C
 FALL_VA = 0xFFFFFE000A0A4534
 TRAMP_STRIDE = 32
 TRAMP_COUNT = 4  # pe_fiq_init, sleh_fiq IAR0, sleh_fiq EOIR0, sleh_irq
+CACHE_SLOT = 0x400  # a76_cache.S, at the top of the shim region so --reinject never moves it
+CACHE_VA = SHIM_VA + SHIM_REGION - CACHE_SLOT
 
 # arm_saved_state64 offsets (flavor/count header + x[29], fp, lr, sp, pc, cpsr, aspsr, far, esr)
 SS_FAR_OFF = 0x118
@@ -188,8 +191,8 @@ SECTIONS {{
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], check=True)
     shim = binf.read_bytes()
     tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
-    if not shim or tramp_end > SHIM_VA + SHIM_REGION:
-        raise RuntimeError(f"shim ({len(shim)} B) plus trampolines does not fit in {SHIM_REGION:#x} B")
+    if not shim or tramp_end > CACHE_VA:
+        raise RuntimeError(f"shim ({len(shim)} B) plus trampolines does not fit below the cache slot at {CACHE_VA:#x}")
     return shim, syms
 
 
@@ -435,6 +438,124 @@ def assemble_hw_crypt(work: Path) -> bytes:
     return bytes(code) + b"\x1f\x20\x03\xd5" * ((HW_CRYPT_SIZE - len(code)) // 4)
 
 
+# Cortex-A76 cache maintenance (a76_cache.S). Each hook: (site VA, original words from the site on, the
+# a76_cache.S symbol the site's first word branches to). Ported from Pectin (Cosmo/pectin 967b21c).
+WIMG_TO_PTE_VA = 0xFFFFFE000A082488
+BZERO_POST_A_VA = 0xFFFFFE000A0A3600
+BZERO_POST_B_VA = 0xFFFFFE000A0A3640
+BZERO_NEXT_VA = 0xFFFFFE000A0A3294  # where both cbz w25 go: advance pa (x20) by [sp, #0x28], next chunk
+CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
+    # CleanPoC_DcacheRegion_internal: dsb sy; mov x9, #0x7f; ... lsr x1, x1, #7; dc civac, x0; add x0, x0, #0x80
+    (0xFFFFFE0009ECD56C, (0xD5033F9F, 0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
+                          0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region"),
+    # CleanPoC_DcacheRegion_nobarrier: the same 128-byte loop without the barriers
+    (0xFFFFFE0009ECD5B8, (0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
+                          0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region_nobarrier"),
+    # _wimg_to_pte: mov x8, x0; mov x0, #0x1c; movk x0, #0x60, lsl #48; and w8, w8, #0xff
+    (WIMG_TO_PTE_VA, (0xAA0003E8, 0xD2800380, 0xF2E00C00, 0x12001D08), "a76_wimg_to_pte_hook"),
+    # _bzero_phys_internal, after each chunk is zeroed: cbz w25, next_chunk. The fall-through of the
+    # first site (+4) is the per-CPU window unmap; the second site's fall-through branches to it.
+    (BZERO_POST_A_VA, (0x34FFE4B9, 0xAA1503E0), "a76_bzero_phys_post"),  # cbz w25, next; mov x0, x21
+    (BZERO_POST_B_VA, (0x34FFE2B9, 0x17FFFFF0), "a76_bzero_phys_post"),  # cbz w25, next; b unmap
+)
+# In-place rewrites: (site VA, original words, new words). VM_MEM_NOT_CACHEABLE | VM_MEM_WRITE_THROUGH = 0xc.
+CACHE_PATCHES: tuple[tuple[int, tuple[int, ...], tuple[int, ...]], ...] = (
+    # _pmap_set_cache_attributes_priv flushes the page to PoC only when the new wimg (w25) is VM_WIMG_RT
+    # (0x16) and the old one (w22) is not: cmp w25, #0x16; b.ne skip; cmp w22, #0x16; b.eq skip. Flush
+    # for every non-write-back wimg instead: tst w25, #0xc; b.eq skip (same target, 0xfffffe000a0923ac).
+    (0xFFFFFE000A0924DC, (0x71005B3F, 0x54FFF661, 0x71005ADF, 0x54FFF620),
+     (0x721E073F, 0x54FFF660, NOP_INSN, NOP_INSN)),
+    # _pmap_batch_set_cache_attributes_internal enables its pass-3 flush (w8) only for new wimg (w23) RT,
+    # old (w25) not RT: cmp w23, #0x16; ccmp w25, #0x16, #4, eq; cset w8, ne. Becomes tst w23, #0xc; cset w8, ne.
+    (0xFFFFFE000A0925A8, (0x71005AFF, 0x7A560B24, 0x1A9F07E8), (0x721E06FF, 0x1A9F07E8, NOP_INSN)),
+)
+# Kernel addresses a76_cache.S refers to. The six globals are the ones pmap's own phystokv() (ptov_table
+# {pa, va, len} x 8, then gPhysBase/gVirtBase/real_phys_size) and pa_valid() (vm_first/last_phys) read
+# in 26B131, at these addresses and with this layout.
+CACHE_DEFSYMS: dict[str, int] = {
+    "a76_vm_first_phys": 0xFFFFFE0007930150,
+    "a76_vm_last_phys": 0xFFFFFE0007930158,
+    "a76_ptov_table": 0xFFFFFE00078A5110,
+    "a76_real_phys_size": 0xFFFFFE00078A51D0,
+    "a76_gphys_base": 0xFFFFFE000796D210,
+    "a76_gvirt_base": 0xFFFFFE0007969508,
+    "a76_wimg_to_pte_resume": WIMG_TO_PTE_VA + 4,
+    "a76_bzero_phys_next": BZERO_NEXT_VA,
+    "a76_bzero_phys_unmap": BZERO_POST_A_VA + 4,
+}
+
+
+def link_cache_support(work: Path) -> tuple[bytes, dict[str, int]]:
+    """Assemble and link a76_cache.S at CACHE_VA; return its code and its global symbols."""
+    work.mkdir(parents=True, exist_ok=True)
+    lds, obj, elf, binf = (work / n for n in ("a76_cache.ld", "a76_cache.o", "a76_cache.elf", "a76_cache.bin"))
+    lds.write_text(
+        f"""
+MEMORY {{ slot (rx) : ORIGIN = {CACHE_VA:#x}, LENGTH = {CACHE_SLOT:#x} }}
+SECTIONS {{
+  .text : {{ *(.text*) }} > slot
+  .extra : {{ *(.data*) *(.bss*) *(.rodata*) *(COMMON) }} > slot
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
+}}
+ASSERT(SIZEOF(.extra) == 0, "a76_cache.S must be pure .text")
+"""
+    )
+    subprocess.run(["aarch64-linux-gnu-as", "-march=armv8.2-a", str(SRC / "a76_cache.S"), "-o", str(obj)], check=True)
+    subprocess.run(
+        ["aarch64-linux-gnu-ld", "--build-id=none", "-T", str(lds),
+         *(f"--defsym={k}={v:#x}" for k, v in CACHE_DEFSYMS.items()), str(obj), "-o", str(elf)],
+        check=True,
+    )
+    subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf), str(binf)], check=True)
+    nm_out = subprocess.run(
+        ["aarch64-linux-gnu-nm", "--defined-only", str(elf)], capture_output=True, text=True, check=True
+    ).stdout
+    syms = {p[2]: int(p[0], 16) for p in (line.split() for line in nm_out.splitlines()) if len(p) == 3 and p[1] == "T"}
+    code = binf.read_bytes()
+    if not code or len(code) > CACHE_SLOT or len(code) % 4:
+        raise RuntimeError(f"a76_cache.S is {len(code)} B; the slot holds {CACHE_SLOT:#x} B")
+    if any(not CACHE_VA <= v < CACHE_VA + len(code) for v in syms.values()):
+        raise RuntimeError("a76_cache.S symbol outside its linked code")
+    return code, syms
+
+
+def ensure_cache_support(
+    kc: bytearray, code: bytes, syms: dict[str, int], *, allow_already_patched: bool = False
+) -> int:
+    """Install a76_cache.S at CACHE_VA, route XNU's cache routines into it and apply CACHE_PATCHES.
+
+    Returns the number of sites this call patched.
+
+    Every site is checked before anything is written. With allow_already_patched (--reinject) a site that
+    already branches into the cache slot is accepted and re-pointed at the current code.
+    """
+    lo, hi = CACHE_VA, CACHE_VA + CACHE_SLOT
+    routes: list[tuple[int, int]] = []
+    fresh = 0
+    for va, orig, sym in CACHE_HOOKS:
+        got = struct.unpack_from(f"<{len(orig)}I", kc, off(va))
+        tgt = branch_target(va, got[0])
+        if got == orig:
+            fresh += 1
+        elif not (allow_already_patched and tgt is not None and lo <= tgt < hi and got[1:] == orig[1:]):
+            raise RuntimeError(f"unexpected cache-maintenance site {va:#x}: {[hex(w) for w in got]}")
+        routes.append((va, syms[sym]))
+    rewrites: list[tuple[int, tuple[int, ...]]] = []
+    for va, orig, new in CACHE_PATCHES:
+        got = struct.unpack_from(f"<{len(orig)}I", kc, off(va))
+        if got == orig:
+            fresh += 1
+            rewrites.append((va, new))
+        elif not (allow_already_patched and got == new):
+            raise RuntimeError(f"unexpected cache-attribute site {va:#x}: {[hex(w) for w in got]}")
+    kc[off(lo):off(hi)] = code + struct.pack("<I", NOP_INSN) * ((CACHE_SLOT - len(code)) // 4)
+    for va, target in routes:
+        wr32(kc, va, enc_b(va, target))
+    for va, new in rewrites:
+        struct.pack_into(f"<{len(new)}I", kc, off(va), *new)
+    return fresh
+
+
 def parse_csr_config(spec: str, *, allow_kernel_debugger: bool = False) -> int:
     """Parse a CSR value from a preset name, integer literal, or flag list."""
     raw = spec.strip()
@@ -618,6 +739,7 @@ def main(argv: list[str] | None = None) -> None:
             ap.error(str(exc))
 
     shim, syms = compile_shim(args.work_dir)
+    cache_code, cache_syms = link_cache_support(args.work_dir)
     kc = bytearray(args.kc_in.read_bytes())
     if args.reinject:
         old_end = check_injected(kc)
@@ -641,6 +763,9 @@ def main(argv: list[str] | None = None) -> None:
             assemble_hw_crypt(args.work_dir),
             csr_config=active_csr,
         )
+    cache_new = ensure_cache_support(kc, cache_code, cache_syms, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
+          f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)
