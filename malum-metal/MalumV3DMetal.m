@@ -1568,6 +1568,20 @@ static NSUInteger rv_img_of(MalumV3DTexture *t, NSUInteger slice, MTLOrigin o, N
 static BOOL rv_img0(MalumV3DTexture *t, NSUInteger slice, MTLOrigin o, MTLSize sz) {
     return slice == 0 && o.z == 0 && sz.depth <= 1 && (void *)t != NULL;
 }
+/* Where the TFU finds level 0 of 't': its BO's GPU address and the offset of the texture's first
+ * row in that BO. A view shares its root's BO from _rvViewBaseOff on; an IOSurface texture starts
+ * where its contents sit in the surface (rv_tex_mem places blit copies the same way). NO for a
+ * texture without a BO of its own (a buffer's linear texture). */
+static BOOL rv_tex_tfu_image(MalumV3DTexture *t, MalumTfuImage *img) {
+    if (!t || t->_parentBuf) return NO;
+    (void)malum_tex_ensure_gpu_va(t);
+    if (!t->_boHandle || !t->_gpuVa) return NO;
+    NSUInteger base = t->_rvViewBaseOff;
+    if (t->_iosurface && t->_contents && IOSurfaceGetBaseAddress(t->_iosurface))
+        base = (NSUInteger)((uint8_t *)t->_contents - (uint8_t *)IOSurfaceGetBaseAddress(t->_iosurface));
+    *img = (MalumTfuImage){t->_gpuVa, base, t->_pitch};
+    return YES;
+}
 static NSUInteger rv_lvl_h(MalumV3DTexture *t, NSUInteger level) {
     return t->_height >> level ? t->_height >> level : 1;
 }
@@ -6311,19 +6325,24 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         const NSUInteger bpp = malum_bpp(dst->_pixelFormat);
         BOOL done = NO;
         mfws_flush();
-        if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && src->_boHandle &&
-            dst->_boHandle && src->_gpuVa && dst->_gpuVa && so.x == 0 && so.y == 0 && do_.x == 0 &&
-            do_.y == 0 && bpp == 4) {
+        MalumTfuImage tsrc, tdst;
+        MalumTfuCopy plan;
+        if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && so.x == 0 &&
+            so.y == 0 && do_.x == 0 && do_.y == 0 && bpp == 4 && rv_tex_tfu_image(src, &tsrc) &&
+            rv_tex_tfu_image(dst, &tdst) && malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
             uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
+            /* a render pass still in flight may write the source or the destination */
+            mfrp_wait_resource(src->_boHandle);
+            mfrp_wait_resource(dst->_boHandle);
             IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh1, 1, NULL, NULL);
             IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh2, 1, NULL, NULL);
             MalumTfuJob tfu;
             memset(&tfu, 0, sizeof(tfu));
-            tfu.iia = src->_gpuVa;
-            tfu.iis = (uint32_t)(src->_pitch >> 2);
-            tfu.ioa = dst->_gpuVa;
-            tfu.ios = ((uint32_t)h << 16) | (uint32_t)w;
-            tfu.ioc = ((uint32_t)(dst->_pitch >> 2)) << 16;
+            tfu.iia = plan.iia;
+            tfu.iis = plan.iis;
+            tfu.ioa = plan.ioa;
+            tfu.ios = plan.ios;
+            tfu.ioc = plan.ioc;
             tfu.icfg = (101u << 16);
             uint64_t dtUs = 0;
             uint32_t oc = 1;
