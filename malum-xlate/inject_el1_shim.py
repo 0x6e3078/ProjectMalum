@@ -407,6 +407,9 @@ def assemble_hw_crypt(work: Path) -> bytes:
 # Cortex-A76 cache maintenance (a76_cache.S). Each hook: (site VA, original words from the site on, the
 # a76_cache.S symbol the site's first word branches to). Ported from Pectin (Cosmo/pectin 967b21c).
 WIMG_TO_PTE_VA = 0xFFFFFE000A082488
+BZERO_POST_A_VA = 0xFFFFFE000A0A3600
+BZERO_POST_B_VA = 0xFFFFFE000A0A3640
+BZERO_NEXT_VA = 0xFFFFFE000A0A3294  # where both cbz w25 go: advance pa (x20) by [sp, #0x28], next chunk
 CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # CleanPoC_DcacheRegion_internal: dsb sy; mov x9, #0x7f; ... lsr x1, x1, #7; dc civac, x0; add x0, x0, #0x80
     (0xFFFFFE0009ECD56C, (0xD5033F9F, 0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
@@ -416,6 +419,10 @@ CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
                           0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region_nobarrier"),
     # _wimg_to_pte: mov x8, x0; mov x0, #0x1c; movk x0, #0x60, lsl #48; and w8, w8, #0xff
     (WIMG_TO_PTE_VA, (0xAA0003E8, 0xD2800380, 0xF2E00C00, 0x12001D08), "a76_wimg_to_pte_hook"),
+    # _bzero_phys_internal, after each chunk is zeroed: cbz w25, next_chunk. The fall-through of the
+    # first site (+4) is the per-CPU window unmap; the second site's fall-through branches to it.
+    (BZERO_POST_A_VA, (0x34FFE4B9, 0xAA1503E0), "a76_bzero_phys_post"),  # cbz w25, next; mov x0, x21
+    (BZERO_POST_B_VA, (0x34FFE2B9, 0x17FFFFF0), "a76_bzero_phys_post"),  # cbz w25, next; b unmap
 )
 # In-place rewrites: (site VA, original words, new words). VM_MEM_NOT_CACHEABLE | VM_MEM_WRITE_THROUGH = 0xc.
 CACHE_PATCHES: tuple[tuple[int, tuple[int, ...], tuple[int, ...]], ...] = (
@@ -439,6 +446,8 @@ CACHE_DEFSYMS: dict[str, int] = {
     "a76_gphys_base": 0xFFFFFE000796D210,
     "a76_gvirt_base": 0xFFFFFE0007969508,
     "a76_wimg_to_pte_resume": WIMG_TO_PTE_VA + 4,
+    "a76_bzero_phys_next": BZERO_NEXT_VA,
+    "a76_bzero_phys_unmap": BZERO_POST_A_VA + 4,
 }
 
 

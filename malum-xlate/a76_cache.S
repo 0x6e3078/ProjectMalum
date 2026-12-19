@@ -66,6 +66,25 @@ a76_wimg_to_pte_hook:
 2:
     b       a76_wimg_to_pte_resume
 
+// Post-zeroing hook in _bzero_phys_internal: replaces both cbz w25, next_chunk sites. A managed page
+// (w25 == 0) is zeroed through the cacheable physmap even when its pp_attr wimg (w22) is already
+// non-write-back, so clean+invalidate the bytes just zeroed, [pa (x20), pa + count ([sp, #0x28])), to
+// PoC before the next chunk. w25 != 0 (zeroed through a per-CPU window) unmaps as before. Preserves
+// x0..x8, x17..x30 and sp.
+.global a76_bzero_phys_post
+a76_bzero_phys_post:
+    cbnz    w25, 1f
+    tst     w22, #0xc
+    b.eq    2f
+    mov     x9, x20
+    ldr     x14, [sp, #0x28]
+    adr     x16, 2f
+    b       a76_clean_managed_pa_range_x16
+1:
+    b       a76_bzero_phys_unmap
+2:
+    b       a76_bzero_phys_next
+
 // Shared leaf: clean+invalidate [pa, pa + len) to PoC through the physmap, if pa is managed DRAM.
 //   In: x9 = pa, x14 = length in bytes, x16 = return address. Clobbers x9..x15 only.
 //   Skips len 0 and anything outside [vm_first_phys, vm_last_phys) (MMIO, early boot before the VM is

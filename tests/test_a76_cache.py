@@ -71,6 +71,20 @@ class TestCacheSlot(unittest.TestCase):
         for va, _, sym in m.CACHE_HOOKS:
             self.assertEqual(m.rd32(kc, va), m.enc_b(va, moved[sym]))
 
+    def test_bzero_sites_continue_where_the_originals_did(self) -> None:
+        def cbz_target(pc: int, w: int) -> int:
+            self.assertEqual(w & 0xFF00001F, 0x34000019)  # cbz w25
+            imm = (w >> 5) & 0x7FFFF
+            return pc + 4 * (imm - (1 << 19) if imm & (1 << 18) else imm)
+
+        hooks = {va: orig for va, orig, sym in m.CACHE_HOOKS if sym == "a76_bzero_phys_post"}
+        self.assertEqual(set(hooks), {m.BZERO_POST_A_VA, m.BZERO_POST_B_VA})
+        for va, orig in hooks.items():
+            self.assertEqual(cbz_target(va, orig[0]), m.CACHE_DEFSYMS["a76_bzero_phys_next"])
+        unmap = m.CACHE_DEFSYMS["a76_bzero_phys_unmap"]
+        self.assertEqual(unmap, m.BZERO_POST_A_VA + 4)  # site A falls through into the unmap
+        self.assertEqual(m.branch_target(m.BZERO_POST_B_VA + 4, hooks[m.BZERO_POST_B_VA][1]), unmap)
+
     def test_unknown_site_is_refused_before_any_write(self) -> None:
         for va, orig, _ in (*m.CACHE_HOOKS, *m.CACHE_PATCHES):
             kc = image()
