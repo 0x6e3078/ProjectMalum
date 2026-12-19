@@ -5434,6 +5434,24 @@ static void rp_disk_write(const struct mfrp_pipeline *p, const uint8_t digest[32
     blob_finish(&data);
 }
 
+/* The fragment function's name in messages and pipeline names: "-" when the pipeline has none */
+static const char *rp_fs_name(const struct mfrp_pipeline_desc *d) {
+    return d->fs_bitcode && d->fs_name ? d->fs_name : "-";
+}
+
+/* The fragment stage of a pipeline without a fragment function (fragmentFunction nil with
+ * rasterisation on: depth and stencil are tested and written as usual, no colour is written).
+ * An empty fragment shader stands in for it, as v3dv adds one (noop_fs) to a pipeline without
+ * a fragment stage. It writes no colour output, so the V3D compiler emits no TLB colour write;
+ * the Z it writes instead is the rasterised one (passthrough Z), which also turns early Z off
+ * for the pipeline. mfrp_pipeline_create turns its colour writes and blending off. */
+static nir_shader *rp_null_fs(struct mf_air_info *info) {
+    memset(info, 0, sizeof(*info));
+    info->stage = MESA_SHADER_FRAGMENT;
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(&g_dev), "-");
+    return b.shader;
+}
+
 static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *d, char *err,
                          size_t err_size) {
     __atomic_fetch_add(&g_rp_ntranslations, 1, __ATOMIC_RELAXED);
@@ -5454,18 +5472,23 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
         p->vs.tmpl = mf_air_to_nir_linked(&g_dev, d->vs_bitcode, d->vs_size, d->vs_name, vs_fc,
                                           (const struct mf_air_linked_function *)d->vs_linked,
                                           d->vs_linked_count, &vary, &p->vs.info, err, err_size);
-        if (p->vs.tmpl)
+        if (p->vs.tmpl && d->fs_bitcode)
             p->fs.tmpl = mf_air_to_nir_linked(&g_dev, d->fs_bitcode, d->fs_size, d->fs_name, fs_fc,
                                               (const struct mf_air_linked_function *)d->fs_linked,
                                               d->fs_linked_count, &vary, &p->fs.info, err, err_size);
+        else if (p->vs.tmpl)
+            p->fs.tmpl = rp_null_fs(&p->fs.info);
         pthread_mutex_unlock(&g_front_lock);
     } else {
         logf_("mfrp: AIR disk hit %s", p->name);
     }
+    /* without a fragment function nothing reads the vertex function's varyings */
+    if (!d->fs_bitcode) vary.count = 0;
     const uint64_t t_air = rp_now_us() - t0;
     if (!p->vs.tmpl || !p->fs.tmpl) return false;
     if (p->vs.info.stage != MESA_SHADER_VERTEX || p->fs.info.stage != MESA_SHADER_FRAGMENT) {
-        snprintf(err, err_size, "%s / %s are not a vertex and a fragment function", d->vs_name, d->fs_name);
+        snprintf(err, err_size, "%s / %s are not a vertex and a fragment function", d->vs_name,
+                 rp_fs_name(d));
         return false;
     }
     for (unsigned i = 0; i < 8; i++) {
@@ -5583,8 +5606,16 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
         snprintf(err, err_size, "GPU back end not initialised");
         return NULL;
     }
-    if (!d->fs_bitcode || !d->rasterization_enabled) {
-        snprintf(err, err_size, "render pipelines without a fragment function are not supported yet");
+    /* rasterizationEnabled NO (a vertex function run for its buffer stores, no fragments): V3D
+     * would need the primitives dropped after the vertex stage, which mfrp does not do */
+    if (!d->rasterization_enabled) {
+        snprintf(err, err_size,
+                 "render pipelines with rasterization disabled (vertex function only) are not supported");
+        return NULL;
+    }
+    /* no fragment function: depth/stencil only (rp_null_fs) */
+    if (!d->fs_bitcode && (d->fs_size || d->fs_linked_count)) {
+        snprintf(err, err_size, "fragment stage state without a fragment function");
         return NULL;
     }
     if (d->sample_count > 1 && d->sample_count != 4) {
@@ -5597,7 +5628,7 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
         snprintf(err, err_size, "out of memory");
         return NULL;
     }
-    snprintf(p->name, sizeof(p->name), "%s+%s", d->vs_name, d->fs_name);
+    snprintf(p->name, sizeof(p->name), "%s+%s", d->vs_name, rp_fs_name(d));
     pthread_mutex_init(&p->lock, NULL);
     pthread_cond_init(&p->cond, NULL);
     p->refs = 1;
@@ -5608,6 +5639,11 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     p->ms.alpha_to_one = d->alpha_to_one != 0;
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
         p->color[i] = d->color[i];
+        if (!d->fs_bitcode) {
+            /* nothing to write: the attachments keep their contents (Metal draws no colour) */
+            p->color[i].write_mask = 0;
+            p->color[i].blend = 0;
+        }
         if (!d->color[i].pixel_format) continue;
         bool ok;
         p->rt_fmt[i] = rp_rt_format(d->color[i].pixel_format, &ok);
@@ -5619,13 +5655,13 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
             return NULL;
         }
         if (p->rt_fmt[i] == MF_FORMAT_BGR10_XR &&
-            (i || p->samples != 1 || d->color[i].blend || p->ms.alpha_to_one)) {
+            (i || p->samples != 1 || p->color[i].blend || p->ms.alpha_to_one)) {
             snprintf(err, err_size,
                      "BGR10_XR requires single-sample colour 0 without fixed blending or alpha-to-one");
             free(p);
             return NULL;
         }
-        if (d->color[i].blend &&
+        if (p->color[i].blend &&
             (rp_blend_factor(d->color[i].src_rgb) == 0xff || rp_blend_factor(d->color[i].dst_rgb) == 0xff ||
              rp_blend_factor(d->color[i].src_a) == 0xff || rp_blend_factor(d->color[i].dst_a) == 0xff ||
              d->color[i].op_rgb > 4 || d->color[i].op_a > 4)) {
@@ -5653,7 +5689,7 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     return p;
 
 fail:
-    logf_("mfrp: pipeline %s+%s refused: %s", d->vs_name, d->fs_name, err);
+    logf_("mfrp: pipeline %s+%s refused: %s", d->vs_name, rp_fs_name(d), err);
     pthread_mutex_lock(&g_lock);
     rp_destroy_locked(p);
     pthread_mutex_unlock(&g_lock);
@@ -6341,8 +6377,10 @@ static void rp_share_key(const struct mfrp_pipeline_desc *d, struct rp_keybuf *k
     RP_KB(k, d->vs_size);
     RP_KB(k, d->fs_bitcode);
     RP_KB(k, d->fs_size);
+    /* no fragment function (fs_size 0): its name and constants do not matter */
+    const char *fs_name = d->fs_size ? d->fs_name : "-";
     rp_kb_put(k, d->vs_name ? d->vs_name : "", strlen(d->vs_name ? d->vs_name : "") + 1);
-    rp_kb_put(k, d->fs_name ? d->fs_name : "", strlen(d->fs_name ? d->fs_name : "") + 1);
+    rp_kb_put(k, fs_name ? fs_name : "", strlen(fs_name ? fs_name : "") + 1);
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
         const struct mfrp_color_desc *c = &d->color[i];
         const uint8_t b[8] = {c->blend, c->src_rgb, c->dst_rgb, c->op_rgb,
@@ -6367,7 +6405,7 @@ static void rp_share_key(const struct mfrp_pipeline_desc *d, struct rp_keybuf *k
         RP_KB(k, d->layout[i].step_rate);
     }
     for (unsigned s = 0; s < 2; s++) {
-        const struct mfcs_constants *c = s ? d->fs_constants : d->vs_constants;
+        const struct mfcs_constants *c = s ? (d->fs_size ? d->fs_constants : NULL) : d->vs_constants;
         const uint64_t none[2] = {0, 0};
         rp_kb_put(k, c ? c->set : none, sizeof(none));
         for (unsigned i = 0; c && i < 128; i++)
@@ -6379,7 +6417,10 @@ static void rp_share_key(const struct mfrp_pipeline_desc *d, struct rp_keybuf *k
  * with the same description if there is one (p is dropped), else p with its own copy of the
  * description, translation queued. */
 static bool rp_disk_key(const struct mfrp_pipeline_desc *d, uint8_t digest[32]) {
-    if (!d->vs_bitcode || !d->fs_bitcode || d->vs_linked_count || d->fs_linked_count) return false;
+    /* a pipeline without a fragment function (fs_size 0) is keyed by its vertex function; the
+     * empty fragment shader it stores (rp_null_fs) is the same for all of them */
+    if (!d->vs_bitcode || !d->fs_bitcode != !d->fs_size || d->vs_linked_count || d->fs_linked_count)
+        return false;
     /* The process-local key includes two bitcode addresses. Replace them
     * with nulls, retain the lengths and hash the actual modules instead. */
     struct mfrp_pipeline_desc stable = *d;
@@ -6394,7 +6435,7 @@ static bool rp_disk_key(const struct mfrp_pipeline_desc *d, uint8_t digest[32]) 
     _mesa_blake3_init(&b);
     _mesa_blake3_update(&b, k.b, k.n);
     _mesa_blake3_update(&b, d->vs_bitcode, d->vs_size);
-    _mesa_blake3_update(&b, d->fs_bitcode, d->fs_size);
+    if (d->fs_bitcode) _mesa_blake3_update(&b, d->fs_bitcode, d->fs_size);
     _mesa_blake3_final(&b, digest);
     free(k.b);
     return true;
@@ -6404,7 +6445,8 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
                                                 char *err, size_t err_size) {
     struct rp_keybuf k = {0};
     rp_share_key(d, &k);
-    if (k.oom || strlen(d->vs_name) >= sizeof(p->dname[0]) || strlen(d->fs_name) >= sizeof(p->dname[1]) ||
+    const char *fs_name = rp_fs_name(d);
+    if (k.oom || strlen(d->vs_name) >= sizeof(p->dname[0]) || strlen(fs_name) >= sizeof(p->dname[1]) ||
         !(p->ddesc = malloc(sizeof(*p->ddesc)))) {
         snprintf(err, err_size, k.oom || p->ddesc == NULL ? "out of memory" : "function name too long");
         free(k.b);
@@ -6431,7 +6473,7 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
     }
     *p->ddesc = *d;
     snprintf(p->dname[0], sizeof(p->dname[0]), "%s", d->vs_name);
-    snprintf(p->dname[1], sizeof(p->dname[1]), "%s", d->fs_name);
+    snprintf(p->dname[1], sizeof(p->dname[1]), "%s", fs_name);
     p->ddesc->vs_name = p->dname[0];
     p->ddesc->fs_name = p->dname[1];
     p->ddesc->vs_linked = p->ddesc->fs_linked = NULL;

@@ -54,5 +54,64 @@ int main(void)
    }
    mfrp_pipeline_destroy(p);
    puts("PASS UChar2 numeric and integer fetch, explicit fragment depth and late depth test");
+
+   /* No fragment function (RenderBox's mesh gradient depth pass): depth only, the colour
+    * attachment's writes and blending off, an empty fragment stage writing the rasterised Z. */
+   uint8_t with_fs[32], without_fs[32];
+   if (!rp_disk_key(&d, with_fs)) return 1;
+   d.fs_bitcode = NULL;
+   d.fs_size = 0;
+   d.fs_name = NULL;
+   d.color[0].blend = 1;
+   if (!rp_disk_key(&d, without_fs) || !memcmp(with_fs, without_fs, sizeof(with_fs))) {
+      fprintf(stderr, "depth-only pipeline disk key failed\n");
+      return 1;
+   }
+   p = mfrp_pipeline_create(&d, err, sizeof(err));
+   v = p ? rp_get_variant(p, &key, err, sizeof(err)) : NULL;
+   fs = v ? (const void *)v->rp.fs.prog_data : NULL;
+   struct mf_fs_inputs none = { .valid = true };
+   if (!fs || strcmp(p->name, "packed_vertex+-") || p->color[0].write_mask || p->color[0].blend ||
+       p->nrt != 1 || !p->fs.read_only || p->fs.tex_mask || p->fs.info.buffer_mask || p->fs.info.fb_fetch_mask ||
+       p->fs.info.render_target_mask || mfrp_pipeline_writes_memory(p) || fs->num_inputs ||
+       !fs->writes_z || !fs->writes_z_from_fep || !fs->disable_ez || !mf_pipeline_fs_inputs_equal(&v->rp, &none)) {
+      fprintf(stderr, "depth-only pipeline failed: %s\n", err);
+      return 1;
+   }
+   /* a draw of it into a colour + depth pass, and the job it submits */
+   struct mf_bo *rt = mf_bo_create(&g_dev, 64 * 1024, "colour"), *vb = mf_bo_create(&g_dev, 4096, "vertices");
+   if (!rt || !vb) return 1;
+   static const uint8_t tri[12] = { 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0 };
+   memcpy(vb->map, tri, sizeof(tri));
+   struct mfrp_pass_desc pd = { .width = 64, .height = 64 };
+   pd.color[0] = (struct mfrp_attachment){ .pixel_format = 81, .handle = rt->handle, .va = rt->offset, .width = 64,
+                                           .height = 64, .pitch = 256, .load = 2, .store = 1 };
+   pd.depth = (struct mfrp_attachment){ .pixel_format = 252, .load = 2, .clear = { 1.0 } };
+   struct mfrp_draw_state st = { .pipeline = p, .depth_compare = 1, .depth_write = 1 };
+   st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = sizeof(tri) };
+   st.viewport[2] = 64;
+   st.viewport[3] = 64;
+   st.viewport[5] = 1;
+   const struct mfrp_draw dr = { .primitive = 3, .vertex_count = 3, .instance_count = 1 };
+   struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+   if (!ps || !mfrp_draw(ps, &st, &dr, err, sizeof(err)) || !mfrp_pass_end(ps, NULL, err, sizeof(err)) ||
+       mf_validate_submit(&g_dev, &gpu.cl[gpu.cl_count - 1], gpu.bos, gpu.bo_count, NULL, stderr)) {
+      fprintf(stderr, "depth-only draw failed: %s\n", err);
+      return 1;
+   }
+   mfrp_pipeline_destroy(p);
+   mf_bo_destroy(&g_dev, rt);
+   mf_bo_destroy(&g_dev, vb);
+   puts("PASS pipeline without a fragment function: depth only, no colour writes, draw validates");
+
+   d.rasterization_enabled = 0;
+   if (mfrp_pipeline_create(&d, err, sizeof(err)) || !strstr(err, "rasterization disabled")) {
+      fprintf(stderr, "vertex-only pipeline was not refused: %s\n", err);
+      return 1;
+   }
+   d.rasterization_enabled = 1;
+   d.fs_size = 16;
+   if (mfrp_pipeline_create(&d, err, sizeof(err))) return 1;
+   puts("PASS vertex-only pipelines and fragment sizes without a function refused");
    return 0;
 }
