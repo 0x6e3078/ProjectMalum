@@ -42,7 +42,7 @@ xcrun clang $CFLAGS -I"$root/tests/graphics" -c "$root/tests/graphics/command_de
 xcrun ar rcs libdiagnostics.a validation.o decoder.o clif.o dump42.o dump71.o
 
 # Exercise internal pass and cache operations with an offline GPU.
-for name in mip_cache depth_stencil; do
+for name in mip_cache depth_stencil async_pass; do
     xcrun clang $CFLAGS -Wl,-dead_strip -fsanitize=address,undefined -fno-sanitize-recover=all \
         "$root/tests/graphics/test_$name.c" -o "$name" "$out/lib/libair2nir.a" \
         "$out/lib/libmfv3d.a" libdiagnostics.a "$out/lib/libmalum_mesa.a" "${libs[@]}" -framework IOKit

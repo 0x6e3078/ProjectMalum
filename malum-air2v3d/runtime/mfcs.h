@@ -465,10 +465,19 @@ uint32_t mfrp_debug_pass_barriers(const struct mfrp_pass *pass);
  * A pass with CPU-visible side effects may still require an immediate wait. */
 struct mfrp_ticket {
     uint32_t outstanding, failed;
+    uint32_t queued; /* passes queued with it so far: the last pass ended queued if this moved */
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
 void mfrp_wait_resource(uint32_t handle);
+/* Whether a queued pass still uses the allocation (mfrp_wait_resource would wait). */
+int mfrp_resource_busy(uint32_t handle);
+/* GPU-ordered passes (off by default): texture copies for sampling are queued
+ * behind the jobs that write their sources instead of running at once after a
+ * wait, and a pass is queued behind earlier passes on the same resources
+ * without a wait when the kernel does its cache maintenance. CPU access
+ * (mfrp_wait_resource, mfrp_finish) still waits. */
+void mfrp_set_async(int on);
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);
 /* Finish encoding. A queued pass owns all its scratch until retirement. */

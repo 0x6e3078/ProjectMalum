@@ -237,6 +237,52 @@ bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64
     return !post || sync_handles(k, s->bo_handles, s->bo_handle_count, s->bo_nosync_mask);
 }
 
+uint64_t mf_iokit_submit_tfu_async(struct mf_iokit *k, const struct mf_submit_tfu *s) {
+    MalumQueuedTfu r2;
+    memset(&r2, 0, sizeof(r2));
+    for (uint32_t i = 0; i < 4; i++) {
+        if (!s->bo_handles[i]) continue;
+        /* Nobody waits for this job, so nobody could sync its output afterwards. */
+        if (!(s->bo_post_nosync_mask & (1u << i))) return 0;
+        r2.bo_handles[r2.bo_count++] = s->bo_handles[i];
+    }
+    /* The source's CPU writes precede this call. Lines an earlier queued job
+     * writes are already clean (its own pre-sync), so cleaning them now
+     * cannot overwrite its output. */
+    if (!sync_handles(k, s->bo_handles, 4, s->bo_pre_nosync_mask)) return 0;
+    r2.tfu = (MalumTfuJob){
+        .icfg = s->icfg,
+        .iia = s->iia,
+        .iis = s->iis,
+        .ica = s->ica,
+        .iua = s->iua,
+        .ioa = s->ioa,
+        .ios = s->ios,
+        .ioc = s->v71_ioc,
+        .coef = {s->coef[0], s->coef[1], s->coef[2], s->coef[3]},
+    };
+    uint64_t seq = 0;
+    uint32_t oc = 1;
+    uint64_t t0 = mf_perf_now_ns();
+    kern_return_t kr =
+        IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
+    if (kr == kIOReturnBusy && k->last_seqno) {
+        mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
+        (void)v2_wait(k, k->last_seqno); /* the queue is full: let it drain, as for CL */
+        oc = 1;
+        seq = 0;
+        t0 = mf_perf_now_ns();
+        kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_TFU2, NULL, 0, &r2, sizeof(r2), &seq, &oc, NULL, NULL);
+    }
+    mf_perf_record_kcall(MF_PERF_K_TFU, mf_perf_now_ns() - t0, 0);
+    if (kr != KERN_SUCCESS || !seq) {
+        k->last_kr = kr;
+        return 0;
+    }
+    k->last_seqno = seq;
+    return seq;
+}
+
 static bool io_submit_cl(void *ctx, const struct mf_submit_cl *s) {
     struct mf_iokit *k = ctx;
     if (s->bo_handle_count <= MALUM_JOB_BUFFERS) {

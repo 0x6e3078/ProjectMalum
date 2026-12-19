@@ -673,24 +673,40 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     r->_contentGen = ++gMalumTexGen;
     rv_tex_damage_all(r);
 }
-/* a draw whose rectangles the caller reports to rv_sd_draw() */
-static inline void rv_tex_finish_gpu_draw(MalumV3DTexture *t, int skippedPostSync, uint64_t gen) {
+/* Another process that reads this surface on the GPU (the iOS Simulator's display blitter,
+ * any client caching per IOSurface) only sees a new frame when the seed moves; Apple's
+ * driver bumps it after each GPU write. IOSurfaceIncrementSeed is not exported, but an
+ * (AvoidSync) write lock/unlock bumps it. WindowServer's own surfaces keep their
+ * damage tracking instead. "seedbump" in malum_off: off. */
+static inline void rv_tex_bump_seed(MalumV3DTexture *r) {
+    if (r->_iosurface && !gIsWindowServer && !rv_off("seedbump") &&
+        IOSurfaceLock(r->_iosurface, 2u /* kIOSurfaceLockAvoidSync */, NULL) == KERN_SUCCESS)
+        IOSurfaceUnlock(r->_iosurface, 2u, NULL);
+}
+/* a draw whose rectangles the caller reports to rv_sd_draw(). Without 'bump' the GPU is still
+ * drawing (a queued pass): the caller moves the seed once it is done (rv_tex_seed_done). */
+static inline void rv_tex_finish_gpu_draw_ex(MalumV3DTexture *t, int skippedPostSync, uint64_t gen,
+                                             int bump) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
     r->_cpuDirty = 0;
     r->_gpuNeedsCpuSync = skippedPostSync ? 1 : 0;
     r->_uifDirty = 1;
     if (t != r) t->_uifDirty = 1;
-    /* Another process that reads this surface on the GPU (the iOS Simulator's display blitter,
-     * any client caching per IOSurface) only sees a new frame when the seed moves; Apple's
-     * driver bumps it after each GPU write. IOSurfaceIncrementSeed is not exported, but an
-     * (AvoidSync) write lock/unlock bumps it. WindowServer's own surfaces keep their
-     * damage tracking instead. "seedbump" in malum_off: off. */
-    if (r->_iosurface && !gIsWindowServer && !rv_off("seedbump") &&
-        IOSurfaceLock(r->_iosurface, 2u /* kIOSurfaceLockAvoidSync */, NULL) == KERN_SUCCESS)
-        IOSurfaceUnlock(r->_iosurface, 2u, NULL);
+    if (bump) rv_tex_bump_seed(r);
     if (r->_iosurface) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
     r->_contentGen = gen;
+}
+static inline void rv_tex_finish_gpu_draw(MalumV3DTexture *t, int skippedPostSync, uint64_t gen) {
+    rv_tex_finish_gpu_draw_ex(t, skippedPostSync, gen, 1);
+}
+/* The seed move rv_tex_finish_gpu_draw_ex left out, after the GPU finished. A move by anyone
+ * else since then still reads as their write (rv_tex_refresh_iosurf). */
+static inline void rv_tex_seed_done(MalumV3DTexture *r) {
+    if (!r || !r->_iosurface) return;
+    const uint32_t before = IOSurfaceGetSeed(r->_iosurface);
+    rv_tex_bump_seed(r);
+    if (before == r->_lastIosurfSeed) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
 }
 static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_finish_gpu_draw(t, skippedPostSync, ++gMalumTexGen);
@@ -699,10 +715,17 @@ static inline void rv_tex_mark_gpu_wrote(MalumV3DTexture *t, int skippedPostSync
     rv_tex_mark_gpu_drew(t, skippedPostSync);
     rv_tex_damage_all(t);
 }
+/* "asyncpass" in malum_off: an application's passes wait as before - for their mirrors'
+ * writeback, and on IOSurface targets - and texture copies and dependent passes run after a
+ * CPU wait (mfrp_set_async). Without it, those wait only where the CPU needs the result. */
+static inline int rv_async_passes(void) {
+    return !rv_off("asyncpass");
+}
 static inline void rv_tex_sync_for_cpu(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
-    if (gIsWindowServer && r->_iosurface) mfrp_desktop_barrier();
+    /* any import of the surface may be queued (an application's, with asyncpass) */
+    if (r->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
     mfrp_wait_resource(r->_boHandle);
     if (r->_gpuNeedsCpuSync && r->_boHandle && r->_conn) {
         uint64_t t0 = rv_uptime_ns();
@@ -996,6 +1019,11 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     id _commitHandlers[8];
     int _commitCount;
     struct mfrp_ticket _renderTicket;
+    /* IOSurface targets of queued passes (asyncpass, applications): their seeds move once the
+     * passes are done (rv_render_barrier), so other readers do not take a frame still drawn */
+#define RV_CB_MAX_SEEDS 16
+    MalumV3DTexture *_rvSeedTex[RV_CB_MAX_SEEDS];
+    int _rvSeedCount;
     char _rvErr[256];          /* first GPU work failure: status Error, -error describes it */
     double _gpuStart, _gpuEnd; /* host seconds (mach_absolute_time base) */
     /* presentDrawable: (applications): presented when the command buffer is scheduled */
@@ -1030,6 +1058,7 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
 - (void)setLabel:(NSString *)label;
 - (NSError *)error;
 @end
+static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
 
 @interface MalumV3DBlitCommandEncoder : NSObject {
   @public
@@ -4432,7 +4461,7 @@ static int gRvMapLock;
 static void rv_heap_release_range(MalumV3DHeap *h, NSUInteger off);
 /* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
 static void *rv_buf_cpu(MalumV3DBuffer *b) {
-    if (gIsWindowServer && b && b->_iosurface) mfrp_desktop_barrier();
+    if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
     if (b) mfrp_wait_resource(b->_boHandle);
     if (!b || b->_contents || (!b->_rvNoMap && !b->_rvHeap)) return b ? b->_contents : NULL;
     if (b->_rvHeap) {
@@ -4789,6 +4818,21 @@ static void rv_buf_upload(MalumV3DBuffer *b) {
     uint64_t sh = b->_mirHandle;
     IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
 }
+/* The same for a pass that may queue behind earlier ones (asyncpass). A mirror a queued pass
+ * still reads (only passes that do not write their mirrors queue) keeps its bytes when host
+ * memory holds the same, and otherwise is overwritten once that pass is done. Called with the
+ * render back end locked only after it drained (rp_split), when nothing is queued. */
+static void rv_buf_upload_ordered(MalumV3DBuffer *b) {
+    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    if (mfrp_resource_busy(b->_mirHandle)) {
+        rv_mir_lock();
+        const int same = !memcmp(b->_mirMap, b->_contents, b->_length);
+        rv_mir_unlock();
+        if (same) return;
+        mfrp_wait_resource(b->_mirHandle);
+    }
+    rv_buf_upload(b);
+}
 static void rv_buf_writeback(MalumV3DBuffer *b) {
     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
     /* only what differs: the application's memory may be read-only (a constant table) */
@@ -4883,8 +4927,14 @@ static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
     if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length));
 }
 static void rv_mirror_upload(struct rv_mirror_set *ms) {
-    for (NSUInteger i = 0; i < ms->n; ++i)
-        rv_buf_upload(ms->b[i]);
+    /* a queued render pass may still read one of the mirrors (asyncpass) */
+    const int ordered = rv_async_passes();
+    for (NSUInteger i = 0; i < ms->n; ++i) {
+        if (ordered)
+            rv_buf_upload_ordered(ms->b[i]);
+        else
+            rv_buf_upload(ms->b[i]);
+    }
 }
 /* Render passes can submit during a draw as well as at barriers. Prepare only
  * newly retained mirrors: uploading again could overwrite a prior GPU store.
@@ -4892,8 +4942,13 @@ static void rv_mirror_upload(struct rv_mirror_set *ms) {
  * lock and the kernel cache-sync selector, never the Metal backend. */
 static void rv_mirror_prepare_render(void *ctx) {
     struct rv_mirror_set *ms = ctx;
-    for (; ms->uploaded < ms->n; ++ms->uploaded)
-        rv_buf_upload(ms->b[ms->uploaded]);
+    const int ordered = rv_async_passes();
+    for (; ms->uploaded < ms->n; ++ms->uploaded) {
+        if (ordered)
+            rv_buf_upload_ordered(ms->b[ms->uploaded]);
+        else
+            rv_buf_upload(ms->b[ms->uploaded]);
+    }
 }
 static void rv_mirror_writeback(struct rv_mirror_set *ms) {
     for (NSUInteger i = 0; i < ms->n; ++i)
@@ -5241,6 +5296,11 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
     if (gIsWindowServer) mfrp_desktop_barrier();
     mfws_flush();
     uint8_t *pixels = (uint8_t *)root->_contents + plan.offset;
+    if (output) {
+        /* the reader takes what a queued pass draws (asyncpass also queues IOSurface targets) */
+        if (root->_iosurface && rv_async_passes()) mfrp_desktop_barrier();
+        mfrp_wait_resource(root->_boHandle);
+    }
     if (input) {
         rv_tex_sync_for_cpu(t);
         malum_copy_rows(plan, pixels, plan.texture, input, plan.host);
@@ -10556,6 +10616,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     } else if (!mfcs_init(gDev.conn)) {
         [self rvFail:"render pass: V3D back end unavailable"];
     } else {
+        mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */
         _pass = mfrp_pass_begin(&pd, err, sizeof(err));
         if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
         if (!_pass) {
@@ -11338,20 +11399,30 @@ RV_TILE_SETTERS
     }
     char err[360];
     uint64_t us = 0;
+    const int async = rv_async_passes();
+    mfrp_set_async(async);
     rv_mirror_prepare_render(&_mir);
     _mir.uploaded = 0;
     const double t0 = rv_host_seconds();
-    // Mirrors require CPU writeback now. A private target can keep the
-    // tile lists, constants and texture copies alive until its last use.
+    const BOOL passWrites = _passWrites;
+    _passWrites = NO;
+    // Mirrors written by the pass require CPU writeback now. A private target
+    // can keep the tile lists, constants and texture copies alive until its
+    // last use. With asyncpass so can a pass that only reads its mirrors (no
+    // writeback, see below), and an application's IOSurface target, whose seed
+    // moves when the pass is done (rv_render_barrier: before -commit returns,
+    // any CPU access, blit, event or barrier).
     MalumV3DTexture *root = rv_tex_root(_colorTexs[0]);
-    if (!_mir.n && _cb && root && !root->_parentBuf && !root->_iosurface && !_resolveTexs[0] &&
-        _pd.color[0].store)
+    const BOOL mirOK = !_mir.n || (async && !passWrites && !rv_off("rpwb"));
+    const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
+    const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
+    if (mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store)
         mfrp_enqueue(p, &_cb->_renderTicket);
     uint64_t stored;
     const int ok = rv_end_color_pass(p, root, &stored, &us, err, sizeof(err));
     const double t1 = rv_host_seconds();
-    const BOOL passWrites = _passWrites;
-    _passWrites = NO;
+    /* the pass is still on the GPU (rp_submit_render queued it) */
+    const BOOL queued = _cb && __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) != queuedBefore;
     if (ok) {
         /* A read-only pass stored nothing, and host memory may already hold newer CPU writes
          * (SimMetalHost: the simulated app's next frame), which a memcmp writeback would revert. */
@@ -11379,7 +11450,11 @@ RV_TILE_SETTERS
             rv_tex_mark_gpu_wrote(_zsTexs[1], gIsWindowServer ? 1 : 0);
         for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
             if (_colorTexs[i]) {
-                rv_tex_finish_gpu_draw(_colorTexs[i], gIsWindowServer ? 1 : 0, i ? ++gMalumTexGen : stored);
+                MalumV3DTexture *r = rv_tex_root(_colorTexs[i]);
+                const int later = queued && r->_iosurface && !gIsWindowServer;
+                rv_tex_finish_gpu_draw_ex(_colorTexs[i], gIsWindowServer ? 1 : 0, i ? ++gMalumTexGen : stored,
+                                          !later);
+                if (later) rv_cb_seed_later(_cb, r);
                 rv_tex_damage_all(_colorTexs[i]);
             }
             if (_resolveTexs[i] && _pd.color[i].resolve)
@@ -11981,11 +12056,29 @@ static void rv_q_wake(void *ctx, uint64_t v) {
     rv_q_request(q);
     [q release];
 }
+/* Moves the seeds of the IOSurfaces queued passes drew (rv_cb_seed_later): they are done. */
+static void rv_cb_seeds_done(MalumV3DCommandBuffer *cb) {
+    const int n = cb->_rvSeedCount;
+    cb->_rvSeedCount = 0;
+    for (int i = 0; i < n; ++i) {
+        rv_tex_seed_done(cb->_rvSeedTex[i]);
+        [cb->_rvSeedTex[i] release];
+        cb->_rvSeedTex[i] = nil;
+    }
+}
 /* Runs cb's ops from where it stopped; NO when a wait is not satisfied yet (the queue runs again
  * when the event gets there). */
 static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
     if (!mfrp_finish(&cb->_renderTicket) && !cb->_rvErr[0])
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
+    rv_cb_seeds_done(cb);
+}
+/* r (an IOSurface texture's root) was the target of a pass that is still queued */
+static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r) {
+    for (int i = 0; i < cb->_rvSeedCount; ++i)
+        if (cb->_rvSeedTex[i] == r) return;
+    if (cb->_rvSeedCount == RV_CB_MAX_SEEDS) rv_render_barrier(cb);
+    cb->_rvSeedTex[cb->_rvSeedCount++] = [r retain];
 }
 
 /* A bounded wait (-encodeWaitForEvent:value:timeout:) that has not been satisfied: YES once its
@@ -12111,6 +12204,7 @@ MALUM_COMMAND_ERRORS("command buffer")
 }
 - (void)dealloc {
     mfrp_finish(&_renderTicket);
+    rv_cb_seeds_done(self);
     for (int i = 0; i < _schedCount; ++i) if (_schedHandlers[i]) [_schedHandlers[i] release];
     for (int i = 0; i < _doneCount; ++i) if (_doneHandlers[i]) [_doneHandlers[i] release];
     for (int i = 0; i < _commitCount; ++i)
