@@ -417,6 +417,17 @@ CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # _wimg_to_pte: mov x8, x0; mov x0, #0x1c; movk x0, #0x60, lsl #48; and w8, w8, #0xff
     (WIMG_TO_PTE_VA, (0xAA0003E8, 0xD2800380, 0xF2E00C00, 0x12001D08), "a76_wimg_to_pte_hook"),
 )
+# In-place rewrites: (site VA, original words, new words). VM_MEM_NOT_CACHEABLE | VM_MEM_WRITE_THROUGH = 0xc.
+CACHE_PATCHES: tuple[tuple[int, tuple[int, ...], tuple[int, ...]], ...] = (
+    # _pmap_set_cache_attributes_priv flushes the page to PoC only when the new wimg (w25) is VM_WIMG_RT
+    # (0x16) and the old one (w22) is not: cmp w25, #0x16; b.ne skip; cmp w22, #0x16; b.eq skip. Flush
+    # for every non-write-back wimg instead: tst w25, #0xc; b.eq skip (same target, 0xfffffe000a0923ac).
+    (0xFFFFFE000A0924DC, (0x71005B3F, 0x54FFF661, 0x71005ADF, 0x54FFF620),
+     (0x721E073F, 0x54FFF660, NOP_INSN, NOP_INSN)),
+    # _pmap_batch_set_cache_attributes_internal enables its pass-3 flush (w8) only for new wimg (w23) RT,
+    # old (w25) not RT: cmp w23, #0x16; ccmp w25, #0x16, #4, eq; cset w8, ne. Becomes tst w23, #0xc; cset w8, ne.
+    (0xFFFFFE000A0925A8, (0x71005AFF, 0x7A560B24, 0x1A9F07E8), (0x721E06FF, 0x1A9F07E8, NOP_INSN)),
+)
 # Kernel addresses a76_cache.S refers to. The six globals are the ones pmap's own phystokv() (ptov_table
 # {pa, va, len} x 8, then gPhysBase/gVirtBase/real_phys_size) and pa_valid() (vm_first/last_phys) read
 # in 26B131, at these addresses and with this layout.
@@ -468,7 +479,9 @@ ASSERT(SIZEOF(.extra) == 0, "a76_cache.S must be pure .text")
 def ensure_cache_support(
     kc: bytearray, code: bytes, syms: dict[str, int], *, allow_already_patched: bool = False
 ) -> int:
-    """Install a76_cache.S at CACHE_VA and route XNU's cache routines into it; return the sites patched.
+    """Install a76_cache.S at CACHE_VA, route XNU's cache routines into it and apply CACHE_PATCHES.
+
+    Returns the number of sites this call patched.
 
     Every site is checked before anything is written. With allow_already_patched (--reinject) a site that
     already branches into the cache slot is accepted and re-pointed at the current code.
@@ -484,9 +497,19 @@ def ensure_cache_support(
         elif not (allow_already_patched and tgt is not None and lo <= tgt < hi and got[1:] == orig[1:]):
             raise RuntimeError(f"unexpected cache-maintenance site {va:#x}: {[hex(w) for w in got]}")
         routes.append((va, syms[sym]))
+    rewrites: list[tuple[int, tuple[int, ...]]] = []
+    for va, orig, new in CACHE_PATCHES:
+        got = struct.unpack_from(f"<{len(orig)}I", kc, off(va))
+        if got == orig:
+            fresh += 1
+            rewrites.append((va, new))
+        elif not (allow_already_patched and got == new):
+            raise RuntimeError(f"unexpected cache-attribute site {va:#x}: {[hex(w) for w in got]}")
     kc[off(lo):off(hi)] = code + struct.pack("<I", NOP_INSN) * ((CACHE_SLOT - len(code)) // 4)
     for va, target in routes:
         wr32(kc, va, enc_b(va, target))
+    for va, new in rewrites:
+        struct.pack_into(f"<{len(new)}I", kc, off(va), *new)
     return fresh
 
 
@@ -694,7 +717,7 @@ def main(argv: list[str] | None = None) -> None:
         )
     cache_new = ensure_cache_support(kc, cache_code, cache_syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
-          f"{cache_new} of {len(CACHE_HOOKS)} hook sites newly patched")
+          f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)

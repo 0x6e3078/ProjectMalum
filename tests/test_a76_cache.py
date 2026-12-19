@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,10 +20,11 @@ NOP = 0xD503201F
 
 def image() -> bytearray:
     """Synthetic kernelcache with every hook site holding its original 26B131 words."""
-    end = max(m.off(va) + 4 * len(orig) for va, orig, _ in m.CACHE_HOOKS)
+    sites = [(va, orig) for va, orig, _ in (*m.CACHE_HOOKS, *m.CACHE_PATCHES)]
+    end = max(m.off(va) + 4 * len(orig) for va, orig in sites)
     kc = bytearray(max(end, m.off(m.CACHE_VA + m.CACHE_SLOT)) + 0x100)
     kc[m.off(m.CACHE_VA):m.off(m.CACHE_VA) + 16] = b"\xa5" * 16  # stale bytes the install must replace
-    for va, orig, _ in m.CACHE_HOOKS:
+    for va, orig in sites:
         struct.pack_into(f"<{len(orig)}I", kc, m.off(va), *orig)
     return kc
 
@@ -41,11 +43,13 @@ class TestCacheSlot(unittest.TestCase):
     def test_install_routes_every_site(self) -> None:
         kc = image()
         code, syms = fake_code()
-        self.assertEqual(m.ensure_cache_support(kc, code, syms), len(m.CACHE_HOOKS))
+        self.assertEqual(m.ensure_cache_support(kc, code, syms), len(m.CACHE_HOOKS) + len(m.CACHE_PATCHES))
         for va, orig, sym in m.CACHE_HOOKS:
             got = struct.unpack_from(f"<{len(orig)}I", kc, m.off(va))
             self.assertEqual(got[0], m.enc_b(va, syms[sym]))
             self.assertEqual(got[1:], orig[1:])
+        for va, orig, new in m.CACHE_PATCHES:
+            self.assertEqual(struct.unpack_from(f"<{len(new)}I", kc, m.off(va)), new)
         slot = kc[m.off(m.CACHE_VA):m.off(m.CACHE_VA) + m.CACHE_SLOT]
         self.assertEqual(bytes(slot[:len(code)]), code)
         self.assertEqual(set(struct.unpack(f"<{(m.CACHE_SLOT - len(code)) // 4}I", slot[len(code):])), {NOP})
@@ -68,7 +72,7 @@ class TestCacheSlot(unittest.TestCase):
             self.assertEqual(m.rd32(kc, va), m.enc_b(va, moved[sym]))
 
     def test_unknown_site_is_refused_before_any_write(self) -> None:
-        for va, orig, _ in m.CACHE_HOOKS:
+        for va, orig, _ in (*m.CACHE_HOOKS, *m.CACHE_PATCHES):
             kc = image()
             struct.pack_into("<I", kc, m.off(va) + 4 * (len(orig) - 1), NOP)
             before = bytes(kc)
@@ -90,6 +94,26 @@ class TestCacheLink(unittest.TestCase):
         words = struct.unpack(f"<{len(code) // 4}I", code)
         self.assertIn(0xD53B0029, words)  # mrs x9, ctr_el0: the stride comes from DminLine
         self.assertNotIn(0x91020000, words)  # add x0, x0, #0x80: no fixed 128-byte stride
+
+    def test_attribute_rewrites_match_assembler(self) -> None:
+        # b.eq keeps the original b.ne's offset, so it is checked as a raw word.
+        sources = {
+            0xFFFFFE000A0924DC: ("tst w25, #0xc", None, "nop", "nop"),
+            0xFFFFFE000A0925A8: ("tst w23, #0xc", "cset w8, ne", "nop"),
+        }
+        patches = {va: new for va, _, new in m.CACHE_PATCHES}
+        self.assertEqual(set(patches), set(sources))
+        self.assertEqual(patches[0xFFFFFE000A0924DC][1], 0x54FFF660)  # b.eq 0xfffffe000a0923ac
+        with tempfile.TemporaryDirectory() as td:
+            for va, lines in sources.items():
+                src, obj, bin_ = (Path(td) / f"{va:x}.{e}" for e in ("S", "o", "bin"))
+                src.write_text("\n".join(line or "nop" for line in lines) + "\n")
+                subprocess.run(["aarch64-linux-gnu-as", str(src), "-o", str(obj)], check=True)
+                subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(obj), str(bin_)], check=True)
+                words = struct.unpack(f"<{len(lines)}I", bin_.read_bytes())
+                for got, want, line in zip(words, patches[va], lines):
+                    if line is not None:
+                        self.assertEqual(got, want, line)
 
     def test_kernel_references_resolve(self) -> None:
         with tempfile.TemporaryDirectory() as td:
