@@ -10,7 +10,10 @@ graphics sources, tests, GPU and HDMI drivers are copyright 2026 pectin contribu
 under the [MIT license](licenses/pectin.txt). The same applies to every other file
 whose header says it was ported from Pectin, at the commit it names (for example
 the power button, NVMe host memory buffer, SD hot-plug, Wi-Fi and `tools/boot/`
-ports). They include work derived from
+ports). Ports into existing files that do not carry a header credit name the Pectin
+commit in their commit message instead: the FairPlay text-crypter stub in
+`malum-xlate/inject_el1_shim.py` and the `/product/util`, `machine-timeouts` and `/pram`
+device-tree changes in `malum-xlate/malum_pack.py` (Pectin 967b21c). They include work derived from
 [Cam396's original Project Malum](LICENSE).
 The shared request definitions live in `malum-kext/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
