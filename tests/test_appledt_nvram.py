@@ -78,6 +78,21 @@ class TestDeviceTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_v3d_node(tree)
 
+    def test_drop_product_util(self):
+        from malum_pack import drop_product_util
+
+        util = node([prop("name", b"util\0"), prop("regions", bytes(84))], [node([prop("name", b"part\0")])])
+        usb = node([prop("name", b"usb-device\0")])
+        product = node([prop("name", b"product\0"), prop("product-name", b"x\0")], [usb, util])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [product]))
+        self.assertIn("/device-tree/product/util/part", dt.nodes)
+        self.assertTrue(drop_product_util(dt))
+        tree = appledt.DeviceTree(dt.serialize())
+        self.assertEqual(tree.children["/device-tree/product"], ["/device-tree/product/usb-device"])
+        self.assertFalse(any(p.startswith("/device-tree/product/util") for p in tree.nodes))
+        self.assertEqual(tree.get("/device-tree/product", "product-name"), b"x\0")
+        self.assertFalse(drop_product_util(tree))
+
     def test_round_trip_is_identical(self) -> None:
         blob = sample_dt()
         self.assertEqual(appledt.DeviceTree(blob).serialize(), blob)

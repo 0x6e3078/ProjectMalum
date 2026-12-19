@@ -118,6 +118,27 @@ def set_pi5_timebase(dt: DeviceTree) -> None:
         dt.put_u64(cpu, "fixed-frequency", 24_000_000)
 
 
+def drop_product_util(dt: DeviceTree) -> bool:
+    """Remove /product/util, the Apple Virtual Platform util-storage region map; True if it was there.
+
+    Only AppleVirtIOUtilStorageDevice uses it, and that matches a VirtIO device the Pi does not have.
+    But AppleNVMe.framework reports panic-log access as soon as IODeviceTree:/product/util exists, so
+    DumpPanic asks for the NVMe panic-log namespace service, which no driver publishes, and _os_crash()es
+    on every launch (KeepAlive restarts it about every 2 min). Without the node it looks for a panic-log
+    partition in IOMedia, finds none and carries on. Ported from Pectin (github.com/Cosmo/pectin, 967b21c).
+    """
+    path = "/device-tree/product/util"
+    if path not in dt.nodes:
+        return False
+    dt.children["/device-tree/product"].remove(path)
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        pending.extend(dt.children.pop(current, ()))
+        del dt.nodes[current]
+    return True
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
@@ -332,6 +353,8 @@ def main():
     dt.set("/device-tree/product", "product-name", b"Raspberry Pi 5\x00")
     dt.set("/device-tree/product", "product-description", b"Raspberry Pi 5 running Project Malum\x00")
     dt.put("/device-tree/product", "product-soc-name", b"Broadcom BCM2712\x00")
+    if drop_product_util(dt):
+        print("[PI5-M27] DT: dropped /product/util (no AVP util storage on Pi 5)")
 
     # 4 Cortex-A76 cores (vmpidr_el2 virtualizes MPIDR=0..3 so cpuN/reg stays 0..3!)
     for i in range(4, 32):
