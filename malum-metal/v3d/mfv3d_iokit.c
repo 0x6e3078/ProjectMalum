@@ -105,6 +105,10 @@ void mf_iokit_describe_wait(const struct mf_iokit *k, char *buf, size_t size) {
         } else if (at) {
             MF_APPEND(", list at 0x%08llx%s", (unsigned long long)at,
                       (flags & MALUM_FAILF_MOVING) ? " still moving" : " stuck");
+            const unsigned where = (flags >> MALUM_FAILF_WHERE_SHIFT) & MALUM_FAILF_WHERE_MASK;
+            if (where)
+                MF_APPEND(" in the %s +0x%x (handle %u)", malum_fail_where(where), (unsigned)(bo >> 32),
+                          (unsigned)bo);
         }
         MF_APPEND(", ct0cs 0x%x ct1cs 0x%x%s", (unsigned)((d >> 32) & 0xffff), (unsigned)(d >> 48),
                   (flags & MALUM_FAILF_BLOCKED) ? ", reset FAILED"

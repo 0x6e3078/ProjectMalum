@@ -45,6 +45,7 @@ struct PerfStats {
     uint64_t soft_faults;    /* page-table faults running control lists were let past */
     uint64_t soft_fault_jobs;
     uint64_t soft_muted_jobs; /* jobs whose later faults no longer woke the driver */
+    uint64_t late_rcl_jobs;   /* render lists that ended in the grace after their deadline */
 };
 
 void query_info(DeviceInfo &out) noexcept;

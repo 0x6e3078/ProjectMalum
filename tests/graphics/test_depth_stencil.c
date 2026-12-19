@@ -142,16 +142,73 @@ int main(void)
       .pixel_format = 252, .handle = bo->handle, .va = bo->offset, .width = pd.width, .height = pd.height,
       .pitch = 320, .layer_stride = 16384, .load = 1, .store = 1
    };
-   pd.stencil = (struct mfrp_attachment){
-      .pixel_format = 253, .handle = bo->handle, .va = bo->offset, .width = pd.width, .height = pd.height,
-      .offset = 32768, .pitch = 128, .layer_stride = 8192, .load = 1, .store = 1
-   };
+   pd.stencil = (struct mfrp_attachment){.pixel_format = 253,
+                                         .handle = bo->handle,
+                                         .va = bo->offset,
+                                         .width = pd.width,
+                                         .height = pd.height,
+                                         .offset = 32768,
+                                         .pitch = mfrp_s8_pitch(65, 47),
+                                         .layer_stride = 12288,
+                                         .load = 1,
+                                         .store = 1};
+   /* Stencil8 is UIF S8: 48 padded rows of 128 bytes fit 47 rows of a wider pitch */
+   CHECK(pd.stencil.pitch == 192);
    struct mfrp_pass *pass = mfrp_pass_begin(&pd, err, sizeof(err));
-   CHECK(pass && pass->job.zs[0].layer_stride == 16384 && pass->job.zs[1].layer_stride == 8192);
+   CHECK(pass && pass->job.zs[0].layer_stride == 16384 && pass->job.zs[1].layer_stride == 12288);
    CHECK(pass->job.zs[1].surf.offset == 32768 && pass->job.zs[1].surf.stride == 128);
+   CHECK(pass->job.zs[1].surf.tiling == MF_TILING_UIF_NO_XOR && pass->job.zs[1].surf.padded_height_ub == 3);
    CHECK(mfrp_pass_end(pass, NULL, err, sizeof(err)));
    CHECK(!mf_validate_submit(&g_dev, &gpu.cl[gpu.cl_count - 1], gpu.bos, gpu.bo_count, NULL, stderr));
-   pd.stencil.layer_stride = 4096;
+   pd.stencil.layer_stride = 8192; /* under one image */
+   CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)));
+   pd.stencil.layer_stride = 12288 + 16;
+   CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)));
+
+   /* A Stencil8 alone with narrow last tiles (131 = 2 x 64 + 3, 156 = 4 x 32 + 28), the
+    * pass shape whose raster S8 store stopped the render list on the Pi. */
+   pd.layers = 1;
+   pd.width = 131;
+   pd.height = 156;
+   memset(&pd.depth, 0, sizeof(pd.depth));
+   pd.stencil = (struct mfrp_attachment){.pixel_format = 253,
+                                         .handle = bo->handle,
+                                         .va = bo->offset,
+                                         .width = 131,
+                                         .height = 156,
+                                         .offset = 65536,
+                                         .pitch = mfrp_s8_pitch(131, 156),
+                                         .load = 1,
+                                         .store = 1};
+   CHECK(pd.stencil.pitch == 256 &&
+         pd.stencil.pitch * 156 >= mf_surface_uif_size_fmt(131, 156, MF_FORMAT_S8));
+   pass = mfrp_pass_begin(&pd, err, sizeof(err));
+   CHECK(pass && !pass->job.zs[0].surf.bo && pass->job.zs[1].surf.bo);
+   const uint8_t *p = pass->job.indirect.base;
+   CHECK(mfrp_pass_end(pass, NULL, err, sizeof(err)));
+   CHECK(!mf_validate_submit(&g_dev, &gpu.cl[gpu.cl_count - 1], gpu.bos, gpu.bo_count, NULL, stderr));
+   CHECK(*p == V3D71_TILE_COORDINATES_IMPLICIT_opcode);
+   p += V3D71_TILE_COORDINATES_IMPLICIT_length;
+   struct V3D71_LOAD_TILE_BUFFER_GENERAL ld;
+   CHECK(*p == V3D71_LOAD_TILE_BUFFER_GENERAL_opcode);
+   V3D71_LOAD_TILE_BUFFER_GENERAL_unpack(p, &ld);
+   CHECK(ld.buffer_to_load == STENCIL && ld.input_image_format == V3D_OUTPUT_IMAGE_FORMAT_S8);
+   CHECK(ld.memory_format == V3D_MEMORY_FORMAT_UIF_NO_XOR && ld.height_in_ub_or_stride == 10);
+   CHECK(ld.address == bo->offset + 65536);
+   p += V3D71_LOAD_TILE_BUFFER_GENERAL_length;
+   CHECK(*p == V3D71_END_OF_LOADS_opcode);
+   p += V3D71_END_OF_LOADS_length;
+   struct V3D71_STORE_TILE_BUFFER_GENERAL st;
+   CHECK(*p == V3D71_STORE_TILE_BUFFER_GENERAL_opcode);
+   V3D71_STORE_TILE_BUFFER_GENERAL_unpack(p, &st);
+   CHECK(st.buffer_to_store == STENCIL && st.output_image_format == V3D_OUTPUT_IMAGE_FORMAT_S8);
+   CHECK(st.memory_format == V3D_MEMORY_FORMAT_UIF_NO_XOR && st.height_in_ub_or_stride == 10);
+   CHECK(st.address == bo->offset + 65536);
+   /* a raster pitch, or a misaligned image, is refused rather than run */
+   pd.stencil.pitch = 192;
+   CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)));
+   pd.stencil.pitch = 256;
+   pd.stencil.offset = 65536 + 16;
    CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)));
    mf_bo_destroy(&g_dev, bo);
    mf_device_finish(&g_dev);

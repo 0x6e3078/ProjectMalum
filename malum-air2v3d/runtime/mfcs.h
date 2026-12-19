@@ -308,6 +308,8 @@ uint32_t mfrp_debug_pipeline_state(struct mfrp_pipeline *p, int *translated);
 
 /* Depth32Float_Stencil8 allocation pitch in bytes, given sample dimensions. */
 uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height);
+/* Stencil8 allocation pitch in bytes (the image is UIF S8), given sample dimensions. */
+uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height);
 /* Select the depth plane of a native Depth32Float_Stencil8 shader binding. */
 void mfcs_bind_depth_plane(struct mfcs_texture *tex);
 
