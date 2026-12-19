@@ -86,6 +86,7 @@ SOURCES = [
     "osmetaclass_lock.cpp",
     "shutdown_pi5.cpp",
     "pcie2_diag_log.cpp",
+    "freeze_probe.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -137,6 +138,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "serial_pl011.cpp",
     "header_rp1.cpp",
     "pcie2_diag_log.cpp",
+    "freeze_probe.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
     "display_edid.cpp",

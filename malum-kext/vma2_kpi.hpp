@@ -813,6 +813,7 @@ inline uint64_t now_usec() noexcept {
  * Deterministic across all cores without triggering a sleeping timer callout. */
 inline void udelay(uint32_t us) noexcept {
     if (us == 0u) return;
+#if defined(__aarch64__)
     uint64_t freq = 0;
     uint64_t start = 0;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
@@ -824,15 +825,22 @@ inline void udelay(uint32_t us) noexcept {
         __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cur));
         if ((cur - start) >= ticks) break;
     }
+#endif
 }
 
 inline void cpu_cache_clean_inv(void *vaddr, size_t len) noexcept {
+#if defined(__aarch64__)
     uintptr_t p = reinterpret_cast<uintptr_t>(vaddr) & ~63ULL;
     const uintptr_t end = reinterpret_cast<uintptr_t>(vaddr) + len;
     for (; p < end; p += 64) {
         __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
     }
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    (void)vaddr;
+    (void)len;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
 }
 
 inline void complete_storage(IOStorageCompletion *completion, IOReturn status,
@@ -861,26 +869,46 @@ class MmioRegion {
 
     uint16_t rd16(uint32_t off) const noexcept {
         const uint16_t v = *reinterpret_cast<const volatile uint16_t *>(base_ + off);
+#if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return v;
     }
 
     void wr16(uint32_t off, uint16_t val) const noexcept {
+#if defined(__aarch64__)
         __asm__ volatile("dmb st" ::: "memory");
         *reinterpret_cast<volatile uint16_t *>(base_ + off) = val;
         __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        *reinterpret_cast<volatile uint16_t *>(base_ + off) = val;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     }
 
     uint32_t rd32(uint32_t off) const noexcept {
         const uint32_t v = *reinterpret_cast<const volatile uint32_t *>(base_ + off);
+#if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return v;
     }
 
     void wr32(uint32_t off, uint32_t val) const noexcept {
+#if defined(__aarch64__)
         __asm__ volatile("dmb st" ::: "memory");
         *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
         __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     }
 
   private:
