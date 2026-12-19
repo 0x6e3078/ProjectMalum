@@ -88,6 +88,8 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `malum_hdmi_audio` | `0` | Does nothing for now. HDMI audio was removed while it's reimplemented, and `1` only logs that it isn't built. |
 | `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. |
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |
+| `malum_underscan` | Unset | Shrinks the first display's picture inside the HDMI timing, for TVs that cut off the edges: a percent up to 25 (`5`, `2.5`), `h,v` pixels per side or `left,top,right,bottom` pixels. `malum_underscan1` does the same for the second display. See [docs/OVERSCAN.md](../docs/OVERSCAN.md). |
+| `malum_underscan_ui` | `1` | Marks every HDMI timing as overscanned so Displays settings always shows the Underscan slider. `0` leaves the flag clear. |
 | `pi5_hdmi_probe` | `0` | Logs HDMI hardware state at startup. |
 | `pi5_kms` | `1` | `1` lets the kext program BCM2712 HDMI modes itself ([how that engine was written](../docs/CLEANROOM-HDMI.md)). `0` leaves the mode to the firmware. |
 | `malum_hb` | `0` | `1` starts the freeze probe: a read-only thread that sleeps 100 ms at a time and logs `[malum:heartbeat]` lines for late timer wakeups (`LATE`), an interrupt pending in the GIC that the CPU doesn't see (`NOIRQ`), a virtual timer more than 20 ms overdue (`TMR`), and an `HB` summary every 60 s. `pi5_hb` is accepted too; `malum_hb=0` wins over `pi5_hb=1`. |

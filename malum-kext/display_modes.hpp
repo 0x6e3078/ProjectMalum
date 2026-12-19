@@ -31,7 +31,8 @@ struct TimingEntry {
     bool preferred;
 };
 
-/* IOAVVideoTimingData: 4-byte header, horizontal & vertical axes, 3 tail words (pclk_hz at tail[0]). */
+/* IOAVVideoTimingData: 4-byte header, horizontal & vertical axes, 3 tail words (pclk_hz at tail[0],
+ * scan information at tail[2]). */
 struct AvAxis {
     uint32_t total, active, sync_width, back_porch, front_porch;
     int32_t sync_rate;
@@ -44,6 +45,10 @@ struct AvTiming {
     uint32_t tail[3];
 };
 static_assert(sizeof(AvTiming) == 80u, "IOAVVideoTimingData layout");
+
+/* IOAVVideoScanInformation. IOAVFamily publishes IsOverscanned only for Overscanned, and that
+ * flag is what makes Displays settings offer the Underscan slider (docs/OVERSCAN.md). */
+enum class ScanInformation : uint32_t { Unknown = 0, Overscanned = 1, Underscanned = 2, Selectable = 3 };
 
 inline bool parse_dtd(const uint8_t d[18], TimingEntry &out) noexcept {
     if (!d) return false;
@@ -213,7 +218,8 @@ struct ModeTable {
     }
 };
 
-inline void build_av_timing(const TimingEntry &m, AvTiming &td) noexcept {
+inline void build_av_timing(const TimingEntry &m, AvTiming &td,
+                            ScanInformation scan = ScanInformation::Unknown) noexcept {
     td = AvTiming{};
     const uint32_t refresh_mhz =
         (m.refresh_mhz >= 23000u && m.refresh_mhz <= 240000u) ? m.refresh_mhz : 60000u;
@@ -251,6 +257,7 @@ inline void build_av_timing(const TimingEntry &m, AvTiming &td) noexcept {
                   (has_dtd && m.v_positive) ? 1u : 0u,
                   0u};
     td.tail[0] = pclk_hz;
+    td.tail[2] = static_cast<uint32_t>(scan);
 }
 
 } // namespace ravyn::display::modes
