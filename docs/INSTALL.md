@@ -322,7 +322,8 @@ For a serial console, connect a 3.3 V adapter at 115200 8N1. The UART is chosen 
 packed: `--console rp1` (default) uses GPIO14/15 on the 40-pin header, `--console debug` uses the
 3-pin debug connector. The wiring is in
 [malum-xlate/README.md](../malum-xlate/README.md#booting-from-raspberry-pi-os-with-tryboot). Changing
-the console means repacking the kernel; `cmdline.txt` does not select it. To capture a boot log,
+the console means repacking the kernel; `cmdline.txt` does not select it, but `quiet` there turns
+the macOS serial log off. To capture a boot log,
 see [UART debugging](uart.md).
 
 ## Changing BOOT later

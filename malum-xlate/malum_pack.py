@@ -198,6 +198,61 @@ def set_panic_region(dt: DeviceTree, panic_pa: int) -> None:
     dt.set("/device-tree/chosen", "embedded-panic-log-size", struct.pack("<I", PANIC_SIZE))
 
 
+SERIAL_ARG = b"serial=3"
+
+
+def quiet_patch_offset(cmdline: bytes) -> int | None:
+    """Offset in boot_args of the digit Stage-1 turns into 0 when BOOT/cmdline.txt says quiet.
+
+    Returns None when the command line does not hold exactly one serial= word, the packer's
+    serial=3. A serial= that the caller added through --extra-args then wins as before.
+    """
+    words = cmdline.split()
+    if words.count(SERIAL_ARG) != 1 or sum(w.startswith(b"serial=") for w in words) != 1:
+        return None
+    start = 0
+    while True:
+        i = cmdline.index(SERIAL_ARG, start)
+        before_ok = i == 0 or cmdline[i - 1 : i].isspace()
+        after = i + len(SERIAL_ARG)
+        if before_ok and (after == len(cmdline) or cmdline[after : after + 1].isspace()):
+            return 0x6C + after - 1
+        start = i + 1
+
+
+STAGE1_CONSOLE_C = SRC / "stage1_console.c"
+STAGE1_CFLAGS = [
+    "-Os", "-mstrict-align", "-mgeneral-regs-only", "-fno-pie", "-fno-stack-protector",
+    "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
+]
+STAGE1_STACK = 0x400  # Stage-1 keeps at least this much of its 0x2000 slot free for the C call's stack
+
+
+def build_stage1(asm: str, limit: int) -> bytes:
+    """Assemble Stage-1 and link the firmware-bootargs reader (stage1_console.c) behind it."""
+    with tempfile.TemporaryDirectory() as td:
+        s_file = Path(td) / "stage1.S"
+        c_obj = Path(td) / "stage1_console.o"
+        elf_file = Path(td) / "stage1.elf"
+        bin_file = Path(td) / "stage1.bin"
+        s_file.write_text(asm)
+        subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", *STAGE1_CFLAGS, "-c",
+                        str(STAGE1_CONSOLE_C), "-o", str(c_obj)], check=True)
+        ld_s1 = Path(td) / "s1.ld"
+        ld_s1.write_text("ENTRY(_start) SECTIONS { . = 0x80000; .text : { *(.text.boot) *(.text*) *(.rodata*) } "
+                         "/DISCARD/ : { *(.comment) *(.eh_frame*) } }")
+        subprocess.run([
+            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib",
+            "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), "-o", str(elf_file)
+        ], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
+                       check=True)
+        blob = bin_file.read_bytes()
+    if len(blob) + STAGE1_STACK > limit:
+        raise SystemExit(f"stage1 too large: {len(blob)} bytes + {STAGE1_STACK:#x} stack > {limit:#x}")
+    return blob
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=WORK / "kernel_2712_macos27.img")
@@ -541,6 +596,9 @@ def main():
     if len(cmdline) > 1023:
         raise SystemExit(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")
     ba[0x6c:0x6c + len(cmdline)] = cmdline
+    quiet_off = quiet_patch_offset(cmdline)
+    if quiet_off is None:
+        print("[PI5-M27] --extra-args sets serial=; Stage-1 will not apply cmdline.txt quiet")
     struct.pack_into("<Q", ba, 0x470, 0)
     struct.pack_into("<Q", ba, 0x478, dram_size)  # memSizeActual must equal /chosen dram-size
 
@@ -577,6 +635,18 @@ fl_wifi:
         if wifi_payload else ""
     )
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
+    quiet_asm = (
+        f"""    /* BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console) */
+    cbz     x15, quiet_done
+    ldr     x0, ={hex(BA_PA + quiet_off)}
+    mov     w1, #0x30
+    strb    w1, [x0]
+    adr     x0, msg_quiet
+    bl      puts
+quiet_done:
+"""
+        if quiet_off is not None else ""
+    )
 
     asm = f"""
 .section .text.boot, "ax"
@@ -593,6 +663,7 @@ _start:
 
 real_start:
     mov     x17, x0                     /* save Pi firmware FDT pointer (Linux arm64 boot ABI) */
+    mov     x15, #0                     /* 1 once the firmware bootargs say quiet */
     msr     daifset, #0xf
     ldr     x20, ={hex(uart_pa)}
     adr     x0, msg_banner
@@ -653,6 +724,15 @@ real_start:
     str     w7, [x9, #4]
     str     w5, [x9, #8]
     str     wzr, [x9, #12]
+    /* Does /chosen/bootargs (BOOT/cmdline.txt) hold the word quiet? The C reader needs a
+     * stack: use the free top of this 0x2000-byte Stage-1 slot. */
+    adr     x0, _start
+    add     x0, x0, #{hex(stage1_sz)}
+    mov     sp, x0
+    mov     x0, x17
+    uxtw    x1, w5
+    bl      malum_stage1_quiet
+    mov     x15, x0
     adr     x0, msg_fdt_ok
     bl      puts
     b       fdt_done
@@ -668,7 +748,7 @@ fdt_done:
     ldr     x1, ={hex(BA_PA)}
     ldr     x2, ={hex(align64(len(ba)))}
     bl      copy64
-
+{quiet_asm}
     /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} */
     adr     x0, msg_copy_kc
     bl      puts
@@ -857,22 +937,11 @@ msg_fdt_ok:  .asciz "[PI5-SILICON-M27] Firmware FDT recorded in /chosen/firmware
 msg_fdt_none: .asciz "[PI5-SILICON-M27] No firmware FDT in x0 (leaving /chosen/firmware-fdt empty)\\r\\n"
 msg_fb_ok:   .asciz "[PI5-SILICON-M27] VideoCore HDMI 1024x768x32 Framebuffer Active!\\r\\n"
 msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2 Stub @ 0x40080000...\\r\\n"
+msg_quiet:   .asciz "[PI5-SILICON-M27] cmdline.txt says quiet: XNU serial console off (serial=0)\\r\\n"
+.balign 4
 """
 
-    with tempfile.TemporaryDirectory() as td:
-        s_file = Path(td) / "stage1.S"
-        elf_file = Path(td) / "stage1.elf"
-        bin_file = Path(td) / "stage1.bin"
-        s_file.write_text(asm)
-        ld_s1 = Path(td) / "s1.ld"
-        ld_s1.write_text("ENTRY(_start) SECTIONS { . = 0x80000; .text : { *(.text.boot) *(.text*) *(.rodata*) } }")
-        subprocess.run([
-            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib",
-            "-Wl,-T," + str(ld_s1), str(s_file), "-o", str(elf_file)
-        ], check=True)
-        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf_file), str(bin_file)], check=True)
-        stage1_blob = bin_file.read_bytes()
-        assert len(stage1_blob) <= stage1_sz, f"stage1 too large: {len(stage1_blob)}"
+    stage1_blob = build_stage1(asm, stage1_sz)
 
     out = bytearray(total_sz)
     out[0:len(stage1_blob)] = stage1_blob
