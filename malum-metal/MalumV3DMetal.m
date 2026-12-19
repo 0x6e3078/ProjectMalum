@@ -11124,6 +11124,8 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
         return;
     }
     char err[360];
+    /* A/B: "selfcopy" copies a texture that is also this pass's target for the TMU, as before */
+    _st.copy_self_reads = (uint8_t)rv_off_word("selfcopy");
     if (!mfrp_draw(_pass, &_st, dr, err, sizeof(err))) {
         [self rvFail:err];
         return;
@@ -16082,6 +16084,11 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                 st.raster_fragment_mask |= 1u << i;
         }
     }
+    /* A texture that is also the pass's target is read from it (the
+     * readiness check below asks for the variant mfrp_draw will use). */
+    st.copy_self_reads = (uint8_t)rv_off_word("selfcopy");
+    if (e->_airPass && e->_airDst == dst)
+        st.raster_fragment_mask |= mfrp_self_read_mask((struct mfrp_pass *)e->_airPass, &st);
     /* mfrp_draw takes over a pending translation or waits for the compiler.
      * A draw without a built-in renderer must not disappear on a cold cache. */
     const int ready = (w->needsShader || dynamicShader) ? 1 : mfrp_draw_ready(&st, err, sizeof(err));

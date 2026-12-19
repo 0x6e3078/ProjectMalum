@@ -8362,6 +8362,39 @@ static void rp_record_clip(const struct mfrp_pass *ps, struct rp_qc_bounds *q, c
         q->clip = (struct mf_rect){d->sc_x0, d->sc_y0, d->sc_x1, d->sc_y1};
 }
 
+/* Texture slots the draw only reads (no sampler) that are also a colour
+ * attachment of the pass. The iOS Simulator's pipelines have no
+ * framebuffer fetch, so Core Animation and RenderBox bind the pass's own
+ * target as a texture and read it at the pixel's position. These slots
+ * read the target's memory directly (raster_fragment_mask). That memory
+ * holds what the job loads into the tile buffer, the same content the copy
+ * held. Before, each such pass copied its whole target to a UIF shadow
+ * with the TFU (21 MB for a 1472x1792 RGBA16F glass shape layer), and the
+ * fragment shader read texels with alpha 0 from that copy everywhere.
+ * SDF unions lost the shapes before them, so glass tiles lost their
+ * outer rims and corners, and the rims Core Animation composites over
+ * the drawable came out black. */
+uint32_t mfrp_self_read_mask(const struct mfrp_pass *ps, const struct mfrp_draw_state *st) {
+    const struct mfrp_pipeline *p = st->pipeline;
+    if (!ps || !p || st->copy_self_reads || ps->samples != 1 || ps->layers != 1) return 0;
+    uint32_t mask = 0;
+    for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
+        const struct mfcs_texture *bt = &st->fs.textures[t];
+        if (!(p->fs.tex_mask & (1u << t)) || p->fs.tmu_tex_smp[t] || !bt->handle || bt->kind != MFCS_TEX_2D ||
+            bt->layers > 1)
+            continue;
+        for (unsigned i = 0; i < ps->nrt; i++) {
+            const struct mf_surface *s = &ps->rts[i].surf;
+            if (s->bo && s->bo->handle == bt->handle && s->bo->offset == bt->va && s->offset == bt->offset &&
+                s->stride == bt->pitch) {
+                mask |= 1u << t;
+                break;
+            }
+        }
+    }
+    return mask;
+}
+
 int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size) {
     err[0] = 0;
@@ -8392,7 +8425,8 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
     }
     struct rp_key key;
     memset(&key, 0, sizeof(key));
-    key.raster_fragment_mask = st->raster_fragment_mask & p->fs.tex_mask;
+    const uint32_t self_reads = mfrp_self_read_mask(ps, st);
+    key.raster_fragment_mask = (st->raster_fragment_mask | self_reads) & p->fs.tex_mask;
     if (!rp_stage_key(p, &p->vs, &st->vs, key.vertex.format, key.vertex.swizzle, key.vertex.sampler, "vertex",
                       err, err_size) ||
         !rp_stage_key(p, &p->fs, &st->fs, key.fs_tex, key.fs_swz, key.fs_smp, "fragment", err, err_size))
@@ -8509,6 +8543,10 @@ int mfrp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const stru
         logf_("mfrp:   viewport %.1f,%.1f %.1fx%.1f, scissor %s%u,%u %ux%u", st->viewport[0], st->viewport[1],
               st->viewport[2], st->viewport[3], st->has_scissor ? "" : "off ", st->scissor[0], st->scissor[1],
               st->scissor[2], st->scissor[3]);
+        for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++)
+            if (key.raster_fragment_mask & (1u << t))
+                logf_("mfrp:   tex %u (handle %u) is read from memory%s", t, st->fs.textures[t].handle,
+                      (self_reads & (1u << t)) ? ": it is a colour attachment of this pass" : "");
     }
     struct mf_draw_rt rts[MF_MAX_RTS];
     memset(rts, 0, sizeof(rts));
