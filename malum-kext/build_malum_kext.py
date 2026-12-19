@@ -87,6 +87,7 @@ SOURCES = [
     "shutdown_pi5.cpp",
     "pcie2_diag_log.cpp",
     "freeze_probe.cpp",
+    "trap_census.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -139,6 +140,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "header_rp1.cpp",
     "pcie2_diag_log.cpp",
     "freeze_probe.cpp",
+    "trap_census.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
     "display_edid.cpp",
@@ -218,6 +220,7 @@ SECTIONS {{
 
   . = {rw_va:#x};
   .data : ALIGN(16) {{
+    KEEP(*(.data.malum_trap_abi))
     *(.data*)
   }}
   .bss : ALIGN(16) {{
@@ -251,6 +254,7 @@ SECTIONS {{
 
   . = {rw_va:#x};
   .data : ALIGN(16) {{
+    KEEP(*(.data.malum_trap_abi))
     *(.data*)
   }}
   .bss : ALIGN(16) {{
@@ -459,6 +463,12 @@ def main() -> None:
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     entry_va = syms["ravyn_pi5_before_find_bsd_root"]
+    # The EL1 shim reads the trap-census switch at the first word of the RW region (TRAP_ABI_VA).
+    if syms["ravyn_trap_census_abi"] != KEXT_RW_VA:
+        raise SystemExit(
+            f"ERROR: ravyn_trap_census_abi at {syms['ravyn_trap_census_abi']:#x}, "
+            f"the EL1 shim expects it at {KEXT_RW_VA:#x}"
+        )
     vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
 
     validate_region_sizes(len(ro_bytes), ro_span, len(rx_bytes), rx_span, rw_span)

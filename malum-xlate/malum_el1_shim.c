@@ -149,6 +149,51 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
     return 0;
 }
 
+/* Trap census (boot-arg malum_trapstat=1, malum-kext/trap_census.cpp).
+ *
+ * The shim has no data of its own, so the switch lives in the kext: the first two words of the kext's RW
+ * region are {magic, record function}. The magic is only there when the kext is injected (otherwise the
+ * address still holds FairPlayIOKit's data) and the pointer stays null until the kext enables the census.
+ * When it is off this costs two loads and a compare per trap, next to the thousand or so cycles the trap
+ * itself takes. The values below are mirrored in malum-kext/build_malum_kext.py (KEXT_RW_VA, KEXT_RX_VA,
+ * KEXT_RX_MAX) and malum-kext/trap_census.hpp (kAbiMagic, Disp); tests/test_trap_census.py compares them. */
+#define TRAP_ABI_VA 0xfffffe000ad1e000ULL
+#define TRAP_ABI_MAGIC 0x31534e4350415254ULL /* "TRAPCNS1" */
+#define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
+#define TRAP_KEXT_RX_MAX 0x6f000ULL
+
+#define CENSUS_PAGE_REWRITE 0u /* Tier 1: whole page rewritten */
+#define CENSUS_WORD_REWRITE 1u /* Tier 1: one word of an execute-only page rewritten */
+#define CENSUS_EMUL_TIER1 2u   /* Tier 1 instruction emulated: the page may not be written */
+#define CENSUS_EMUL_TIER3 3u   /* emulated on every execution */
+#define CENSUS_RETRY 4u        /* already rewritten by another core */
+#define CENSUS_REFETCH 5u      /* page gone at lookup; re-executed */
+#define CENSUS_DATA_ABORT 6u   /* emulated access faulted */
+#define CENSUS_UNHANDLED 7u    /* SIGILL */
+#define CENSUS_NO_READ 8u      /* instruction unreadable; SIGILL */
+
+/* What happened to one trap. insn is only meaningful once disp has left CENSUS_NO_READ / CENSUS_REFETCH. */
+struct shim_note {
+    uint32_t insn;
+    uint32_t disp;
+    uint32_t detail; /* CENSUS_PAGE_REWRITE: words replaced */
+};
+
+typedef void (*trap_census_fn_t)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
+
+static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    if (abi[0] != TRAP_ABI_MAGIC) return;
+    uint64_t fn = abi[1];
+    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return; /* null, or not kext code */
+    uint32_t disp = note->disp;
+    if (rc == SHIM_DATA_ABORT)
+        disp = CENSUS_DATA_ABORT;
+    else if (rc != SHIM_HANDLED && disp != CENSUS_NO_READ)
+        disp = CENSUS_UNHANDLED;
+    ((trap_census_fn_t)fn)(pc, note->insn, disp, note->detail);
+}
+
 static void flush_code_page(uint64_t kva_page, uint64_t uva_page) {
     /* Clean D-cache by VA to PoU for the kernel alias, invalidate I-cache for the user VA */
     for (uint64_t off = 0; off < 0x4000ULL; off += 64ULL) {
@@ -161,21 +206,8 @@ static void flush_code_page(uint64_t kva_page, uint64_t uva_page) {
     (void)uva_page;
 }
 
-/*
- * Entry point placed at 0xfffffe000a864100 in __TEXT_EXEC trailing space.
- * Returns 0 if handled (sleh_synchronous returns immediately to EL0),
- * returns 1 if not handled (fall through to normal XNU SIGILL).
- */
-__attribute__((section(".text.entry")))
-int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
-    (void)esr;
-    /* Only handle 64-bit EL0 (flavor == 0x15 / ARM_SAVED_STATE64 and CPSR.M[3:0] == 0) */
-    if (ss->flavor != 0x15u) return 1;
-    if ((ss->cpsr & 0xfu) != 0u) return 1;
-
-    uint64_t pc = ss->pc;
-    if ((pc & 3ULL) != 0ULL) return 1;
-
+/* Rewrite or emulate the instruction at pc. Returns a SHIM_* code and notes what was done for the census. */
+static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note *note) {
     uint64_t par = el0_read_par(pc);
     int xo = 0;
     if (par & 1ULL) {
@@ -198,7 +230,11 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         }
         if (!xo) {
             shim_log_unhandled(pc, 0xdead0000u | fst, par);
-            return ((fst >> 2) == 1u || (fst >> 2) == 2u) ? 0 : 1;
+            if ((fst >> 2) == 1u || (fst >> 2) == 2u) {
+                note->disp = CENSUS_REFETCH;
+                return 0;
+            }
+            return 1;
         }
     }
     uint64_t pa = (par & 0x0000fffffffff000ULL) | (pc & 0xfffULL);
@@ -211,6 +247,8 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
 
     uint32_t w = *(volatile uint32_t *)kva;
     uint32_t repl = 0;
+    note->insn = w;
+    note->disp = CENSUS_UNHANDLED;
 
     /* === TIER 1: 1-to-1 in-place rewrite of the entire 16 KiB code page === */
     if (tier1_rewrite_word(w, &repl)) {
@@ -221,10 +259,12 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
             __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
             if (par_w & 1ULL) {
                 if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
+                note->disp = CENSUS_EMUL_TIER1;
                 return tier1_emulate(ss, repl);
             }
             *(volatile uint32_t *)kva = repl;
             __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+            note->disp = CENSUS_WORD_REWRITE;
             return 0;
         }
         /* Verify kernel direct map is writable before modifying */
@@ -234,9 +274,12 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         int cnt = (par_w & 1ULL) ? -1 : tier1_rewrite_page((volatile uint32_t *)kva_page);
         if (cnt < 0) {
             if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
+            note->disp = CENSUS_EMUL_TIER1;
             return tier1_emulate(ss, repl);
         }
         flush_code_page(kva_page, pc & ~0x3fffULL);
+        note->disp = CENSUS_PAGE_REWRITE;
+        note->detail = (uint32_t)cnt;
         /* Optional boot trace of first few translated EL0 pages (capped in EL2) */
         register uint64_t r0 __asm__("x0") = 0x77770002ULL;
         register uint64_t r1 __asm__("x1") = pc;
@@ -248,6 +291,7 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     }
 
     /* === TIER 3: Non-1:1 ARMv8.3/8.4 instructions === */
+    note->disp = CENSUS_EMUL_TIER3;
 
     /* 1. LDRAA / LDRAB: 1111_1000_0M1S_iiii_iiii_iW10_nnnn_tttt
      *    mask = 0xff200400, match = 0xf8200400. Pointer authentication is not checked
@@ -343,6 +387,7 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
         (w & 0xffffffe0u) == 0xd53be020u) {
         __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
+        note->disp = CENSUS_RETRY;
         return 0;
     }
 
@@ -355,6 +400,26 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
     }
     return 1;
+}
+
+/*
+ * Entry point placed at 0xfffffe000a864100 in __TEXT_EXEC trailing space.
+ * Returns 0 if handled (sleh_synchronous returns immediately to EL0),
+ * returns 1 if not handled (fall through to normal XNU SIGILL).
+ */
+__attribute__((section(".text.entry"))) int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
+    (void)esr;
+    /* Only handle 64-bit EL0 (flavor == 0x15 / ARM_SAVED_STATE64 and CPSR.M[3:0] == 0) */
+    if (ss->flavor != 0x15u) return 1;
+    if ((ss->cpsr & 0xfu) != 0u) return 1;
+
+    uint64_t pc = ss->pc;
+    if ((pc & 3ULL) != 0ULL) return 1;
+
+    struct shim_note note = {0u, CENSUS_NO_READ, 0u};
+    int rc = shim_translate(ss, pc, &note);
+    census_record(pc, &note, rc);
+    return rc;
 }
 
 /*

@@ -188,4 +188,9 @@ bool update_pmic(const char *pmic_text) noexcept {
     return true;
 }
 
+bool set_object(const char *key, OSObject *value) noexcept {
+    auto *svc = __atomic_load_n(&g_service, __ATOMIC_ACQUIRE);
+    return svc && kpi_IORegistryEntry_setPropObj(svc, key, value);
+}
+
 } // namespace ravyn::status

@@ -94,6 +94,7 @@ These are the kext's defaults. Your packed image can already set some, like `rav
 | `pi5_kms` | `1` | `1` lets the kext program BCM2712 HDMI modes itself ([how that engine was written](../docs/CLEANROOM-HDMI.md)). `0` leaves the mode to the firmware. |
 | `malum_hb` | `0` | `1` starts the freeze probe: a read-only thread that sleeps 100 ms at a time and logs `[malum:heartbeat]` lines for late timer wakeups (`LATE`), an interrupt pending in the GIC that the CPU doesn't see (`NOIRQ`), a virtual timer more than 20 ms overdue (`TMR`), and an `HB` summary every 60 s. `pi5_hb` is accepted too; `malum_hb=0` wins over `pi5_hb=1`. |
 | `pi5_hb` | `0` | Pectin's name for `malum_hb`, accepted as an alias. |
+| `malum_trapstat` | `0` | `1` turns on the trap census: every EL0 instruction the EL1 shim rewrites or emulates is counted by instruction class (`RCPC2`, `LDRAA`, `JSCVT`, `PACRET`, ...), by what the shim did with it, by process and, for the emulated ones, by PC. `[malum:trap]` lines report each 10 s interval that had traps (`N` of 2 or more reports every `N` seconds instead), and the totals since boot are the `TrapCensus` property of `RavynPi5Status`. The kernel's EL1 shim has to come from the same tree. |
 | `pi5_res` | Unset | Optional `WxH` override for the framebuffer resolution, e.g. `1920x1080` or `1280x720`. |
 
 > [!WARNING]

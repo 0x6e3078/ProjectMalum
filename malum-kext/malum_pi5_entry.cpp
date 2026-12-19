@@ -30,6 +30,7 @@
 #include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
 #include "sysinfo_pi5.hpp"
+#include "trap_census.hpp"
 #include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
@@ -210,6 +211,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::shutdown::register_quiesce();
             /* Opt-in (malum_hb=1): read-only GIC/timer heartbeat thread for silent freezes. */
             (void)ravyn::freeze_probe::start();
+            /* Opt-in (malum_trapstat=1): count the instructions the EL1 shim rewrites or emulates. */
+            (void)ravyn::trap_census::start();
 
             stages.boot_init_ms = elapsed_ms(t_boot);
             if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
