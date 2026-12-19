@@ -9,6 +9,7 @@
 #include "v3d_recovery.hpp"
 #include "v3d_failure.hpp"
 #include "v3d_mmu_fault.hpp"
+#include "v3d_cl_walk.hpp"
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
@@ -265,6 +266,9 @@ struct FailNote {
     uint32_t ct0cs, ct1cs, ct0ca, ct1ca, ct0ea, ct1ea;
     uint32_t int_sts, hub_sts, mmu_ctl, vio, bpca, bpcs;
     uint64_t phase_us;
+    /* a stopped render list: where CT1CA lies (ClWhere) and the buffer holding it */
+    uint8_t where;
+    uint32_t where_handle, where_offset;
 };
 
 enum : uint8_t { kProbeNone = 0, kProbeCt0 = 1, kProbeCt1 = 2 };
@@ -2020,6 +2024,10 @@ struct QueueStorage {
     FailRecord failures[kFailRecords];
     uint32_t next_failure;
     uint64_t mmu_faults, timeouts, last_failure; /* read without q.lock by query_perf_stats */
+    struct {                                     /* report_stuck_rcl's, worker thread only */
+        uint8_t rcl[2048], list[256], near[96];
+        char text[1024];
+    } stuck;
 };
 
 struct JobQueue {
@@ -2136,6 +2144,11 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
             own = bo->owner == job.owner;
         }
         kpi_IOLockUnlock(g.lock);
+    } else if (n.where) {
+        /* a render list that stopped: where its reader was (report_stuck_rcl) */
+        flags |= uint32_t{n.where} << MALUM_FAILF_WHERE_SHIFT;
+        handle = n.where_handle;
+        rel = n.where_offset;
     }
     r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs) | (uint64_t{soft_faults & 0xffu} << 8);
     r.words[1] = (flags & MALUM_FAILF_VA) ? va : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca : n.ct1ca;
@@ -2175,6 +2188,257 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
          (flags & MALUM_FAILF_LISTED) ? "listed" : "NOT in the job's list",
          (flags & (MALUM_FAILF_IN_BO | MALUM_FAILF_PAST_BO)) && !own ? ", another client's" : "");
     return r;
+}
+
+/* A render list past its deadline gets this much longer before it is called stuck: one that
+ * ends in it was slow (and its job succeeds), one that does not is reported below. */
+inline constexpr uint32_t kRclGraceUs = 200000u;
+LogGate g_rcl_late_log{32u, 10000000u, 0u, 0u, 0u}; /* worker thread */
+LogGate g_rcl_stuck_log{8u, 60000000u, 0u, 0u, 0u}; /* worker thread */
+uint64_t g_rcl_late_jobs;                           /* atomic */
+
+/* The CPU-visible buffer holding GPU address va (g.lock). */
+static_assert(BufferIndex::extent >= (1ULL << 32), "every 32-bit GPU address has an index entry");
+const BoEntry *mapped_bo_at_locked(uint32_t va) noexcept {
+    if (!g.addresses || !g.bos) return nullptr;
+    const uint64_t group = va / BufferIndex::stride;
+    for (uint64_t back = 0; back < 16u && back <= group; ++back) {
+        const uint16_t token = g.addresses->entries[group - back];
+        if (!token || token > kMaxBos) continue;
+        const BoEntry &bo = g.bos[token - 1u];
+        if (bo.used && va >= bo.gpu_va && va - bo.gpu_va < bo.size_bytes) return &bo;
+    }
+    return nullptr;
+}
+
+/* Copies up to n bytes from va on, inside the buffer that holds va, through its kernel mapping
+ * (g.lock). The GPU wrote some of it (tile lists), so the CPU lines go first. Returns the bytes
+ * copied: 0 without a mapped buffer. */
+uint32_t read_gpu_bytes_locked(uint32_t va, uint8_t *out, uint32_t n) noexcept {
+    const BoEntry *bo = mapped_bo_at_locked(va);
+    if (!bo || !bo->kvaddr) return 0u;
+    const uint32_t rel = va - bo->gpu_va;
+    const uint64_t left = bo->size_bytes - rel;
+    if (n > left) n = static_cast<uint32_t>(left);
+    uint8_t *src = static_cast<uint8_t *>(bo->kvaddr) + rel;
+    cpu_cache_clean_inv(src, n);
+    mem_copy(out, src, n);
+    return n;
+}
+
+void klog_text(const char *prefix, const char *text, uint32_t len) noexcept {
+    /* IOLog lines stay short: the text goes out in pieces */
+    constexpr uint32_t kPiece = 160u;
+    char piece[kPiece + 1u];
+    for (uint32_t at = 0; at < len || at == 0u; at += kPiece) {
+        uint32_t k = 0;
+        for (; k < kPiece && at + k < len; ++k)
+            piece[k] = text[at + k];
+        piece[k] = 0;
+        klog("[malum:gpu]   %s%s%s\n", prefix, at ? "... " : "", piece);
+        if (len == 0u) break;
+    }
+}
+
+void note_late_rcl(uint64_t seqno, uint64_t render_us, uint32_t ca_due) noexcept {
+    __atomic_add_fetch(&g_rcl_late_jobs, 1ULL, __ATOMIC_RELAXED);
+    uint64_t held = 0;
+    if (!g_rcl_late_log.admit(now_usec(), held)) return;
+    klog("[malum:gpu] job seq=%llu RCL finished after %lluus, past its 500000us deadline (ca=0x%x at the "
+         "deadline); counted a success, %llu such logs held back\n",
+         static_cast<unsigned long long>(seqno), static_cast<unsigned long long>(render_us), ca_due,
+         static_cast<unsigned long long>(held));
+}
+
+/* What the reader of a render list that stopped was on, before the reset (worker thread,
+ * hw_lock held): where CT1CA lies, the job's RCL layout, and the bytes around CT1CA. Fills in
+ * n.where for the client's detail words; logs at most 8 jobs a minute. */
+void report_stuck_rcl(uint64_t seqno, const ClJobReq &cl, FailNote &n, uint32_t ca_due,
+                      uint32_t cs_due) noexcept {
+    if (!q.storage) return;
+    uint8_t *const rcl = q.storage->stuck.rcl, *const list = q.storage->stuck.list,
+                   *const near = q.storage->stuck.near;
+    char *const text = q.storage->stuck.text;
+    constexpr uint32_t kText = sizeof q.storage->stuck.text, kRcl = sizeof q.storage->stuck.rcl;
+    constexpr uint32_t kList = sizeof q.storage->stuck.list, kNear = sizeof q.storage->stuck.near;
+    const uint32_t rcl_len = cl.rcl_end > cl.rcl_start ? cl.rcl_end - cl.rcl_start : 0u;
+    const uint32_t ca = n.ct1ca;
+    /* the 32-byte line CT1CA is in, with one line either side */
+    const uint32_t near_va = ca >= 32u ? (ca & ~31u) - 32u : 0u;
+    kpi_IOLockLock(g.lock);
+    const uint32_t rcl_n =
+        rcl_len ? read_gpu_bytes_locked(cl.rcl_start, rcl, rcl_len < kRcl ? rcl_len : kRcl) : 0u;
+    const BoEntry *holder = mapped_bo_at_locked(ca);
+    const uint32_t holder_handle = holder ? holder->handle : 0u;
+    const uint32_t holder_rel = holder ? ca - holder->gpu_va : 0u;
+    /* the window starts inside the holder, so a list at a buffer's start still shows */
+    const uint32_t from = holder && near_va < holder->gpu_va ? holder->gpu_va : near_va;
+    const uint32_t near_n = holder ? read_gpu_bytes_locked(from, near, kNear) : 0u;
+    kpi_IOLockUnlock(g.lock);
+
+    const RclLayout l = rcl_n ? rcl_layout(rcl, rcl_n) : RclLayout{};
+    const ClPlace at = place_cl_address(ca, cl.rcl_start, cl.rcl_end, l, cl.qma, cl.qms);
+    const ClWhere where = at.where != kWhereUnknown ? at.where : holder ? kWhereOther : kWhereUnknown;
+    n.where = static_cast<uint8_t>(where);
+    n.where_handle = holder_handle;
+    n.where_offset = at.where != kWhereUnknown ? at.offset : holder_rel;
+
+    uint64_t held = 0;
+    if (!g_rcl_stuck_log.admit(now_usec(), held)) return;
+    TextOut o{text, kText, 0};
+    text[0] = 0;
+    o.str("stopped at ca=0x");
+    o.hex(ca);
+    o.str(" (0x");
+    o.hex(ca_due);
+    o.str(" at the deadline) cs=0x");
+    o.hex(n.ct1cs);
+    o.str(" (0x");
+    o.hex(cs_due);
+    o.str(") ea=0x");
+    o.hex(n.ct1ea);
+    o.str(" rcl=0x");
+    o.hex(cl.rcl_start);
+    o.str("..0x");
+    o.hex(cl.rcl_end);
+    o.str(" tiles=0x");
+    o.hex(cl.qma);
+    o.str("+0x");
+    o.hex(cl.qms);
+    o.str(": ");
+    switch (at.where) {
+    case kWhereRcl: {
+        const ClPacket k = cl_packet_at(rcl, rcl_n, at.offset);
+        uint32_t coord = 0;
+        cl_walk(rcl, rcl_n, [&](const ClPacket &p) noexcept {
+            if (p.length && p.op == kClSupertileCoordinates && p.offset < k.offset) ++coord;
+        });
+        o.str("render list +0x");
+        o.hex(at.offset);
+        o.str(", packet ");
+        o.dec(k.op);
+        o.str(k.length ? "" : "?");
+        o.str(" at +0x");
+        o.hex(k.offset);
+        o.str(", after ");
+        o.dec(coord);
+        o.str(" of ");
+        o.dec(l.supertiles);
+        o.str(" supertiles");
+        break;
+    }
+    case kWhereGeneric:
+        o.str("generic tile list ");
+        o.dec(at.list);
+        o.str(" +0x");
+        o.hex(at.offset);
+        break;
+    case kWhereTileLists:
+        o.str("binned tile lists +0x");
+        o.hex(at.offset);
+        if (at.initial) {
+            o.str(", first block of tile ");
+            o.dec(at.tile);
+            o.str(" (");
+            o.dec(at.tile_x);
+            o.put(',');
+            o.dec(at.tile_y);
+            o.str(") = pixels ");
+            o.dec(at.tile_x * l.tile_w);
+            o.put(',');
+            o.dec(at.tile_y * l.tile_h);
+        } else {
+            o.str(", a chained block");
+        }
+        break;
+    default:
+        if (holder) {
+            o.str("buffer h=");
+            o.dec(holder_handle);
+            o.str(" +0x");
+            o.hex(holder_rel);
+        } else {
+            o.str("no mapped buffer");
+        }
+        break;
+    }
+    o.str("; csd=0x");
+    o.hex(g.core0.rd32(kCsdStatus));
+    o.str(" bpcs=0x");
+    o.hex(n.bpcs);
+    klog("[malum:gpu] job seq=%llu render list stopped (%llu such reports held back)\n",
+         static_cast<unsigned long long>(seqno), static_cast<unsigned long long>(held));
+    klog_text("", text, o.len);
+
+    o = TextOut{text, kText, 0};
+    text[0] = 0;
+    o.str("rcl: ");
+    o.dec(l.width);
+    o.put('x');
+    o.dec(l.height);
+    o.str(" px, ");
+    o.dec(l.render_targets);
+    o.str(" RTs, tiles ");
+    o.dec(l.tile_w);
+    o.put('x');
+    o.dec(l.tile_h);
+    o.str(" px, ");
+    o.dec(l.tiles_x);
+    o.put('x');
+    o.dec(l.tiles_y);
+    o.str(" tiles in supertiles of ");
+    o.dec(l.st_w);
+    o.put('x');
+    o.dec(l.st_h);
+    o.str(", frame ");
+    o.dec(l.frame_st_w);
+    o.put('x');
+    o.dec(l.frame_st_h);
+    o.str(", ");
+    o.dec(l.supertiles);
+    o.str(" supertile coords (");
+    o.dec(l.first_col);
+    o.put(',');
+    o.dec(l.first_row);
+    o.str(")..(");
+    o.dec(l.last_col);
+    o.put(',');
+    o.dec(l.last_row);
+    o.str("), ");
+    o.dec(l.lists);
+    o.str(" generic lists, ");
+    o.dec(l.bases);
+    o.str(" list bases, ");
+    o.dec(l.packets);
+    o.str(" packets in 0x");
+    o.hex(l.walked);
+    o.str(" of 0x");
+    o.hex(rcl_len);
+    o.str(" bytes");
+    o.str(l.ended ? "" : ", NO END_OF_RENDERING");
+    klog_text("", text, o.len);
+    klog_text("rcl ops: ", text, format_cl_ops(rcl, rcl_n, 0u, text, kText));
+
+    const uint32_t lists = l.lists < 2u ? l.lists : 2u;
+    for (uint32_t i = 0; i < lists; ++i) {
+        const uint32_t len = l.list_end[i] > l.list_start[i] ? l.list_end[i] - l.list_start[i] : 0u;
+        kpi_IOLockLock(g.lock);
+        const uint32_t got =
+            len ? read_gpu_bytes_locked(l.list_start[i], list, len < kList ? len : kList) : 0u;
+        kpi_IOLockUnlock(g.lock);
+        const char *prefix = i ? "generic list 1 ops: " : "generic list 0 ops: ";
+        klog_text(prefix, text, format_cl_ops(list, got, 0u, text, kText));
+    }
+    if (near_n) {
+        o = TextOut{text, kText, 0};
+        text[0] = 0;
+        o.str("bytes from 0x");
+        o.hex(from);
+        o.str(" ('|' at ca): ");
+        const uint32_t mark = ca >= from && ca - from < near_n ? ca - from : near_n;
+        o.len += format_cl_bytes(near, near_n, mark, text + o.len, kText - o.len);
+        klog_text("", text, o.len);
+    }
 }
 
 void remember_failure_locked(const FailRecord &r) noexcept {
@@ -2231,6 +2495,8 @@ bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us, Fai
             const bool mmu = (hub & kHubIntMmuErr) != 0u;
             note_failure(note, mmu ? MALUM_FAIL_PAIR_MMU : MALUM_FAIL_PAIR_TIMEOUT, core, hub,
                          now_usec() - start, !mmu && (pending & kIntFrDone) ? kProbeCt1 : kProbeNone);
+            if (!mmu && (pending & kIntFrDone))
+                report_stuck_rcl(g.soft.seqno, cl, note, note.ct1ca, note.ct1cs);
             klog("[malum:gpu] PAIR %s core=0x%08x hub=0x%08x pending=0x%x vio=0x%08x ct1cs=0x%08x "
                  "csd=0x%08x\n",
                  mmu ? "MMU FAULT" : "timeout", core, hub, pending, note.vio, note.ct1cs,
@@ -2466,6 +2732,8 @@ void worker_thread(void *) noexcept {
                                 if (!rdone) {
                                     note_failure(cur_bcl.note, MALUM_FAIL_PIPE_TIMEOUT, 0u, 0u,
                                                  now_usec() - rcl_t0, kProbeCt1);
+                                    report_stuck_rcl(job.seqno, job.cl, cur_bcl.note, cur_bcl.note.ct1ca,
+                                                     cur_bcl.note.ct1cs);
                                     klog("[malum:gpu] RCL(pipe) timeout ct1cs=0x%08x ct0cs=0x%08x "
                                          "sts=0x%08x\n",
                                          g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCleCt0Cs),
@@ -2569,9 +2837,25 @@ void worker_thread(void *) noexcept {
                                 rdone = true;
                             }
                         }
-                        if (ok && !rdone)
-                            note_failure(cur_bcl.note, MALUM_FAIL_RCL_TIMEOUT, csts, hsts,
-                                         now_usec() - rcl_t0, kProbeCt1);
+                        if (ok && !rdone) {
+                            /* past the deadline: one more look before it is called stuck */
+                            const uint32_t ca_due = g.core0.rd32(kCleCt1Ca);
+                            const uint32_t cs_due = g.core0.rd32(kCleCt1Cs);
+                            const uint64_t grace = g.irq.enabled ? make_deadline_us(kRclGraceUs) : 0ULL;
+                            uint32_t gc = 0u, gh = 0u;
+                            if (wait_v3d_events(kIntFrDone, kHubIntMmuErr, grace, kRclGraceUs, gc, gh) &&
+                                (gh & kHubIntMmuErr) == 0u && (gc & kIntFrDone) != 0u) {
+                                render_us = now_usec() - rcl_t0;
+                                rdone = true;
+                                note_late_rcl(job.seqno, render_us, ca_due);
+                            } else {
+                                const bool mmu = (gh & kHubIntMmuErr) != 0u;
+                                note_failure(cur_bcl.note, mmu ? MALUM_FAIL_RCL_MMU : MALUM_FAIL_RCL_TIMEOUT,
+                                             csts | gc, hsts | gh, now_usec() - rcl_t0,
+                                             mmu ? kProbeNone : kProbeCt1);
+                                if (!mmu) report_stuck_rcl(job.seqno, job.cl, cur_bcl.note, ca_due, cs_due);
+                            }
+                        }
                         if (!clean_gpu_caches()) {
                             note_failure(cur_bcl.note, MALUM_FAIL_CLEAN, 0u, 0u, now_usec() - rcl_t0);
                             ok = false;
@@ -2918,6 +3202,7 @@ void query_perf_stats(PerfStats &out) noexcept {
     out.soft_faults = __atomic_load_n(&g.soft.total, __ATOMIC_RELAXED);
     out.soft_fault_jobs = __atomic_load_n(&g.soft.jobs, __ATOMIC_RELAXED);
     out.soft_muted_jobs = __atomic_load_n(&g.soft.muted, __ATOMIC_RELAXED);
+    out.late_rcl_jobs = __atomic_load_n(&g_rcl_late_jobs, __ATOMIC_RELAXED);
     if (QueueStorage *s = __atomic_load_n(&q.storage, __ATOMIC_ACQUIRE)) {
         out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);
         out.timeout_jobs = __atomic_load_n(&s->timeouts, __ATOMIC_RELAXED);

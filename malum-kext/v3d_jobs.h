@@ -144,6 +144,24 @@ enum {
     MALUM_FAILF_BLOCKED = 128 // ... and that reset failed
 };
 
+// A render list that stopped: (flags >> MALUM_FAILF_WHERE_SHIFT) & MALUM_FAILF_WHERE_MASK
+// says where its reader was at [7], and [8] holds the buffer and the offset into the place.
+enum { MALUM_FAILF_WHERE_SHIFT = 8, MALUM_FAILF_WHERE_MASK = 0xf };
+enum MalumFailWhere {
+    MALUM_WHERE_UNKNOWN,
+    MALUM_WHERE_RCL,        // the job's render control list
+    MALUM_WHERE_GENERIC,    // a generic tile list the RCL points at
+    MALUM_WHERE_TILE_LISTS, // the tile lists the binner wrote
+    MALUM_WHERE_OTHER,      // some other buffer
+    MALUM_WHERE_COUNT
+};
+
+static inline const char *malum_fail_where(unsigned where) {
+    static const char *const names[MALUM_WHERE_COUNT] = {"", "render list", "generic tile list",
+                                                         "binned tile lists", "buffer"};
+    return where < MALUM_WHERE_COUNT ? names[where] : "?";
+}
+
 static inline const char *malum_fail_name(unsigned reason) {
     static const char *const names[MALUM_FAIL_COUNT] = {
         "none",        "offline",  "recovery-blocked", "mmu-flush",   "bcl-mmu",  "bcl-oom",

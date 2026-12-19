@@ -573,7 +573,7 @@ void update_perf_stats() noexcept {
     const uint64_t til_pct = pct(d_cl + d_tfu);
 
     const auto display_stats = display::primary_scanout_stats();
-    auto *dict = kpi_OSDictionary_withCapacity(36u);
+    auto *dict = kpi_OSDictionary_withCapacity(37u);
     if (!dict) return;
     auto put_u64 = [dict](const char *key, uint64_t val) noexcept {
         if (OSObject *n = kpi_OSNumber_withNumber(val, 64u)) {
@@ -618,6 +618,7 @@ void update_perf_stats() noexcept {
     put_u64("V3DSoftMmuFaults", cur.soft_faults);
     put_u64("V3DSoftMmuFaultJobs", cur.soft_fault_jobs);
     put_u64("V3DSoftMmuMutedJobs", cur.soft_muted_jobs);
+    put_u64("V3DLateRclJobs", cur.late_rcl_jobs);
     kpi_IORegistryEntry_setPropObj(live.current(), "PerformanceStatistics",
                                    reinterpret_cast<OSObject *>(dict));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(dict));
