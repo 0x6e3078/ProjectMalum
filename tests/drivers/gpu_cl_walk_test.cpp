@@ -138,7 +138,11 @@ void places() {
 
     ClPlace p = place_cl_address(kRcl + 0xf0, kRcl, rcl_end, r, kQma, kQms);
     assert(p.where == kWhereRcl && p.offset == 0xf0);
-    p = place_cl_address(rcl_end, kRcl, rcl_end, r, kQma, kQms);
+    p = place_cl_address(rcl_end, kRcl, rcl_end, r, kQma, kQms); // all of it read
+    assert(p.where == kWhereRcl && p.offset == l.n);
+    p = place_cl_address(rcl_end + 1, kRcl, rcl_end, r, kQma, kQms);
+    assert(p.where == kWhereUnknown);
+    p = place_cl_address(kRcl, kRcl, kRcl, r, kQma, kQms); // no RCL
     assert(p.where == kWhereUnknown);
     p = place_cl_address(kGeneric + 0x1f, kRcl, rcl_end, r, kQma, kQms);
     assert(p.where == kWhereGeneric && p.offset == 0x1f && p.list == 0);

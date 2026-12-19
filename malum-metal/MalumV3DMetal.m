@@ -10403,10 +10403,13 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
     } else {
         /* Unknown reserves backing now so the encoder can request Store later. */
         ma->store = store == 1 || store == 4;
-        if (ma->pixel_format == 260 && (ma->load == 1 || ma->store)) {
+        /* their stencil is UIF S8, which only a native allocation lays out */
+        if ((ma->pixel_format == 260 || ma->pixel_format == 253) && (ma->load == 1 || ma->store)) {
             MalumV3DTexture *root = rv_tex_root(t);
-            if (root->_parentBuf || root->_iosurface || root->_pixelFormat != 260)
-                return "combined depth/stencil requires a native texture allocation";
+            if (root->_parentBuf || root->_iosurface || root->_pixelFormat != ma->pixel_format)
+                return ma->pixel_format == 260 ? "combined depth/stencil requires a native texture allocation"
+                                               : "a loaded or stored Stencil8 attachment requires a native "
+                                                 "texture allocation";
         }
         ma->clear[0] = rv_msg_d(att, @selector(clearDepth), 1.0);
         ma->clear[1] = (double)rv_msg_u(att, @selector(clearStencil), 0);
@@ -14372,8 +14375,10 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     /* 4x: the samples, rows of 2 x width pixels, 2 x height of them (_rvKind) */
     const NSUInteger msf = kind == RV_TEX_2D_MS ? 2u : 1u;
     const NSUInteger side = malum_block_side(pf);
-    NSUInteger pitch =
-        pf == 260 ? mfrp_zs_pitch(w * msf, h * msf) : ((msf * malum_blocks(w, side) * bpp) + 63) & ~63UL;
+    /* Depth32Float_Stencil8 and Stencil8 hold UIF S8 (mfrp_zs_pitch, mfrp_s8_pitch) */
+    NSUInteger pitch = pf == 260   ? mfrp_zs_pitch(w * msf, h * msf)
+                       : pf == 253 ? mfrp_s8_pitch(w * msf, h * msf)
+                                   : ((msf * malum_blocks(w, side) * bpp) + 63) & ~63UL;
     NSUInteger bytes = pitch * malum_blocks(h, side) * msf;
     MALUM_TRACE("newTex %lux%lu pf=%lu bpp=%lu", (unsigned long)w, (unsigned long)h, (unsigned long)pf,
                 (unsigned long)bpp);
@@ -14409,8 +14414,9 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
         for (NSUInteger l = 1; l < levels; ++l) {
             NSUInteger lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
             tex->_rvLvlOff[l] = total;
-            tex->_rvLvlPitch[l] =
-                pf == 260 ? mfrp_zs_pitch(lw, lh) : ((malum_blocks(lw, side) * bpp) + 63) & ~63UL;
+            tex->_rvLvlPitch[l] = pf == 260   ? mfrp_zs_pitch(lw, lh)
+                                  : pf == 253 ? mfrp_s8_pitch(lw, lh)
+                                              : ((malum_blocks(lw, side) * bpp) + 63) & ~63UL;
             total += tex->_rvLvlPitch[l] * malum_blocks(lh, side) * rv_tex_imgs(tex, l);
         }
     }

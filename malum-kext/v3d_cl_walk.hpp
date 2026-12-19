@@ -189,7 +189,8 @@ inline constexpr uint32_t kTileListInitialBlock = 64;
 inline ClPlace place_cl_address(uint32_t ca, uint32_t rcl_start, uint32_t rcl_end, const RclLayout &l,
                                 uint32_t qma, uint32_t qms) noexcept {
     ClPlace r{};
-    if (ca >= rcl_start && ca < rcl_end) {
+    /* CA == the end: every packet was read and the frame has not finished */
+    if (ca >= rcl_start && ca <= rcl_end && rcl_end > rcl_start) {
         r.where = kWhereRcl;
         r.offset = ca - rcl_start;
         return r;

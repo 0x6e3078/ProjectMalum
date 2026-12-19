@@ -2308,6 +2308,12 @@ void report_stuck_rcl(uint64_t seqno, const ClJobReq &cl, FailNote &n, uint32_t 
     o.str(": ");
     switch (at.where) {
     case kWhereRcl: {
+        if (at.offset == rcl_len) {
+            o.str("render list end +0x");
+            o.hex(at.offset);
+            o.str(", every packet read, the last tile unfinished");
+            break;
+        }
         const ClPacket k = cl_packet_at(rcl, rcl_n, at.offset);
         uint32_t coord = 0;
         cl_walk(rcl, rcl_n, [&](const ClPacket &p) noexcept {

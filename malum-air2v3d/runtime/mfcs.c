@@ -7567,6 +7567,17 @@ uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height) {
     return 2 * (((row > width * 4 ? row : width * 4) + 63) & ~63u);
 }
 
+/* Stencil8 is UIF S8 as well. Raster S8 stores stopped the render list
+ * on the Pi (RCL timeouts in small passes), and Mesa never asks the TLB
+ * for raster depth or stencil. The pitch is wide enough that 'height'
+ * rows hold the padded UIF image. */
+uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
+    if (!width || !height) return 0;
+    const uint32_t size = mf_surface_uif_size_fmt(width, height, MF_FORMAT_S8);
+    const uint32_t row = (size + height - 1) / height;
+    return ((row > width ? row : width) + 63) & ~63u;
+}
+
 void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
     /* Each mip starts with D32F. Preserve its offset past all preceding
     * planes. Array slices need a separate image stride to skip stencil. */
@@ -7596,6 +7607,8 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
         pitch % 16 ||
         (combined && (a->pitch % 128 || a->offset % 64 || a->layer_stride % 64 ||
                       a->pitch < mfrp_zs_pitch(a->width * f, a->height * f))) ||
+        (stencil && !combined &&
+         (a->offset % 64 || a->layer_stride % 64 || a->pitch < mfrp_s8_pitch(a->width * f, a->height * f))) ||
         pitch < (uint64_t)f * a->width * (combined || !stencil ? 4 : 1) || end > UINT32_MAX ||
         end > (uint64_t)UINT32_MAX + 1 - a->va ||
         (ps->layers > 1 && (a->layer_stride % 16 || a->layer_stride < image))) {
@@ -7608,11 +7621,11 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
         return false;
     }
     struct mf_zs_target *t = &ps->zs[stencil];
-    if (combined && stencil)
-        mf_surface_init_uif(&t->surf, bo, a->offset + image / 2, a->width * f, a->height * f, MF_FORMAT_S8);
+    if (stencil)
+        mf_surface_init_uif(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
+                            MF_FORMAT_S8);
     else
-        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch,
-                               stencil ? MF_FORMAT_S8 : MF_FORMAT_D32F);
+        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
     t->load = a->load == 1;
     t->store = a->store != 0;
     t->layer_stride = a->layer_stride;
