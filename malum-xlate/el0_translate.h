@@ -378,9 +378,12 @@ static inline int corecrypto_page(const volatile uint32_t *page) {
 }
 
 /* Return -1 to emulate, or the number of replacements. Zero still requires
- * cache maintenance when another core has already rewritten the page. */
-static inline int tier1_rewrite_page(volatile uint32_t *page) {
-    if (corecrypto_page(page)) return -1;
+ * cache maintenance when another core has already rewritten the page.
+ * corecrypto_ok: the kext found that this boot never runs the userspace corecrypto
+ * integrity test (see TRAP_ABI_FLAG_CORECRYPTO_RW in malum_el1_shim.c), so its pages
+ * are rewritten like any other. */
+static inline int tier1_rewrite_page(volatile uint32_t *page, int corecrypto_ok) {
+    if (!corecrypto_ok && corecrypto_page(page)) return -1;
     int count = 0;
     for (uint32_t i = 0; i < 4096u; ++i) {
         uint32_t replacement;

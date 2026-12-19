@@ -156,9 +156,16 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * address still holds FairPlayIOKit's data) and the pointer stays null until the kext enables the census.
  * When it is off this costs two loads and a compare per trap, next to the thousand or so cycles the trap
  * itself takes. The values below are mirrored in malum-kext/build_malum_kext.py (KEXT_RW_VA, KEXT_RX_VA,
- * KEXT_RX_MAX) and malum-kext/trap_census.hpp (kAbiMagic, Disp); tests/test_trap_census.py compares them. */
+ * KEXT_RX_MAX) and malum-kext/trap_census.hpp (kAbiMagic, kFlagCorecryptoRw, Disp);
+ * tests/test_trap_census.py compares them.
+ *
+ * The third word holds policy flags the kext sets from boot-args before userland starts.
+ * TRAP_ABI_FLAG_CORECRYPTO_RW: rewrite libcorecrypto's pages too. Set only when fips_mode makes
+ * cc_fips_test skip the HMAC over corecrypto's __text (or malum_pacrw=2 says the check is gone); without
+ * it those 36 pages stay pristine and every PAC instruction in them is emulated. */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
-#define TRAP_ABI_MAGIC 0x31534e4350415254ULL /* "TRAPCNS1" */
+#define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
+#define TRAP_ABI_FLAG_CORECRYPTO_RW 1ULL
 #define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
 #define TRAP_KEXT_RX_MAX 0x6f000ULL
 
@@ -192,6 +199,12 @@ static inline void census_record(uint64_t pc, const struct shim_note *note, int 
     else if (rc != SHIM_HANDLED && disp != CENSUS_NO_READ)
         disp = CENSUS_UNHANDLED;
     ((trap_census_fn_t)fn)(pc, note->insn, disp, note->detail);
+}
+
+/* Policy flags from the kext, or 0 when no kext with this ABI is injected. */
+static inline uint64_t abi_flags(void) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    return abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL;
 }
 
 static void flush_code_page(uint64_t kva_page, uint64_t uva_page) {
@@ -271,7 +284,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint64_t kva_page = kva & ~0x3fffULL;
         uint64_t par_w = 1;
         __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva_page) : "memory");
-        int cnt = (par_w & 1ULL) ? -1 : tier1_rewrite_page((volatile uint32_t *)kva_page);
+        int cnt = (par_w & 1ULL) ? -1
+                                 : tier1_rewrite_page((volatile uint32_t *)kva_page,
+                                                      (abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) != 0ULL);
         if (cnt < 0) {
             if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
             note->disp = CENSUS_EMUL_TIER1;

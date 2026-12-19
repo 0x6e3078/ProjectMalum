@@ -118,14 +118,21 @@ int main(void) {
     page[0] = 0xd65f0fff;
     page[1] = 0xd503201f;
     page[4095] = 0xd53be0a1;
-    CHECK(tier1_rewrite_page(page) == 2);
+    CHECK(tier1_rewrite_page(page, 0) == 2);
     CHECK(page[0] == 0xd65f03c0 && page[1] == 0xd503201f && page[4095] == 0xd53be021);
-    CHECK(tier1_rewrite_page(page) == 0);
+    CHECK(tier1_rewrite_page(page, 0) == 0);
+    page[2] = 0xd65f0bff;
+    CHECK(tier1_rewrite_page(page, 1) == 1 && page[2] == 0xd65f03c0);
 
-    /* Each input page must remain unchanged, including any code outside __text. */
+    /* Each input page must remain unchanged, including any code outside __text, unless the caller says the
+     * integrity test is off; then it gets exactly the ordinary full-page rewrite modelled below. */
+    static uint32_t allowed[4096];
     for (size_t i = 0; i < sizeof(corecrypto_samples) / sizeof(corecrypto_samples[0]); ++i) {
         CHECK(fread(page, sizeof(page), 1, stdin) == 1);
-        CHECK(tier1_rewrite_page(page) == -1);
+        memcpy(allowed, page, sizeof(page));
+        CHECK(tier1_rewrite_page(page, 0) == -1);
+        CHECK(!memcmp(allowed, page, sizeof(page)));
+        CHECK(tier1_rewrite_page(allowed, 1) >= 0);
         CHECK(fwrite(page, sizeof(page), 1, stdout) == 1);
         /* Model the old full-page scan separately to reproduce the corruption. */
         for (size_t j = 0; j < 4096; ++j) {
@@ -136,6 +143,7 @@ int main(void) {
                 page[j] = replacement;
             }
         }
+        CHECK(!memcmp(allowed, page, sizeof(page)));
         CHECK(fwrite(page, sizeof(page), 1, stdout) == 1);
     }
     CHECK(getchar() == EOF && !ferror(stdin));

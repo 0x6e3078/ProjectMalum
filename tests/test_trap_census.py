@@ -78,7 +78,15 @@ class TestTrapCensus(unittest.TestCase):
 
         magic = int(re.search(r"kAbiMagic = (0x[0-9a-fA-F]+)ULL", header).group(1), 16)
         self.assertEqual(_define(shim, "TRAP_ABI_MAGIC"), magic)
-        self.assertEqual(magic.to_bytes(8, "little"), b"TRAPCNS1")
+        self.assertEqual(magic.to_bytes(8, "little"), b"TRAPCNS2")
+        flag = int(re.search(r"kFlagCorecryptoRw = (\d+)ULL", header).group(1))
+        self.assertEqual(_define(shim, "TRAP_ABI_FLAG_CORECRYPTO_RW"), flag)
+        # The shim reads the flags as the third word; the struct has to keep that layout.
+        self.assertRegex(
+            re.search(r"struct Abi \{(.*?)\n\};", header, re.S).group(1),
+            r"uint64_t magic;\s*RecordFn record;[^\n]*\n\s*uint64_t flags;",
+        )
+        self.assertIn("abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL", shim)
 
         # Outcome numbers: the shim's CENSUS_* values are the Disp enumerators, in order.
         census = re.findall(r"^#define (CENSUS_\w+) (\d+)u", shim, re.M)

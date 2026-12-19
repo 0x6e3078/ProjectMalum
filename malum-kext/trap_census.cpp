@@ -13,7 +13,7 @@
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
 __attribute__((used, section(".data.malum_trap_abi"))) ravyn::trap_census::Abi ravyn_trap_census_abi = {
-    ravyn::trap_census::kAbiMagic, nullptr};
+    ravyn::trap_census::kAbiMagic, nullptr, 0u};
 
 namespace ravyn::trap_census {
 
@@ -160,6 +160,23 @@ bool start() noexcept {
     klog("[malum:trap] census on: report every %us, tables %u B\n", period,
          static_cast<uint32_t>(sizeof(State)));
     return true;
+}
+
+uint64_t configure_shim() noexcept {
+    uint32_t pacrw = 1u, fips_mode = 0u;
+    const bool has_pacrw = kpi_PE_parse_boot_argn("malum_pacrw", &pacrw, sizeof(pacrw)) != 0;
+    const bool has_fips = kpi_PE_parse_boot_argn("fips_mode", &fips_mode, sizeof(fips_mode)) != 0;
+    const bool corecrypto = pac_rewrite_policy(has_pacrw, pacrw, has_fips, fips_mode);
+    const uint64_t flags = corecrypto ? kFlagCorecryptoRw : 0u;
+    __atomic_store_n(&ravyn_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
+    const char *mode = corecrypto ? "rewrite" : "emulate";
+    if (has_fips)
+        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode,
+             has_pacrw ? pacrw : 1u, fips_mode);
+    else
+        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n", mode,
+             has_pacrw ? pacrw : 1u);
+    return flags;
 }
 
 } // namespace ravyn::trap_census

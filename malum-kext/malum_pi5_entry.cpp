@@ -211,6 +211,8 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             ravyn::shutdown::register_quiesce();
             /* Opt-in (malum_hb=1): read-only GIC/timer heartbeat thread for silent freezes. */
             (void)ravyn::freeze_probe::start();
+            /* Before the root mounts, so the flags are fixed before cc_fips_test or any user code runs. */
+            (void)ravyn::trap_census::configure_shim();
             /* Opt-in (malum_trapstat=1): count the instructions the EL1 shim rewrites or emulates. */
             (void)ravyn::trap_census::start();
 

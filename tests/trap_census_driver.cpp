@@ -8,6 +8,7 @@
  *   3. report(): interval deltas and their order, quiet intervals, site ageing; Line and next_top helpers
  *   4. start() and the shim ABI: off by default, malum_trapstat values, allocation and thread failures,
  *      and that a record through the published pointer reaches the log and the registry
+ *   5. pac_rewrite_policy() and configure_shim(): malum_pacrw and fips_mode decide the corecrypto flag
  */
 
 #include <cassert>
@@ -29,6 +30,10 @@ namespace {
 
 bool g_has_arg = false;
 uint32_t g_arg = 0;
+bool g_has_pacrw = false;
+uint32_t g_pacrw = 0;
+bool g_has_fips = false;
+uint32_t g_fips = 0;
 int g_malloc_calls = 0;
 int g_malloc_fail_at = 0; /* 1-based call number that returns nullptr; 0 = never */
 int g_free_calls = 0;
@@ -42,6 +47,10 @@ std::vector<std::string> g_published;
 void reset_stubs() {
     g_has_arg = false;
     g_arg = 0;
+    g_has_pacrw = false;
+    g_pacrw = 0;
+    g_has_fips = false;
+    g_fips = 0;
     g_malloc_calls = 0;
     g_malloc_fail_at = 0;
     g_free_calls = 0;
@@ -535,7 +544,8 @@ void test_report() {
 void test_start_and_abi() {
     /* The slot the shim reads is switched off until start() succeeds. */
     assert(ravyn_trap_census_abi.magic == kAbiMagic && ravyn_trap_census_abi.record == nullptr);
-    assert(sizeof(Abi) == 16 && offsetof(Abi, record) == 8);
+    assert(ravyn_trap_census_abi.flags == 0u);
+    assert(sizeof(Abi) == 24 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16);
 
     reset_stubs();
     assert(!start());
@@ -597,6 +607,56 @@ void test_start_and_abi() {
     assert(g_logs.empty() && g_published.size() == 1);
 }
 
+void test_pac_rewrite_policy() {
+    /* No boot-args: cc_fips_test runs the integrity test, so corecrypto stays pristine. */
+    assert(!pac_rewrite_policy(false, 0u, false, 0u));
+    /* fips_mode as integ_build.sh (4, POST disabled) and the installer (0x40, integrity skipped) set it. */
+    assert(pac_rewrite_policy(false, 0u, true, 4u));
+    assert(pac_rewrite_policy(false, 0u, true, 0x40u));
+    assert(pac_rewrite_policy(true, 1u, true, 0x44u));
+    /* Other fips_mode bits leave the integrity test running. */
+    assert(!pac_rewrite_policy(false, 0u, true, 0u));
+    assert(!pac_rewrite_policy(false, 0u, true, 0x2u));
+    assert(!pac_rewrite_policy(false, 0u, true, 0x100u));
+    assert(!pac_rewrite_policy(true, 1u, true, 0x3bu));
+    /* malum_pacrw=0 always wins; =2 forces it; any other value decides from fips_mode. */
+    assert(!pac_rewrite_policy(true, 0u, true, 4u));
+    assert(pac_rewrite_policy(true, 2u, false, 0u));
+    assert(pac_rewrite_policy(true, 2u, true, 0u));
+    assert(!pac_rewrite_policy(true, 7u, false, 0u));
+    assert(pac_rewrite_policy(true, 7u, true, 4u));
+
+    /* configure_shim() publishes the result in the word the shim reads and says so once. */
+    const struct {
+        bool has_pacrw;
+        uint32_t pacrw;
+        bool has_fips;
+        uint32_t fips;
+        uint64_t flags;
+        const char *log;
+    } cases[] = {
+        {false, 0u, true, 4u, kFlagCorecryptoRw,
+         "[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n"},
+        {true, 0u, true, 4u, 0u, "[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n"},
+        {false, 0u, false, 0u, 0u, "[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n"},
+        {true, 2u, false, 0u, kFlagCorecryptoRw,
+         "[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n"},
+    };
+    for (const auto &c : cases) {
+        reset_stubs();
+        g_has_pacrw = c.has_pacrw;
+        g_pacrw = c.pacrw;
+        g_has_fips = c.has_fips;
+        g_fips = c.fips;
+        assert(configure_shim() == c.flags);
+        assert(ravyn_trap_census_abi.flags == c.flags);
+        assert(ravyn_trap_census_abi.magic == kAbiMagic);
+        assert(g_logs.size() == 1 && g_logs[0] == c.log);
+    }
+    reset_stubs();
+    assert(configure_shim() == 0u && ravyn_trap_census_abi.flags == 0u);
+}
+
 } // namespace
 
 namespace ravyn::status {
@@ -618,9 +678,21 @@ void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t coun
 }
 
 int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
-    if (!name || !out || max_len < 4 || !g_has_arg || std::strcmp(name, "malum_trapstat") != 0) return 0;
-    std::memcpy(out, &g_arg, sizeof(g_arg));
-    return 1;
+    if (!name || !out || max_len < 4) return 0;
+    const struct {
+        const char *name;
+        bool has;
+        uint32_t value;
+    } args[] = {{"malum_trapstat", g_has_arg, g_arg},
+                {"malum_pacrw", g_has_pacrw, g_pacrw},
+                {"fips_mode", g_has_fips, g_fips}};
+    for (const auto &a : args) {
+        if (std::strcmp(name, a.name) != 0) continue;
+        if (!a.has) return 0;
+        std::memcpy(out, &a.value, sizeof(a.value));
+        return 1;
+    }
+    return 0;
 }
 
 void *kpi_IOMallocData(size_t size) {
@@ -684,6 +756,7 @@ int main() {
     test_helpers();
     test_report();
     test_start_and_abi();
+    test_pac_rewrite_policy();
     std::printf("trap_census_driver: all assertions passed\n");
     return 0;
 }

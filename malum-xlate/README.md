@@ -126,6 +126,15 @@ validate the code. A collision can cause extra traps, and a changed sample can m
 page layout and samples before supporting a new cache. This exception should go once translation can keep the
 original bytes for all executable mappings.
 
+The veto is only needed when that test runs. In 26B131's libcorecrypto, `fipspost_post` returns success before
+running any test when `fips_mode` has bit `0x4` set, and skips `fipspost_post_integrity` when it has bit `0x40`
+set; `cc_fips_test` passes the boot-arg straight through. With either bit the kext (`malum_pacrw`, default `1`,
+in `malum-kext/trap_census.hpp`) sets a flag in the word the shim reads, and the shim rewrites corecrypto's pages
+like any other. The integration boot-args carry `fips_mode=4`. That also means no userspace self-test runs on
+those boots: the flag follows from the boot-arg and doesn't weaken anything further. `malum_pacrw=0` keeps the
+pages pristine regardless; `malum_pacrw=2` rewrites them even without `fips_mode`, for installs whose
+`cc_fips_test` has been replaced; with the original one and no `fips_mode`, `2` brings back the `-74` panic.
+
 Repeated traps can slow down crypto work. The shim uses Malum's existing substitutions, such as unauthenticated
 branches, ignored DIT writes and ISB for SB. It preserves flags, reads branch targets before changing LR, and
 writes zero for decoded MOV-from-XZR substitutions. On the emulation path, unsupported counter reads go to XNU's

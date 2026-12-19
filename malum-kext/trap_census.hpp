@@ -21,16 +21,39 @@
 
 namespace ravyn::trap_census {
 
-/* First two words of the kext's RW region. The shim (which has no data of its own) reads them on every trap
+/* First three words of the kext's RW region. The shim (which has no data of its own) reads them on every trap
  * and calls `record` when the magic matches and the pointer lies inside the kext's code. The magic keeps a
  * kernel built without the kext, where FairPlayIOKit's own data is still at that address, switched off.
  * Mirrored by TRAP_ABI_* in malum-xlate/malum_el1_shim.c; tests/test_trap_census.py checks the two agree. */
-inline constexpr uint64_t kAbiMagic = 0x31534e4350415254ULL; /* "TRAPCNS1" */
+inline constexpr uint64_t kAbiMagic = 0x32534e4350415254ULL; /* "TRAPCNS2" */
+/* flags: rewrite PAC instructions in libcorecrypto's pages too (pac_rewrite_policy()). */
+inline constexpr uint64_t kFlagCorecryptoRw = 1ULL;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
 struct Abi {
     uint64_t magic;
     RecordFn record; /* nullptr until start() has enabled the census */
+    uint64_t flags;  /* set once by configure_shim(), before userland runs */
 };
+
+/* Whether the shim may rewrite libcorecrypto's 36 __text pages.
+ *
+ * Their HMAC (__TEXT,__fips_hmacs) is checked by fipspost_post_integrity, which cc_fips_test (a launchd
+ * boot task) runs through fipspost_post(fips_mode). In 26B131's libcorecrypto, fipspost_post returns
+ * success before any test when fips_mode bit 2 is set (`tbnz w19, #2` at 0x184be1314 unslid), and the test
+ * list skips the integrity test when bit 6 is set (`tbnz w21, #6` at 0x184be0e20). With either bit the HMAC
+ * is never computed, so rewritten pages cannot fail it. Without them the pages must stay pristine or
+ * launchd panics on the -74.
+ *
+ * malum_pacrw: 0 = never rewrite them (the old behaviour), 1 or absent = decide from fips_mode,
+ * 2 = always (for installs whose cc_fips_test does not run the POST, e.g. the NVMe image's /usr/bin/true). */
+inline constexpr uint32_t kFipsModeDisable = 1u << 2;
+inline constexpr uint32_t kFipsModeNoInteg = 1u << 6;
+constexpr bool pac_rewrite_policy(bool has_pacrw, uint32_t pacrw, bool has_fips_mode,
+                                  uint32_t fips_mode) noexcept {
+    if (has_pacrw && pacrw == 0u) return false;
+    if (has_pacrw && pacrw == 2u) return true;
+    return has_fips_mode && (fips_mode & (kFipsModeDisable | kFipsModeNoInteg)) != 0u;
+}
 
 /* Instruction classes. One per architecture feature the A76 lacks, so a count answers "is FEAT_x costing us".
  * Hint-space PAC and BTI (PACIASP, AUTIBSP, BTI ...) execute as NOPs on the A76 and never get here. */
@@ -511,6 +534,10 @@ constexpr uint32_t period_seconds(uint32_t arg) noexcept {
 
 /* Allocate the tables and switch the shim's reporting on if malum_trapstat is set. False when off. */
 bool start() noexcept;
+
+/* Publish the shim's policy flags from boot-args (malum_pacrw, fips_mode) and log the choice once.
+ * Must run before userland starts; returns the flags published. */
+uint64_t configure_shim() noexcept;
 
 /* One reporting step: log the interval and refresh the ioreg copy. Called by the census thread. */
 void tick(uint32_t up_s, uint32_t dt_s) noexcept;
