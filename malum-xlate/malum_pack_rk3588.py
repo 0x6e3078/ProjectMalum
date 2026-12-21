@@ -37,9 +37,10 @@ DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2
 VIRT_BASE = 0xFFFFFE0006F04000
 PHYS_BASE = 0x42F04000
 KC_VIRT_BASE = 0xFFFFFE0007004000
-MEM_SIZE = 0xA8000000  # Managed + panic window ends at 0xeaf04000 (< 0xec000000 RK3588 reserved/MMIO)
+MEM_SIZE = 0xA8000000  # Low-DRAM window ends at 0xeaf04000 (< 0xec000000 RK3588 reserved/MMIO)
 PANIC_SIZE = 0x200000  # 2 MiB unmanaged /pram panic log at top of DRAM window
 DRAM_CEILING = 0xEC000000
+HIGH_DRAM_CEILING = 0x3FC000000  # RK3588 16 GB Bank 1 upper bound ([0x100000000..0x3fc000000))
 
 # Reserved firmware/loader/EL2 regions (low DRAM window)
 TFA_REGION = (0x00000000, 0x00200000)
@@ -93,6 +94,50 @@ class CpuTopology:
     mpidrs: tuple[int, ...]
     boot_mpidr: int
     allowed_mask: int
+
+
+@dataclass(frozen=True)
+class MemoryProfile:
+    gb: int
+    phys_base: int
+    tc_pa: int
+    kc_pa: int
+    dt_pa: int
+    ba_pa: int
+    rd_pa: int
+    mem_size: int
+    dram_lo: int
+    dram_ceiling: int
+
+
+MEM_PROFILES: dict[int, MemoryProfile] = {
+    3: MemoryProfile(
+        gb=3,
+        phys_base=PHYS_BASE,
+        tc_pa=TC_PA,
+        kc_pa=KC_PA,
+        dt_pa=DT_PA,
+        ba_pa=BA_PA,
+        rd_pa=RD_PA,
+        mem_size=MEM_SIZE,
+        dram_lo=0x40000000,
+        dram_ceiling=DRAM_CEILING,
+    ),
+    # 16 GB ROCK 5B contiguous High-DRAM bank [0x100000000..0x3fc000000): ~11.91 GiB contiguous XNU RAM
+    # with zero MMIO hole; Low-DRAM remains untouched for U-Boot, TF-A, EL2, FDT copy, and 32-bit DMA.
+    12: MemoryProfile(
+        gb=12,
+        phys_base=0x100F04000,
+        tc_pa=0x100F04000,
+        kc_pa=0x101004000,
+        dt_pa=0x106200000,
+        ba_pa=0x106280000,
+        rd_pa=0x106400000,
+        mem_size=0x2FA000000,
+        dram_lo=0x100000000,
+        dram_ceiling=HIGH_DRAM_CEILING,
+    ),
+}
 
 
 CPU_SETS: dict[str, CpuTopology] = {
@@ -211,23 +256,29 @@ def validate_memory_layout(
     rd_sz: int,
     m0_probe: bool = False,
     use_rtc_scratch: bool = True,
-    phys_base: int = PHYS_BASE,
-    mem_size: int = MEM_SIZE,
+    mem: MemoryProfile | None = None,
+    phys_base: int | None = None,
+    mem_size: int | None = None,
 ) -> tuple[dict[str, tuple[int, int]], int, int, int]:
     """Validate all source, reserved, and destination physical intervals against overlaps & bounds.
 
     Returns (intervals, top_kd, panic_pa, managed_mem).
     """
-    check_phys_virt_alignment(phys_base, VIRT_BASE)
+    prof = MEM_PROFILES[3] if mem is None else mem
+    pb = prof.phys_base if phys_base is None else phys_base
+    msz = prof.mem_size if mem_size is None else mem_size
+    check_phys_virt_alignment(pb, VIRT_BASE)
+    if VIRT_BASE + (prof.kc_pa - pb) != KC_VIRT_BASE:
+        raise ValueError(f"KC_PA {prof.kc_pa:#x} - PHYS_BASE {pb:#x} does not map to KC_VIRT_BASE {KC_VIRT_BASE:#x}")
     if el2_mem_sz <= 0 or el2_mem_sz > EL2_MAX_MEM:
         raise ValueError(f"EL2 image+BSS {el2_mem_sz:#x} exceeds reserved {EL2_MAX_MEM:#x}")
 
-    dram_end = phys_base + mem_size
-    if dram_end > DRAM_CEILING:
-        raise ValueError(f"DRAM window end {dram_end:#x} exceeds RK3588 safe ceiling {DRAM_CEILING:#x}")
+    dram_end = pb + msz
+    if dram_end > prof.dram_ceiling:
+        raise ValueError(f"DRAM window end {dram_end:#x} exceeds RK3588 safe ceiling {prof.dram_ceiling:#x}")
 
     panic_pa = dram_end - PANIC_SIZE
-    managed_mem = mem_size - PANIC_SIZE
+    managed_mem = msz - PANIC_SIZE
     if panic_pa % 0x4000 != 0:
         raise ValueError(f"panic_pa {panic_pa:#x} is not 16 KiB aligned")
 
@@ -244,7 +295,7 @@ def validate_memory_layout(
     if rd_sz > 0:
         intervals["uboot_initrd_load"] = (INITRD_STAGE_PA, INITRD_STAGE_PA + align64(rd_sz))
 
-    top_kd = ((BA_PA + 0x10000) + 0x3FFFFF) & ~0x3FFFFF
+    top_kd = ((prof.ba_pa + 0x10000) + 0x3FFFFF) & ~0x3FFFFF
     if not m0_probe:
         if kc_vm_span <= 0:
             raise ValueError("kernelcache VM span must be > 0")
@@ -252,17 +303,17 @@ def validate_memory_layout(
             raise ValueError("DeviceTree size must be > 0")
         if tc_sz <= 0:
             raise ValueError("TrustCache size must be > 0")
-        top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
+        top_kd = (((prof.rd_pa + rd_sz) if rd_sz else (prof.ba_pa + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
         if top_kd + 0x1000000 > panic_pa:
             raise ValueError(f"boot payloads end at {top_kd:#x}, < 16 MiB below panic_pa {panic_pa:#x}")
-        intervals["kernelcache_vm"] = (KC_PA, KC_PA + kc_vm_span)
-        intervals["apple_dt"] = (DT_PA, DT_PA + align64(dt_sz))
-        intervals["boot_args"] = (BA_PA, BA_PA + 0x1000)
-        intervals["trustcache"] = (TC_PA, TC_PA + align64(tc_sz))
+        intervals["kernelcache_vm"] = (prof.kc_pa, prof.kc_pa + kc_vm_span)
+        intervals["apple_dt"] = (prof.dt_pa, prof.dt_pa + align64(dt_sz))
+        intervals["boot_args"] = (prof.ba_pa, prof.ba_pa + 0x1000)
+        intervals["trustcache"] = (prof.tc_pa, prof.tc_pa + align64(tc_sz))
         if use_rtc_scratch:
             intervals["rtc_scratch_shim"] = (RTC_SCRATCH_PA, RTC_SCRATCH_PA + RTC_SCRATCH_SIZE)
         if rd_sz > 0:
-            intervals["ramdisk_dst"] = (RD_PA, RD_PA + align64(rd_sz))
+            intervals["ramdisk_dst"] = (prof.rd_pa, prof.rd_pa + align64(rd_sz))
         intervals["xnu_free_ram"] = (top_kd, panic_pa)
         intervals["panic_region"] = (panic_pa, dram_end)
 
@@ -316,16 +367,18 @@ def patch_rk3588_dt(
     rd_sz: int,
     managed_mem: int,
     panic_pa: int,
+    mem: MemoryProfile | None = None,
     no_rtc: bool = False,
 ) -> tuple[bytes, int]:
     """Patch vma2 DeviceTree for RK3588 and return (serialized_dt, firmware_fdt_offset)."""
+    prof = MEM_PROFILES[3] if mem is None else mem
     dt = DeviceTree(dt_bytes)
     dt.resolve_placeholders()
 
     dt.set_u32("/device-tree", "clock-frequency", RK3588_TIMEBASE_HZ)
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
-    dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
-    dt.put_u64("/device-tree/chosen", "dram-size", MEM_SIZE)
+    dt.put_u64("/device-tree/chosen", "dram-base", prof.phys_base)
+    dt.put_u64("/device-tree/chosen", "dram-size", prof.mem_size)
     dt.put("/device-tree/chosen", "dram-type", b"LPDDR4X\x00")
     dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
     dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
@@ -343,13 +396,13 @@ def patch_rk3588_dt(
     dt.put("/device-tree/chosen", "nvram-current-bank", struct.pack("<I", 0))
     dt.put("/device-tree/chosen", "nvram-total-size", struct.pack("<I", 0x4000))
 
-    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed_mem))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", prof.phys_base, managed_mem))
     dt.set("/device-tree/pram", "reg", struct.pack("<QQ", panic_pa, PANIC_SIZE))
     dt.set("/device-tree/chosen", "embedded-panic-log-size", struct.pack("<I", PANIC_SIZE))
-    dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, tc_sz))
+    dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", prof.tc_pa, tc_sz))
     if rd_sz > 0:
         dt.put("/device-tree/chosen", "boot-ramdmg-size", struct.pack("<Q", rd_sz))
-        dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_sz))
+        dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", prof.rd_pa, rd_sz))
         dt.put("/device-tree/chosen", "apfs-preboot-uuid", b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00")
 
     dt.set("/device-tree/product", "product-name", b"Radxa ROCK 5B\x00")
@@ -451,11 +504,13 @@ def build_boot_args(
     topo: CpuTopology,
     rd_sz: int,
     extra_args: str,
+    mem: MemoryProfile | None = None,
 ) -> bytes:
+    prof = MEM_PROFILES[3] if mem is None else mem
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)
-    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, managed_mem, top_kd)
-    dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
+    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, prof.phys_base, managed_mem, top_kd)
+    dt_va = VIRT_BASE + (prof.dt_pa - prof.phys_base)
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, dt_sz)
 
@@ -470,13 +525,20 @@ def build_boot_args(
         raise ValueError(f"boot-args too long ({len(cmdline)} > 1023)")
     ba[0x6C : 0x6C + len(cmdline)] = cmdline
     struct.pack_into("<Q", ba, 0x470, 0)
-    struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
+    struct.pack_into("<Q", ba, 0x478, prof.mem_size)
     return bytes(ba)
 
 
-def compile_el2(work: Path, topo: CpuTopology, *, m0_probe: bool) -> tuple[bytes, int]:
+def compile_el2(
+    work: Path,
+    topo: CpuTopology,
+    *,
+    m0_probe: bool,
+    mem: MemoryProfile | None = None,
+) -> tuple[bytes, int]:
     """Cross-compile malum_el2.{S,c} for TARGET_RK3588 and return (raw_bin, elf_memsz)."""
-    elf = work / f"vma2_el2_rk3588_{topo.name}{'_m0' if m0_probe else ''}.elf"
+    prof = MEM_PROFILES[3] if mem is None else mem
+    elf = work / f"vma2_el2_rk3588_{topo.name}_{prof.gb}g{'_m0' if m0_probe else ''}.elf"
     binf = elf.with_suffix(".bin")
     env = os.environ.copy()
     env.pop("CPPFLAGS", None)
@@ -494,6 +556,10 @@ def compile_el2(work: Path, topo: CpuTopology, *, m0_probe: bool) -> tuple[bytes
         f"-DMALUM_UART_BASE={UART2_PA:#x}ULL",
         f"-DMALUM_BOOT_MPIDR={topo.boot_mpidr:#x}ULL",
         f"-DMALUM_ALLOWED_MPIDR_MASK={topo.allowed_mask:#x}u",
+        f"-DMALUM_KC_PA={prof.kc_pa:#x}ULL",
+        f"-DMALUM_BA_PA={prof.ba_pa:#x}ULL",
+        f"-DEL2_DRAM_LO_BOUND={prof.dram_lo:#x}ULL",
+        f"-DEL2_DRAM_HI_BOUND={prof.dram_ceiling:#x}ULL",
         *(["-DMALUM_M0_PROBE_ONLY"] if m0_probe else []),
         "-Wl,-T," + str(SRC / "malum_el2.ld"),
         str(SRC / "malum_el2.S"),
@@ -530,8 +596,10 @@ def build_stage1(
     top_kd: int,
     m0_probe: bool,
     use_rtc_scratch: bool = True,
+    mem: MemoryProfile | None = None,
 ) -> bytes:
     """Assemble and link stage1_rk3588.S with explicit layout defines."""
+    prof = MEM_PROFILES[3] if mem is None else mem
     defs = {
         "S1_TOTAL_SZ": total_sz,
         "S1_UART2_PA": UART2_PA,
@@ -543,27 +611,27 @@ def build_stage1(
         "S1_EL2_PA": EL2_PA,
         "S1_EL2_OFF": el2_off,
         "S1_EL2_COPY_SZ": align64(el2_sz),
-        "S1_TC_PA": TC_PA,
+        "S1_TC_PA": prof.tc_pa,
         "S1_TC_OFF": tc_off,
         "S1_TC_COPY_SZ": align64(tc_sz),
-        "S1_DT_PA": DT_PA,
+        "S1_DT_PA": prof.dt_pa,
         "S1_DT_OFF": dt_off,
         "S1_DT_COPY_SZ": align64(dt_sz),
         "S1_OFF_FDT": off_fdt,
-        "S1_BA_PA": BA_PA,
+        "S1_BA_PA": prof.ba_pa,
         "S1_BA_OFF": ba_off,
         "S1_BA_COPY_SZ": align64(ba_sz),
-        "S1_KC_PA": KC_PA,
+        "S1_KC_PA": prof.kc_pa,
         "S1_KC_OFF": kc_off,
         "S1_KC_COPY_SZ": align64(kc_sz),
         "S1_INITRD_STAGE_PA": INITRD_STAGE_PA,
-        "S1_RD_PA": RD_PA,
+        "S1_RD_PA": prof.rd_pa,
         "S1_RD_SZ": rd_sz,
         "S1_RD_COPY_SZ": align64(rd_sz),
         "S1_RD_MAGIC_OFF": rd_magic_off,
         "S1_RD_MAGIC_U64": rd_magic_u64,
         "S1_RD_CRC32": rd_crc32,
-        "S1_PHYS_BASE": PHYS_BASE,
+        "S1_PHYS_BASE": prof.phys_base,
         "S1_TOP_KD": top_kd,
         "S1_M0_PROBE": 1 if m0_probe else 0,
     }
@@ -637,6 +705,13 @@ def render_uboot_script(img_name: str, img_sz: int, rd_name: str | None, rd_sz: 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--cpu-set", choices=sorted(CPU_SETS), default="a55-1", help="RK3588 CPU topology")
+    ap.add_argument(
+        "--mem-gb",
+        type=int,
+        choices=sorted(MEM_PROFILES),
+        default=3,
+        help="XNU contiguous DRAM window: 3 (~2.62 GiB low DRAM) or 12 (~11.91 GiB high DRAM for 16 GB ROCK 5B)",
+    )
     ap.add_argument("--m0-probe", action="store_true", help="Build M0 hardware inventory image (halts before XNU)")
     ap.add_argument("--kc", type=Path, default=WORK / "vma2_arm64_e_rk3588.img", help="Translated/shimmed kernelcache")
     ap.add_argument("--dt", type=Path, default=DT_IN, help="Input Apple DeviceTree.vma2macosap.bin")
@@ -657,10 +732,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     topo = CPU_SETS[args.cpu_set]
+    mem = MEM_PROFILES[args.mem_gb]
     args.work_dir.mkdir(parents=True, exist_ok=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
 
-    el2_blob, el2_memsz = compile_el2(args.work_dir, topo, m0_probe=args.m0_probe)
+    el2_blob, el2_memsz = compile_el2(args.work_dir, topo, m0_probe=args.m0_probe, mem=mem)
     rd_bytes = args.with_ramdisk.read_bytes() if args.with_ramdisk else b""
     rd_sz = len(rd_bytes)
     rd_magic_off, rd_magic_u64, rd_crc32 = (0, 0, 0)
@@ -685,8 +761,8 @@ def main(argv: list[str] | None = None) -> None:
         tc_blob = unwrap_trustcache(args.trustcache.read_bytes())
 
         # Compute tentative panic/managed layout to populate DT, then verify all intervals strictly
-        managed_mem = MEM_SIZE - PANIC_SIZE
-        panic_pa = PHYS_BASE + MEM_SIZE - PANIC_SIZE
+        managed_mem = mem.mem_size - PANIC_SIZE
+        panic_pa = mem.phys_base + mem.mem_size - PANIC_SIZE
         dt_blob, off_fdt = patch_rk3588_dt(
             args.dt.read_bytes(),
             topo=topo,
@@ -694,9 +770,10 @@ def main(argv: list[str] | None = None) -> None:
             rd_sz=rd_sz,
             managed_mem=managed_mem,
             panic_pa=panic_pa,
+            mem=mem,
             no_rtc=args.no_rtc,
         )
-        top_kd_est = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
+        top_kd_est = (((mem.rd_pa + rd_sz) if rd_sz else (mem.ba_pa + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
         ba_blob = build_boot_args(
             dt_sz=len(dt_blob),
             managed_mem=managed_mem,
@@ -704,6 +781,7 @@ def main(argv: list[str] | None = None) -> None:
             topo=topo,
             rd_sz=rd_sz,
             extra_args=args.extra_args,
+            mem=mem,
         )
 
     el2_off = STAGE1_LIMIT
@@ -722,6 +800,7 @@ def main(argv: list[str] | None = None) -> None:
         rd_sz=rd_sz,
         m0_probe=args.m0_probe,
         use_rtc_scratch=not args.no_rtc,
+        mem=mem,
     )
 
     stage1_blob = build_stage1(
@@ -744,6 +823,7 @@ def main(argv: list[str] | None = None) -> None:
         top_kd=top_kd,
         m0_probe=args.m0_probe,
         use_rtc_scratch=not args.no_rtc,
+        mem=mem,
     )
 
     out = bytearray(total_sz)
@@ -776,6 +856,13 @@ def main(argv: list[str] | None = None) -> None:
             "allowed_mask": hex(topo.allowed_mask),
         },
         "rtc_mode": "dropped" if args.no_rtc else "ram-scratch-pl031-shim",
+        "memory": {
+            "profile_gb": mem.gb,
+            "phys_base": hex(mem.phys_base),
+            "mem_size": hex(mem.mem_size),
+            "managed_mem": hex(managed_mem),
+            "dram_ceiling": hex(mem.dram_ceiling),
+        },
         "output": {"path": args.out.name, "size": len(out), "sha256": sha256_bytes(bytes(out))},
         "components": {
             "stage1": {"size": len(stage1_blob), "sha256": sha256_bytes(stage1_blob)},
@@ -802,7 +889,7 @@ def main(argv: list[str] | None = None) -> None:
 
     print(
         f"[RK3588] Packed {args.out} ({len(out) / (1024 * 1024):.2f} MiB) | mode={manifest['mode']} | "
-        f"cpu-set={topo.name} | rd={rd_sz >> 20} MiB"
+        f"cpu-set={topo.name} | mem={mem.gb}g ({managed_mem / (1024**3):.2f} GiB) | rd={rd_sz >> 20} MiB"
     )
     print(f"[RK3588] Manifest -> {manifest_path}")
     print(f"[RK3588] U-Boot   -> {cmd_path}")

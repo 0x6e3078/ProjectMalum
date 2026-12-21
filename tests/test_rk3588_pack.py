@@ -80,9 +80,19 @@ class TestRk3588El2AndStage1(unittest.TestCase):
                     blob, memsz = rk.compile_el2(work, topo, m0_probe=m0)
                     self.assertGreater(len(blob), 512)
                     self.assertLessEqual(memsz, rk.EL2_MAX_MEM)
+            blob12, memsz12 = rk.compile_el2(work, rk.CPU_SETS["all"], m0_probe=False, mem=rk.MEM_PROFILES[12])
+            self.assertGreater(len(blob12), 512)
+            self.assertLessEqual(memsz12, rk.EL2_MAX_MEM)
 
     def test_stage1_assembles_for_m0_and_m1_with_ramdisk(self) -> None:
-        for m0, rd_sz, rtc_shim in ((True, 0, False), (False, 0, True), (False, 0x4000, True), (False, 0, False)):
+        cases = (
+            (True, 0, False, rk.MEM_PROFILES[3], 0x48800000),
+            (False, 0, True, rk.MEM_PROFILES[3], 0x48800000),
+            (False, 0x4000, True, rk.MEM_PROFILES[3], 0x48800000),
+            (False, 0, False, rk.MEM_PROFILES[3], 0x48800000),
+            (False, 0x4000, True, rk.MEM_PROFILES[12], 0x106800000),
+        )
+        for m0, rd_sz, rtc_shim, mem, top_kd in cases:
             blob = rk.build_stage1(
                 total_sz=0x40000,
                 el2_off=rk.STAGE1_LIMIT,
@@ -100,9 +110,10 @@ class TestRk3588El2AndStage1(unittest.TestCase):
                 rd_magic_off=0x200,
                 rd_magic_u64=struct.unpack_from("<Q", b"EFI PART", 0)[0],
                 rd_crc32=0x12345678,
-                top_kd=0x48800000,
+                top_kd=top_kd,
                 m0_probe=m0,
                 use_rtc_scratch=rtc_shim,
+                mem=mem,
             )
             self.assertLessEqual(len(blob), rk.STAGE1_LIMIT)
             self.assertEqual(blob[0x38:0x3C], b"ARM\x64")
@@ -182,6 +193,35 @@ class TestRk3588LayoutAndContracts(unittest.TestCase):
                 tc_sz=0x1000,
                 rd_sz=0,
                 mem_size=0xB0000000,
+            )
+
+        # 12 GiB High-DRAM profile (16 GB ROCK 5B Bank 1) must validate cleanly and stay below 0x3fc000000
+        mem12 = rk.MEM_PROFILES[12]
+        rk.check_phys_virt_alignment(mem12.phys_base, rk.VIRT_BASE)
+        iv12, top12, panic12, man12 = rk.validate_memory_layout(
+            el2_mem_sz=0x10000,
+            img_sz=0x05200000,
+            kc_vm_span=0x04DE4000,
+            dt_sz=0xE000,
+            tc_sz=0x80000,
+            rd_sz=358 * 1024 * 1024,
+            m0_probe=False,
+            mem=mem12,
+        )
+        self.assertGreaterEqual(iv12["trustcache"][0], 0x100000000)
+        self.assertLessEqual(panic12 + rk.PANIC_SIZE, rk.HIGH_DRAM_CEILING)
+        self.assertGreater(man12, 11 * 1024**3)
+        self.assertLess(top12, panic12)
+        with self.assertRaises(ValueError):
+            rk.validate_memory_layout(
+                el2_mem_sz=0x10000,
+                img_sz=0x10000,
+                kc_vm_span=0x10000,
+                dt_sz=0x1000,
+                tc_sz=0x1000,
+                rd_sz=0,
+                mem=mem12,
+                mem_size=0x300000000,  # exceeds HIGH_DRAM_CEILING 0x3fc000000
             )
 
     def test_macho_vm_span_respects_vmsize_over_filesize(self) -> None:

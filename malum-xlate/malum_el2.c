@@ -35,14 +35,29 @@
 #define GICD_BASE 0xfe600000ULL
 #define GICR_BASE 0xfe680000ULL
 #define MAX_CPUS RK3588_MAX_CPUS
+#ifndef EL2_DRAM_LO_BOUND
+#define EL2_DRAM_LO_BOUND 0x40000000ULL
+#endif
+#ifndef EL2_DRAM_HI_BOUND
 #define EL2_DRAM_HI_BOUND 0xec000000ULL
+#endif
 #else
 #define UART_BASE 0x09000000ULL
 #define MAX_CPUS 4
 #endif
 
-#define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
-#define BOOT_ARGS_PA    0x48280000ULL
+#ifndef EL2_DRAM_LO_BOUND
+#define EL2_DRAM_LO_BOUND 0x40000000ULL
+#endif
+#ifndef MALUM_KC_PA
+#define MALUM_KC_PA 0x43004000ULL
+#endif
+#ifndef MALUM_BA_PA
+#define MALUM_BA_PA 0x48280000ULL
+#endif
+
+#define KERNEL_ENTRY_PA (MALUM_KC_PA + (0x09ed0480ULL - 0x07004000ULL))
+#define BOOT_ARGS_PA    MALUM_BA_PA
 #define RAMDISK_PA 0x48400000ULL       /* malum_pack.py RD_PA */
 #define RAMDISK_STAGE_PA 0x08000000ULL /* malum_pack.py INITRD_STAGE_PA */
 
@@ -330,10 +345,11 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
 }
 
 static void el2_flush_xnu_smp_handoff(void) {
-    const uint64_t reset_data_pa = 0x43890000ULL;
-    const uint64_t boot_args_pa  = 0x438a4c40ULL;
-    const uint64_t boot_pt_pa    = 0x438a8000ULL;
-    const uint64_t cpu_ttep_pa   = 0x43930000ULL;
+    /* Offsets from KC_PA (0x43004000 -> 0x43890000, 0x438a4c40, 0x438a8000, 0x43930000). */
+    const uint64_t reset_data_pa = MALUM_KC_PA + 0x0088c000ULL;
+    const uint64_t boot_args_pa  = MALUM_KC_PA + 0x008a0c40ULL;
+    const uint64_t boot_pt_pa    = MALUM_KC_PA + 0x008a4000ULL;
+    const uint64_t cpu_ttep_pa   = MALUM_KC_PA + 0x0092c000ULL;
 
     el2_clean_poc_range(reset_data_pa, 0x100ULL);
     el2_clean_poc_range(boot_args_pa,  0x1000ULL);
@@ -341,11 +357,11 @@ static void el2_flush_xnu_smp_handoff(void) {
     el2_clean_poc_range(cpu_ttep_pa,   0x100ULL);
 
     uint64_t entries_pa = *(volatile uint64_t *)(reset_data_pa + 8ULL);
-    if (entries_pa >= 0x40000000ULL && entries_pa < EL2_DRAM_HI_BOUND) {
+    if (entries_pa >= EL2_DRAM_LO_BOUND && entries_pa < EL2_DRAM_HI_BOUND) {
         el2_clean_poc_range(entries_pa, 0x200ULL);
         for (uint32_t i = 0; i < 32u; ++i) {
             uint64_t cd_pa = *(volatile uint64_t *)(entries_pa + (uint64_t)i * 16ULL);
-            if (cd_pa >= 0x40000000ULL && cd_pa < EL2_DRAM_HI_BOUND) {
+            if (cd_pa >= EL2_DRAM_LO_BOUND && cd_pa < EL2_DRAM_HI_BOUND) {
                 el2_clean_poc_range(cd_pa, 0x1000ULL);
             }
         }

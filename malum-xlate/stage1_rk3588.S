@@ -115,6 +115,10 @@ skip_fdt_prop:
     /* Copy kernelcache -> S1_KC_PA */
     adr     x0, msg_copy_kc
     bl      puts
+    ldr     x0, =S1_KC_PA
+    bl      puthex
+    adr     x0, msg_nl
+    bl      puts
     adr     x10, _start
     ldr     x11, =S1_KC_OFF
     add     x0, x10, x11
@@ -151,6 +155,10 @@ skip_fdt_prop:
     b.ne    rd_pre_fail
 #if !S1_M0_PROBE
     adr     x0, msg_copy_rd
+    bl      puts
+    ldr     x0, =S1_RD_PA
+    bl      puthex
+    adr     x0, msg_nl
     bl      puts
     ldr     x0, =S1_INITRD_STAGE_PA
     ldr     x1, =S1_RD_PA
@@ -324,13 +332,13 @@ msg_bad_el:       .asciz "[RK3588-S1] FATAL: CurrentEL != EL2, got 0x"
 msg_fdt_ok:       .asciz "[RK3588-S1] Firmware FDT copied to reserved 0x40100000.\r\n"
 msg_fdt_none:     .asciz "[RK3588-S1] No valid firmware FDT in x0.\r\n"
 #if !S1_M0_PROBE
-msg_copy_kc:      .asciz "[RK3588-S1] Relocating macOS 27.2.1 (26B131) vma2 -> 0x43004000...\r\n"
+msg_copy_kc:      .asciz "[RK3588-S1] Relocating macOS 27.2.1 (26B131) vma2 -> 0x"
 #endif
 #if S1_RD_SZ > 0
 #if !S1_M0_PROBE
-msg_copy_rd:      .asciz "[RK3588-S1] Preload RAMDisk CRC-32 OK; relocating -> 0x48400000...\r\n"
+msg_copy_rd:      .asciz "[RK3588-S1] Preload RAMDisk CRC-32 OK; relocating -> 0x"
 msg_rd_ok:        .asciz "[RK3588-S1] Relocated RAMDisk CRC-32 verified.\r\n"
-msg_rd_post_fail: .asciz "[RK3588-S1] FATAL: Relocated RAMDisk CRC-32 mismatch @ 0x48400000, got 0x"
+msg_rd_post_fail: .asciz "[RK3588-S1] FATAL: Relocated RAMDisk CRC-32 mismatch, got 0x"
 #endif
 msg_rd_pre_fail:  .asciz "[RK3588-S1] FATAL: Preloaded RAMDisk missing/corrupt @ 0x10000000, got 0x"
 #endif
