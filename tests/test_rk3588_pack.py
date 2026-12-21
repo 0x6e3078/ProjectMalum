@@ -75,7 +75,7 @@ class TestRk3588El2AndStage1(unittest.TestCase):
                     self.assertLessEqual(memsz, rk.EL2_MAX_MEM)
 
     def test_stage1_assembles_for_m0_and_m1_with_ramdisk(self) -> None:
-        for m0, rd_sz in ((True, 0), (False, 0), (False, 0x4000)):
+        for m0, rd_sz, rtc_shim in ((True, 0, False), (False, 0, True), (False, 0x4000, True), (False, 0, False)):
             blob = rk.build_stage1(
                 total_sz=0x40000,
                 el2_off=rk.STAGE1_LIMIT,
@@ -95,6 +95,7 @@ class TestRk3588El2AndStage1(unittest.TestCase):
                 rd_crc32=0x12345678,
                 top_kd=0x48800000,
                 m0_probe=m0,
+                use_rtc_scratch=rtc_shim,
             )
             self.assertLessEqual(len(blob), rk.STAGE1_LIMIT)
             self.assertEqual(blob[0x38:0x3C], b"ARM\x64")
@@ -123,6 +124,10 @@ class TestRk3588LayoutAndContracts(unittest.TestCase):
         )
         self.assertIn("fdt_copy", intervals)
         self.assertIn("el2_stacks", intervals)
+        self.assertIn("rtc_scratch_shim", intervals)
+        self.assertEqual(intervals["rtc_scratch_shim"], (rk.RTC_SCRATCH_PA, rk.RTC_SCRATCH_PA + rk.RTC_SCRATCH_SIZE))
+        self.assertEqual(rk.RTC_SCRATCH_PA % 0x4000, 0)
+        self.assertEqual(rk.RTC_SCRATCH_SIZE % 0x4000, 0)
         self.assertLess(top_kd, panic_pa)
         self.assertEqual(panic_pa + rk.PANIC_SIZE, rk.PHYS_BASE + rk.MEM_SIZE)
         self.assertEqual(managed_mem, rk.MEM_SIZE - rk.PANIC_SIZE)

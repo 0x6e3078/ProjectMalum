@@ -52,6 +52,13 @@ EL2_PA = 0x40080000
 EL2_MAX_MEM = 0x20000  # 128 KiB reserved for EL2 image + .bss
 FDT_COPY_PA = 0x40100000
 FDT_COPY_MAX = 0x100000  # 1 MiB private copy of firmware FDT outside XNU managed RAM
+# Experimental M1 bring-up shim: 16 KiB RAM scratch page mapped to /arm-io/pl031-rtc so XNU
+# bsd_init()'s waitForService("IORTC") completes without touching any RK3588 peripheral MMIO.
+# Removal criterion: replace with native RK3588 I2C HYM8563 IORTC kext (M3) and pass --no-rtc.
+RTC_SCRATCH_PA = 0x40200000
+RTC_SCRATCH_SIZE = 0x4000
+RTC_SCRATCH_BUS = 0x02000000
+RTC_DEFAULT_EPOCH = 1766320000  # Deterministic seed written to RTCDR (+0x00) by Stage-1
 
 # XNU boot payload layout (TC_PA == PHYS_BASE < KC_PA so TrustCache sits below segLOWEST)
 TC_PA = PHYS_BASE
@@ -203,6 +210,7 @@ def validate_memory_layout(
     tc_sz: int,
     rd_sz: int,
     m0_probe: bool = False,
+    use_rtc_scratch: bool = True,
     phys_base: int = PHYS_BASE,
     mem_size: int = MEM_SIZE,
 ) -> tuple[dict[str, tuple[int, int]], int, int, int]:
@@ -251,6 +259,8 @@ def validate_memory_layout(
         intervals["apple_dt"] = (DT_PA, DT_PA + align64(dt_sz))
         intervals["boot_args"] = (BA_PA, BA_PA + 0x1000)
         intervals["trustcache"] = (TC_PA, TC_PA + align64(tc_sz))
+        if use_rtc_scratch:
+            intervals["rtc_scratch_shim"] = (RTC_SCRATCH_PA, RTC_SCRATCH_PA + RTC_SCRATCH_SIZE)
         if rd_sz > 0:
             intervals["ramdisk_dst"] = (RD_PA, RD_PA + align64(rd_sz))
         intervals["xnu_free_ram"] = (top_kd, panic_pa)
@@ -306,7 +316,7 @@ def patch_rk3588_dt(
     rd_sz: int,
     managed_mem: int,
     panic_pa: int,
-    keep_rtc: bool = False,
+    no_rtc: bool = False,
 ) -> tuple[bytes, int]:
     """Patch vma2 DeviceTree for RK3588 and return (serialized_dt, firmware_fdt_offset)."""
     dt = DeviceTree(dt_bytes)
@@ -368,8 +378,25 @@ def patch_rk3588_dt(
         dt.set(p_cpu, "fixed-frequency", struct.pack("<Q", RK3588_TIMEBASE_HZ))
         dt.set(p_cpu, "state", b"running\x00" if mpidr == topo.boot_mpidr else b"waiting\x00")
 
-    # RK3588 MMIO window 0xfe000000..0xff000000 (GIC-600 + UART2)
-    dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))
+    # RK3588 MMIO window 0xfe000000..0xff000000 (GIC-600 + UART2), plus optional 16 KiB
+    # RAM scratch window (0x40200000) backing /arm-io/pl031-rtc during M1 bring-up.
+    if no_rtc:
+        dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))
+    else:
+        dt.set(
+            "/device-tree/arm-io",
+            "ranges",
+            struct.pack(
+                "<QQQQQQ",
+                0,
+                ARM_IO_BASE,
+                ARM_IO_SIZE,
+                RTC_SCRATCH_BUS,
+                RTC_SCRATCH_PA,
+                RTC_SCRATCH_SIZE,
+            ),
+        )
+        dt.set("/device-tree/arm-io/pl031-rtc", "reg", struct.pack("<QQ", RTC_SCRATCH_BUS, 0x1000))
     dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", UART2_PA - ARM_IO_BASE, UART2_SIZE))
     dt.set("/device-tree/arm-io/gic", "compatible", b"gic,vmapple1\x00ARM,gicv3\x00")
     dt.set(
@@ -397,7 +424,7 @@ def patch_rk3588_dt(
         "pvpanic",
         "iosurface-mapper",
     ]
-    if not keep_rtc:
+    if no_rtc:
         drops.append("pl031-rtc")
     for drop in drops:
         dp = f"/device-tree/arm-io/{drop}"
@@ -502,6 +529,7 @@ def build_stage1(
     rd_crc32: int,
     top_kd: int,
     m0_probe: bool,
+    use_rtc_scratch: bool = True,
 ) -> bytes:
     """Assemble and link stage1_rk3588.S with explicit layout defines."""
     defs = {
@@ -509,6 +537,9 @@ def build_stage1(
         "S1_UART2_PA": UART2_PA,
         "S1_FDT_COPY_PA": FDT_COPY_PA,
         "S1_FDT_COPY_MAX": FDT_COPY_MAX,
+        "S1_RTC_SCRATCH_PA": RTC_SCRATCH_PA if (use_rtc_scratch and not m0_probe) else 0,
+        "S1_RTC_SCRATCH_SZ": RTC_SCRATCH_SIZE,
+        "S1_RTC_EPOCH": RTC_DEFAULT_EPOCH,
         "S1_EL2_PA": EL2_PA,
         "S1_EL2_OFF": el2_off,
         "S1_EL2_COPY_SZ": align64(el2_sz),
@@ -612,7 +643,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--trustcache", type=Path, default=None, help="Restore or external TrustCache (.trustcache)")
     ap.add_argument("--with-ramdisk", type=Path, default=None, help="External RAMDisk file to verify & relocate")
     ap.add_argument("--build-id", default="26B131", help="Build identity recorded in manifest (e.g. 26B131)")
-    ap.add_argument("--keep-rtc", action="store_true", help="Retain /arm-io/pl031-rtc (default: dropped per M1 contract)")
+    ap.add_argument(
+        "--no-rtc",
+        action="store_true",
+        help="Drop /arm-io/pl031-rtc (use once a native RK3588 IORTC kext is present; default uses RAM scratch shim)",
+    )
     ap.add_argument("--extra-args", default="", help="Additional XNU boot-args")
     ap.add_argument("--work-dir", type=Path, default=WORK, help="Scratch directory for EL2 compilation")
     ap.add_argument("--out", type=Path, default=WORK / "kernel_rk3588_macos27.img", help="Output ARM64 Image path")
@@ -659,7 +694,7 @@ def main(argv: list[str] | None = None) -> None:
             rd_sz=rd_sz,
             managed_mem=managed_mem,
             panic_pa=panic_pa,
-            keep_rtc=args.keep_rtc,
+            no_rtc=args.no_rtc,
         )
         top_kd_est = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
         ba_blob = build_boot_args(
@@ -686,6 +721,7 @@ def main(argv: list[str] | None = None) -> None:
         tc_sz=len(tc_blob),
         rd_sz=rd_sz,
         m0_probe=args.m0_probe,
+        use_rtc_scratch=not args.no_rtc,
     )
 
     stage1_blob = build_stage1(
@@ -707,6 +743,7 @@ def main(argv: list[str] | None = None) -> None:
         rd_crc32=rd_crc32,
         top_kd=top_kd,
         m0_probe=args.m0_probe,
+        use_rtc_scratch=not args.no_rtc,
     )
 
     out = bytearray(total_sz)
@@ -738,7 +775,7 @@ def main(argv: list[str] | None = None) -> None:
             "boot_mpidr": hex(topo.boot_mpidr),
             "allowed_mask": hex(topo.allowed_mask),
         },
-        "rtc_dropped": not args.keep_rtc,
+        "rtc_mode": "dropped" if args.no_rtc else "ram-scratch-pl031-shim",
         "output": {"path": args.out.name, "size": len(out), "sha256": sha256_bytes(bytes(out))},
         "components": {
             "stage1": {"size": len(stage1_blob), "sha256": sha256_bytes(stage1_blob)},

@@ -121,6 +121,18 @@ skip_fdt_prop:
     ldr     x1, =S1_KC_PA
     ldr     x2, =S1_KC_COPY_SZ
     bl      copy64
+
+#if S1_RTC_SCRATCH_PA != 0
+    /* Bring-up shim (M1): zero 16 KiB RAM scratch page for ApplePL031RTC and seed RTCDR (+0x00) */
+    ldr     x0, =S1_RTC_SCRATCH_PA
+    ldr     x1, =S1_RTC_SCRATCH_SZ
+1:  stp     xzr, xzr, [x0], #16
+    subs    x1, x1, #16
+    b.hi    1b
+    ldr     x0, =S1_RTC_SCRATCH_PA
+    ldr     w1, =S1_RTC_EPOCH
+    str     w1, [x0, #0]
+#endif
 #endif
 
 #if S1_RD_SZ > 0
@@ -169,6 +181,11 @@ skip_fl_fdt:
     ldr     x1, =(S1_EL2_PA + S1_EL2_COPY_SZ)
     bl      clean_poc_range
 #if !S1_M0_PROBE
+#if S1_RTC_SCRATCH_PA != 0
+    ldr     x0, =S1_RTC_SCRATCH_PA
+    ldr     x1, =(S1_RTC_SCRATCH_PA + S1_RTC_SCRATCH_SZ)
+    bl      clean_poc_range
+#endif
     ldr     x0, =S1_PHYS_BASE
     ldr     x1, =S1_TOP_KD
     bl      clean_poc_range
