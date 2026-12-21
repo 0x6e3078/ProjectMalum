@@ -82,6 +82,17 @@ UART2_PA = 0xFEB50000
 UART2_SIZE = 0x1000
 RK3588_TIMEBASE_HZ = 24_000_000
 
+# RK3588 host DWC3 USB 3.0 controllers (verified from ROCK 5B DTB in u-boot v2025.10)
+USB_XHCI0_PA = 0xFC400000  # usb_host1_xhci (USB2+USB3 Type-A, GIC_SPI 221 -> INTID 253)
+USB_XHCI1_PA = 0xFCD00000  # usb_host2_xhci (USB3 Type-A, GIC_SPI 222 -> INTID 254)
+USB_XHCI_BAR_SIZE = 0x100000
+USB_XHCI_ARMIO_BASE = 0x10000000  # contiguous child window mapped to xHCI0 + xHCI1
+USB_PCI_WINDOW = 0x40000000
+USB_RAM_ALIAS = 0x20_0000_0000
+USB_RAM_ALIAS_SIZE = 0x10_0000_0000
+USB_MSI_FRAME_SIZE = 0x1000
+USB_MODES = ("apple", "apple-poll")
+
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_ARM64 = 0x0100000C
 LC_SEGMENT_64 = 0x19
@@ -369,6 +380,7 @@ def patch_rk3588_dt(
     panic_pa: int,
     mem: MemoryProfile | None = None,
     no_rtc: bool = False,
+    apple_usb_frame_va: int | None = None,
 ) -> tuple[bytes, int]:
     """Patch vma2 DeviceTree for RK3588 and return (serialized_dt, firmware_fdt_offset)."""
     prof = MEM_PROFILES[3] if mem is None else mem
@@ -432,24 +444,37 @@ def patch_rk3588_dt(
         dt.set(p_cpu, "state", b"running\x00" if mpidr == topo.boot_mpidr else b"waiting\x00")
 
     # RK3588 MMIO window 0xfe000000..0xff000000 (GIC-600 + UART2), plus optional 16 KiB
-    # RAM scratch window (0x40200000) backing /arm-io/pl031-rtc during M1 bring-up.
-    if no_rtc:
-        dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))
-    else:
-        dt.set(
-            "/device-tree/arm-io",
-            "ranges",
-            struct.pack(
-                "<QQQQQQ",
-                0,
-                ARM_IO_BASE,
-                ARM_IO_SIZE,
-                RTC_SCRATCH_BUS,
-                RTC_SCRATCH_PA,
-                RTC_SCRATCH_SIZE,
-            ),
-        )
+    # RAM scratch window (0x40200000) backing /arm-io/pl031-rtc and optional AppleUSBXHCIPCI windows.
+    arm_io_ranges: list[tuple[int, int, int]] = [(0, ARM_IO_BASE, ARM_IO_SIZE)]
+    if not no_rtc:
+        arm_io_ranges.append((RTC_SCRATCH_BUS, RTC_SCRATCH_PA, RTC_SCRATCH_SIZE))
         dt.set("/device-tree/arm-io/pl031-rtc", "reg", struct.pack("<QQ", RTC_SCRATCH_BUS, 0x1000))
+
+    gic_reg2_addr = GIC_ITS_PA - ARM_IO_BASE
+    gic_reg2_size = GIC_ITS_SIZE
+    if apple_usb_frame_va is not None:
+        frame_pa = apple_usb_frame_va - VIRT_BASE + prof.phys_base
+        if frame_pa % USB_MSI_FRAME_SIZE != 0 or not (0 < frame_pa < USB_RAM_ALIAS_SIZE):
+            raise ValueError(f"invalid Apple USB MSI frame PA {frame_pa:#x} from VA {apple_usb_frame_va:#x}")
+        arm_io_ranges.append((USB_XHCI_ARMIO_BASE, USB_XHCI0_PA, USB_XHCI_BAR_SIZE))
+        arm_io_ranges.append((USB_XHCI_ARMIO_BASE + USB_XHCI_BAR_SIZE, USB_XHCI1_PA, USB_XHCI_BAR_SIZE))
+        arm_io_ranges.append((USB_RAM_ALIAS, 0, USB_RAM_ALIAS_SIZE))
+        frame_armio = USB_RAM_ALIAS + frame_pa
+        gic_reg2_addr = frame_armio
+        gic_reg2_size = USB_MSI_FRAME_SIZE
+        dt.set("/device-tree/arm-io/pcie", "reg", struct.pack("<QQ", frame_armio, USB_MSI_FRAME_SIZE))
+        dt.set(
+            "/device-tree/arm-io/pcie",
+            "ranges",
+            struct.pack("<IQQQ", 0x02000000, USB_PCI_WINDOW, USB_XHCI_ARMIO_BASE, 2 * USB_XHCI_BAR_SIZE),
+        )
+        dt.set("/device-tree/arm-io/pcie", "msi-frame-index", struct.pack("<I", 2))
+
+    dt.set(
+        "/device-tree/arm-io",
+        "ranges",
+        b"".join(struct.pack("<QQQ", c, p, s) for c, p, s in arm_io_ranges),
+    )
     dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", UART2_PA - ARM_IO_BASE, UART2_SIZE))
     dt.set("/device-tree/arm-io/gic", "compatible", b"gic,vmapple1\x00ARM,gicv3\x00")
     dt.set(
@@ -461,13 +486,12 @@ def patch_rk3588_dt(
             GICD_SIZE,
             GICR_PA - ARM_IO_BASE,
             GICR_SIZE,
-            GIC_ITS_PA - ARM_IO_BASE,
-            GIC_ITS_SIZE,
+            gic_reg2_addr,
+            gic_reg2_size,
         ),
     )
 
     drops = [
-        "pcie",
         "aes",
         "avp-ctrr",
         "avp-rtc",
@@ -477,6 +501,8 @@ def patch_rk3588_dt(
         "pvpanic",
         "iosurface-mapper",
     ]
+    if apple_usb_frame_va is None:
+        drops.append("pcie")
     if no_rtc:
         drops.append("pl031-rtc")
     for drop in drops:
@@ -723,6 +749,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Drop /arm-io/pl031-rtc (use once a native RK3588 IORTC kext is present; default uses RAM scratch shim)",
     )
+    ap.add_argument(
+        "--apple-usb-layout",
+        type=Path,
+        default=None,
+        help="Path to rk3588_apple_usb.json from build_rk3588_kext.py to expose RK3588 DWC3 xHCI to AppleUSBXHCIPCI",
+    )
+    ap.add_argument(
+        "--usb-mode",
+        choices=USB_MODES,
+        default="apple",
+        help="malum_usb boot-arg when --apple-usb-layout is set (apple=GIC-600 SPI, apple-poll=1ms polled)",
+    )
     ap.add_argument("--extra-args", default="", help="Additional XNU boot-args")
     ap.add_argument("--work-dir", type=Path, default=WORK, help="Scratch directory for EL2 compilation")
     ap.add_argument("--out", type=Path, default=WORK / "kernel_rk3588_macos27.img", help="Output ARM64 Image path")
@@ -760,6 +798,13 @@ def main(argv: list[str] | None = None) -> None:
         kc_vm_span = parse_macho_vm_span(kc_blob)
         tc_blob = unwrap_trustcache(args.trustcache.read_bytes())
 
+        apple_usb_frame_va: int | None = None
+        extra_args = args.extra_args
+        if args.apple_usb_layout is not None:
+            layout = json.loads(args.apple_usb_layout.read_text())
+            apple_usb_frame_va = int(layout["msi_frame_va"], 0)
+            extra_args = f"{extra_args} malum_usb={args.usb_mode}".strip()
+
         # Compute tentative panic/managed layout to populate DT, then verify all intervals strictly
         managed_mem = mem.mem_size - PANIC_SIZE
         panic_pa = mem.phys_base + mem.mem_size - PANIC_SIZE
@@ -772,6 +817,7 @@ def main(argv: list[str] | None = None) -> None:
             panic_pa=panic_pa,
             mem=mem,
             no_rtc=args.no_rtc,
+            apple_usb_frame_va=apple_usb_frame_va,
         )
         top_kd_est = (((mem.rd_pa + rd_sz) if rd_sz else (mem.ba_pa + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
         ba_blob = build_boot_args(
@@ -780,7 +826,7 @@ def main(argv: list[str] | None = None) -> None:
             top_kd=top_kd_est,
             topo=topo,
             rd_sz=rd_sz,
-            extra_args=args.extra_args,
+            extra_args=extra_args,
             mem=mem,
         )
 
@@ -856,6 +902,11 @@ def main(argv: list[str] | None = None) -> None:
             "allowed_mask": hex(topo.allowed_mask),
         },
         "rtc_mode": "dropped" if args.no_rtc else "ram-scratch-pl031-shim",
+        "apple_usb": (
+            {"mode": args.usb_mode, "xhci0_pa": hex(USB_XHCI0_PA), "xhci1_pa": hex(USB_XHCI1_PA)}
+            if args.apple_usb_layout is not None
+            else None
+        ),
         "memory": {
             "profile_gb": mem.gb,
             "phys_base": hex(mem.phys_base),

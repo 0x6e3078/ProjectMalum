@@ -319,5 +319,22 @@ class TestDw8250ShimInjection(unittest.TestCase):
         self.assertEqual(bytes(bad), snap)
 
 
+class TestRk3588KextAndUsb(unittest.TestCase):
+    def test_rk3588_kext_compiles_cleanly_with_synthetic_kpi(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(
+                [
+                    "python3",
+                    str(ROOT / "malum-kext" / "build_rk3588_kext.py"),
+                    "--compile-only",
+                    "--synthetic-kpi",
+                    "--build-dir",
+                    td,
+                ],
+                env=_clean_env(),
+                check=True,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
