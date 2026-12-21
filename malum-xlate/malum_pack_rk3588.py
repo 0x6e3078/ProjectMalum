@@ -31,10 +31,13 @@ DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2
 )
 
 # Virtual/physical alignment invariant:
-#   PHYS_BASE % 0x4000 == 0 AND (PHYS_BASE & 0x01ffffff) == (VIRT_BASE & 0x01ffffff) == 0x01004000
-VIRT_BASE = 0xFFFFFE0007004000
-PHYS_BASE = 0x43004000
-MEM_SIZE = 0xA8000000  # Managed + panic window ends at 0xeb004000 (< 0xec000000 RK3588 reserved/MMIO)
+#   PHYS_BASE % 0x4000 == 0 AND (PHYS_BASE & 0x01ffffff) == (VIRT_BASE & 0x01ffffff) == 0x00f04000
+# External TrustCache MUST reside at TC_PA == PHYS_BASE (< segLOWEST == KC_PA); placing TrustCache
+# above the kernelcache causes XNU early boot to stall right after HVC 0x8300ff01.
+VIRT_BASE = 0xFFFFFE0006F04000
+PHYS_BASE = 0x42F04000
+KC_VIRT_BASE = 0xFFFFFE0007004000
+MEM_SIZE = 0xA8000000  # Managed + panic window ends at 0xeaf04000 (< 0xec000000 RK3588 reserved/MMIO)
 PANIC_SIZE = 0x200000  # 2 MiB unmanaged /pram panic log at top of DRAM window
 DRAM_CEILING = 0xEC000000
 
@@ -50,11 +53,11 @@ EL2_MAX_MEM = 0x20000  # 128 KiB reserved for EL2 image + .bss
 FDT_COPY_PA = 0x40100000
 FDT_COPY_MAX = 0x100000  # 1 MiB private copy of firmware FDT outside XNU managed RAM
 
-# XNU boot payload layout
-KC_PA = PHYS_BASE
+# XNU boot payload layout (TC_PA == PHYS_BASE < KC_PA so TrustCache sits below segLOWEST)
+TC_PA = PHYS_BASE
+KC_PA = 0x43004000  # maps to KC_VIRT_BASE == VIRT_BASE + (KC_PA - PHYS_BASE)
 DT_PA = 0x48200000
 BA_PA = 0x48280000
-TC_PA = 0x48300000
 RD_PA = 0x48400000
 STAGE1_LIMIT = 0x2000
 
@@ -118,14 +121,14 @@ def check_ramdisk_header(data: bytes) -> tuple[int, int]:
 
 
 def parse_macho_vm_span(kc: bytes) -> int:
-    """Return the exact VM span (max(vmaddr + vmsize) - VIRT_BASE) from Mach-O LC_SEGMENT_64."""
+    """Return the exact VM span (max(vmaddr + vmsize) - KC_VIRT_BASE) from Mach-O LC_SEGMENT_64."""
     if len(kc) < 32:
         raise ValueError("kernelcache too small to contain Mach-O header")
     magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", kc, 0)
     if magic != MH_MAGIC_64 or cputype != CPU_TYPE_ARM64:
         raise ValueError(f"not an arm64 Mach-O kernelcache (magic={magic:#x}, cputype={cputype:#x})")
     p = 32
-    max_end = VIRT_BASE
+    max_end = KC_VIRT_BASE
     found = False
     for _ in range(ncmds):
         if p + 8 > len(kc):
@@ -138,11 +141,11 @@ def parse_macho_vm_span(kc: bytes) -> int:
                 raise ValueError("truncated LC_SEGMENT_64")
             name, vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<16s4Q", kc, p + 8)
             seg = name.rstrip(b"\0").decode("latin1")
-            if vmaddr < VIRT_BASE:
-                raise ValueError(f"segment {seg} vmaddr {vmaddr:#x} < VIRT_BASE {VIRT_BASE:#x}")
-            if filesize and fileoff != vmaddr - VIRT_BASE:
+            if vmaddr < KC_VIRT_BASE:
+                raise ValueError(f"segment {seg} vmaddr {vmaddr:#x} < KC_VIRT_BASE {KC_VIRT_BASE:#x}")
+            if filesize and fileoff != vmaddr - KC_VIRT_BASE:
                 raise ValueError(
-                    f"segment {seg} fileoff {fileoff:#x} != vmaddr - VIRT_BASE {vmaddr - VIRT_BASE:#x}"
+                    f"segment {seg} fileoff {fileoff:#x} != vmaddr - KC_VIRT_BASE {vmaddr - KC_VIRT_BASE:#x}"
                 )
             if fileoff + filesize > len(kc):
                 raise ValueError(f"segment {seg} exceeds kernelcache file length")
@@ -153,7 +156,7 @@ def parse_macho_vm_span(kc: bytes) -> int:
         p += cmdsize
     if not found:
         raise ValueError("kernelcache contains no LC_SEGMENT_64 commands")
-    return max(max_end - VIRT_BASE, len(kc))
+    return max(max_end - KC_VIRT_BASE, len(kc))
 
 
 def elf_load_footprint(elf_path: Path) -> tuple[int, int]:
@@ -335,7 +338,6 @@ def patch_rk3588_dt(
     dt.set("/device-tree/chosen", "embedded-panic-log-size", struct.pack("<I", PANIC_SIZE))
     dt.put("/device-tree/chosen/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, tc_sz))
     if rd_sz > 0:
-        dt.put("/device-tree/chosen/memory-map", "RAMDisk", struct.pack("<QQ", RD_PA, rd_sz))
         dt.put("/device-tree/chosen", "boot-ramdmg-size", struct.pack("<Q", rd_sz))
         dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_sz))
         dt.put("/device-tree/chosen", "apfs-preboot-uuid", b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00")

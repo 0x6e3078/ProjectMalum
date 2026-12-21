@@ -30,7 +30,7 @@ def _synthetic_macho(vm_span: int, file_size: int | None = None) -> bytes:
     buf = bytearray(max(fsz, 0x1000))
     struct.pack_into("<8I", buf, 0, rk.MH_MAGIC_64, rk.CPU_TYPE_ARM64, 0, 2, 1, 72, 0, 0)
     struct.pack_into("<2I", buf, 32, rk.LC_SEGMENT_64, 72)
-    struct.pack_into("<16s4Q", buf, 40, b"__TEXT\x00".ljust(16, b"\x00"), rk.VIRT_BASE, vm_span, 0, fsz)
+    struct.pack_into("<16s4Q", buf, 40, b"__TEXT\x00".ljust(16, b"\x00"), rk.KC_VIRT_BASE, vm_span, 0, fsz)
     return bytes(buf)
 
 
@@ -103,6 +103,9 @@ class TestRk3588El2AndStage1(unittest.TestCase):
 class TestRk3588LayoutAndContracts(unittest.TestCase):
     def test_phys_virt_alignment_invariant(self) -> None:
         rk.check_phys_virt_alignment(rk.PHYS_BASE, rk.VIRT_BASE)
+        self.assertEqual(rk.TC_PA, rk.PHYS_BASE)
+        self.assertLess(rk.TC_PA, rk.KC_PA)
+        self.assertEqual(rk.VIRT_BASE + (rk.KC_PA - rk.PHYS_BASE), rk.KC_VIRT_BASE)
         with self.assertRaises(ValueError):
             rk.check_phys_virt_alignment(0x42000000, rk.VIRT_BASE)  # wrong 32 MiB offset
         with self.assertRaises(ValueError):
@@ -123,6 +126,17 @@ class TestRk3588LayoutAndContracts(unittest.TestCase):
         self.assertLess(top_kd, panic_pa)
         self.assertEqual(panic_pa + rk.PANIC_SIZE, rk.PHYS_BASE + rk.MEM_SIZE)
         self.assertEqual(managed_mem, rk.MEM_SIZE - rk.PANIC_SIZE)
+
+        # TrustCache colliding with KC_PA (exceeding pre-kernel 1 MiB window) must fail
+        with self.assertRaises(ValueError):
+            rk.validate_memory_layout(
+                el2_mem_sz=0x10000,
+                img_sz=0x05200000,
+                kc_vm_span=0x04DE4000,
+                dt_sz=0xE000,
+                tc_sz=(rk.KC_PA - rk.TC_PA) + 0x40,
+                rd_sz=0,
+            )
 
         # Kernel VM span colliding with DT_PA must fail
         with self.assertRaises(ValueError):
