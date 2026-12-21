@@ -38,12 +38,19 @@ def _synthetic_kc_for_uart_tests() -> bytearray:
     """Create a minimal buffer large enough to hold the 26B131 PL011 stubs and sleh_fiq rtcPop site."""
     end_va = max(va + len(words) * 4 for va, words, _ in inj.PL011_UART_HOOKS)
     end_va = max(end_va, inj.SLEH_FIQ_RTCPOP_VA + len(inj.SLEH_FIQ_RTCPOP_ORIG) * 4)
+    end_va = max(end_va, inj.LOW_RESET_MPIDR_VA + len(inj.LOW_RESET_MPIDR_ORIG) * 4)
     kc = bytearray(end_va - inj.VIRT_BASE + 64)
     struct.pack_into(
         f"<{len(inj.SLEH_FIQ_RTCPOP_ORIG)}I",
         kc,
         inj.off(inj.SLEH_FIQ_RTCPOP_VA),
         *inj.SLEH_FIQ_RTCPOP_ORIG,
+    )
+    struct.pack_into(
+        f"<{len(inj.LOW_RESET_MPIDR_ORIG)}I",
+        kc,
+        inj.off(inj.LOW_RESET_MPIDR_VA),
+        *inj.LOW_RESET_MPIDR_ORIG,
     )
     for va, words, _ in inj.PL011_UART_HOOKS:
         struct.pack_into(f"<{len(words)}I", kc, inj.off(va), *words)
@@ -245,6 +252,31 @@ class TestDw8250ShimInjection(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             inj.ensure_uart_hooks(kc, bad_syms, uart_mode="dw8250")
         self.assertEqual(bytes(kc), orig_snapshot)
+
+    def test_low_reset_mpidr_16bit_patch_reinject_restore_and_reject(self) -> None:
+        kc = _synthetic_kc_for_uart_tests()
+        orig = bytes(kc)
+        self.assertFalse(inj.ensure_low_reset_mpidr_mask(kc, mpidr_16bit=False))
+        self.assertEqual(bytes(kc), orig)
+
+        self.assertTrue(inj.ensure_low_reset_mpidr_mask(kc, mpidr_16bit=True))
+        self.assertEqual(inj.rd32(kc, inj.LOW_RESET_MPIDR_VA + 4), inj.LOW_RESET_MPIDR_16BIT_INSN)
+        self.assertEqual(inj.rd32(kc, inj.LOW_RESET_MPIDR_VA), inj.LOW_RESET_MPIDR_ORIG[0])
+        self.assertEqual(inj.rd32(kc, inj.LOW_RESET_MPIDR_VA + 8), inj.LOW_RESET_MPIDR_ORIG[2])
+
+        # Idempotent --reinject
+        self.assertTrue(inj.ensure_low_reset_mpidr_mask(kc, mpidr_16bit=True, allow_already_patched=True))
+        # Restore back to stock #0xff
+        self.assertFalse(inj.ensure_low_reset_mpidr_mask(kc, mpidr_16bit=False, allow_already_patched=True))
+        self.assertEqual(bytes(kc), orig)
+
+        # Malformed neighbor rejected without mutation
+        bad = bytearray(orig)
+        inj.wr32(bad, inj.LOW_RESET_MPIDR_VA, 0xD503201F)
+        snap = bytes(bad)
+        with self.assertRaises(RuntimeError):
+            inj.ensure_low_reset_mpidr_mask(bad, mpidr_16bit=True)
+        self.assertEqual(bytes(bad), snap)
 
 
 if __name__ == "__main__":

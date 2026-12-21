@@ -77,6 +77,19 @@ PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
      "malum_dw8250_init"),
 )
 
+# 26B131 LowResetVectorBase secondary CPU lookup (0xfffffe0009ed0410..0xfffffe0009ed0418):
+# Stock vma2 masks MPIDR_EL1 with #0xff (Aff0 only), while ml_get_cpu_number, pe_fiq_init, and
+# AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs like RK3588
+# (Aff1=0..7, Aff0=0), #0xff maps every secondary CPU onto cpu0's cpu_data_t; --mpidr-16bit
+# widens this single mask to #0xffff (0x92403de0) while preserving exact Aff1==0 behavior.
+LOW_RESET_MPIDR_VA = 0xFFFFFE0009ED0410
+LOW_RESET_MPIDR_ORIG = (
+    0xD53800AF,  # mrs x15, mpidr_el1
+    0x92401DE0,  # and x0, x15, #0xff
+    0xF9400661,  # ldr x1, [x19, #8]
+)
+LOW_RESET_MPIDR_16BIT_INSN = 0x92403DE0  # and x0, x15, #0xffff
+
 # XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26B131
 CSR_ACTIVE_CONFIG_VA = 0xFFFFFE000794A3F8
 CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A84A814
@@ -361,6 +374,29 @@ def ensure_uart_hooks(
     for va, word in plan:
         wr32(kc, va, word)
     return len(plan) if uart_mode == "dw8250" else 0
+
+
+def ensure_low_reset_mpidr_mask(
+    kc: bytearray,
+    *,
+    mpidr_16bit: bool,
+    allow_already_patched: bool = False,
+) -> bool:
+    """Widen (--mpidr-16bit) or verify/restore LowResetVectorBase MPIDR_EL1 affinity mask."""
+    if off(LOW_RESET_MPIDR_VA) + len(LOW_RESET_MPIDR_ORIG) * 4 > len(kc):
+        raise RuntimeError(f"LowResetVectorBase {LOW_RESET_MPIDR_VA:#x} exceeds kernelcache length {len(kc):#x}")
+    got = struct.unpack_from(f"<{len(LOW_RESET_MPIDR_ORIG)}I", kc, off(LOW_RESET_MPIDR_VA))
+    patched = (LOW_RESET_MPIDR_ORIG[0], LOW_RESET_MPIDR_16BIT_INSN, LOW_RESET_MPIDR_ORIG[2])
+    is_orig = got == LOW_RESET_MPIDR_ORIG
+    is_patched = allow_already_patched and got == patched
+    if not (is_orig or is_patched):
+        raise RuntimeError(f"unexpected LowResetVectorBase MPIDR site {LOW_RESET_MPIDR_VA:#x}: {[hex(w) for w in got]}")
+    if mpidr_16bit:
+        wr32(kc, LOW_RESET_MPIDR_VA + 4, LOW_RESET_MPIDR_16BIT_INSN)
+        return True
+    if is_patched:
+        wr32(kc, LOW_RESET_MPIDR_VA + 4, LOW_RESET_MPIDR_ORIG[1])
+    return False
 
 
 def check_fresh(kc: bytearray) -> None:
@@ -829,6 +865,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="pl011",
         help="XNU serial console backend: pl011 (default, Pi 5 / QEMU) or dw8250 (RK3588 UART2)",
     )
+    ap.add_argument(
+        "--mpidr-16bit",
+        action="store_true",
+        help="Widen LowResetVectorBase MPIDR_EL1 mask from #0xff to #0xffff for Aff1 SMP targets (RK3588)",
+    )
     return ap
 
 
@@ -874,6 +915,11 @@ def main(argv: list[str] | None = None) -> None:
     uart_patched = ensure_uart_hooks(kc, syms, uart_mode=args.uart, allow_already_patched=args.reinject)
     if args.uart == "dw8250":
         print(f"[EL1-SHIM] DW-8250 UART console: redirected {uart_patched} PL011 pe_serial_functions")
+    mpidr_patched = ensure_low_reset_mpidr_mask(
+        kc, mpidr_16bit=args.mpidr_16bit, allow_already_patched=args.reinject
+    )
+    if mpidr_patched:
+        print(f"[EL1-SHIM] LowResetVectorBase @ {LOW_RESET_MPIDR_VA + 4:#x}: MPIDR mask widened #0xff -> #0xffff")
     cache_new = ensure_cache_support(kc, cache_code, cache_syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
           f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")
