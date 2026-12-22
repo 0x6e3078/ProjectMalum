@@ -376,6 +376,151 @@ class TestRk3588KextAndUsb(unittest.TestCase):
             rk_kext.apply_single_interrupter_patches(bad, sym_bases, virt_base=base)
         self.assertEqual(bytes(bad), bad_snap)
 
+    def test_dma32_pool_and_tables_debug_and_release(self) -> None:
+        cpp_src = r"""
+#include "rk3588_dma32.hpp"
+using namespace ravyn::rk3588_dma32;
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+int main() {
+    PageBitmapPool<64u> pool;
+    CHECK(!pool.init(0x50000000ULL, 0x100000u, 0u));
+    CHECK(!pool.init(0x50000000ULL, 0x100000u, 65u));
+    CHECK(!pool.init(0x50001000ULL, 0x100000u, 16u)); /* misaligned PA */
+    CHECK(!pool.init(0x50000000ULL, 0x101000u, 16u)); /* misaligned VA */
+    CHECK(!pool.init(0x100000000ULL, 0x100000u, 16u)); /* >= 4 GiB */
+    CHECK(pool.init(0x50000000ULL, 0x200000u, 16u));
+    CHECK(pool.total_pages() == 16u && pool.used_pages() == 0u);
+
+    auto a1 = pool.alloc_pages(3u, 1u);
+    CHECK(a1.valid() && a1.pa == 0x50000000ULL && a1.va == 0x200000u && a1.pages == 3u);
+    auto a2 = pool.alloc_pages(4u, 4u); /* aligned to 4 pages -> starts at page 4 */
+    CHECK(a2.valid() && a2.pa == 0x50000000ULL + 4u * kPageSize && a2.pages == 4u);
+    CHECK(!pool.alloc_pages(1u, 3u).valid()); /* non power-of-2 align */
+    CHECK(!pool.alloc_pages(10u, 1u).valid()); /* > remaining contiguous */
+    auto a3 = pool.alloc_pages(8u, 1u); /* pages 8..15 */
+    CHECK(a3.valid() && a3.pa == 0x50000000ULL + 8u * kPageSize);
+    CHECK(pool.used_pages() == 15u);
+    CHECK(!pool.free_pages(0x4FFF0000ULL, 1u)); /* below base */
+    CHECK(!pool.free_pages(0x50001000ULL, 1u)); /* misaligned */
+    CHECK(pool.free_pages(a2.pa, a2.pages));
+    CHECK(!pool.free_pages(a2.pa, a2.pages)); /* double free rejected */
+    CHECK(pool.used_pages() == 11u);
+    auto a4 = pool.alloc_pages(4u, 4u);
+    CHECK(a4.valid() && a4.pa == a2.pa);
+
+    RingTable<4u> rings;
+    int m1 = 1, m2 = 2;
+    RingEntry r1{&m1, 0x50000000ULL, 0x200000u, 0x101000000ULL, 0x4000u, 1u};
+    CHECK(rings.insert(r1) && rings.count() == 1u);
+    CHECK(!rings.insert(r1)); /* duplicate rejected */
+    CHECK(rings.find(&m1) && rings.find(&m1)->low_pa == 0x50000000ULL);
+    CHECK(!rings.find(&m2));
+    RingEntry out_r{};
+    CHECK(rings.remove(&m1, out_r) && out_r.low_va == 0x200000u && rings.count() == 0u);
+    CHECK(!rings.remove(&m1, out_r));
+
+    BounceTable<4u> bounces;
+    int c1 = 1, c2 = 2;
+    CHECK(bounces.add({&c1, 0x102000000ULL, 0x51000000ULL, 0x300000u, 0x4000u, 1u, 1u}));
+    CHECK(bounces.add({&c1, 0x102004000ULL, 0x51004000ULL, 0x304000u, 0x2000u, 1u, 1u}));
+    CHECK(bounces.add({&c2, 0x103000000ULL, 0x51008000ULL, 0x308000u, 0x4000u, 1u, 2u}));
+    CHECK(bounces.count() == 3u);
+    BounceEntry out_b{};
+    CHECK(bounces.remove_by_pa(0x51004000ULL, out_b) && out_b.length == 0x2000u && bounces.count() == 2u);
+    CHECK(bounces.pop_for_cmd(&c1, out_b) && out_b.bounce_pa == 0x51000000ULL);
+    CHECK(!bounces.pop_for_cmd(&c1, out_b));
+    CHECK(bounces.pop_for_cmd(&c2, out_b) && out_b.bounce_pa == 0x51008000ULL && bounces.count() == 0u);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_dma32.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_dma32_{tag}"
+                subprocess.run(
+                    [
+                        "clang++",
+                        "-std=c++20",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        *flags,
+                        f"-I{ROOT / 'malum-kext'}",
+                        str(src),
+                        "-o",
+                        str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
+    def test_dma32_bounce_patches_and_12g_layout_and_root_dev(self) -> None:
+        sys.path.insert(0, str(ROOT / "malum-kext"))
+        import build_rk3588_kext as rk_kext
+
+        # Validate --mem-gb 12 reserves Low-DRAM DMA pool without any overlap
+        intervals, _, _, _ = rk.validate_memory_layout(
+            el2_mem_sz=0x6000,
+            img_sz=86 * 1024 * 1024,
+            kc_vm_span=81 * 1024 * 1024,
+            dt_sz=0x10000,
+            tc_sz=0x4000,
+            rd_sz=0,
+            apple_usb=True,
+            mem=rk.MEM_PROFILES[12],
+        )
+        self.assertEqual(intervals["usb_low_dram_dma32"], rk.USB_DMA32_POOL_REGION)
+
+        # Validate --root-dev boot-args variants and malformed input rejection
+        topo = rk.CPU_SETS["all"]
+        ba_disk = rk.build_boot_args(
+            dt_sz=0x1000, managed_mem=0x10000000, top_kd=0x107000000, topo=topo,
+            rd_sz=0, extra_args="malum_usb=apple", root_dev="disk2s1", mem=rk.MEM_PROFILES[12],
+        )
+        cmd_disk = ba_disk[0x6C : 0x6C + 512].split(b"\0", 1)[0].decode()
+        self.assertIn("rd=disk2s1", cmd_disk)
+        self.assertNotIn("rd=disk1s1", cmd_disk)
+
+        ba_sys = rk.build_boot_args(
+            dt_sz=0x1000, managed_mem=0x10000000, top_kd=0x107000000, topo=topo,
+            rd_sz=0, extra_args="malum_usb=apple", root_dev="system", mem=rk.MEM_PROFILES[12],
+        )
+        cmd_sys = ba_sys[0x6C : 0x6C + 512].split(b"\0", 1)[0].decode()
+        self.assertNotIn("rd=", cmd_sys)
+
+        with self.assertRaises(ValueError):
+            rk.build_boot_args(
+                dt_sz=0x1000, managed_mem=0x10000000, top_kd=0x107000000, topo=topo,
+                rd_sz=0, extra_args="", root_dev="disk2s1 -s", mem=rk.MEM_PROFILES[12],
+            )
+
+        # Validate apply_dma32_bounce_patches fail-closed on missing layout instructions
+        kc = bytearray(0x4000)
+        kc_syms = {
+            "__ZN12IODMACommand8completeEbb": 0x10000,
+            "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv": 0x10100,
+            "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm": 0x10120,
+            "__ZN24IOBufferMemoryDescriptor4freeEv": 0x10140,
+            rk_kext.DMA32_GOT_IMPORT: 0x10200,
+        }
+        kext_syms = {
+            "ravyn_apple_usb_get_bytes_hook": 0x11000,
+            "ravyn_apple_usb_get_bytes_range_hook": 0x11040,
+            "ravyn_apple_usb_iobuf_free_hook": 0x11080,
+            rk_kext.DMA32_GOT_WRAPPER: 0x110C0,
+        }
+        with self.assertRaises(RuntimeError):
+            rk_kext.apply_dma32_bounce_patches(kc, bytes(kc), kc_syms, kext_syms, 0x11000, 0x12000, virt_base=0x10000)
+        # Put layout words in place, but wrong instruction at getBytesNoCopy -> must still fail closed
+        struct.pack_into("<I", kc, 0x20, rk_kext.LDR_X22_X0_112)
+        struct.pack_into("<I", kc, 0x24, rk_kext.LDR_X19_X22_176)
+        snap = bytes(kc)
+        with self.assertRaises(RuntimeError):
+            rk_kext.apply_dma32_bounce_patches(kc, snap, kc_syms, kext_syms, 0x11000, 0x12000, virt_base=0x10000)
+        self.assertEqual(bytes(kc), snap)
+
 
 if __name__ == "__main__":
     unittest.main()

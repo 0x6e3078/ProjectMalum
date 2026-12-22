@@ -91,6 +91,7 @@ USB_PCI_WINDOW = 0x40000000
 USB_RAM_ALIAS = 0x20_0000_0000
 USB_RAM_ALIAS_SIZE = 0x10_0000_0000
 USB_MSI_FRAME_SIZE = 0x1000
+USB_DMA32_POOL_REGION = (0x50000000, 0x54000000)  # 64 MiB Low-DRAM 32-bit DMA pool (--mem-gb 12)
 USB_MODES = ("apple", "apple-poll")
 
 MH_MAGIC_64 = 0xFEEDFACF
@@ -267,6 +268,7 @@ def validate_memory_layout(
     rd_sz: int,
     m0_probe: bool = False,
     use_rtc_scratch: bool = True,
+    apple_usb: bool = False,
     mem: MemoryProfile | None = None,
     phys_base: int | None = None,
     mem_size: int | None = None,
@@ -323,6 +325,8 @@ def validate_memory_layout(
         intervals["trustcache"] = (prof.tc_pa, prof.tc_pa + align64(tc_sz))
         if use_rtc_scratch:
             intervals["rtc_scratch_shim"] = (RTC_SCRATCH_PA, RTC_SCRATCH_PA + RTC_SCRATCH_SIZE)
+        if apple_usb and prof.gb == 12:
+            intervals["usb_low_dram_dma32"] = USB_DMA32_POOL_REGION
         if rd_sz > 0:
             intervals["ramdisk_dst"] = (prof.rd_pa, prof.rd_pa + align64(rd_sz))
         intervals["xnu_free_ram"] = (top_kd, panic_pa)
@@ -540,9 +544,12 @@ def build_boot_args(
     topo: CpuTopology,
     rd_sz: int,
     extra_args: str,
+    root_dev: str = "",
     mem: MemoryProfile | None = None,
 ) -> bytes:
     prof = MEM_PROFILES[3] if mem is None else mem
+    if root_dev and (any(c.isspace() for c in root_dev) or not all(c.isalnum() or c in "_-" for c in root_dev)):
+        raise ValueError(f"invalid --root-dev value: {root_dev!r}")
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)
     struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, prof.phys_base, managed_mem, top_kd)
@@ -552,7 +559,9 @@ def build_boot_args(
 
     parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw"]
     parts.append(f"cpus={len(topo.mpidrs)}")
-    if rd_sz > 0:
+    if root_dev and root_dev != "system":
+        parts.append(f"rd={root_dev}")
+    elif not root_dev and rd_sz > 0:
         parts.append("rd=disk1s1 -s")
     if extra_args.strip():
         parts.append(extra_args.strip())
@@ -786,12 +795,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to rk3588_apple_usb.json from build_rk3588_kext.py to expose RK3588 DWC3 xHCI to AppleUSBXHCIPCI",
     )
-    ap.add_argument(
-        "--usb-mode",
-        choices=USB_MODES,
-        default="apple",
-        help="malum_usb boot-arg when --apple-usb-layout is set (apple=GIC-600 SPI, apple-poll=1ms polled)",
-    )
+    ap.add_argument("--usb-mode", choices=USB_MODES, default="apple", help="malum_usb mode (apple or apple-poll)")
+    ap.add_argument("--root-dev", default="", help="BSD root device (e.g. disk2s1) or 'system' for APFS System role")
     ap.add_argument("--extra-args", default="", help="Additional XNU boot-args")
     ap.add_argument("--work-dir", type=Path, default=WORK, help="Scratch directory for EL2 compilation")
     ap.add_argument("--out", type=Path, default=WORK / "kernel_rk3588_macos27.img", help="Output ARM64 Image path")
@@ -858,6 +863,7 @@ def main(argv: list[str] | None = None) -> None:
             topo=topo,
             rd_sz=rd_sz,
             extra_args=extra_args,
+            root_dev=args.root_dev,
             mem=mem,
         )
 
@@ -877,6 +883,7 @@ def main(argv: list[str] | None = None) -> None:
         rd_sz=rd_sz,
         m0_probe=args.m0_probe,
         use_rtc_scratch=not args.no_rtc,
+        apple_usb=args.apple_usb_layout is not None,
         mem=mem,
     )
 

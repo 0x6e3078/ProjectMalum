@@ -34,6 +34,7 @@ from build_malum_kext import (
 SOURCES = (
     ("rk3588_entry.cpp", "-Oz"),
     ("rk3588_apple_usb.cpp", "-O2"),
+    ("rk3588_apple_usb_dma.cpp", "-O2"),
 )
 
 # RK3588's Synopsys DWC3 controllers synthesize MaxIntrs=1 in HCSPARAMS1.
@@ -79,6 +80,108 @@ def apply_single_interrupter_patches(kc: bytearray, syms: dict[str, int], virt_b
     for va, file_off, replacement, desc in resolved:
         struct.pack_into("<I", kc, file_off, replacement)
         log.append(f"1-intr {va:#x} ({desc})")
+    return log
+
+
+# Extra RK3588-only KPI symbols needed for --mem-gb 12 Low-DRAM 32-bit DMA bounce hooks
+# (kept local to RK3588 so Pi 5's gen_vma2_kpi.py and apple_usb_patches.py stay untouched).
+RK3588_EXTRA_KPI_SYMS: tuple[tuple[str, str, int], ...] = (
+    (
+        "kpi_IOBufferMemoryDescriptor_getBytesNoCopy_range",
+        "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm",
+        0xFFFFFE000A7388FC,
+    ),
+    (
+        "kpi_IOBufferMemoryDescriptor_free",
+        "__ZN24IOBufferMemoryDescriptor4freeEv",
+        0xFFFFFE000A73908C,
+    ),
+    (
+        "kpi_IOBufferMemoryDescriptor_inTaskWithPhysicalMask",
+        "__ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskjyy",
+        0xFFFFFE000A73A04C,
+    ),
+)
+
+DMA32_BRANCH_PATCHES: tuple[tuple[str, int, str], ...] = (
+    ("__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv", 0x39438008, "ravyn_apple_usb_get_bytes_hook"),
+    ("__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm", 0x39438008, "ravyn_apple_usb_get_bytes_range_hook"),
+    ("__ZN24IOBufferMemoryDescriptor4freeEv", 0xD503237F, "ravyn_apple_usb_iobuf_free_hook"),
+)
+
+DMA32_GOT_BUNDLES: tuple[str, ...] = (
+    "com.apple.driver.usb.AppleUSBXHCI",
+    "com.apple.iokit.IOUSBHostFamily",
+)
+DMA32_GOT_IMPORT = "__ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskjyy"
+DMA32_GOT_WRAPPER = "ravyn_apple_usb_iobuf_physmask"
+LDR_X22_X0_112 = 0xF9403816  # IODMACommand::complete: ldr x22, [x0, #112] (fState)
+LDR_X19_X22_176 = 0xF9405AD3  # IODMACommand::complete: ldr x19, [x22, #176] (fMemory)
+
+
+def apply_dma32_bounce_patches(
+    kc: bytearray,
+    ref: bytes,
+    kc_syms: dict[str, int],
+    kext_syms: dict[str, int],
+    rx_lo: int,
+    rx_hi: int,
+    virt_base: int = VIRT_BASE,
+) -> list[str]:
+    """Validate and apply RK3588 32-bit Low-DRAM bounce hooks atomically (all-or-nothing)."""
+    import apple_usb_patches
+
+    comp_va = kc_syms.get("__ZN12IODMACommand8completeEbb")
+    if comp_va is None:
+        raise RuntimeError("missing symbol __ZN12IODMACommand8completeEbb for bounce layout check")
+    comp_off = comp_va - virt_base
+    if comp_off < 0 or comp_off + 0x80 > len(ref):
+        raise RuntimeError(f"IODMACommand::complete ({comp_va:#x}) outside kernelcache bounds")
+    comp_words = {struct.unpack_from("<I", ref, comp_off + i)[0] for i in range(0, 0x80, 4)}
+    if LDR_X22_X0_112 not in comp_words or LDR_X19_X22_176 not in comp_words:
+        raise RuntimeError("IODMACommand fState (+112) / fMemory (+176) layout check failed")
+
+    branch_plan: list[tuple[int, int, str]] = []
+    for sym, expected, hook_name in DMA32_BRANCH_PATCHES:
+        if sym not in kc_syms:
+            raise RuntimeError(f"missing kernel symbol for DMA32 hook: {sym}")
+        if hook_name not in kext_syms:
+            raise RuntimeError(f"missing kext symbol for DMA32 hook: {hook_name}")
+        site = kc_syms[sym]
+        hook = kext_syms[hook_name]
+        off = site - virt_base
+        if off < 0 or off + 4 > len(kc):
+            raise RuntimeError(f"{sym} ({site:#x}) outside kernelcache bounds")
+        cur = struct.unpack_from("<I", kc, off)[0]
+        prior = apple_usb_patches.b_target(site, cur)
+        if cur != expected and not (prior is not None and rx_lo <= prior < rx_hi):
+            raise RuntimeError(f"unexpected insn {cur:#010x} at {sym} ({site:#x}), expected {expected:#010x}")
+        branch_plan.append((site, apple_usb_patches.enc_b(site, hook), hook_name))
+
+    if DMA32_GOT_IMPORT not in kc_syms:
+        raise RuntimeError(f"missing kernel symbol for DMA32 GOT hook: {DMA32_GOT_IMPORT}")
+    if DMA32_GOT_WRAPPER not in kext_syms:
+        raise RuntimeError(f"missing kext symbol for DMA32 GOT hook: {DMA32_GOT_WRAPPER}")
+    want_va = kc_syms[DMA32_GOT_IMPORT]
+    wrapper_va = kext_syms[DMA32_GOT_WRAPPER]
+    got_plan: list[tuple[int, str]] = []
+    for bundle in DMA32_GOT_BUNDLES:
+        hits = [
+            s
+            for s in apple_usb_patches.got_slots(kc, bundle)
+            if struct.unpack_from("<Q", kc, s - virt_base)[0] in (want_va, wrapper_va)
+        ]
+        if len(hits) != 1:
+            raise RuntimeError(f"{bundle}: expected one GOT slot for {DMA32_GOT_IMPORT}, found {len(hits)}")
+        got_plan.append((hits[0], bundle))
+
+    log: list[str] = []
+    for site, insn, hook_name in branch_plan:
+        struct.pack_into("<I", kc, site - virt_base, insn)
+        log.append(f"dma32-b {site:#x} -> {hook_name}")
+    for slot, bundle in got_plan:
+        struct.pack_into("<Q", kc, slot - virt_base, wrapper_va)
+        log.append(f"dma32-got {slot:#x} {bundle} -> {DMA32_GOT_WRAPPER}")
     return log
 
 
@@ -173,10 +276,27 @@ def main(argv: list[str] | None = None) -> None:
         subprocess.run([*cflags, opt, "-c", str(here / src_name), "-o", str(obj)], env=env, check=True)
         objs.append(obj)
 
+    import gen_vma2_kpi
+
+    kc_syms: dict[str, int] = {}
+    if not args.synthetic_kpi:
+        kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
+
+    extra_ld_lines: list[str] = []
+    for kpi_name, mach_sym, synth_va in RK3588_EXTRA_KPI_SYMS:
+        if args.synthetic_kpi:
+            va = synth_va
+        else:
+            if mach_sym not in kc_syms:
+                raise RuntimeError(f"missing RK3588 extra KPI symbol in {args.kc_ref}: {mach_sym}")
+            va = kc_syms[mach_sym]
+        extra_ld_lines.append(f"PROVIDE({kpi_name} = {va:#x});")
+
     ld_path = build / "rk3588_kext.ld"
     ld_text = generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=False).replace(
         "ENTRY(ravyn_pi5_before_find_bsd_root)", "ENTRY(ravyn_rk3588_before_find_bsd_root)"
     )
+    ld_text = ld_text.rstrip() + "\n" + "\n".join(extra_ld_lines) + "\n"
     ld_path.write_text(ld_text)
 
     elf_name = "rk3588_kext_SYNTHETIC.elf" if args.synthetic_kpi else "rk3588_kext.elf"
@@ -262,14 +382,14 @@ def main(argv: list[str] | None = None) -> None:
     struct.pack_into("<I", kc, hook_off, new_insn)
 
     import apple_usb_patches
-    import gen_vma2_kpi
 
     ref = args.kc_ref.read_bytes()
-    kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
     set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
     for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms, KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
         print(f"[RK3588-KEXT] apple-usb {line}")
     for line in apply_single_interrupter_patches(kc, kc_syms):
+        print(f"[RK3588-KEXT] apple-usb {line}")
+    for line in apply_dma32_bounce_patches(kc, ref, kc_syms, syms, KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
         print(f"[RK3588-KEXT] apple-usb {line}")
 
     layout = {"msi_frame_va": hex(syms["ravyn_apple_usb_msi_frame"])}
