@@ -463,10 +463,20 @@ def patch_rk3588_dt(
         gic_reg2_addr = frame_armio
         gic_reg2_size = USB_MSI_FRAME_SIZE
         dt.set("/device-tree/arm-io/pcie", "reg", struct.pack("<QQ", frame_armio, USB_MSI_FRAME_SIZE))
+        # Two separate 1-MiB bridge ranges are mandatory because xHCI0 (0xfc400000) and
+        # xHCI1 (0xfcd00000) are 9 MiB apart in physical space: a single 2-MiB bridge window
+        # translates its base once via /arm-io/ranges and aliases BAR1 onto 0xfc500000.
         dt.set(
             "/device-tree/arm-io/pcie",
             "ranges",
-            struct.pack("<IQQQ", 0x02000000, USB_PCI_WINDOW, USB_XHCI_ARMIO_BASE, 2 * USB_XHCI_BAR_SIZE),
+            struct.pack("<IQQQ", 0x02000000, USB_PCI_WINDOW, USB_XHCI_ARMIO_BASE, USB_XHCI_BAR_SIZE)
+            + struct.pack(
+                "<IQQQ",
+                0x02000000,
+                USB_PCI_WINDOW + USB_XHCI_BAR_SIZE,
+                USB_XHCI_ARMIO_BASE + USB_XHCI_BAR_SIZE,
+                USB_XHCI_BAR_SIZE,
+            ),
         )
         dt.set("/device-tree/arm-io/pcie", "msi-frame-index", struct.pack("<I", 2))
 
@@ -697,19 +707,40 @@ def build_stage1(
     return blob
 
 
-def render_uboot_script(img_name: str, img_sz: int, rd_name: str | None, rd_sz: int) -> str:
-    lines = [
-        "# Checked U-Boot boot script for Radxa ROCK 5B (RK3588) — Project Malum",
-        f"if fatload mmc 1:1 {UBOOT_IMAGE_PA:#x} {img_name}; then",
-        f'  if test "${{filesize}}" != "{img_sz:x}"; then',
-        f'    echo "FATAL: {img_name} size mismatch (expected {img_sz:#x}, got 0x${{filesize}})"',
-        "    false",
-        "  fi",
-        "else",
-        f'  echo "FATAL: fatload {img_name} failed"',
-        "  false",
-        "fi",
-    ]
+def render_uboot_script(
+    img_name: str,
+    img_sz: int,
+    rd_name: str | None,
+    rd_sz: int,
+    *,
+    init_dwc3_usb: bool = False,
+) -> str:
+    lines = ["# Checked U-Boot boot script for Radxa ROCK 5B (RK3588) -- Project Malum"]
+    if init_dwc3_usb:
+        # Unbind EHCI/OHCI (usb@fc800000 hangs U-Boot usb start on ROCK 5B) so `usb start`
+        # brings up only DWC3 xHCI0/xHCI1 and their USB2/USBDP/CombPHY clocks and PLLs.
+        lines.extend(
+            [
+                "unbind /usb@fc800000",
+                "unbind /usb@fc840000",
+                "unbind /usb@fc880000",
+                "unbind /usb@fc8c0000",
+                "usb start",
+            ]
+        )
+    lines.extend(
+        [
+            f"if fatload mmc 1:1 {UBOOT_IMAGE_PA:#x} {img_name}; then",
+            f'  if test "${{filesize}}" != "{img_sz:x}"; then',
+            f'    echo "FATAL: {img_name} size mismatch (expected {img_sz:#x}, got 0x${{filesize}})"',
+            "    false",
+            "  fi",
+            "else",
+            f'  echo "FATAL: fatload {img_name} failed"',
+            "  false",
+            "fi",
+        ]
+    )
     if rd_name and rd_sz > 0:
         lines.extend(
             [
@@ -886,7 +917,13 @@ def main(argv: list[str] | None = None) -> None:
     os.replace(tmp_out, args.out)
 
     rd_name = args.with_ramdisk.name if args.with_ramdisk else None
-    uboot_cmd = render_uboot_script(args.out.name, len(out), rd_name, rd_sz)
+    uboot_cmd = render_uboot_script(
+        args.out.name,
+        len(out),
+        rd_name,
+        rd_sz,
+        init_dwc3_usb=args.apple_usb_layout is not None,
+    )
     cmd_path = args.out.with_suffix(".boot.cmd")
     cmd_path.write_text(uboot_cmd)
 

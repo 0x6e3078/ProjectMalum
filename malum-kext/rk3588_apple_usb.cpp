@@ -66,6 +66,9 @@ constexpr uint32_t kDwc3Guctl1 = 0xC11Cu;
 constexpr uint32_t kDwc3Gusb2PhyCfg = 0xC200u;
 constexpr uint32_t kDwc3Gusb3PipeCtl = 0xC2C0u;
 
+/* RK3588 u2phy1_grf (0xfd5d4000, usb_host1_xhci USB2 PHY) tuning from Linux phy-rockchip-inno-usb2.c. */
+constexpr uint64_t kU2Phy1GrfPhys = 0xFD5D4000ULL;
+
 constexpr uint32_t kIOWriteCombineCache = 4u;
 constexpr uint64_t kMaxDramPhys = 0x400000000ULL; /* Covers both 3 GiB low-DRAM and 12 GiB high-DRAM */
 constexpr uint64_t kPhysChunk = 0x4000u;
@@ -110,6 +113,16 @@ void apply_rk3588_dwc3_quirks(MmioRegion &m, uint32_t idx) noexcept {
     u3 &= ~((1u << 17) | (1u << 18)); /* clear SUSPHY, DEPOCHANGE */
     if (idx == 1u) u3 |= (1u << 28);  /* DISRXDETINP3 on usb_host2_xhci (0xfcd00000) */
     m.wr32(kDwc3Gusb3PipeCtl, u3);
+}
+
+void tune_rk3588_u2phy1() noexcept {
+    MmioRegion grf;
+    if (!grf.map(kU2Phy1GrfPhys, 0x100u)) return;
+    /* Suspend config for u2phy1 (0x4000): utmi_termselect=1, utmi_xcvrselect=01, utmi_opmode=01 (0x15),
+     * HS DC voltage +5.89% (0x0900), HS TX pre-emphasis 2x (0x0010); upper 16 bits are Rockchip write masks. */
+    grf.wr32(0x000Cu, (0x1Fu << 16) | 0x0015u);
+    grf.wr32(0x0004u, (0x0Fu << 24) | 0x0900u);
+    grf.wr32(0x0008u, (0x03u << 19) | 0x0010u);
 }
 
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
@@ -159,7 +172,7 @@ void set_pending(uint32_t c) noexcept {
 }
 
 void watchdog(void *) {
-    static constexpr uint32_t kDumpAt[] = {3000u, 15000u};
+    static constexpr uint32_t kDumpAt[] = {1000u, 3000u, 15000u};
     bool polled = false;
     for (uint32_t c = 0; c < kFunctions; ++c)
         polled = polled || (g_hc[c].online && g_hc[c].poll_only);
@@ -199,6 +212,7 @@ void watchdog(void *) {
 
 bool bring_up(Mode mode, const void *msi_frame_va) {
     const uint64_t kernel_pa = probe_kernel_pa(msi_frame_va);
+    tune_rk3588_u2phy1();
     bool any = false;
     for (uint32_t c = 0; c < kFunctions; ++c) {
         Controller &hc = g_hc[c];

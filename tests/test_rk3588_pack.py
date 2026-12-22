@@ -244,6 +244,13 @@ class TestRk3588LayoutAndContracts(unittest.TestCase):
         self.assertIn('test "${filesize}" != "12345"', script)
         self.assertIn('test "${filesize}" != "67890"', script)
         self.assertIn("booti 0x28000000 - ${fdtcontroladdr}", script)
+        self.assertNotIn("usb start", script)
+
+        usb_script = rk.render_uboot_script(
+            "kernel_rk3588_macos27.img", 0x12345, "ramdisk_gpt.raw", 0x67890, init_dwc3_usb=True
+        )
+        self.assertIn("unbind /usb@fc800000", usb_script)
+        self.assertIn("usb start", usb_script)
 
 
 class TestDw8250ShimInjection(unittest.TestCase):
