@@ -335,6 +335,40 @@ class TestRk3588KextAndUsb(unittest.TestCase):
                 check=True,
             )
 
+    def test_single_interrupter_patches_apply_reapply_and_fail_closed(self) -> None:
+        sys.path.insert(0, str(ROOT / "malum-kext"))
+        import build_rk3588_kext as rk_kext
+
+        base = 0x10000
+        sym_bases: dict[str, int] = {}
+        cursor = base
+        for sym, _, _, _, _ in rk_kext.SINGLE_INTERRUPTER_PATCHES:
+            if sym not in sym_bases:
+                sym_bases[sym] = cursor
+                cursor += 0x4000
+        kc = bytearray(cursor - base + 0x4000)
+        for sym, rel, expected, _, _ in rk_kext.SINGLE_INTERRUPTER_PATCHES:
+            struct.pack_into("<I", kc, (sym_bases[sym] + rel) - base, expected)
+        orig = bytes(kc)
+
+        log1 = rk_kext.apply_single_interrupter_patches(kc, sym_bases, virt_base=base)
+        self.assertEqual(len(log1), len(rk_kext.SINGLE_INTERRUPTER_PATCHES))
+        for sym, rel, _, repl, _ in rk_kext.SINGLE_INTERRUPTER_PATCHES:
+            self.assertEqual(struct.unpack_from("<I", kc, (sym_bases[sym] + rel) - base)[0], repl)
+
+        # Idempotent re-application succeeds
+        log2 = rk_kext.apply_single_interrupter_patches(kc, sym_bases, virt_base=base)
+        self.assertEqual(len(log2), len(rk_kext.SINGLE_INTERRUPTER_PATCHES))
+
+        # Unexpected instruction aborts atomically without mutating any byte
+        bad = bytearray(orig)
+        bad_sym, bad_rel, _, _, _ = rk_kext.SINGLE_INTERRUPTER_PATCHES[-1]
+        struct.pack_into("<I", bad, (sym_bases[bad_sym] + bad_rel) - base, 0xDEADBEEF)
+        bad_snap = bytes(bad)
+        with self.assertRaises(RuntimeError):
+            rk_kext.apply_single_interrupter_patches(bad, sym_bases, virt_base=base)
+        self.assertEqual(bytes(bad), bad_snap)
+
 
 if __name__ == "__main__":
     unittest.main()
