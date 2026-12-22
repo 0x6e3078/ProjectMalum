@@ -37,6 +37,8 @@ SOURCES = (
     ("rk3588_dwmmc.cpp", "-O2"),
     ("rk3588_eth_registry.cpp", "-Oz"),
     ("rk3588_rtl8125.cpp", "-O2"),
+    ("rk3588_hdptx_phy.cpp", "-Oz"),
+    ("rk3588_hdmi_vop2.cpp", "-O2"),
     ("rk3588_apple_usb.cpp", "-O2"),
     ("rk3588_apple_usb_dma.cpp", "-O2"),
 )

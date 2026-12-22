@@ -765,6 +765,84 @@ int main() {
                 )
                 subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_hdmi_vop2_proto_host_unit(self) -> None:
+        """Compile and run Debug+Release host unit tests for RK3588 HDMI0/VOP2 protocol logic."""
+        import shutil
+
+        if shutil.which("clang++") is None:
+            self.skipTest("clang++ not installed")
+
+        cpp_src = r"""
+#include <stdio.h>
+#include "rk3588_hdmi_proto.hpp"
+
+#define CHECK(cond)                                                                                   \
+    do {                                                                                              \
+        if (!(cond)) {                                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                           \
+            return 1;                                                                                 \
+        }                                                                                             \
+    } while (0)
+
+int main() {
+    using namespace ravyn::rk3588_hdmi;
+
+    // 1. HIWORD_UPDATE & CRU offsets
+    CHECK(hiword_update(0x0001u, 0x0003u) == 0x00030001u);
+    CHECK(hiword_update(0x00FFu, 0x000Fu) == 0x000F000Fu);
+    CHECK(cru_clksel(112u) == 0x04C0u);
+    CHECK(cru_clkgate(52u) == 0x08D0u);
+    CHECK(cru_softrst(72u) == 0x0B20u);
+
+    // 2. CEA-861 VIC 16 (1920x1080@60Hz) VOP2 timing math
+    CHECK(vop2_htotal_hs_end(kTiming1080p60) == ((2200u << 16) | 44u));
+    CHECK(vop2_hact_st_end(kTiming1080p60) == ((192u << 16) | 2112u));
+    CHECK(vop2_vtotal_vs_end(kTiming1080p60) == ((1125u << 16) | 5u));
+    CHECK(vop2_vact_st_end(kTiming1080p60) == ((41u << 16) | 1121u));
+    CHECK(vop2_pre_scan_htiming(kTiming1080p60, kVopVp0BgDlySdr) == (((54u + 960u - 1u) << 16) | 44u));
+    CHECK(vop2_act_dsp_info(1920u, 1080u) == ((1079u << 16) | 1919u));
+    CHECK(vop2_vir_stride_words(1920u * 4u) == 1920u);
+
+    // 3. CEA-861 AVI InfoFrame checksum & DW-HDMI-QP register packing
+    uint8_t avi[17] = {};
+    build_avi_infoframe(16u, avi);
+    CHECK(avi[0] == 0x82u && avi[1] == 0x02u && avi[2] == 0x0Du && avi[7] == 16u);
+    uint32_t sum = 0u;
+    for (uint32_t i = 0u; i < 17u; ++i) sum += avi[i];
+    CHECK((sum & 0xFFu) == 0u);
+
+    uint32_t regs[5] = {};
+    pack_dw_hdmi_qp_avi(avi, regs);
+    CHECK(regs[0] == ((0x02u << 8) | (0x0Du << 16)));
+    CHECK((regs[1] & 0xFFu) == avi[3]);
+    CHECK(((regs[1] >> 8) & 0xFFu) == 0x10u);
+    CHECK(((regs[2] >> 0) & 0xFFu) == 16u);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_hdmi.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_hdmi_{tag}"
+                subprocess.run(
+                    [
+                        "clang++",
+                        "-std=c++20",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        *flags,
+                        f"-I{ROOT / 'malum-kext'}",
+                        str(src),
+                        "-o",
+                        str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
