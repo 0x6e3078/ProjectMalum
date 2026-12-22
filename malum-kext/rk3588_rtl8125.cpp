@@ -43,6 +43,8 @@ inline constexpr unsigned long kSiocAddMulti = 0x80206931UL;
 inline constexpr unsigned long kSiocDelMulti = 0x80206932UL;
 inline constexpr unsigned long kSiocSifMtu = 0x80206934UL;
 inline constexpr unsigned long kSiocSifMedia = 0xC0206937UL;
+inline constexpr unsigned long kSiocGifMedia = 0xC02C6938UL;  /* Darwin ARM64 packed struct ifmediareq (44 B) */
+inline constexpr unsigned long kSiocGifXMedia = 0xC02C6948UL;
 inline constexpr unsigned long kSiocGifMedia64 = 0xC0306938UL;
 inline constexpr unsigned long kSiocGifMedia32 = 0xC0286938UL;
 inline constexpr unsigned long kSiocGifXMedia64 = 0xC0306948UL;
@@ -300,6 +302,56 @@ void write_mac_hw(const uint8_t mac[6]) noexcept {
     g_drv->mmio.wr32(kRegMac0, lo);
     g_drv->mmio.wr32(kRegMac4, hi);
     mmio_wr8(g_drv->mmio, kRegCfg9346, kCfg9346Lock);
+}
+
+bool phy_ocp_read(uint16_t reg, uint16_t &out_val) noexcept {
+    if (!is_valid_ocp_reg(reg)) return false;
+    g_drv->mmio.wr32(kRegGphyOcp, encode_gphy_ocp_read(reg));
+    for (uint32_t i = 0u; i < 50u; ++i) {
+        const uint32_t v = g_drv->mmio.rd32(kRegGphyOcp);
+        if ((v & kOcpArFlag) != 0u) {
+            out_val = static_cast<uint16_t>(v & 0xFFFFu);
+            return true;
+        }
+        udelay(10u);
+    }
+    return false;
+}
+
+bool phy_ocp_write(uint16_t reg, uint16_t val) noexcept {
+    if (!is_valid_ocp_reg(reg)) return false;
+    g_drv->mmio.wr32(kRegGphyOcp, encode_gphy_ocp_write(reg, val));
+    for (uint32_t i = 0u; i < 50u; ++i) {
+        if ((g_drv->mmio.rd32(kRegGphyOcp) & kOcpArFlag) == 0u) return true;
+        udelay(10u);
+    }
+    return false;
+}
+
+/* Cold-boot RTL8125B often stays in 100M WoL power-save mode until 1000/2500Base-T advertisement
+ * is enabled and auto-negotiation is restarted asynchronously via GPHY_OCP (0xB8). */
+void configure_phy_full_speed() noexcept {
+    uint16_t id1 = 0u, id2 = 0u, bmcr = 0u, adv = 0u, ctrl1000 = 0u, adv2500 = 0u;
+    const bool ok = phy_ocp_read(kOcpPhyId1, id1) && phy_ocp_read(kOcpPhyId2, id2) &&
+                    phy_ocp_read(kOcpPhyBmcr, bmcr) && phy_ocp_read(kOcpPhyAdv, adv) &&
+                    phy_ocp_read(kOcpPhyCtrl1000, ctrl1000) && phy_ocp_read(kOcpPhy2500Adv, adv2500);
+    if (!ok) {
+        klog("[RK3588-ETH] GPHY_OCP read timeout; leaving bootloader PHY speed as-is\n");
+        return;
+    }
+    klog("[RK3588-ETH] PHY ID=%04x:%04x pre(BMCR=0x%04x ADV=0x%04x CTRL1000=0x%04x ADV2500=0x%04x)\n",
+         id1, id2, bmcr, adv, ctrl1000, adv2500);
+
+    const uint16_t new_ctrl1000 = static_cast<uint16_t>((ctrl1000 & ~kAdv1000FullHalf) | kAdv1000FullHalf);
+    const uint16_t new_adv2500 = static_cast<uint16_t>(adv2500 | kAdv2500Full);
+    const uint16_t new_bmcr =
+        static_cast<uint16_t>((bmcr & ~kBmcrPowerDown) | kBmcrAnEnable | kBmcrAnRestart);
+
+    (void)phy_ocp_write(kOcpPhyAdv, kAdv10_100FullPause);
+    (void)phy_ocp_write(kOcpPhyCtrl1000, new_ctrl1000);
+    (void)phy_ocp_write(kOcpPhy2500Adv, new_adv2500);
+    (void)phy_ocp_write(kOcpPhyBmcr, new_bmcr);
+    klog("[RK3588-ETH] PHY auto-neg restarted (10/100/1000/2500Base-T advertised)\n");
 }
 
 bool reset_nic() noexcept {
@@ -713,6 +765,8 @@ errno_t rtl_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
     }
     case kSiocSifMedia:
         return 0;
+    case kSiocGifMedia:
+    case kSiocGifXMedia:
     case kSiocGifMedia64:
     case kSiocGifMedia32:
     case kSiocGifXMedia64: {
@@ -859,6 +913,8 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegTxConfig, kTxConfigDefault);
     g_drv->mmio.wr32(kRegRxConfig, build_rx_config(false));
     mmio_wr8(g_drv->mmio, kRegCfg9346, kCfg9346Lock);
+
+    configure_phy_full_speed();
 
     g_drv->mtu = 1500u;
     (void)poll_phy_link(false);

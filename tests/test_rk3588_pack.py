@@ -720,10 +720,16 @@ int main() {
     CHECK(encode_tx_desc_opts1(1514u, true, true, true) ==
           (kDescOwn | kDescFirstFrag | kDescLastFrag | kDescRingEnd | 1514u));
 
-    // 5. RxConfig & MAC validation
+    // 5. RxConfig, GPHY_OCP encoding, & MAC validation
     CHECK((build_rx_config(false) & kRcrAcceptAllPhys) == 0u);
     CHECK((build_rx_config(true) & kRcrAcceptAllPhys) == kRcrAcceptAllPhys);
     CHECK((build_rx_config(false) & kRcrFetchDflt8125) == kRcrFetchDflt8125);
+    CHECK(is_valid_ocp_reg(kOcpPhyBmcr) && is_valid_ocp_reg(kOcpPhy2500Adv));
+    CHECK(!is_valid_ocp_reg(0u) && !is_valid_ocp_reg(0xA401u));
+    CHECK(encode_gphy_ocp_read(kOcpPhyBmcr) == 0x52000000u);
+    CHECK(encode_gphy_ocp_write(kOcpPhyBmcr, 0x1200u) == 0xD2001200u);
+    CHECK(encode_gphy_ocp_write(kOcpPhy2500Adv, kAdv2500Full) ==
+          (kOcpArFlag | (static_cast<uint32_t>(kOcpPhy2500Adv) << 15) | kAdv2500Full));
     uint8_t fb[6] = {};
     fill_fallback_mac(fb);
     CHECK(is_valid_unicast_mac(fb) && (fb[0] & 0x03u) == 0x02u);

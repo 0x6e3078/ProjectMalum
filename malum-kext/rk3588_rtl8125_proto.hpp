@@ -81,6 +81,7 @@ inline constexpr uint32_t kRegRxConfig = 0x44u;
 inline constexpr uint32_t kRegCfg9346 = 0x50u;
 inline constexpr uint32_t kRegPhyStatus = 0x6Cu;
 inline constexpr uint32_t kRegTxPoll8125 = 0x90u;
+inline constexpr uint32_t kRegGphyOcp = 0xB8u;
 inline constexpr uint32_t kRegRxMaxSize = 0xDAu;
 inline constexpr uint32_t kRegCPlusCmd = 0xE0u;
 inline constexpr uint32_t kRegRxDescLo = 0xE4u;
@@ -120,6 +121,23 @@ inline constexpr uint16_t kCPlusRxVlan = 0x0040u;
 
 /* MaxTxPacketSize (0xEC, 8-bit): units of 128 bytes (0x3B = 7552 B, standard jumbo-safe limit). */
 inline constexpr uint8_t kMaxTxPktSizeDefault = 0x3Bu;
+
+/* GPHY_OCP (0xB8, 32-bit) internal PHY indirect access (Linux r8169_main.c). */
+inline constexpr uint32_t kOcpArFlag = 1u << 31;
+inline constexpr uint16_t kOcpPhyBmcr = 0xA400u;     /* MII reg 0: BMCR */
+inline constexpr uint16_t kOcpPhyBmsr = 0xA402u;     /* MII reg 1: BMSR */
+inline constexpr uint16_t kOcpPhyId1 = 0xA404u;      /* MII reg 2: PHYSID1 (0x001c) */
+inline constexpr uint16_t kOcpPhyId2 = 0xA406u;      /* MII reg 3: PHYSID2 */
+inline constexpr uint16_t kOcpPhyAdv = 0xA408u;      /* MII reg 4: ADVERTISE (10/100 + PAUSE) */
+inline constexpr uint16_t kOcpPhyCtrl1000 = 0xA412u; /* MII reg 9: CTRL1000 (1000BASE-T adv) */
+inline constexpr uint16_t kOcpPhy2500Adv = 0xA5D4u;  /* MDIO_AN_10GBT_CTRL (2500BASE-T adv) */
+
+inline constexpr uint16_t kBmcrAnEnable = 0x1000u;
+inline constexpr uint16_t kBmcrPowerDown = 0x0800u;
+inline constexpr uint16_t kBmcrAnRestart = 0x0200u;
+inline constexpr uint16_t kAdv10_100FullPause = 0x0DE1u;
+inline constexpr uint16_t kAdv1000FullHalf = 0x0300u;
+inline constexpr uint16_t kAdv2500Full = 0x0080u;
 
 /* PHYstatus (0x6C, 16-bit on RTL8125) */
 inline constexpr uint16_t kPhyFullDup = 0x0001u;
@@ -249,6 +267,18 @@ constexpr uint32_t encode_tx_desc_opts1(uint32_t seg_len, bool is_first, bool is
     if (is_last) opts1 |= kDescLastFrag;
     if (is_ring_end) opts1 |= kDescRingEnd;
     return opts1;
+}
+
+constexpr bool is_valid_ocp_reg(uint16_t reg) noexcept {
+    return reg != 0u && (reg & 0x1u) == 0u;
+}
+
+constexpr uint32_t encode_gphy_ocp_read(uint16_t reg) noexcept {
+    return static_cast<uint32_t>(reg & 0xFFFEu) << 15;
+}
+
+constexpr uint32_t encode_gphy_ocp_write(uint16_t reg, uint16_t val) noexcept {
+    return kOcpArFlag | (static_cast<uint32_t>(reg & 0xFFFEu) << 15) | static_cast<uint32_t>(val);
 }
 
 constexpr bool is_valid_unicast_mac(const uint8_t mac[6]) noexcept {
