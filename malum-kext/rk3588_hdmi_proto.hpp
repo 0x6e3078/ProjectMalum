@@ -269,4 +269,40 @@ constexpr void pack_dw_hdmi_qp_avi(const uint8_t avi[17], uint32_t out_regs[5]) 
     }
 }
 
+struct ClipRect {
+    int32_t x, y, w, h;
+};
+
+/* Clip a (possibly partially off-screen) overlay source+destination rect pair against a canvas.
+ * Preserves proportional source-to-destination scaling so edge cursors clip smoothly without disappearing. */
+constexpr bool clip_overlay_rects(ClipRect src, ClipRect dst, uint32_t canvas_w, uint32_t canvas_h,
+                                  ClipRect &out_src, ClipRect &out_dst) noexcept {
+    if (src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0 || canvas_w == 0u || canvas_h == 0u) return false;
+    const int64_t cw = static_cast<int64_t>(canvas_w);
+    const int64_t ch = static_cast<int64_t>(canvas_h);
+    const int64_t dx0 = dst.x;
+    const int64_t dy0 = dst.y;
+    const int64_t dx1 = dx0 + dst.w;
+    const int64_t dy1 = dy0 + dst.h;
+    const int64_t cx0 = dx0 < 0 ? 0 : dx0;
+    const int64_t cy0 = dy0 < 0 ? 0 : dy0;
+    const int64_t cx1 = dx1 > cw ? cw : dx1;
+    const int64_t cy1 = dy1 > ch ? ch : dy1;
+    if (cx0 >= cx1 || cy0 >= cy1) return false;
+
+    const int64_t s_x0 = static_cast<int64_t>(src.x) + ((cx0 - dx0) * src.w) / dst.w;
+    const int64_t s_y0 = static_cast<int64_t>(src.y) + ((cy0 - dy0) * src.h) / dst.h;
+    int64_t s_x1 = static_cast<int64_t>(src.x) + ((cx1 - dx0) * src.w + dst.w - 1) / dst.w;
+    int64_t s_y1 = static_cast<int64_t>(src.y) + ((cy1 - dy0) * src.h + dst.h - 1) / dst.h;
+    if (s_x1 > static_cast<int64_t>(src.x) + src.w) s_x1 = static_cast<int64_t>(src.x) + src.w;
+    if (s_y1 > static_cast<int64_t>(src.y) + src.h) s_y1 = static_cast<int64_t>(src.y) + src.h;
+    if (s_x1 <= s_x0 || s_y1 <= s_y0) return false;
+
+    out_src = {static_cast<int32_t>(s_x0), static_cast<int32_t>(s_y0), static_cast<int32_t>(s_x1 - s_x0),
+               static_cast<int32_t>(s_y1 - s_y0)};
+    out_dst = {static_cast<int32_t>(cx0), static_cast<int32_t>(cy0), static_cast<int32_t>(cx1 - cx0),
+               static_cast<int32_t>(cy1 - cy0)};
+    return true;
+}
+
 } // namespace ravyn::rk3588_hdmi

@@ -15,6 +15,8 @@
 namespace ravyn::rk3588_hdmi {
 
 bool init_power_clocks_and_phy_1080p60() noexcept;
+bool register_iomfb(IOService *prov, uint32_t width, uint32_t height, uint64_t fb_pa, void *fb_va,
+                    uint32_t fb_aperture_bytes) noexcept;
 
 namespace {
 
@@ -27,10 +29,12 @@ CustomMetaClass g_prov_meta{};
 uint64_t *g_prov_vptr = nullptr;
 void *g_prov_instance = nullptr;
 
+MmioRegion g_vop{};
 IOMemoryDescriptor *g_fb_md = nullptr;
 IOMemoryMap *g_fb_map = nullptr;
 uint32_t *g_fb_va = nullptr;
 uint64_t g_fb_pa = 0ULL;
+uint32_t g_fb_aperture_bytes = 0u;
 bool g_online = false;
 
 const OSMetaClass *prov_get_meta(const void *) noexcept { return g_prov_meta.as_meta(); }
@@ -74,6 +78,7 @@ bool map_framebuffer_32bit(uint32_t width, uint32_t height) noexcept {
         g_fb_md = md;
         g_fb_pa = pa;
         g_fb_va = static_cast<uint32_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd));
+        g_fb_aperture_bytes = static_cast<uint32_t>(alloc_sz);
         if (!g_fb_va) return false;
         return true;
     }
@@ -86,6 +91,7 @@ bool map_framebuffer_32bit(uint32_t width, uint32_t height) noexcept {
     if (va == 0u) return false;
     g_fb_pa = kFbLowDramBase;
     g_fb_va = reinterpret_cast<uint32_t *>(va);
+    g_fb_aperture_bytes = kFbLowDramSize;
     return true;
 }
 
@@ -127,13 +133,14 @@ void draw_bringup_pattern(uint32_t *fb, uint32_t w, uint32_t h) noexcept {
 }
 
 bool configure_hdmi0_and_vop2_1080p60(uint32_t fb_pa_32) noexcept {
-    MmioRegion sys_grf{}, vop_grf{}, vo1_grf{}, hdmi{}, vop{};
+    MmioRegion sys_grf{}, vop_grf{}, vo1_grf{}, hdmi{};
     if (!sys_grf.map(kSysGrfPhys, 0x1000u) || !vop_grf.map(kVopGrfPhys, 0x1000u) ||
         !vo1_grf.map(kVo1GrfPhys, 0x1000u) || !hdmi.map(kHdmi0Phys, 0x4000u) ||
-        !vop.map(kVop2Phys, 0x2000u)) {
+        (!g_vop.valid() && !g_vop.map(kVop2Phys, 0x2000u))) {
         klog("[RK3588-HDMI] failed to map GRF/HDMI0/VOP2 MMIO\n");
         return false;
     }
+    const MmioRegion &vop = g_vop;
 
     /* 1. Rockchip GRF wiring for HDMI0 (dw_hdmi_qp-rockchip.c + rockchip_drm_vop2.c). */
     vo1_grf.wr32(kVo1GrfCon3, hiword_update(kVo1Con3Hdmi0Init, kVo1Con3Hdmi0Init));
@@ -262,7 +269,7 @@ void attach_boot_framebuffer(uint32_t width, uint32_t height, uint64_t fb_pa, vo
     const uint32_t stride = width * 4u;
     PE_Video vid{};
     mem_zero(&vid, sizeof(vid));
-    vid.v_baseAddr = reinterpret_cast<uintptr_t>(fb_va);
+    vid.v_baseAddr = static_cast<unsigned long>(fb_pa);
     vid.v_rowBytes = stride;
     vid.v_width = width;
     vid.v_height = height;
@@ -290,10 +297,13 @@ void attach_boot_framebuffer(uint32_t width, uint32_t height, uint64_t fb_pa, vo
     install_vptr(prov, g_prov_vptr);
     kpi_OSMetaClass_instanceConstructed(g_prov_meta.as_meta());
     if (!kpi_IOService_init(prov, nullptr)) return;
-    kpi_IORegistryEntry_setName(prov, "rk3588-hdmi0", nullptr);
+    kpi_IORegistryEntry_setName(prov, "RavynRk3588Display", nullptr);
     kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynRk3588Display");
+    kpi_IORegistryEntry_setPropStr(prov, "device_type", "display");
+    kpi_IORegistryEntry_setPropU64(prov, "AAPL,boot-display", 1ULL, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "width", width, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "height", height, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "stride", stride, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "framebuffer-pa", fb_pa, 64u);
     if (!kpi_IOService_attach(prov, resources)) return;
     kpi_IOService_start(prov, resources);
@@ -313,9 +323,23 @@ void attach_boot_framebuffer(uint32_t width, uint32_t height, uint64_t fb_pa, vo
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(fb));
         }
     }
+    (void)register_iomfb(prov, width, height, fb_pa, fb_va, g_fb_aperture_bytes);
 }
 
 } // namespace
+
+void vop2_flip_fb(uint32_t fb_pa_32) noexcept {
+    if (!g_vop.valid() || fb_pa_32 == 0u) return;
+    g_vop.wr32(kVopEsmart0Base + kSmartReg0YrgbMst, fb_pa_32);
+    g_vop.wr32(kVopRegCfgDone, kVopCfgDoneGlb | (1u << 16) | 1u);
+}
+
+void vop2_set_standby(bool standby) noexcept {
+    if (!g_vop.valid()) return;
+    const uint32_t val = kVopOutModeAaaa | (standby ? (1u << 31) : 0u);
+    g_vop.wr32(kVopVp0Base + kVpDspCtrl, val);
+    g_vop.wr32(kVopRegCfgDone, kVopCfgDoneGlb | (1u << 16) | 1u);
+}
 
 bool register_display() noexcept {
     if (g_online) return true;

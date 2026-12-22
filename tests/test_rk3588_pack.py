@@ -827,6 +827,23 @@ int main() {
     CHECK((regs[1] & 0xFFu) == avi[3]);
     CHECK(((regs[1] >> 8) & 0xFFu) == 0x10u);
     CHECK(((regs[2] >> 0) & 0xFFu) == 16u);
+
+    // 4. Overlay/cursor edge clipping (HDMI-M2 2-layer compositor)
+    ClipRect os{}, od{};
+    CHECK(clip_overlay_rects({0, 0, 32, 32}, {100, 200, 32, 32}, 1920u, 1080u, os, od));
+    CHECK(os.x == 0 && os.y == 0 && os.w == 32 && os.h == 32);
+    CHECK(od.x == 100 && od.y == 200 && od.w == 32 && od.h == 32);
+    // Partially off top-left edge
+    CHECK(clip_overlay_rects({0, 0, 32, 32}, {-10, -4, 32, 32}, 1920u, 1080u, os, od));
+    CHECK(os.x == 10 && os.y == 4 && os.w == 22 && os.h == 28);
+    CHECK(od.x == 0 && od.y == 0 && od.w == 22 && od.h == 28);
+    // Partially off bottom-right edge (2x scaled)
+    CHECK(clip_overlay_rects({0, 0, 32, 32}, {1900, 1060, 64, 64}, 1920u, 1080u, os, od));
+    CHECK(os.x == 0 && os.y == 0 && os.w == 10 && os.h == 10);
+    CHECK(od.x == 1900 && od.y == 1060 && od.w == 20 && od.h == 20);
+    // Completely off-screen rejected
+    CHECK(!clip_overlay_rects({0, 0, 32, 32}, {1920, 0, 32, 32}, 1920u, 1080u, os, od));
+    CHECK(!clip_overlay_rects({0, 0, 32, 32}, {-32, 10, 32, 32}, 1920u, 1080u, os, od));
     return 0;
 }
 """
@@ -835,6 +852,82 @@ int main() {
             src.write_text(cpp_src)
             for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
                 exe = Path(td) / f"test_hdmi_{tag}"
+                subprocess.run(
+                    [
+                        "clang++",
+                        "-std=c++20",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        *flags,
+                        f"-I{ROOT / 'malum-kext'}",
+                        str(src),
+                        "-o",
+                        str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
+    def test_rk3588_thermal_fan_proto_host_unit(self) -> None:
+        """Compile and run Debug+Release host unit tests for RK3588 TSADC & PWM1 fan helpers."""
+        import shutil
+
+        if shutil.which("clang++") is None:
+            self.skipTest("clang++ not installed")
+
+        cpp_src = r"""
+#include <stdio.h>
+#include "rk3588_thermal_proto.hpp"
+
+#define CHECK(cond)                                                                                   \
+    do {                                                                                              \
+        if (!(cond)) {                                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                           \
+            return 1;                                                                                 \
+        }                                                                                             \
+    } while (0)
+
+int main() {
+    using namespace ravyn::rk3588_thermal;
+
+    // 1. TSADC 9-bit code -> milli-C interpolation (exact Linux v6.14 rk3588_code_table)
+    int32_t mc = 0;
+    CHECK(!tsadc_code_to_millic(0u, mc));
+    CHECK(!tsadc_code_to_millic(214u, mc));
+    CHECK(!tsadc_code_to_millic(511u, mc));
+    CHECK(tsadc_code_to_millic(215u, mc) && mc == -40000);
+    CHECK(tsadc_code_to_millic(285u, mc) && mc == 25000);
+    CHECK(tsadc_code_to_millic(317u, mc) && mc > 54000 && mc < 55000);
+    CHECK(tsadc_code_to_millic(350u, mc) && mc == 85000);
+    CHECK(tsadc_code_to_millic(395u, mc) && mc == 125000);
+    // Upper bits masked to 9-bit data field
+    CHECK(tsadc_code_to_millic(0xFFFFFE00u | 285u, mc) && mc == 25000);
+
+    // 2. milli-C -> TSADC hardware TSHUT code (120 C -> 389)
+    CHECK(tsadc_millic_to_code(-50000) == 215u);
+    CHECK(tsadc_millic_to_code(25000) == 285u);
+    CHECK(tsadc_millic_to_code(85000) == 350u);
+    CHECK(tsadc_millic_to_code(120000) == 389u);
+    CHECK(tsadc_millic_to_code(130000) == 395u);
+
+    // 3. PWM1 20 kHz duty ticks & GPIO0_C0 PMU2_IOC hiword update
+    CHECK(pwm_duty_ticks(0u) == 0u);
+    CHECK(pwm_duty_ticks(255u) == kPwmPeriodTicks);
+    CHECK(pwm_duty_ticks(300u) == kPwmPeriodTicks);
+    CHECK(pwm_duty_ticks(128u) == 602u);
+    CHECK(hiword_update(kGpio0c0Pwm1M0Val, kGpio0c0MuxMask) == 0x000F0003u);
+    CHECK(tsadc_data_reg(0u) == 0x2Cu && tsadc_data_reg(6u) == 0x44u);
+    CHECK(tsadc_comp_shut_reg(0u) == 0x10Cu && tsadc_comp_shut_reg(6u) == 0x124u);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_thermal.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_thermal_{tag}"
                 subprocess.run(
                     [
                         "clang++",
