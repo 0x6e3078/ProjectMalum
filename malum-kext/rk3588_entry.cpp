@@ -59,12 +59,20 @@ __asm__(".text\n"
         "  ldp x29, x30, [sp], #16\n"
         "  ret\n");
 
+namespace ravyn::rk3588_dwmmc {
+bool register_service() noexcept;
+void root_device_resolved() noexcept;
+}
+
 extern "C" int ravyn_rk3588_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
     static bool s_logged = false;
     if (!s_logged) {
         s_logged = true;
-        ravyn::klog("[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> IOFindBSDRoot\n");
+        ravyn::klog("[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> probing SDMMC before IOFindBSDRoot\n");
+        (void)ravyn::rk3588_dwmmc::register_service();
     }
-    return kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    ravyn::rk3588_dwmmc::root_device_resolved();
+    return rc;
 }

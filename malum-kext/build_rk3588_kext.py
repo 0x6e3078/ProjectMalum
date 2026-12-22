@@ -32,7 +32,9 @@ from build_malum_kext import (
 )
 
 SOURCES = (
+    ("osmetaclass_lock.cpp", "-Oz"),
     ("rk3588_entry.cpp", "-Oz"),
+    ("rk3588_dwmmc.cpp", "-O2"),
     ("rk3588_apple_usb.cpp", "-O2"),
     ("rk3588_apple_usb_dma.cpp", "-O2"),
 )
