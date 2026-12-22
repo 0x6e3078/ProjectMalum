@@ -194,6 +194,8 @@ struct MaliHardwareInfo {
     bool online;
     bool l2_ready;
     bool timestamp_ticking;
+    bool fw_booted;
+    bool fw_ping_ok;
     uint32_t gpu_id;
     uint32_t csf_id;
     uint32_t l2_features;
@@ -204,6 +206,9 @@ struct MaliHardwareInfo {
     uint32_t coherency_features;
     uint32_t max_threads;
     uint32_t max_workgroup_size;
+    uint32_t fw_version;
+    uint32_t fw_features;
+    uint32_t fw_groups;
     uint64_t shader_present;
     uint64_t tiler_present;
     uint64_t l2_present;

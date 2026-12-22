@@ -258,6 +258,12 @@ IOService *publish_accelerator() noexcept {
         kpi_IORegistryEntry_setPropU64(svc, "MaliL2Ready", mali.l2_ready ? 1ULL : 0ULL, 32u);
         kpi_IORegistryEntry_setPropU64(svc, "MaliMmuVaBits", rk3588_mali::mmu_va_bits(mali.mmu_features), 32u);
         kpi_IORegistryEntry_setPropU64(svc, "MaliMmuPaBits", rk3588_mali::mmu_pa_bits(mali.mmu_features), 32u);
+        if (mali.fw_booted) {
+            kpi_IORegistryEntry_setPropU64(svc, "MaliFwBooted", 1ULL, 32u);
+            kpi_IORegistryEntry_setPropU64(svc, "MaliFwPingOk", mali.fw_ping_ok ? 1ULL : 0ULL, 32u);
+            kpi_IORegistryEntry_setPropU64(svc, "MaliFwVersion", mali.fw_version, 32u);
+            kpi_IORegistryEntry_setPropU64(svc, "MaliFwGroups", mali.fw_groups, 32u);
+        }
     }
 
     IOService *parent = resources;

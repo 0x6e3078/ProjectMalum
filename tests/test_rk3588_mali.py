@@ -4,17 +4,44 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "malum-xlate"))
 
 
 def _clean_env() -> dict[str, str]:
     env = os.environ.copy()
     env.pop("CPPFLAGS", None)
     return env
+
+
+def _compile_and_run_cpp(cpp_src: str, name: str, extra_args: list[str] | None = None) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / f"{name}.cpp"
+        src.write_text(cpp_src)
+        for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+            exe = Path(td) / f"{name}_{tag}"
+            subprocess.run(
+                [
+                    "clang++",
+                    "-std=c++20",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    *flags,
+                    f"-I{ROOT / 'malum-kext'}",
+                    str(src),
+                    "-o",
+                    str(exe),
+                ],
+                env=_clean_env(),
+                check=True,
+            )
+            subprocess.run([str(exe), *(extra_args or [])], env=_clean_env(), check=True)
 
 
 class TestRk3588MaliProto(unittest.TestCase):
@@ -31,24 +58,23 @@ int main() {
     CHECK(d.arch_major == 10u && d.arch_minor == 8u && d.arch_rev == 6u);
     CHECK(d.prod_major == 7u && d.ver_major == 0u && d.ver_minor == 0u && d.ver_status == 0u);
     CHECK(is_mali_g610(g610_r0p0));
-    CHECK(is_mali_g610(0xA8671012u));
+    CHECK(is_mali_g610(0xA8670005u));
 
     // Negative GPU_ID cases: dead bus, wrong arch, wrong product
     CHECK(!is_mali_g610(0u));
     CHECK(!is_mali_g610(0xFFFFFFFFu));
-    CHECK(!is_mali_g610(0x90070000u)); // arch 9 != 10
-    CHECK(!is_mali_g610(0xA8620000u)); // product 2 != 7
+    CHECK(!is_mali_g610(0x90070000u));
+    CHECK(!is_mali_g610(0xA8620000u));
 
-    // 2. MMU features (VA=48 bits, PA=40 bits -> 0x00002830) and L2 size (512 KiB -> shift 19)
+    // 2. MMU features (VA=48 bits, PA=40 bits -> 0x00002830) and L2 size (256 KiB -> shift 18)
     CHECK(mmu_va_bits(0x00002830u) == 48u);
     CHECK(mmu_pa_bits(0x00002830u) == 40u);
-    CHECK(l2_cache_bytes(19u << 16) == 512u * 1024u);
+    CHECK(l2_cache_bytes(18u << 16) == 256u * 1024u);
     CHECK(l2_cache_bytes(0u) == 0u);
     CHECK(l2_cache_bytes(31u << 16) == 0u);
 
-    // 3. Shader core mask popcount (RK3588 Mali-G610 MP4 has 4 cores, e.g. 0x55 or 0x0F)
-    CHECK(popcount64(0x0000000000000055ULL) == 4u);
-    CHECK(popcount64(0x000000000000000FULL) == 4u);
+    // 3. Shader core mask popcount (RK3588 silicon reports 0x50005 -> 4 cores)
+    CHECK(popcount64(0x0000000000050005ULL) == 4u);
     CHECK(popcount64(0ULL) == 0u);
     CHECK(popcount64(0x8000000000000001ULL) == 2u);
 
@@ -56,7 +82,7 @@ int main() {
     CHECK(kCruClkSel158 == 0x0578u && kCruClkSel159 == 0x057Cu);
     CHECK(kCruClkGate66 == 0x0908u && kCruSoftRst66 == 0x0B08u && kCruSoftRst67 == 0x0B0Cu);
     CHECK(gpu_clksel158_gpll_div(6u) == 0x00FF0005u);
-    CHECK(gpu_clksel158_gpll_div(0u) == 0x00FF0005u); // invalid 0 -> safe /6 fallback
+    CHECK(gpu_clksel158_gpll_div(0u) == 0x00FF0005u);
     CHECK(gpu_clksel159_stacks_div(1u) == 0x001F0000u);
     CHECK(gpu_clksel159_stacks_div(2u) == 0x001F0001u);
     CHECK(hiword_update(0u, kGpuClkGate66Mask) == 0x00D20000u);
@@ -65,28 +91,153 @@ int main() {
     return 0;
 }
 """
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "test_mali.cpp"
-            src.write_text(cpp_src)
-            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
-                exe = Path(td) / f"test_mali_{tag}"
-                subprocess.run(
-                    [
-                        "clang++",
-                        "-std=c++20",
-                        "-Wall",
-                        "-Wextra",
-                        "-Werror",
-                        *flags,
-                        f"-I{ROOT / 'malum-kext'}",
-                        str(src),
-                        "-o",
-                        str(exe),
-                    ],
-                    env=_clean_env(),
-                    check=True,
-                )
-                subprocess.run([str(exe)], env=_clean_env(), check=True)
+        _compile_and_run_cpp(cpp_src, "test_mali")
+
+    def test_mali_lpae_and_csf_parser_debug_and_release(self) -> None:
+        cpp_src = r"""
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "rk3588_mali_fw_proto.hpp"
+using namespace ravyn::rk3588_mali;
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+
+static void put_le32(std::vector<uint8_t> &b, size_t off, uint32_t v) {
+    b[off] = static_cast<uint8_t>(v & 0xFFu);
+    b[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    b[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    b[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+static std::vector<uint8_t> make_synthetic_fw(uint32_t shared_flags, uint32_t shared_va, bool bad_magic = false,
+                                              bool unknown_req_entry = false) {
+    std::vector<uint8_t> b(1024u, 0u);
+    const uint32_t hdr_sz = unknown_req_entry ? 80u : 72u;
+    put_le32(b, 0u, bad_magic ? 0xDEADBEEFu : kCsfFwMagic);
+    b[4u] = 3u;
+    b[5u] = 0u;
+    put_le32(b, 8u, 0x01050000u);
+    put_le32(b, 16u, hdr_sz);
+
+    // Entry 0: PROT section (must be ignored)
+    put_le32(b, 20u, kCsfFwEntryIface | (24u << 8));
+    put_le32(b, 24u, kFwIfaceRd | kFwIfaceWr | kFwIfaceCacheCached | kFwIfaceProt);
+    put_le32(b, 28u, 0x03000000u);
+    put_le32(b, 32u, 0x03040000u);
+    put_le32(b, 36u, 0u);
+    put_le32(b, 40u, 0u);
+
+    // Entry 1: SHARED section at 0x04000000
+    put_le32(b, 44u, kCsfFwEntryIface | (24u << 8));
+    put_le32(b, 48u, shared_flags);
+    put_le32(b, 52u, shared_va);
+    put_le32(b, 56u, shared_va + 0x10000u);
+    put_le32(b, 60u, 256u);
+    put_le32(b, 64u, 512u);
+
+    // Entry 2: optional unknown entry (or non-optional if unknown_req_entry)
+    if (unknown_req_entry) {
+        put_le32(b, 68u, 0x77u | (12u << 8));
+    } else {
+        put_le32(b, 68u, 0x77u | (4u << 8) | kCsfFwEntryOptional);
+    }
+    return b;
+}
+
+int main(int argc, char **argv) {
+    // 1. AArch64 4 KiB 4-level LPAE indices & descriptors
+    CHECK(lpae_level_index(0x0000000004001000ULL, 0u) == 0u);
+    CHECK(lpae_level_index(0x0000000004001000ULL, 1u) == 0u);
+    CHECK(lpae_level_index(0x0000000004001000ULL, 2u) == 32u);
+    CHECK(lpae_level_index(0x0000000004001000ULL, 3u) == 1u);
+    CHECK(lpae_table_desc(0x55201000ULL) == 0x55201003ULL);
+
+    const uint64_t pte_code = lpae_page_desc(0x55080000ULL, false, true, false);
+    CHECK((pte_code & 0x3ULL) == 0x3ULL);
+    CHECK(((pte_code >> 2) & 7ULL) == 0ULL);      // WB cached
+    CHECK(((pte_code >> 6) & 3ULL) == 3ULL);      // RO
+    CHECK(((pte_code >> 8) & 3ULL) == 3ULL);      // IS
+    CHECK((pte_code & (1ULL << 10)) != 0ULL);     // AF
+    CHECK((pte_code & ((1ULL << 53) | (1ULL << 54))) == 0ULL); // executable
+
+    const uint64_t pte_shared = lpae_page_desc(0x55160000ULL, true, false, true);
+    CHECK(((pte_shared >> 2) & 7ULL) == 1ULL);    // NC uncached
+    CHECK(((pte_shared >> 6) & 3ULL) == 1ULL);    // RW
+    CHECK(((pte_shared >> 8) & 3ULL) == 2ULL);    // OS
+    CHECK((pte_shared & ((1ULL << 53) | (1ULL << 54))) == ((1ULL << 53) | (1ULL << 54))); // PXN|UXN
+
+    CHECK(make_as_transcfg_aarch64_4k(48u, false) == 0x420001C6ULL);
+    CHECK(make_as_transcfg_aarch64_4k(48u, true) == 0x620001C6ULL);
+    CHECK(kAsMemattrNonCoherent == 0x4C8FULL);
+    CHECK(mmu_as_reg(0u, kAsTranscfgLo) == 0x2430u);
+
+    // 2. Positive & negative synthetic CSF firmware parsing
+    CsfFwParsed parsed{};
+    const uint32_t good_shared_flags = kFwIfaceRd | kFwIfaceWr | (2u << 3) | kFwIfaceShared | kFwIfaceZero;
+    auto fw_ok = make_synthetic_fw(good_shared_flags, kCsfMcuSharedVa);
+    CHECK(parse_csf_fw_image(fw_ok.data(), fw_ok.size(), parsed));
+    CHECK(parsed.section_count == 1u && parsed.shared_index == 0);
+    CHECK(parsed.sections[0].va_start == kCsfMcuSharedVa);
+
+    // Bad magic rejected
+    auto fw_bad_magic = make_synthetic_fw(good_shared_flags, kCsfMcuSharedVa, true, false);
+    CHECK(!parse_csf_fw_image(fw_bad_magic.data(), fw_bad_magic.size(), parsed));
+
+    // Shared VA without SHARED flag rejected
+    auto fw_no_shared = make_synthetic_fw(kFwIfaceRd | kFwIfaceWr, kCsfMcuSharedVa);
+    CHECK(!parse_csf_fw_image(fw_no_shared.data(), fw_no_shared.size(), parsed));
+
+    // Unaligned VA rejected
+    auto fw_unaligned = make_synthetic_fw(good_shared_flags, kCsfMcuSharedVa + 0x100u);
+    CHECK(!parse_csf_fw_image(fw_unaligned.data(), fw_unaligned.size(), parsed));
+
+    // Unknown non-optional entry rejected
+    auto fw_unk_req = make_synthetic_fw(good_shared_flags, kCsfMcuSharedVa, false, true);
+    CHECK(!parse_csf_fw_image(fw_unk_req.data(), fw_unk_req.size(), parsed));
+
+    // Optional real arch10.8 mali_csffw.bin verification when path is passed
+    if (argc > 1) {
+        FILE *f = std::fopen(argv[1], "rb");
+        CHECK(f != nullptr);
+        std::fseek(f, 0, SEEK_END);
+        const long sz = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        CHECK(sz > 20 && sz <= static_cast<long>(kMaliFwStageMaxBytes));
+        std::vector<uint8_t> real_fw(static_cast<size_t>(sz));
+        CHECK(std::fread(real_fw.data(), 1u, real_fw.size(), f) == real_fw.size());
+        std::fclose(f);
+
+        CHECK(parse_csf_fw_image(real_fw.data(), real_fw.size(), parsed));
+        CHECK(parsed.section_count == 7u && parsed.shared_index == 6);
+        uint32_t total_va = 0u;
+        for (uint32_t i = 0u; i < parsed.section_count; ++i) {
+            total_va += parsed.sections[i].va_end - parsed.sections[i].va_start;
+        }
+        CHECK(total_va == 896u * 1024u);
+        CHECK(parsed.sections[parsed.shared_index].va_start == kCsfMcuSharedVa);
+    }
+    return 0;
+}
+"""
+        real_fw = ROOT / "build/downloads/mali-fw/mali_csffw.bin"
+        extra = [str(real_fw)] if real_fw.is_file() else []
+        _compile_and_run_cpp(cpp_src, "test_mali_fw", extra)
+
+    def test_inject_mali_fw_uboot_cmd(self) -> None:
+        import build_rk3588_sd_image as sd_img
+
+        base = "pci enum\nusb start\nbooti 0x28000000 - ${fdtcontroladdr}\n"
+        out = sd_img.inject_mali_fw_uboot_cmd(base, "mali_csffw.bin", 282624)
+        self.assertIn("fatload mmc 1:1 0x55000000 mali_csffw.bin", out)
+        self.assertIn('test "${filesize}" != "45000"', out)
+        self.assertLess(out.index("mali_csffw.bin"), out.index("booti 0x28000000"))
+
+        with self.assertRaises(ValueError):
+            sd_img.inject_mali_fw_uboot_cmd(base, "../bad.bin", 1024)
+        with self.assertRaises(ValueError):
+            sd_img.inject_mali_fw_uboot_cmd(base, "mali_csffw.bin", sd_img.MALI_FW_MAX_BYTES + 1)
+        with self.assertRaises(ValueError):
+            sd_img.inject_mali_fw_uboot_cmd("pci enum\n", "mali_csffw.bin", 1024)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@
 #include "vma2_kpi.hpp"
 
 namespace ravyn::rk3588_mali {
+bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept;
+
 namespace {
 
 /* B1 maps 0x0000..0x3FFF (GPU_CONTROL + JOB_CONTROL + MMU_CONTROL); B2 will expand for CSF doorbells. */
@@ -223,6 +225,9 @@ bool bring_up() noexcept {
          static_cast<unsigned long long>(tiler_pres), static_cast<unsigned long long>(l2_pres),
          l2_cache_bytes(l2_feat) / 1024u, mmu_va_bits(mmu_feat), mmu_pa_bits(mmu_feat), as_pres,
          l2_ok ? 1u : 0u, static_cast<unsigned long long>(ts_delta));
+    if (l2_ok) {
+        (void)boot_csf_firmware(gpu, g_info);
+    }
     return true;
 }
 

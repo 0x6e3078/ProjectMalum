@@ -140,6 +140,30 @@ def install_serial_console_shell(data_mnt: Path) -> None:
     )
 
 
+MALI_FW_STAGE_PA = 0x55000000
+MALI_FW_MAX_BYTES = 0x80000  # 512 KiB stage window above VOP2 FB [0x54000000..0x55000000)
+
+
+def inject_mali_fw_uboot_cmd(cmd_text: str, fw_name: str, fw_size: int) -> str:
+    """Insert checked U-Boot fatload of mali_csffw.bin into Low-DRAM before booti."""
+    if not fw_name or "/" in fw_name or fw_size <= 0 or fw_size > MALI_FW_MAX_BYTES:
+        raise ValueError(f"invalid Mali CSF firmware spec: {fw_name!r} ({fw_size} B)")
+    lines = cmd_text.splitlines()
+    booti_idx = next((i for i, ln in enumerate(lines) if ln.startswith("booti ")), -1)
+    if booti_idx < 0:
+        raise ValueError("U-Boot script missing booti line")
+    snippet = [
+        f"if fatload mmc 1:1 {MALI_FW_STAGE_PA:#x} {fw_name}; then",
+        f'  if test "${{filesize}}" != "{fw_size:x}"; then',
+        f'    echo "WARN: {fw_name} size mismatch (expected {fw_size:#x}, got 0x${{filesize}})"',
+        "  fi",
+        "else",
+        f'  echo "WARN: {fw_name} not loaded; continuing without CSF firmware"',
+        "fi",
+    ]
+    return "\n".join([*lines[:booti_idx], *snippet, *lines[booti_idx:]]) + "\n"
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--rootfs-dir", type=Path, default=nvme.ROOTFS, help="Decrypted macOS 27.2.1 DMGs")
@@ -159,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install experimental bring-up root shell on /dev/console (for pre-Ethernet/pre-HDMI UART bring-up)",
     )
+    ap.add_argument("--mali-fw", type=Path, default=None, help="Optional arm/mali/arch10.8/mali_csffw.bin for boot partition")
     ap.add_argument("--out", type=Path, default=Path("build/work/rock5b_macos27_sd.img"), help="Output SD image")
     return ap
 
@@ -249,11 +274,14 @@ def main(argv: list[str] | None = None) -> None:
             cmd_text = rk_pack.render_uboot_script(
                 args.kernel.name, len(kernel_bytes), None, 0, init_dwc3_usb=True, init_pcie=True
             )
-            scr_bytes = make_uboot_scr(cmd_text.encode("ascii"), "malum-rk3588-macos27")
             boot_files: dict[str, bytes] = {
-                "boot.scr": scr_bytes,
                 args.kernel.name: kernel_bytes,
             }
+            if args.mali_fw is not None:
+                fw_bytes = args.mali_fw.read_bytes()
+                cmd_text = inject_mali_fw_uboot_cmd(cmd_text, "mali_csffw.bin", len(fw_bytes))
+                boot_files["mali_csffw.bin"] = fw_bytes
+            boot_files["boot.scr"] = make_uboot_scr(cmd_text.encode("ascii"), "malum-rk3588-macos27")
             if args.fallback_kernel is not None:
                 fb_bytes = args.fallback_kernel.read_bytes()
                 fb_cmd = rk_pack.render_uboot_script(
