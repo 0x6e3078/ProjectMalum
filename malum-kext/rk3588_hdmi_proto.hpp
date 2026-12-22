@@ -99,7 +99,15 @@ inline constexpr uint32_t kHdptxOPhyRdy = 1u << 1;
 
 /* DW-HDMI-QP (0xfde80000) registers (drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.h). */
 inline constexpr uint32_t kHdmiCoreId = 0x0000u;
+inline constexpr uint32_t kHdmiGlobalSwdisable = 0x0044u;
+inline constexpr uint32_t kHdmiResetMgrStatus0 = 0x0050u;
+inline constexpr uint32_t kHdmiResetMgrStatus1 = 0x0054u;
+inline constexpr uint32_t kHdmiResetMgrStatus2 = 0x0058u;
 inline constexpr uint32_t kHdmiTimerBaseConfig0 = 0x0080u;
+inline constexpr uint32_t kHdmiCmuStatus = 0x00B0u;
+inline constexpr uint32_t kHdmiCmuIpiClkFreq = 0x00B4u;
+inline constexpr uint32_t kHdmiCmuVidqpClkFreq = 0x00B8u;
+inline constexpr uint32_t kHdmiCmuLinkqpClkFreq = 0x00BCu;
 inline constexpr uint32_t kHdmiI2cmFmSclConfig0 = 0x00E4u;
 inline constexpr uint32_t kHdmiI2cmControl0 = 0x00ECu;
 inline constexpr uint32_t kHdmiI2cmInterfaceCtrl0 = 0x00F4u;
@@ -111,11 +119,19 @@ inline constexpr uint32_t kHdmiPktAviContents0 = 0x0BE0u;
 inline constexpr uint32_t kHdmiMainunit0IntMaskN = 0x3014u;
 inline constexpr uint32_t kHdmiMainunit1IntMaskN = 0x3024u;
 inline constexpr uint32_t kHdmiMainunit1IntClear = 0x3028u;
+inline constexpr uint32_t kHdmiAvpVideoSwdisable = 1u << 6;
+inline constexpr uint32_t kHdmiCmuDisplayClkMonitor = 0x3Fu;
+inline constexpr uint32_t kHdmiCmuDisplayClkLocked = 0x15u; /* IPI+VIDQP+LINKQP locked & not off */
 inline constexpr uint32_t kHdmiHdcp2Bypass = 1u << 0;
 inline constexpr uint32_t kHdmiOpmodeDvi = 1u << 4;
 inline constexpr uint32_t kHdmiPktschedAviFieldrate = 1u << 12;
 inline constexpr uint32_t kHdmiPktschedAviTxEn = 1u << 13;
 inline constexpr uint32_t kHdmiPktschedGcpTxEn = 1u << 3;
+
+/* AVPUNIT registers (0x0800..0x0FFF) return SLVERR unless IPI/VIDQP/LINKQP clocks are locked. */
+constexpr bool dw_hdmi_qp_avp_clocks_ready(uint32_t cmu_status) noexcept {
+    return (cmu_status & kHdmiCmuDisplayClkMonitor) == kHdmiCmuDisplayClkLocked;
+}
 
 /* VOP2 (0xfdd90000) registers (drivers/gpu/drm/rockchip/rockchip_drm_vop2.h). */
 inline constexpr uint32_t kVopRegCfgDone = 0x0000u;

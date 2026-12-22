@@ -149,31 +149,19 @@ bool configure_hdmi0_and_vop2_1080p60(uint32_t fb_pa_32) noexcept {
     const bool hpd_high = (sys_grf.rd32(kSysGrfSocStatus1) & kHdmi0LevelInt) != 0u;
     klog("[RK3588-HDMI] DW-HDMI-QP0 CORE_ID=0x%08x HPD=%u\n", core_id, hpd_high ? 1u : 0u);
 
-    /* 2. Initialize DW-HDMI-QP0 core, bypass HDCP2, select HDMI mode, transmit VIC 16 AVI InfoFrame. */
+    /* 2. Initialize DW-HDMI-QP0 Main Unit (safe before VOP2 pixel/video clocks are active). */
     hdmi.wr32(kHdmiMainunit0IntMaskN, 0u);
     hdmi.wr32(kHdmiMainunit1IntMaskN, 0u);
     hdmi.wr32(kHdmiTimerBaseConfig0, 428571429u);
+    rmw32(hdmi, kHdmiGlobalSwdisable, kHdmiAvpVideoSwdisable, 0u);
     hdmi.wr32(kHdmiI2cmControl0, 0x01u);
     hdmi.wr32(kHdmiI2cmFmSclConfig0, 0x085C085Cu);
     rmw32(hdmi, kHdmiI2cmInterfaceCtrl0, 1u, 0u);
     hdmi.wr32(kHdmiMainunit1IntClear, 0x05u);
 
-    rmw32(hdmi, kHdmiHdcp2LogicConfig0, kHdmiHdcp2Bypass, kHdmiHdcp2Bypass);
-    rmw32(hdmi, kHdmiLinkConfig0, kHdmiOpmodeDvi, 0u);
-
-    uint8_t avi[17]{};
-    uint32_t avi_regs[5]{};
-    build_avi_infoframe(kTiming1080p60.vic, avi);
-    pack_dw_hdmi_qp_avi(avi, avi_regs);
-    rmw32(hdmi, kHdmiPktschedPktEn, kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn, 0u);
-    for (uint32_t i = 0u; i < 5u; ++i) {
-        hdmi.wr32(kHdmiPktAviContents0 + i * 4u, avi_regs[i]);
-    }
-    rmw32(hdmi, kHdmiPktschedPktConfig1, kHdmiPktschedAviFieldrate, 0u);
-    rmw32(hdmi, kHdmiPktschedPktEn, kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn,
-          kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn);
-
-    /* 3. Enable VOP2 internal power domains and disable auto-gating (rockchip_drm_vop2.c). */
+    /* 3. Enable VOP2 internal power domains and disable auto-gating (rockchip_drm_vop2.c).
+     * VOP2 VP0->HDMI0 must be active before accessing DW-HDMI-QP0 AVPUNIT (0x0800..0x0FFF)
+     * so IPI_CLK and VIDQPCLK are running and locked in CMU_STATUS. */
     rmw32(vop, kVopSysPdCtrl, kVopSysPdAllMask, 0u);
     vop.wr32(kVopRegCfgDone, kVopCfgDoneGlb);
     rmw32(vop, kVopSysAutoGatingCtrl, kVopAutoGatingEn, 0u);
@@ -203,11 +191,11 @@ bool configure_hdmi0_and_vop2_1080p60(uint32_t fb_pa_32) noexcept {
     vop.wr32(kVopVp0Base + kVpPostSclFactorYrgb, 0x10001000u);
     vop.wr32(kVopVp0Base + kVpPostSclCtrl, 0u);
 
-    /* 6. Overlay mixer: bind Esmart0 (layer_sel_id=2) to VP0 Layer 0. */
+    /* 6. Overlay mixer: bind Esmart0 (layer_sel_id=2) to VP0 Layer 0, distinct IDs on layers 1..7. */
     vop.wr32(kVopOvlCtrl, kVopOvlLayerSelRegdoneImd);
     /* PORT0_MUX=0 (1 layer), PORT1_MUX=8 (off), PORT2_MUX=8 (off), ESMART0 [25:24]=0 (VP0). */
     vop.wr32(kVopOvlPortSel, (8u << 8) | (8u << 4) | 0u);
-    vop.wr32(kVopOvlLayerSel, kVopEsmart0LayerSelId);
+    vop.wr32(kVopOvlLayerSel, 0x76543100u | kVopEsmart0LayerSelId);
     vop.wr32(kVopSmartDlyNum, kVopEsmart0Dly);
 
     /* 7. Program Esmart0 linear 32-bit XRGB8888/BGRA scanout at fb_pa_32. */
@@ -228,6 +216,41 @@ bool configure_hdmi0_and_vop2_1080p60(uint32_t fb_pa_32) noexcept {
     vop.wr32(kVopVp0Base + kVpDspCtrl, kVopOutModeAaaa);
     vop.wr32(kVopRegCfgDone, kVopCfgDoneGlb | (1u << 16) | 1u);
     klog("[RK3588-HDMI] VOP2 VP0+Esmart0 active: 1920x1080@60Hz BGRA fb_pa=0x%08x\n", fb_pa_32);
+
+    /* 9. Wait for DW-HDMI-QP0 CMU to lock IPI/VIDQP/LINKQP clocks before touching AVPUNIT (0x0800+).
+     * Fail closed if any AVP clock stays off instead of risking an AXI SLVERR abort at 0x08E0. */
+    uint32_t cmu = 0u;
+    for (uint32_t i = 0u; i < 500u; ++i) {
+        cmu = hdmi.rd32(kHdmiCmuStatus);
+        if (dw_hdmi_qp_avp_clocks_ready(cmu)) break;
+        udelay(100u);
+    }
+    klog("[RK3588-HDMI] CMU=0x%08x ipi=%u vid=%u link=%u rst=0x%08x/0x%08x/0x%08x swdis=0x%08x\n", cmu,
+         hdmi.rd32(kHdmiCmuIpiClkFreq), hdmi.rd32(kHdmiCmuVidqpClkFreq), hdmi.rd32(kHdmiCmuLinkqpClkFreq),
+         hdmi.rd32(kHdmiResetMgrStatus0), hdmi.rd32(kHdmiResetMgrStatus1), hdmi.rd32(kHdmiResetMgrStatus2),
+         hdmi.rd32(kHdmiGlobalSwdisable));
+    if (!dw_hdmi_qp_avp_clocks_ready(cmu)) {
+        klog("[RK3588-HDMI] AVP clocks not locked in CMU_STATUS (0x%08x) -- skipping AVPUNIT safely\n", cmu);
+        return false;
+    }
+
+    /* 10. Bypass HDCP2, select HDMI mode, and transmit CEA-861 VIC 16 AVI InfoFrame. */
+    rmw32(hdmi, kHdmiHdcp2LogicConfig0, kHdmiHdcp2Bypass, kHdmiHdcp2Bypass);
+    rmw32(hdmi, kHdmiLinkConfig0, kHdmiOpmodeDvi, 0u);
+
+    uint8_t avi[17]{};
+    uint32_t avi_regs[5]{};
+    build_avi_infoframe(kTiming1080p60.vic, avi);
+    pack_dw_hdmi_qp_avi(avi, avi_regs);
+    rmw32(hdmi, kHdmiPktschedPktEn, kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn, 0u);
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        hdmi.wr32(kHdmiPktAviContents0 + i * 4u, avi_regs[i]);
+    }
+    rmw32(hdmi, kHdmiPktschedPktConfig1, kHdmiPktschedAviFieldrate, 0u);
+    rmw32(hdmi, kHdmiPktschedPktEn, kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn,
+          kHdmiPktschedAviTxEn | kHdmiPktschedGcpTxEn);
+    klog("[RK3588-HDMI] DW-HDMI-QP0 AVPUNIT configured (HDCP2_BYPASS=1, HDMI VIC %u AVI TX ON)\n",
+         static_cast<unsigned>(kTiming1080p60.vic));
     return true;
 }
 

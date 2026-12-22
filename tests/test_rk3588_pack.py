@@ -792,7 +792,17 @@ int main() {
     CHECK(hiword_update(0x00FFu, 0x000Fu) == 0x000F000Fu);
     CHECK(cru_clksel(112u) == 0x04C0u);
     CHECK(cru_clkgate(52u) == 0x08D0u);
+    CHECK(cru_softrst(64u) == 0x0B00u);
     CHECK(cru_softrst(72u) == 0x0B20u);
+    CHECK(cru_softrst(73u) == 0x0B24u);
+
+    // 1b. DW-HDMI-QP CMU_STATUS AVP clock lock gate
+    CHECK(dw_hdmi_qp_avp_clocks_ready(0x15u));
+    CHECK(dw_hdmi_qp_avp_clocks_ready(0x000003D5u)); /* ignores unrelated audio/eARC bits */
+    CHECK(!dw_hdmi_qp_avp_clocks_ready(0x00u));
+    CHECK(!dw_hdmi_qp_avp_clocks_ready(0x2Au));
+    CHECK(!dw_hdmi_qp_avp_clocks_ready(0x17u)); /* IPI_CLK_OFF still set */
+    CHECK(!dw_hdmi_qp_avp_clocks_ready(0x05u)); /* LINKQPCLK not locked */
 
     // 2. CEA-861 VIC 16 (1920x1080@60Hz) VOP2 timing math
     CHECK(vop2_htotal_hs_end(kTiming1080p60) == ((2200u << 16) | 44u));

@@ -157,25 +157,27 @@ bool power_on_pmu_domain(const MmioRegion &pmu, const PmuDomainSpec &pd, const c
 }
 
 void enable_display_clocks_and_resets(const MmioRegion &cru, const MmioRegion &pmu_cru) noexcept {
-    /* Ungate (write 0) all VOP, VO1, HDMI0, and HDPTXPHY0 clocks in CRU/PMU1CRU. */
+    /* Ungate (write 0) all VOP, VO1, HDCP1, HDMI0, and HDPTXPHY0 clocks in CRU/PMU1CRU. */
     cru.wr32(cru_clkgate(52u), hiword_update(0u, 0xE3FFu)); /* ACLK/HCLK/PCLK/DCLK_VOP0 + BIU + bridge0 */
     cru.wr32(cru_clkgate(53u), hiword_update(0u, 0x0508u)); /* PCLK_VOPGRF/CLK_VOP_PMU/ACLK_VOP_DOBY */
     cru.wr32(cru_clkgate(59u), hiword_update(0u, 0x127Fu)); /* VO1/HDCP1/VO1GRF roots & gates */
-    cru.wr32(cru_clkgate(60u), hiword_update(0u, 0x8860u)); /* ACLK/HCLK_HDCP1, PCLK_HDMITX0, EARC */
+    cru.wr32(cru_clkgate(60u), hiword_update(0u, 0x88F0u)); /* H/A/PCLK_HDCP1, HDCP_KEY1, PCLK_HDMITX0, EARC */
     cru.wr32(cru_clkgate(61u), hiword_update(0u, 0x0001u)); /* CLK_HDMITX0_REF */
+    cru.wr32(cru_clkgate(62u), hiword_update(0u, (1u << 6) | (1u << 8))); /* I2S5_8CH_TX src & mclk ("aud") */
     cru.wr32(cru_clkgate(72u), hiword_update(0u, 0x0020u)); /* PCLK_HDPTX0 */
     cru.wr32(cru_clkgate(73u), hiword_update(0u, 0x1000u)); /* CLK_HDMIHDP0 */
-    cru.wr32(cru_clkgate(74u), hiword_update(0u, 0x0004u)); /* HCLK_VO1USB_TOP_ROOT */
+    cru.wr32(cru_clkgate(74u), hiword_update(0u, 0x0005u)); /* ACLK/HCLK_VO1USB_TOP_ROOT */
     pmu_cru.wr32(cru_clkgate(4u), hiword_update(0u, 1u << 7)); /* CLK_USB2PHY_HDPTXRXPHY_REF */
 
-    /* Deassert (write 0) core resets for VOP2, VO1, HDMI0, and HDPTX0 top-level. */
+    /* Deassert (write 0) core resets for VOP2, VO1, HDCP1, HDMI0, LINKSYM0, and HDPTX0 top-level. */
     cru.wr32(cru_softrst(52u), hiword_update(0u, 0x63F0u)); /* VOP BIU/A/H/D0/bridge0 */
     cru.wr32(cru_softrst(53u), hiword_update(0u, 0x0308u)); /* VOPGRF/VOP_PMU/VOP_CHANNEL_BIU */
-    cru.wr32(cru_softrst(59u), hiword_update(0u, 0x3F00u)); /* VO1 BIU/VO1GRF */
-    cru.wr32(cru_softrst(60u), hiword_update(0u, 1u << 11)); /* SRST_P_HDMITX0 */
-    cru.wr32(cru_softrst(61u), hiword_update(0u, 1u << 0));  /* SRST_HDMITX0_REF */
-    cru.wr32(cru_softrst(64u), hiword_update(0u, 1u << 14)); /* SRST_VO1_BRIDGE0 */
+    cru.wr32(cru_softrst(59u), hiword_update(0u, 0x3F40u)); /* VO1 BIU/VO1GRF + SRST_A_HDCP1_BIU */
+    cru.wr32(cru_softrst(60u), hiword_update(0u, (1u << 4) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 11)));
+    cru.wr32(cru_softrst(61u), hiword_update(0u, 1u << 0));                  /* SRST_HDMITX0_REF */
+    cru.wr32(cru_softrst(64u), hiword_update(0u, (1u << 12) | (1u << 14)));  /* SRST_LINKSYM_HDMITXPHY0 + BRIDGE0 */
     cru.wr32(cru_softrst(72u), hiword_update(0u, (1u << 5) | (1u << 12) | (1u << 13) | (1u << 14)));
+    cru.wr32(cru_softrst(73u), hiword_update(0u, 1u << 12));                 /* SRST_HDMIHDP0 ("hdp") */
     cru.wr32(cru_softrst(74u), hiword_update(0u, (1u << 1) | (1u << 3)));
     udelay(20u);
 }
