@@ -58,6 +58,13 @@ constexpr uint32_t kUsbCmdInte = 1u << 2;
 constexpr uint32_t kHccParams1Ac64 = 1u;
 constexpr uint32_t kMaxRuntimeOffset = 0xFFDCu;
 constexpr uint32_t kWatchdogMs = 50u;
+constexpr uint64_t kDma32Limit = 0x100000000ULL;
+
+/* RK3588 DWC3 global register offsets (verified from ROCK 5B DTB quirks). */
+constexpr uint32_t kDwc3Gctl = 0xC110u;
+constexpr uint32_t kDwc3Guctl1 = 0xC11Cu;
+constexpr uint32_t kDwc3Gusb2PhyCfg = 0xC200u;
+constexpr uint32_t kDwc3Gusb3PipeCtl = 0xC2C0u;
 
 constexpr uint32_t kIOWriteCombineCache = 4u;
 constexpr uint64_t kMaxDramPhys = 0x400000000ULL; /* Covers both 3 GiB low-DRAM and 12 GiB high-DRAM */
@@ -80,6 +87,30 @@ struct Controller {
 };
 Controller g_hc[kFunctions];
 MmioRegion g_gicd;
+bool g_dma32_only;
+
+uint64_t probe_kernel_pa(const void *va) noexcept {
+    uint64_t par = 1ULL;
+    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
+    if (par & 1ULL) return 0ULL;
+    return (par & 0x0000FFFFFFFFF000ULL) | (reinterpret_cast<uintptr_t>(va) & 0xFFFULL);
+}
+
+/* Apply RK3588 board-DTB DWC3 quirks (rock-5b.dts: utmi_wide, dis_enblslpm, dis_u2_freeclk,
+ * dis_tx_ipgap_linecheck, dis_del_phy_power_chg, and dis_rxdet_inp3 on usb_host2_xhci). */
+void apply_rk3588_dwc3_quirks(MmioRegion &m, uint32_t idx) noexcept {
+    m.wr32(kDwc3Guctl1, m.rd32(kDwc3Guctl1) | (1u << 28)); /* TX_IPGAP_LINECHECK_DIS */
+
+    uint32_t u2 = m.rd32(kDwc3Gusb2PhyCfg);
+    u2 &= ~((1u << 6) | (1u << 8) | (1u << 30) | (0xFu << 10)); /* clear SUSPHY, ENBLSLPM, U2_FREECLK, TRDTIM */
+    u2 |= (1u << 3) | (5u << 10);                               /* PHYIF=16-bit UTMI+, USBTRDTIM=5 */
+    m.wr32(kDwc3Gusb2PhyCfg, u2);
+
+    uint32_t u3 = m.rd32(kDwc3Gusb3PipeCtl);
+    u3 &= ~((1u << 17) | (1u << 18)); /* clear SUSPHY, DEPOCHANGE */
+    if (idx == 1u) u3 |= (1u << 28);  /* DISRXDETINP3 on usb_host2_xhci (0xfcd00000) */
+    m.wr32(kDwc3Gusb3PipeCtl, u3);
+}
 
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
 uint32_t g_init_state;
@@ -166,7 +197,8 @@ void watchdog(void *) {
     }
 }
 
-bool bring_up(Mode mode) {
+bool bring_up(Mode mode, const void *msi_frame_va) {
+    const uint64_t kernel_pa = probe_kernel_pa(msi_frame_va);
     bool any = false;
     for (uint32_t c = 0; c < kFunctions; ++c) {
         Controller &hc = g_hc[c];
@@ -177,16 +209,29 @@ bool bring_up(Mode mode) {
         }
         const uint32_t cap0 = hc.mmio.rd32(0x00u);
         const uint32_t hcc1 = hc.mmio.rd32(0x10u);
-        const uint32_t gctl0 = hc.mmio.rd32(0xC110u);
-        const uint32_t u2phy0 = hc.mmio.rd32(0xC200u);
-        const uint32_t u3pipe0 = hc.mmio.rd32(0xC2C0u);
+        const uint32_t gctl0 = hc.mmio.rd32(kDwc3Gctl);
+        const bool ac64 = (hcc1 & kHccParams1Ac64) != 0u;
         const auto caps = xhci::host::probe(hc.mmio);
-        if (!caps.valid() || caps.runtime > kMaxRuntimeOffset || !(hcc1 & kHccParams1Ac64)) {
+        if (!caps.valid() || caps.runtime > kMaxRuntimeOffset) {
             klog("[RK3588-USB] xHCI%u (%s) @ %#llx unusable (cap0=%#010x hcc1=%#010x gctl=%#010x); offline\n",
                  c, kControllers[c].name, static_cast<unsigned long long>(kControllers[c].phys), cap0, hcc1,
                  gctl0);
             continue;
         }
+        if (!ac64) {
+            if (kernel_pa == 0ULL || kernel_pa >= kDma32Limit) {
+                klog("[RK3588-USB] xHCI%u (%s): 32-bit DMA only (AC64=0, hcc1=%#010x) but kernel PA=%#llx >= "
+                     "4 GiB; boot --mem-gb 3 until 32-bit DMA pool is wired\n",
+                     c, kControllers[c].name, hcc1, static_cast<unsigned long long>(kernel_pa));
+                continue;
+            }
+            g_dma32_only = true;
+        }
+        if (caps.dwc3()) {
+            apply_rk3588_dwc3_quirks(hc.mmio, c);
+        }
+        const uint32_t u2phy1 = hc.mmio.rd32(kDwc3Gusb2PhyCfg);
+        const uint32_t u3pipe1 = hc.mmio.rd32(kDwc3Gusb3PipeCtl);
         hc.op_off = caps.operational;
         hc.rt_off = caps.runtime;
         const uint32_t sts0 = hc.mmio.rd32(hc.op_off + 0x04u);
@@ -199,11 +244,12 @@ bool bring_up(Mode mode) {
         hc.poll_only = (mode == Mode::poll);
         hc.online = true;
         any = true;
-        klog("[RK3588-USB] xHCI%u (%s) @ %#llx DWC3 %#010x xHCI %#06x hcc1=%#x gctl=%#x u2phy=%#x u3pipe=%#x "
+        klog("[RK3588-USB] xHCI%u (%s) @ %#llx DWC3 %#010x xHCI %#06x %s gctl=%#x->%#x u2phy=%#x u3pipe=%#x "
              "-> INTID %u (%s); USBSTS %#x -> %#x\n",
              c, kControllers[c].name, static_cast<unsigned long long>(kControllers[c].phys), caps.synopsys,
-             caps.version, hcc1, gctl0, u2phy0, u3pipe0, kControllers[c].intid,
-             hc.poll_only ? "polled" : "GIC-600 SPI level", sts0, hc.mmio.rd32(hc.op_off + 0x04u));
+             caps.version, ac64 ? "64b" : "32b", gctl0, hc.mmio.rd32(kDwc3Gctl), u2phy1, u3pipe1,
+             kControllers[c].intid, hc.poll_only ? "polled" : "GIC-600 SPI level", sts0,
+             hc.mmio.rd32(hc.op_off + 0x04u));
     }
     if (!any) return false;
 
@@ -340,7 +386,7 @@ extern "C" MALUM_HOOK bool ravyn_apple_usb_prestart(void *, void *provider) {
         klog("[RK3588-USB] Apple USB stack on RK3588 DWC3 (%s, msi frame %p)\n",
              mode == Mode::poll ? "polled" : "GIC-600 SPI",
              static_cast<const void *>(ravyn_apple_usb_msi_frame));
-        const bool ok = mode != Mode::off && bring_up(mode);
+        const bool ok = mode != Mode::off && bring_up(mode, ravyn_apple_usb_msi_frame);
         __atomic_store_n(&g_init_state, ok ? kReady : kFailed, __ATOMIC_RELEASE);
     } else {
         while (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) == kStarting)
@@ -350,9 +396,15 @@ extern "C" MALUM_HOOK bool ravyn_apple_usb_prestart(void *, void *provider) {
     return publish_interrupt(provider, addr.dev, static_cast<uint32_t>(c));
 }
 
-/* RK3588 DWC3 accesses DRAM 1:1 (zero DMA window offset), non-coherently: flush/invalidate CPU cache. */
+/* RK3588 DWC3 accesses DRAM 1:1 (zero DMA window offset), non-coherently: flush/invalidate CPU cache.
+ * Fail closed if a 32-bit-only controller (AC64=0) is ever handed a segment above 4 GiB. */
 extern "C" MALUM_HOOK bool ravyn_apple_usb_output_host64(void *target, uint64_t address, uint64_t length,
                                                          void *segments, uint32_t index) {
+    if (g_dma32_only && (address >= kDma32Limit || length > kDma32Limit - address)) {
+        klog("[RK3588-USB] refusing DMA segment above 4 GiB on 32-bit xHCI: pa=%#llx len=%#llx\n",
+             static_cast<unsigned long long>(address), static_cast<unsigned long long>(length));
+        return false;
+    }
     dcache_maintain_phys(address, length, true);
     return kpi_IODMACommand_OutputHost64(target, address, length, segments, index);
 }
@@ -380,7 +432,13 @@ extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_incoherent_io(void *md, uint32_t 
 }
 
 extern "C" MALUM_HOOK uint64_t ravyn_apple_usb_get_physical_address(void *md) {
-    return kpi_IOMemoryDescriptor_getPhysicalAddress(md);
+    const uint64_t pa = kpi_IOMemoryDescriptor_getPhysicalAddress(md);
+    if (g_dma32_only && pa >= kDma32Limit) {
+        klog("[RK3588-USB] refusing ring/context PA %#llx >= 4 GiB on 32-bit xHCI\n",
+             static_cast<unsigned long long>(pa));
+        return 0ULL;
+    }
+    return pa;
 }
 
 extern "C" MALUM_HOOK void *ravyn_apple_usb_dma_buffer(void *task, uint32_t options, size_t capacity,
