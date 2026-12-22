@@ -123,6 +123,9 @@ extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
+#ifdef MALUM_RK3588_SW_METAL
+#define mfcs_init(conn) (0)
+#endif
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
 extern void *_os_log_default_sym __asm__("__os_log_default");
 extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
@@ -1264,7 +1267,11 @@ static void malum_refresh_display_size(int force) {
     if (!gMalumMfbSvc) {
         if (gMalumMfbTried >= 8) return;
         ++gMalumMfbTried;
+#ifdef MALUM_RK3588_SW_METAL
+        void *m = IOServiceMatching("RavynRk3588MobileFramebuffer");
+#else
         void *m = IOServiceMatching("RavynPi5MobileFramebuffer");
+#endif
         if (m) gMalumMfbSvc = IOServiceGetMatchingService(0u, m);
         if (!gMalumMfbSvc) {
             m = IOServiceMatching("IOMobileFramebuffer");
@@ -14117,7 +14124,11 @@ static id rv_sim_retagged_library_data(id data) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
+#ifdef MALUM_RK3588_SW_METAL
+    gDev.useHwBo = 0;
+#else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
+#endif
     self = [super init];
     if (!self) return nil;
     mach_port_t conn = gDev.conn;
@@ -14150,6 +14161,7 @@ static id rv_sim_retagged_library_data(id data) {
             malum_public_log(msg);
         }
     }
+#ifndef MALUM_RK3588_SW_METAL
     if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !getenv("MALUM_CPU_ONLY")) {
         uint64_t version = 2u, outputs = 0u;
         uint32_t count = 1u;
@@ -14160,6 +14172,7 @@ static id rv_sim_retagged_library_data(id data) {
             MALUM_TRACE("IOMFB display-directed hardware swaps enabled");
         }
     }
+#endif
     if (gDev.isWindowServer && gDev.conn && !gDisplay.cpu[0] &&
         malum_refresh_display(&gDisplay, gDev.conn) == MalumDisplayReplaced) {
         MALUM_TRACE("Mapped display %ux%u pitch=%u size=%u gpuVa=0x%x", gDisplay.mode.width,
@@ -14201,6 +14214,13 @@ static id rv_sim_retagged_library_data(id data) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
+#ifdef MALUM_RK3588_SW_METAL
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"Rockchip (Software Bring-Up)"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"RK3588 Software Metal"]; }
+- (NSString *)productName {
+    return [NSString stringWithUTF8String:"RK3588 Software Metal (Mali-G610 bring-up)"];
+}
+#else
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
 - (NSString *)productName {
@@ -14210,6 +14230,7 @@ static id rv_sim_retagged_library_data(id data) {
              gDev.iprev);
     return [NSString stringWithUTF8String:name];
 }
+#endif
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return YES; }
 - (NSUInteger)readWriteTextureSupport { return 1; }
 - (NSUInteger)argumentBuffersSupport {

@@ -85,6 +85,7 @@ uint32_t g_color_remap_mode = 0u;
 uint8_t *g_gamma_table = nullptr;
 bool g_gamma_valid = false;
 uint64_t g_swap_count = 0ULL;
+bool g_sw_accel_fb_mapped = false;
 
 const OSMetaClass *mfb_get_meta(const void *) noexcept { return g_mfb_meta.as_meta(); }
 const OSMetaClass *mfb_uc_get_meta(const void *) noexcept { return g_mfb_uc_meta.as_meta(); }
@@ -297,6 +298,13 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
         const uint32_t updates = in[0x14Cu / 4u];
         const uint32_t disabled = in[0x150u / 4u];
         const uint32_t sids[4] = {in[0x9Cu / 4u], in[0xA0u / 4u], in[0xA4u / 4u], in[0xA8u / 4u]};
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            if (updates & (1u << i)) st->last_surface_id[i] = (disabled & (1u << i)) ? 0u : sids[i];
+        }
+        /* When RavynRk3588Metal maps MALUM_FB_PRIMARY directly, it owns presentation to Buffer 0. */
+        if (__atomic_load_n(&g_sw_accel_fb_mapped, __ATOMIC_ACQUIRE)) {
+            return kIOReturnSuccess;
+        }
         auto rect = [in](uint32_t off, uint32_t layer) {
             const uint32_t *v = in + off / 4u + layer * 4u;
             return scanout::Rect{static_cast<int32_t>(v[0]), static_cast<int32_t>(v[1]),
@@ -326,10 +334,6 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             if (dirty) present_composited_locked();
         }
         kpi_IOLockUnlock(g_fb_lock);
-
-        for (uint32_t i = 0u; i < 4u; ++i) {
-            if (updates & (1u << i)) st->last_surface_id[i] = (disabled & (1u << i)) ? 0u : sids[i];
-        }
         return kIOReturnSuccess;
     }
 
@@ -813,6 +817,14 @@ void publish_attributes_and_timings(IOService *mfb) noexcept {
 
 } // namespace
 
+void set_sw_accel_fb_mapped(bool mapped) noexcept {
+    __atomic_store_n(&g_sw_accel_fb_mapped, mapped, __ATOMIC_RELEASE);
+    if (mapped && g_fb_pa != 0ULL) {
+        /* Ensure VOP2 scans primary Buffer 0 (0x54000000) when software Metal maps MALUM_FB_PRIMARY. */
+        vop2_flip_fb(static_cast<uint32_t>(g_fb_pa));
+    }
+}
+
 bool register_iomfb(IOService *prov, uint32_t width, uint32_t height, uint64_t fb_pa, void *fb_va,
                     uint32_t fb_aperture_bytes) noexcept {
     if (g_mfb_instance || !prov || !fb_va || width == 0u || height == 0u) return false;
@@ -906,10 +918,11 @@ bool register_iomfb(IOService *prov, uint32_t width, uint32_t height, uint64_t f
     kpi_IORegistryEntry_setPropBool(mfb, "AppleTV", false);
     kpi_IORegistryEntry_setPropBool(mfb, "NormalModeActive", true);
     kpi_IORegistryEntry_setPropBool(mfb, "IOMFBRGBMultiPlaneSupportKey", false);
-    kpi_IORegistryEntry_setPropU64(mfb, "CursorPlane", cursor::layer, 32u);
+    /* Single-layer desktop: WindowServer composites the pointer directly into the Metal surface
+     * so software Metal presentation shows both desktop and cursor with zero plane contention. */
     if (OSObject *layers = kpi_OSDictionary_withCapacity(2u)) {
         dict_set_u32(layers, "FullFrameRequired", 0u);
-        dict_set_u32(layers, "MaxNumLayers", 2u);
+        dict_set_u32(layers, "MaxNumLayers", 1u);
         kpi_IORegistryEntry_setPropObj(mfb, "IOMFBNumLayers", layers);
         kpi_OSObject_release(layers);
     }

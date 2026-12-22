@@ -341,6 +341,22 @@ void vop2_set_standby(bool standby) noexcept {
     g_vop.wr32(kVopRegCfgDone, kVopCfgDoneGlb | (1u << 16) | 1u);
 }
 
+bool get_fb_snapshot(uint64_t &pa, uint32_t &w, uint32_t &h, uint32_t &stride, uint32_t &size) noexcept {
+    if (!g_online || g_fb_pa == 0ULL) return false;
+    pa = g_fb_pa;
+    w = kTiming1080p60.hdisplay;
+    h = kTiming1080p60.vdisplay;
+    stride = w * 4u;
+    size = stride * h;
+    return true;
+}
+
+IOMemoryDescriptor *retain_primary_fb_md() noexcept {
+    if (!g_online || g_fb_pa == 0ULL) return nullptr;
+    const uint32_t frame_bytes = kTiming1080p60.hdisplay * kTiming1080p60.vdisplay * 4u;
+    return kpi_IOMemoryDescriptor_withPhysicalAddress(g_fb_pa, frame_bytes, kIODirectionInOut);
+}
+
 bool register_display() noexcept {
     if (g_online) return true;
 
