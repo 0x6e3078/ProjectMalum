@@ -641,6 +641,124 @@ int main() {
         scr = sd_img.make_uboot_scr(b"echo hi\n", "test")
         self.assertEqual(struct.unpack_from(">I", scr, 0)[0], 0x27051956)
 
+    def test_rtl8125_proto_host_unit(self) -> None:
+        """Compile and run Debug+Release host unit tests for RK3588 RTL8125B protocol logic."""
+        import shutil
+
+        if shutil.which("clang++") is None:
+            self.skipTest("clang++ not installed")
+
+        uboot_pcie = rk.render_uboot_script("k.img", 0x1000, None, 0, init_dwc3_usb=True, init_pcie=True)
+        self.assertIn("pci enum\n", uboot_pcie)
+        self.assertIn("usb start\n", uboot_pcie)
+
+        cpp_src = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include "rk3588_rtl8125_proto.hpp"
+
+#define CHECK(cond)                                                                                   \
+    do {                                                                                              \
+        if (!(cond)) {                                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                           \
+            return 1;                                                                                 \
+        }                                                                                             \
+    } while (0)
+
+int main() {
+    using namespace ravyn::rk3588_rtl8125;
+
+    // 1. PCIe LTSSM L0 + link-up detection
+    CHECK(ltssm_link_up(0x00030011u));
+    CHECK(!ltssm_link_up(0x00020011u));
+    CHECK(!ltssm_link_up(0x00030000u));
+    CHECK(!ltssm_link_up(0x00000000u));
+    CHECK(atu_cfg0_target(0x41u, 0u, 0u) == 0x41000000u);
+
+    // 2. PCI VID/DID + BAR2 decoding and DTB range translation
+    CHECK(is_supported_rtl8125_id(0x812510ECu));
+    CHECK(!is_supported_rtl8125_id(0x816810ECu));
+    CHECK(!is_supported_rtl8125_id(0xFFFFFFFFu));
+
+    uint64_t pci_addr = 0;
+    CHECK(decode_pci_mem_bar(0xF4200004u, 0x00000000u, pci_addr) && pci_addr == 0xF4200000ULL);
+    CHECK(pci_bar_to_cpu_pa(pci_addr, kRtl8125MmioSize) == 0xF4200000ULL);
+    CHECK(decode_pci_mem_bar(0x4000000Cu, 0x00000000u, pci_addr) && pci_addr == 0x40000000ULL);
+    CHECK(pci_bar_to_cpu_pa(pci_addr, kRtl8125MmioSize) == 0x0A00000000ULL);
+    CHECK(pci_bar_to_cpu_pa(0x40010000ULL, kRtl8125MmioSize) == 0x0A00010000ULL);
+    CHECK(!decode_pci_mem_bar(0x00001001u, 0u, pci_addr)); // I/O BAR rejected
+    CHECK(!decode_pci_mem_bar(0x00000004u, 0u, pci_addr)); // zero address rejected
+    CHECK(!decode_pci_mem_bar(0xFFFFFFFFu, 0xFFFFFFFFu, pci_addr));
+    CHECK(pci_bar_to_cpu_pa(0xF4FFE000ULL, kRtl8125MmioSize) == 0ULL); // straddles end of MMIO32
+    CHECK(pci_bar_to_cpu_pa(0x10000000ULL, kRtl8125MmioSize) == 0ULL); // outside DTB ranges
+    CHECK(pci_bar_to_cpu_pa(0xFFFFFFFFFFFFF000ULL, kRtl8125MmioSize) == 0ULL); // overflow guard
+
+    // 3. PHYstatus decoding (2500/1000/100/10, duplex, link down, 0xFFFF PCIe fault)
+    auto p2500 = decode_phy_status(kPhyLinkStatus | kPhy2500MbpsF | kPhyFullDup);
+    CHECK(p2500.up && p2500.speed_mbps == 2500u && p2500.full_duplex && !p2500.hw_fault);
+    auto p1000 = decode_phy_status(kPhyLinkStatus | kPhy1000MbpsF | kPhyFullDup);
+    CHECK(p1000.up && p1000.speed_mbps == 1000u && p1000.full_duplex && !p1000.hw_fault);
+    auto p100h = decode_phy_status(kPhyLinkStatus | kPhy100Mbps);
+    CHECK(p100h.up && p100h.speed_mbps == 100u && !p100h.full_duplex && !p100h.hw_fault);
+    auto p10f = decode_phy_status(kPhyLinkStatus | kPhy10Mbps | kPhyFullDup);
+    CHECK(p10f.up && p10f.speed_mbps == 10u && p10f.full_duplex && !p10f.hw_fault);
+    auto pdown = decode_phy_status(0x0000u);
+    CHECK(!pdown.up && pdown.speed_mbps == 0u && !pdown.hw_fault);
+    auto pfault = decode_phy_status(0xFFFFu);
+    CHECK(!pfault.up && pfault.hw_fault);
+
+    // 4. RX/TX descriptor encoding & FCS-stripping RX decode
+    CHECK(encode_rx_desc_opts1(2048u, false) == (kDescOwn | 2048u));
+    CHECK(encode_rx_desc_opts1(2048u, true) == (kDescOwn | kDescRingEnd | 2048u));
+    uint32_t flen = 0u;
+    CHECK(decode_rx_desc(kDescFirstFrag | kDescLastFrag | 64u, 2044u, flen) && flen == 60u);
+    CHECK(!decode_rx_desc(kDescOwn | kDescFirstFrag | kDescLastFrag | 64u, 2044u, flen));
+    CHECK(!decode_rx_desc(kDescFirstFrag | kDescLastFrag | kRxDescResErr | 64u, 2044u, flen));
+    CHECK(!decode_rx_desc(kDescFirstFrag | 64u, 2044u, flen));
+    CHECK(!decode_rx_desc(kDescFirstFrag | kDescLastFrag | 17u, 2044u, flen)); // runt < 14+4
+    CHECK(!decode_rx_desc(kDescFirstFrag | kDescLastFrag | 2050u, 2044u, flen)); // > max
+    CHECK(encode_tx_desc_opts1(1514u, true, true, true) ==
+          (kDescOwn | kDescFirstFrag | kDescLastFrag | kDescRingEnd | 1514u));
+
+    // 5. RxConfig & MAC validation
+    CHECK((build_rx_config(false) & kRcrAcceptAllPhys) == 0u);
+    CHECK((build_rx_config(true) & kRcrAcceptAllPhys) == kRcrAcceptAllPhys);
+    CHECK((build_rx_config(false) & kRcrFetchDflt8125) == kRcrFetchDflt8125);
+    uint8_t fb[6] = {};
+    fill_fallback_mac(fb);
+    CHECK(is_valid_unicast_mac(fb) && (fb[0] & 0x03u) == 0x02u);
+    const uint8_t zero_mac[6] = {};
+    const uint8_t bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    const uint8_t mcast_mac[6] = {0x01, 0x00, 0x5E, 0x00, 0x00, 0x01};
+    CHECK(!is_valid_unicast_mac(zero_mac));
+    CHECK(!is_valid_unicast_mac(bcast_mac));
+    CHECK(!is_valid_unicast_mac(mcast_mac));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_rtl8125.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_rtl8125_{tag}"
+                subprocess.run(
+                    [
+                        "clang++",
+                        "-std=c++20",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        *flags,
+                        f"-I{ROOT / 'malum-kext'}",
+                        str(src),
+                        "-o",
+                        str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

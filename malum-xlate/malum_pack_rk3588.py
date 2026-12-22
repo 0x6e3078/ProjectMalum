@@ -709,8 +709,11 @@ def render_uboot_script(
     rd_sz: int,
     *,
     init_dwc3_usb: bool = False,
+    init_pcie: bool = False,
 ) -> str:
     lines = ["# Checked U-Boot boot script for Radxa ROCK 5B (RK3588) -- Project Malum"]
+    if init_pcie:
+        lines.append("pci enum")
     if init_dwc3_usb:
         # Unbind EHCI/OHCI (usb@fc800000 hangs U-Boot usb start on ROCK 5B) so `usb start`
         # brings up only DWC3 xHCI0/xHCI1 and their USB2/USBDP/CombPHY clocks and PLLs.
@@ -931,6 +934,7 @@ def main(argv: list[str] | None = None) -> None:
         rd_name,
         rd_sz,
         init_dwc3_usb=args.apple_usb_layout is not None,
+        init_pcie=args.apple_usb_layout is not None,
     )
     cmd_path = args.out.with_suffix(".boot.cmd")
     cmd_path.write_text(uboot_cmd)

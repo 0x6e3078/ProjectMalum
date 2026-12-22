@@ -246,7 +246,9 @@ def main(argv: list[str] | None = None) -> None:
             f.write(uboot_bytes)
 
             kernel_bytes = args.kernel.read_bytes()
-            cmd_text = rk_pack.render_uboot_script(args.kernel.name, len(kernel_bytes), None, 0, init_dwc3_usb=True)
+            cmd_text = rk_pack.render_uboot_script(
+                args.kernel.name, len(kernel_bytes), None, 0, init_dwc3_usb=True, init_pcie=True
+            )
             scr_bytes = make_uboot_scr(cmd_text.encode("ascii"), "malum-rk3588-macos27")
             boot_files: dict[str, bytes] = {
                 "boot.scr": scr_bytes,
@@ -255,7 +257,7 @@ def main(argv: list[str] | None = None) -> None:
             if args.fallback_kernel is not None:
                 fb_bytes = args.fallback_kernel.read_bytes()
                 fb_cmd = rk_pack.render_uboot_script(
-                    args.fallback_kernel.name, len(fb_bytes), None, 0, init_dwc3_usb=True
+                    args.fallback_kernel.name, len(fb_bytes), None, 0, init_dwc3_usb=True, init_pcie=True
                 )
                 boot_files["fallback.scr"] = make_uboot_scr(fb_cmd.encode("ascii"), "malum-rk3588-fallback")
                 boot_files[args.fallback_kernel.name] = fb_bytes
