@@ -196,74 +196,90 @@ def main(argv: list[str] | None = None) -> None:
     if not (grow.is_file() and grow_xart.is_file()):
         nvme.build_apfs_grow(grow, grow_xart)
 
-    # 1. Create raw sparse image with 3-partition GPT leaving LBA 64..32767 free for U-Boot
-    nvme.run("mkfile", "-n", str(layout.total_bytes), str(args.out))
-    with args.out.open("r+b") as f:
-        gpt.write_table(
-            f,
-            layout.total_lbas,
-            [
-                {
-                    "type": BASIC_DATA_TYPE,
-                    "guid": str(uuid.uuid4()).upper(),
-                    "first_lba": layout.boot_first_lba,
-                    "last_lba": layout.boot_last_lba,
-                    "attrs": 4,  # Legacy BIOS Bootable (required by U-Boot bootstd script bootmeth)
-                    "name": "MALUM_RK5B",
-                },
-                {
-                    "type": nvme.APFS_TYPE,
-                    "guid": str(uuid.uuid4()).upper(),
-                    "first_lba": layout.apfs_first_lba,
-                    "last_lba": layout.apfs_last_lba,
-                    "name": "MalumAPFS",
-                },
-                {
-                    "type": nvme.ISC_TYPE,
-                    "guid": str(uuid.uuid4()).upper(),
-                    "first_lba": layout.isc_first_lba,
-                    "last_lba": layout.isc_last_lba,
-                    "name": "iSC",
-                },
-            ],
-            uuid.uuid4(),
-        )
-        f.seek(UBOOT_LBA * SECTOR)
-        f.write(uboot_bytes)
-
-        kernel_bytes = args.kernel.read_bytes()
-        cmd_text = rk_pack.render_uboot_script(args.kernel.name, len(kernel_bytes), None, 0, init_dwc3_usb=True)
-        scr_bytes = make_uboot_scr(cmd_text.encode("ascii"), "malum-rk3588-macos27")
-        boot_files: dict[str, bytes] = {
-            "boot.scr": scr_bytes,
-            args.kernel.name: kernel_bytes,
-        }
-        if args.fallback_kernel is not None:
-            fb_bytes = args.fallback_kernel.read_bytes()
-            fb_cmd = rk_pack.render_uboot_script(
-                args.fallback_kernel.name, len(fb_bytes), None, 0, init_dwc3_usb=True
-            )
-            boot_files["fallback.scr"] = make_uboot_scr(fb_cmd.encode("ascii"), "malum-rk3588-fallback")
-            boot_files[args.fallback_kernel.name] = fb_bytes
-        boot_size = (layout.boot_last_lba - layout.boot_first_lba + 1) * SECTOR
-        fat32.write(f, layout.boot_first_lba * SECTOR, boot_size, boot_files, label="MALUM_RK5B", volume_id=0x524B3542)
-        f.flush()
-
-    # 2. Block-copy stock macOS 27.2.1 APFS System container into Partition 2
+    # 1. Measure source OS APFS container size so Partition 2 starts at that exact size with
+    #    trailing free space (diskutil apfs resizeContainer requires GPT free space to grow into).
     os_ents = nvme.attach(args.rootfs_dir / nvme.OS_DMG, "-readonly", "-nomount")
-    ents = nvme.attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
-    disk = nvme.whole_disk(ents)
     try:
         src = nvme.apfs_partition(nvme.whole_disk(os_ents))
         src_bytes = nvme.plist("diskutil", "info", "-plist", src)["TotalSize"]
-        target = nvme.apfs_partition(disk)
-        if nvme.plist("diskutil", "info", "-plist", target)["TotalSize"] < src_bytes:
-            sys.exit(f"APFS partition {target} smaller than OS container ({src_bytes} B)")
-        nvme.run("diskutil", "unmountDisk", "force", disk)
-        subprocess.run(["dd", f"if={nvme.raw(src)}", f"of={nvme.raw(target)}", "bs=4m", "status=progress"], check=True)
+        init_apfs_bytes = ((src_bytes + ALIGN_1MIB - 1) & ~(ALIGN_1MIB - 1)) + ALIGN_1MIB
+        init_apfs_last_lba = layout.apfs_first_lba + (init_apfs_bytes // SECTOR) - 1
+        if init_apfs_last_lba >= layout.isc_first_lba:
+            sys.exit(f"source OS container ({init_apfs_bytes >> 30} GiB) does not fit before iSC; increase --size")
+
+        nvme.run("mkfile", "-n", str(layout.total_bytes), str(args.out))
+        boot_guid = str(uuid.uuid4()).upper()
+        apfs_guid = str(uuid.uuid4()).upper()
+        isc_guid = str(uuid.uuid4()).upper()
+        disk_guid = uuid.uuid4()
+        with args.out.open("r+b") as f:
+            gpt.write_table(
+                f,
+                layout.total_lbas,
+                [
+                    {
+                        "type": BASIC_DATA_TYPE,
+                        "guid": boot_guid,
+                        "first_lba": layout.boot_first_lba,
+                        "last_lba": layout.boot_last_lba,
+                        "attrs": 4,  # Legacy BIOS Bootable (required by U-Boot bootstd script bootmeth)
+                        "name": "MALUM_RK5B",
+                    },
+                    {
+                        "type": nvme.APFS_TYPE,
+                        "guid": apfs_guid,
+                        "first_lba": layout.apfs_first_lba,
+                        "last_lba": init_apfs_last_lba,
+                        "name": "MalumAPFS",
+                    },
+                    {
+                        "type": nvme.ISC_TYPE,
+                        "guid": isc_guid,
+                        "first_lba": layout.isc_first_lba,
+                        "last_lba": layout.isc_last_lba,
+                        "name": "iSC",
+                    },
+                ],
+                disk_guid,
+            )
+            f.seek(UBOOT_LBA * SECTOR)
+            f.write(uboot_bytes)
+
+            kernel_bytes = args.kernel.read_bytes()
+            cmd_text = rk_pack.render_uboot_script(args.kernel.name, len(kernel_bytes), None, 0, init_dwc3_usb=True)
+            scr_bytes = make_uboot_scr(cmd_text.encode("ascii"), "malum-rk3588-macos27")
+            boot_files: dict[str, bytes] = {
+                "boot.scr": scr_bytes,
+                args.kernel.name: kernel_bytes,
+            }
+            if args.fallback_kernel is not None:
+                fb_bytes = args.fallback_kernel.read_bytes()
+                fb_cmd = rk_pack.render_uboot_script(
+                    args.fallback_kernel.name, len(fb_bytes), None, 0, init_dwc3_usb=True
+                )
+                boot_files["fallback.scr"] = make_uboot_scr(fb_cmd.encode("ascii"), "malum-rk3588-fallback")
+                boot_files[args.fallback_kernel.name] = fb_bytes
+            boot_size = (layout.boot_last_lba - layout.boot_first_lba + 1) * SECTOR
+            fat32.write(
+                f, layout.boot_first_lba * SECTOR, boot_size, boot_files, label="MALUM_RK5B", volume_id=0x524B3542
+            )
+            f.flush()
+
+        # 2. Block-copy stock macOS 27.2.1 APFS System container into Partition 2
+        ents = nvme.attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
+        disk = nvme.whole_disk(ents)
+        try:
+            target = nvme.apfs_partition(disk)
+            if nvme.plist("diskutil", "info", "-plist", target)["TotalSize"] < src_bytes:
+                sys.exit(f"APFS partition {target} smaller than OS container ({src_bytes} B)")
+            nvme.run("diskutil", "unmountDisk", "force", disk)
+            subprocess.run(
+                ["dd", f"if={nvme.raw(src)}", f"of={nvme.raw(target)}", "bs=4m", "status=progress"], check=True
+            )
+        finally:
+            nvme.run("hdiutil", "detach", disk)
     finally:
         nvme.run("hdiutil", "detach", nvme.whole_disk(os_ents))
-        nvme.run("hdiutil", "detach", disk)
 
     # 3. Grow APFS container, add Data/Preboot/VM + iSC, seed Data, install Cryptexes, group System+Data
     ents = nvme.attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
