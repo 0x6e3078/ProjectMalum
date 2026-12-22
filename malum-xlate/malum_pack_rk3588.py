@@ -23,6 +23,7 @@ from pathlib import Path
 
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank
+from trustcache_merge import merge_trustcaches
 
 SRC = Path(__file__).resolve().parent
 WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
@@ -93,6 +94,10 @@ USB_RAM_ALIAS_SIZE = 0x10_0000_0000
 USB_MSI_FRAME_SIZE = 0x1000
 USB_DMA32_POOL_REGION = (0x50000000, 0x54000000)  # 64 MiB Low-DRAM 32-bit DMA pool (--mem-gb 12)
 USB_MODES = ("apple", "apple-poll")
+ROOT_MATCH_SYSTEM = (
+    b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
+    b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00"
+)
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_ARM64 = 0x0100000C
@@ -347,31 +352,8 @@ def unwrap_trustcache(raw_tc: bytes) -> bytes:
     """Unwrap an IM4P TrustCache if needed and wrap raw v1/v2 TrustCache in the external module header."""
     if len(raw_tc) >= 8 and struct.unpack_from("<II", raw_tc, 0) == (1, 8):
         return raw_tc
-    payload = raw_tc
-    if raw_tc[:1] == b"\x30":
-        def _tlv(b: bytes, o: int) -> tuple[int, int, int]:
-            t = b[o]
-            o += 1
-            length = b[o]
-            o += 1
-            if length & 0x80:
-                nb = length & 0x7F
-                length = int.from_bytes(b[o : o + nb], "big")
-                o += nb
-            return t, o, o + length
-
-        _, pos, end = _tlv(raw_tc, 0)
-        elems = []
-        while pos < end:
-            t, vs, ve = _tlv(raw_tc, pos)
-            elems.append((t, raw_tc[vs:ve]))
-            pos = ve
-        if len(elems) < 4 or elems[0][1] != b"IM4P" or elems[3][0] != 0x04:
-            raise ValueError("malformed IM4P TrustCache")
-        payload = elems[3][1]
-    if len(payload) >= 4 and struct.unpack_from("<I", payload, 0)[0] in (1, 2):
-        return struct.pack("<II", 1, 8) + payload
-    raise ValueError("unrecognized TrustCache format")
+    blob, _ = merge_trustcaches([raw_tc], clear_constraints=False)
+    return blob
 
 
 def patch_rk3588_dt(
@@ -385,6 +367,7 @@ def patch_rk3588_dt(
     mem: MemoryProfile | None = None,
     no_rtc: bool = False,
     apple_usb_frame_va: int | None = None,
+    root_dev: str = "",
 ) -> tuple[bytes, int]:
     """Patch vma2 DeviceTree for RK3588 and return (serialized_dt, firmware_fdt_offset)."""
     prof = MEM_PROFILES[3] if mem is None else mem
@@ -420,6 +403,9 @@ def patch_rk3588_dt(
         dt.put("/device-tree/chosen", "boot-ramdmg-size", struct.pack("<Q", rd_sz))
         dt.put("/device-tree/chosen", "boot-ramdmg-extents", struct.pack("<QQ", prof.rd_pa, rd_sz))
         dt.put("/device-tree/chosen", "apfs-preboot-uuid", b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00")
+    if root_dev == "system":
+        # IOFindBSDRoot matches the APFS System-role volume regardless of iSC vs main container order.
+        dt.put("/device-tree/chosen", "root-matching", ROOT_MATCH_SYSTEM)
 
     dt.set("/device-tree/product", "product-name", b"Radxa ROCK 5B\x00")
     dt.set("/device-tree/product", "product-description", b"Radxa ROCK 5B running Project Malum\x00")
@@ -781,7 +767,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--m0-probe", action="store_true", help="Build M0 hardware inventory image (halts before XNU)")
     ap.add_argument("--kc", type=Path, default=WORK / "vma2_arm64_e_rk3588.img", help="Translated/shimmed kernelcache")
     ap.add_argument("--dt", type=Path, default=DT_IN, help="Input Apple DeviceTree.vma2macosap.bin")
-    ap.add_argument("--trustcache", type=Path, default=None, help="Restore or external TrustCache (.trustcache)")
+    ap.add_argument("--trustcache", type=Path, default=None, help="Single raw or IM4P TrustCache (.trustcache)")
+    ap.add_argument("--trustcaches", default="", help="Comma-separated TrustCache files merged into Module 0")
+    ap.add_argument("--extra-bins", default="", help="Comma-separated Mach-O binaries added to TrustCache Module 0")
     ap.add_argument("--with-ramdisk", type=Path, default=None, help="External RAMDisk file to verify & relocate")
     ap.add_argument("--build-id", default="26B131", help="Build identity recorded in manifest (e.g. 26B131)")
     ap.add_argument(
@@ -828,11 +816,23 @@ def main(argv: list[str] | None = None) -> None:
     if not args.m0_probe:
         if not args.kc.is_file():
             raise SystemExit(f"kernelcache not found: {args.kc}")
-        if args.trustcache is None or not args.trustcache.is_file():
-            raise SystemExit("--trustcache is required for non-M0 builds")
+        tc_paths = [Path(p.strip()) for p in args.trustcaches.split(",") if p.strip()]
+        extra_bins = [Path(p.strip()) for p in args.extra_bins.split(",") if p.strip()]
+        if tc_paths:
+            for p in tc_paths:
+                if not p.is_file():
+                    raise SystemExit(f"trustcache not found: {p}")
+            for bp in extra_bins:
+                if not bp.is_file():
+                    raise SystemExit(f"extra binary not found: {bp}")
+            tc_blob, tc_entries = merge_trustcaches([p.read_bytes() for p in tc_paths], extra_bins=extra_bins)
+            print(f"[RK3588] Merged {len(tc_paths)} TrustCache(s) + {len(extra_bins)} bin(s) -> {tc_entries:,} entries")
+        elif args.trustcache is not None and args.trustcache.is_file():
+            tc_blob = unwrap_trustcache(args.trustcache.read_bytes())
+        else:
+            raise SystemExit("--trustcache or --trustcaches is required for non-M0 builds")
         kc_blob = args.kc.read_bytes()
         kc_vm_span = parse_macho_vm_span(kc_blob)
-        tc_blob = unwrap_trustcache(args.trustcache.read_bytes())
 
         apple_usb_frame_va: int | None = None
         extra_args = args.extra_args
@@ -854,6 +854,7 @@ def main(argv: list[str] | None = None) -> None:
             mem=mem,
             no_rtc=args.no_rtc,
             apple_usb_frame_va=apple_usb_frame_va,
+            root_dev=args.root_dev,
         )
         top_kd_est = (((mem.rd_pa + rd_sz) if rd_sz else (mem.ba_pa + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
         ba_blob = build_boot_args(

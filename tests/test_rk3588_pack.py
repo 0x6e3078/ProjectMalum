@@ -605,6 +605,42 @@ int main() {
                 )
                 subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_trustcache_merge_and_sd_image_layout(self) -> None:
+        import build_rk3588_sd_image as sd_img
+        import trustcache_merge as tcm
+
+        # Synthetic TCv1 (22B entries) + TCv2 (24B entries with non-zero constraint) -> sorted deduped v2
+        h_a = bytes([0xAA]) * 20
+        h_b = bytes([0x11]) * 20
+        h_c = bytes([0x55]) * 20
+        uid = bytes(range(16))
+        tc1 = struct.pack("<I", 1) + uid + struct.pack("<I", 2) + (h_a + b"\x02\x00") + (h_b + b"\x02\x01")
+        tc2 = struct.pack("<I", 2) + uid + struct.pack("<I", 2) + (h_a + b"\x02\x00\x05\x00") + (h_c + b"\x02\x00\x07\x00")
+        merged, cnt = tcm.merge_trustcaches([tc1, tc2])
+        self.assertEqual(cnt, 3)
+        self.assertEqual(struct.unpack_from("<II", merged, 0), (1, 8))
+        self.assertEqual(struct.unpack_from("<I", merged, 8)[0], 2)
+        self.assertEqual(struct.unpack_from("<I", merged, 28)[0], 3)
+        ents = [merged[32 + i * 24 : 32 + (i + 1) * 24] for i in range(3)]
+        self.assertEqual([e[:20] for e in ents], [h_b, h_c, h_a])
+        for e in ents:
+            self.assertEqual(e[22:24], b"\x00\x00")  # constraint_category cleared
+        with self.assertRaises(ValueError):
+            tcm.merge_trustcaches([b"bad"])
+
+        # Validate ROCK 5B SD card 3-partition GPT layout math
+        lay = sd_img.compute_sd_layout(sd_img.parse_size_bytes("28g"))
+        self.assertEqual(lay.boot_first_lba, 32768)
+        self.assertEqual(lay.apfs_first_lba, lay.boot_last_lba + 1)
+        self.assertEqual(lay.isc_first_lba, lay.apfs_last_lba + 1)
+        self.assertLess(lay.isc_last_lba, lay.total_lbas - 34)
+        for lba in (lay.boot_first_lba, lay.apfs_first_lba, lay.isc_first_lba):
+            self.assertEqual((lba * 512) % (1 << 20), 0)
+        with self.assertRaises(ValueError):
+            sd_img.compute_sd_layout(sd_img.parse_size_bytes("16g"))
+        scr = sd_img.make_uboot_scr(b"echo hi\n", "test")
+        self.assertEqual(struct.unpack_from(">I", scr, 0)[0], 0x27051956)
+
 
 if __name__ == "__main__":
     unittest.main()
