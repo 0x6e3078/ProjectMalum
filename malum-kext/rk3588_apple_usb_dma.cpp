@@ -41,7 +41,13 @@ namespace {
 constexpr uint64_t kDma32Limit = rk3588_dma32::kDma32Limit;
 constexpr uint64_t kMaxDramPhys = 0x400000000ULL; /* Covers both 3 GiB low-DRAM and 12 GiB high-DRAM */
 constexpr uint64_t kPhysChunk = 0x4000u;
-constexpr uint32_t kIOMapWriteCombineCache = 0x400u;
+/* kIOMapWriteThruCache (0x200 -> VM_WIMG_WTHRU=0xb) maps to PTE 0x208 (Outer Shareable, MAIR
+ * AttrIndx=2 = 0xBB) unconditionally without wimg_to_pte's is_dram_addr(pa) check. Using
+ * kIOMapWriteCombineCache (0x400) for PA 0x50000000 < dram_base (0x100f04000) falls back to
+ * Device-GRE (AttrIndx=7), which faults on _bzero()'s DC ZVA. Both Cortex-A55 and Cortex-A76
+ * implement Normal Write-Through (0xBB) as Normal Non-Cacheable while permitting DC ZVA and
+ * unaligned accesses. */
+constexpr uint32_t kIOMapWriteThruCache = 0x200u;
 constexpr uint32_t kIOWriteCombineCache = 4u;
 constexpr uint32_t kIOMemoryIncoherentIOFlush = 1u;
 constexpr uint32_t kIOMemoryMapperNone = 0x800u;
@@ -276,7 +282,7 @@ bool dma_enable_high_dram_bounce() noexcept {
         kpi_IOFreeData(state, sizeof(DmaState));
         return false;
     }
-    g_pool_map = kpi_IOMemoryDescriptor_map(g_pool_md, kIOMapWriteCombineCache);
+    g_pool_map = kpi_IOMemoryDescriptor_map(g_pool_md, kIOMapWriteThruCache);
     if (!g_pool_map) {
         kpi_IOFreeData(state, sizeof(DmaState));
         return false;
