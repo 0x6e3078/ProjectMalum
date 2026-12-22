@@ -11,9 +11,14 @@
  *   - To be replaced once native RK3588 Mali-G610 MP4 acceleration is ready.
  */
 
+#include "rk3588_mali_proto.hpp"
 #include "v3d_jobs.h"
 #include "v3d_service_class.hpp"
 #include "vma2_kpi.hpp"
+
+namespace ravyn::rk3588_mali {
+const MaliHardwareInfo &hardware_info() noexcept;
+} // namespace ravyn::rk3588_mali
 
 namespace ravyn::rk3588_hdmi {
 bool get_fb_snapshot(uint64_t &pa, uint32_t &w, uint32_t &h, uint32_t &stride, uint32_t &size) noexcept;
@@ -246,6 +251,14 @@ IOService *publish_accelerator() noexcept {
     kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 0ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "gpu-core-count", 0ULL, 32u);
+    if (const auto &mali = rk3588_mali::hardware_info(); mali.online) {
+        kpi_IORegistryEntry_setPropU64(svc, "MaliGpuId", mali.gpu_id, 32u);
+        kpi_IORegistryEntry_setPropU64(svc, "MaliCsfId", mali.csf_id, 32u);
+        kpi_IORegistryEntry_setPropU64(svc, "MaliShaderPresent", mali.shader_present, 64u);
+        kpi_IORegistryEntry_setPropU64(svc, "MaliL2Ready", mali.l2_ready ? 1ULL : 0ULL, 32u);
+        kpi_IORegistryEntry_setPropU64(svc, "MaliMmuVaBits", rk3588_mali::mmu_va_bits(mali.mmu_features), 32u);
+        kpi_IORegistryEntry_setPropU64(svc, "MaliMmuPaBits", rk3588_mali::mmu_pa_bits(mali.mmu_features), 32u);
+    }
 
     IOService *parent = resources;
     if (has_sgx && g_sgx_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService, [](auto *m) {
