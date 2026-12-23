@@ -93,7 +93,13 @@ static struct {
     uint64_t total_submits;
     uint64_t total_gpu_us;
     uint64_t total_pixels;
-    char stats_buf[256];
+    uint64_t dec_op[MFWS_OP_COUNT];
+    uint64_t dec_blend;
+    uint64_t dec_quad;
+    uint64_t dec_fmt;
+    uint64_t dec_cprog;
+    uint64_t dec_other;
+    char stats_buf[320];
 } g_mali;
 
 void mfws_log(const char *fmt, ...) {
@@ -361,14 +367,14 @@ int mfws_clear(uint32_t conn, const struct mfws_surface *dst, const float rgba[4
 
 int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
     if (!d || !mali_ensure_init(conn)) return 0;
-    if (!d->dst.handle || !d->dst.va) goto decline;
-    if (d->write_mask != 0u && d->write_mask != 0xFu) goto decline;
+    if (!d->dst.handle || !d->dst.va) { ++g_mali.dec_other; goto decline; }
+    if (d->write_mask != 0u && d->write_mask != 0xFu) { ++g_mali.dec_other; goto decline; }
 
     const int dst_16f = (d->dst.fmt == MFWS_FMT_RGBA16F);
     const int dst_rgba8 = (d->dst.fmt == MFWS_FMT_RGBA8);
-    if (!dst_16f && d->dst.fmt != MFWS_FMT_BGRA8 && !dst_rgba8) goto decline;
+    if (!dst_16f && d->dst.fmt != MFWS_FMT_BGRA8 && !dst_rgba8) { ++g_mali.dec_fmt; goto decline; }
     const uint32_t dst_bpp = dst_16f ? 8u : 4u;
-    if ((d->dst.pitch % dst_bpp) != 0u) goto decline;
+    if ((d->dst.pitch % dst_bpp) != 0u) { ++g_mali.dec_fmt; goto decline; }
 
     /* Blend mode: NONE or premultiplied SOVER (including equivalent MTLBlendState). */
     int sover = 0;
@@ -385,14 +391,17 @@ int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
                    d->blend_state[3] == 1u && d->blend_state[4] == 5u && d->blend_state[5] == 0u) {
             sover = 1;
         } else {
+            ++g_mali.dec_blend;
             goto decline;
         }
     } else {
+        ++g_mali.dec_blend;
         goto decline;
     }
 
     /* Decode fragment kind / QuartzCore stage into solid or single-texture quad. */
-    uint32_t qflags = (sover ? MALI_QUAD_F_SOVER : 0u) | (dst_rgba8 ? MALI_QUAD_F_DST_SWAP_RB : 0u);
+    uint32_t qflags = (sover ? MALI_QUAD_F_SOVER : 0u) | (dst_rgba8 ? MALI_QUAD_F_DST_SWAP_RB : 0u) |
+                      ((dst_16f && d->unbounded) ? MALI_QUAD_F_UNBOUNDED : 0u);
     int need_tex = 0;
     int force_blk = 0, force_zero = 0;
 
@@ -405,17 +414,25 @@ int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
             need_tex = 1;
             break;
         case MFWS_FS_TEX_ALPHA:
-            if (d->tex[0].fmt != MFWS_FMT_R8) goto decline;
+            if (d->tex[0].fmt != MFWS_FMT_R8) { ++g_mali.dec_fmt; goto decline; }
             need_tex = 1;
             break;
         default:
+            ++g_mali.dec_other;
             goto decline;
         }
     } else {
         if (d->op == MFWS_OP_COLOR) {
             qflags |= MALI_QUAD_F_SOLID;
         } else if (d->op == MFWS_OP_COPY_CLAMP) {
-            if (d->copy_edge == 2) goto decline; /* mirror edge handled on CPU */
+            /* Only accept full-source clamp edges; sub-rect/transparent/mirror borders stay on CPU. */
+            const struct mfws_surface *t = &d->tex[0];
+            if ((d->copy_edge != 1 && d->copy_edge != 3 && d->copy_edge != 4) ||
+                d->copy_rc[0] > 0.5f || d->copy_rc[1] > 0.5f ||
+                d->copy_rc[2] < (float)t->width - 1.0f || d->copy_rc[3] < (float)t->height - 1.0f) {
+                ++g_mali.dec_op[MFWS_OP_COPY_CLAMP];
+                goto decline;
+            }
             need_tex = 1;
         } else if (d->op == MFWS_OP_IMG && d->texfn == MFWS_TF_NONE) {
             switch (d->in[0]) {
@@ -439,13 +456,16 @@ int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
                 break;
             case MFWS_IN_AAAA:
             case MFWS_IN_RRRR:
-                if (d->tex[0].fmt != MFWS_FMT_R8) goto decline;
+                if (d->tex[0].fmt != MFWS_FMT_R8) { ++g_mali.dec_fmt; goto decline; }
                 need_tex = 1;
                 break;
             default:
+                ++g_mali.dec_op[MFWS_OP_IMG];
                 goto decline;
             }
         } else {
+            if (d->op >= 0 && d->op < MFWS_OP_COUNT) ++g_mali.dec_op[d->op];
+            else ++g_mali.dec_other;
             goto decline;
         }
     }
@@ -454,16 +474,20 @@ int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
     uint32_t src_handle = 0u, src_pitch_px = 0u, src_w = 1u, src_h = 1u;
     if (need_tex) {
         const struct mfws_surface *t = &d->tex[0];
-        if (!t->width || !t->height) goto decline;
+        if (!t->width || !t->height) { ++g_mali.dec_other; goto decline; }
+        if (t->cprog != 0u) { ++g_mali.dec_cprog; goto decline; }
         if (t->fmt == MFWS_FMT_BGRA8) {
             /* default */
         } else if (t->fmt == MFWS_FMT_RGBA8) {
             qflags |= MALI_QUAD_F_SWAP_RB;
         } else if (t->fmt == MFWS_FMT_R8) {
             qflags |= MALI_QUAD_F_SRC_R8;
-        } else if (t->fmt == MFWS_FMT_RGBA16F || t->fmt == MFWS_FMT_RGBA16F_RAW) {
+        } else if (t->fmt == MFWS_FMT_RGBA16F) {
             qflags |= MALI_QUAD_F_SRC_16F;
+        } else if (t->fmt == MFWS_FMT_RGBA16F_RAW) {
+            qflags |= MALI_QUAD_F_SRC_16F | MALI_QUAD_F_SRC_RAW;
         } else {
+            ++g_mali.dec_fmt;
             goto decline;
         }
         if (t->linear) qflags |= MALI_QUAD_F_BILINEAR;
@@ -475,7 +499,7 @@ int mfws_draw(uint32_t conn, const struct mfws_draw *d) {
     const int qrc = mfws_mali_extract_quad(d->verts, d->vok, d->count, d->strip, need_tex, src_w, src_h,
                                            need_tex ? d->tex[0].normalized : 0, d->dst.width, d->dst.height,
                                            d->clip_x0, d->clip_y0, d->clip_x1, d->clip_y1, &q);
-    if (qrc == 0) goto decline;
+    if (qrc == 0) { ++g_mali.dec_quad; goto decline; }
     if (qrc == 2) return 1; /* valid quad completely clipped -> no-op */
 
     if (need_tex) {
@@ -611,10 +635,19 @@ int mfws_onepass(const struct mfws_surface *src, uint32_t bgra_handle, int (*rec
 
 const char *mfws_stats(void) {
     const uint64_t avg_us = g_mali.total_submits ? (g_mali.total_gpu_us / g_mali.total_submits) : 0ULL;
+    int top_op = -1;
+    uint64_t top_op_n = 0ULL;
+    for (int i = 0; i < MFWS_OP_COUNT; ++i) {
+        if (g_mali.dec_op[i] > top_op_n) { top_op_n = g_mali.dec_op[i]; top_op = i; }
+    }
     snprintf(g_mali.stats_buf, sizeof(g_mali.stats_buf),
-             "mali-g610: draws=%llu clears=%llu presents=%llu submits=%llu avg=%lluus px=%lluM",
+             "mali-g610: draws=%llu clears=%llu presents=%llu submits=%llu avg=%lluus px=%lluM "
+             "dec(op%d=%llu b=%llu q=%llu f=%llu c=%llu o=%llu)",
              (unsigned long long)g_mali.total_draws, (unsigned long long)g_mali.total_clears,
              (unsigned long long)g_mali.total_presents, (unsigned long long)g_mali.total_submits,
-             (unsigned long long)avg_us, (unsigned long long)(g_mali.total_pixels / 1000000ULL));
+             (unsigned long long)avg_us, (unsigned long long)(g_mali.total_pixels / 1000000ULL),
+             top_op, (unsigned long long)top_op_n, (unsigned long long)g_mali.dec_blend,
+             (unsigned long long)g_mali.dec_quad, (unsigned long long)g_mali.dec_fmt,
+             (unsigned long long)g_mali.dec_cprog, (unsigned long long)g_mali.dec_other);
     return g_mali.stats_buf;
 }

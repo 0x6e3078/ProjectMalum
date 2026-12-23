@@ -87,26 +87,6 @@ nir_def *pack_rgba16f(nir_builder *b, nir_def *rgba) {
     return nir_vec2(b, rg, ba);
 }
 
-/* Exact IEC 61966-2-1 linear -> sRGB transfer for one float scalar, clamped to [0, 1]. */
-nir_def *linear_to_srgb_scalar(nir_builder *b, nir_def *x) {
-    nir_def *c = nir_fsat(b, x);
-    nir_def *lo = nir_fmul_imm(b, c, 12.92);
-    /* pow(c, 1/2.4) = exp2(log2(max(c, 1e-6)) * (1/2.4)) avoids log2(0) NaNs. */
-    nir_def *safe = nir_fmax(b, c, nir_imm_float(b, 1e-6f));
-    nir_def *hi = nir_fadd_imm(b, nir_fmul_imm(b, nir_fexp2(b, nir_fmul_imm(b, nir_flog2(b, safe), 1.0 / 2.4)), 1.055),
-                               -0.055);
-    return nir_bcsel(b, nir_fle_imm(b, c, 0.0031308), lo, hi);
-}
-
-/* Exact IEC 61966-2-1 sRGB -> linear transfer for one float scalar, clamped to [0, 1]. */
-nir_def *srgb_to_linear_scalar(nir_builder *b, nir_def *x) {
-    nir_def *c = nir_fsat(b, x);
-    nir_def *lo = nir_fmul_imm(b, c, 1.0 / 12.92);
-    nir_def *base = nir_fmax(b, nir_fmul_imm(b, nir_fadd_imm(b, c, 0.055), 1.0 / 1.055), nir_imm_float(b, 1e-6f));
-    nir_def *hi = nir_fexp2(b, nir_fmul_imm(b, nir_flog2(b, base), 2.4));
-    return nir_bcsel(b, nir_fle_imm(b, c, 0.04045), lo, hi);
-}
-
 nir_builder make_cs_builder(const char *name, const nir_shader_compiler_options *opts) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, opts, "%s", name);
     b.shader->info.workgroup_size[0] = MALI_COMP_WG_X;
@@ -162,7 +142,8 @@ nir_shader *build_clear_rgba16f(const nir_shader_compiler_options *opts) {
     return b.shader;
 }
 
-/* Kernel 3: mali_blit_16f_to_bgra8 (RGBA16F linear -> sRGB BGRA8 scanout blit) */
+/* Kernel 3: mali_blit_16f_to_bgra8 (macOS extended-sRGB RGBA16F -> clamped BGRA8 scanout blit).
+ * WindowServer stores already-gamma-encoded extended sRGB in pf=115 swapchains (matching mfws.c). */
 nir_shader *build_blit_16f_to_bgra8(const nir_shader_compiler_options *opts) {
     nir_builder b = make_cs_builder("mali_blit_16f_to_bgra8", opts);
     nir_def *gid = nir_load_global_invocation_id(&b, 32);
@@ -182,12 +163,10 @@ nir_shader *build_blit_16f_to_bgra8(const nir_shader_compiler_options *opts) {
 
         nir_def *saddr = pixel_addr(&b, src_va, src_pitch, x, y, 8u);
         nir_def *raw = nir_load_global(&b, 2, 32, saddr, .align_mul = 8);
-        nir_def *lin = unpack_rgba16f(&b, raw);
-        nir_def *sr = linear_to_srgb_scalar(&b, nir_channel(&b, lin, 0));
-        nir_def *sg = linear_to_srgb_scalar(&b, nir_channel(&b, lin, 1));
-        nir_def *sb = linear_to_srgb_scalar(&b, nir_channel(&b, lin, 2));
-        nir_def *srgb = nir_vec4(&b, sr, sg, sb, nir_imm_float(&b, 1.0f));
-        nir_def *packed = pack_u8x4(&b, srgb, nir_imm_false(&b));
+        nir_def *c = unpack_rgba16f(&b, raw);
+        nir_def *opaque = nir_vec4(&b, nir_channel(&b, c, 0), nir_channel(&b, c, 1), nir_channel(&b, c, 2),
+                                   nir_imm_float(&b, 1.0f));
+        nir_def *packed = pack_u8x4(&b, opaque, nir_imm_false(&b));
 
         nir_def *daddr = pixel_addr(&b, dst_va, dst_pitch, x, y, 4u);
         nir_store_global(&b, packed, daddr, .align_mul = 4);
@@ -196,14 +175,15 @@ nir_shader *build_blit_16f_to_bgra8(const nir_shader_compiler_options *opts) {
     return b.shader;
 }
 
-/* Fetch one clamped texel from BGRA8/RGBA8, R8, or RGBA16F source into float4 in destination color space. */
+/* Fetch one clamped texel from BGRA8/RGBA8, R8, or extended-sRGB RGBA16F source (matching mfws.c). */
 nir_def *fetch_texel(nir_builder *b, nir_def *src_va, nir_def *src_pitch, nir_def *tx, nir_def *ty,
-                     nir_def *src_w, nir_def *src_h, nir_def *flags, bool dst_is_16f) {
+                     nir_def *src_w, nir_def *src_h, nir_def *flags) {
     nir_def *cx = nir_iclamp(b, tx, nir_imm_int(b, 0), nir_iadd_imm(b, src_w, -1));
     nir_def *cy = nir_iclamp(b, ty, nir_imm_int(b, 0), nir_iadd_imm(b, src_h, -1));
 
     nir_def *is_r8 = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_SRC_R8), 0u);
     nir_def *is_16f = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_SRC_16F), 0u);
+    nir_def *is_raw = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_SRC_RAW), 0u);
     nir_def *swap_rb = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_SWAP_RB), 0u);
 
     nir_variable *res = nir_local_variable_create(b->impl, glsl_vec4_type(), "texel");
@@ -222,24 +202,14 @@ nir_def *fetch_texel(nir_builder *b, nir_def *src_va, nir_def *src_pitch, nir_de
         nir_push_if(b, is_16f);
         {
             nir_def *raw = nir_load_global(b, 2, 32, pixel_addr(b, src_va, src_pitch, cx, cy, 8u), .align_mul = 8);
-            nir_def *lin = unpack_rgba16f(b, raw);
-            if (!dst_is_16f) {
-                lin = nir_vec4(b, linear_to_srgb_scalar(b, nir_channel(b, lin, 0)),
-                               linear_to_srgb_scalar(b, nir_channel(b, lin, 1)),
-                               linear_to_srgb_scalar(b, nir_channel(b, lin, 2)), nir_fsat(b, nir_channel(b, lin, 3)));
-            }
-            nir_store_var(b, res, lin, 0xFu);
+            nir_def *c = unpack_rgba16f(b, raw);
+            nir_def *clamped = nir_fsat(b, c);
+            nir_store_var(b, res, nir_bcsel(b, is_raw, c, clamped), 0xFu);
         }
         nir_push_else(b, nullptr);
         {
             nir_def *w32 = nir_load_global(b, 1, 32, pixel_addr(b, src_va, src_pitch, cx, cy, 4u), .align_mul = 4);
-            nir_def *c = unpack_u8x4(b, w32, swap_rb);
-            if (dst_is_16f) {
-                c = nir_vec4(b, srgb_to_linear_scalar(b, nir_channel(b, c, 0)),
-                             srgb_to_linear_scalar(b, nir_channel(b, c, 1)),
-                             srgb_to_linear_scalar(b, nir_channel(b, c, 2)), nir_channel(b, c, 3));
-            }
-            nir_store_var(b, res, c, 0xFu);
+            nir_store_var(b, res, unpack_u8x4(b, w32, swap_rb), 0xFu);
         }
         nir_pop_if(b, nullptr);
     }
@@ -301,10 +271,10 @@ nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_option
                 nir_def *ix1 = nir_iadd_imm(&b, ix0, 1);
                 nir_def *iy1 = nir_iadd_imm(&b, iy0, 1);
 
-                nir_def *t00 = fetch_texel(&b, src_va, src_pitch, ix0, iy0, src_w, src_h, flags, dst_is_16f);
-                nir_def *t10 = fetch_texel(&b, src_va, src_pitch, ix1, iy0, src_w, src_h, flags, dst_is_16f);
-                nir_def *t01 = fetch_texel(&b, src_va, src_pitch, ix0, iy1, src_w, src_h, flags, dst_is_16f);
-                nir_def *t11 = fetch_texel(&b, src_va, src_pitch, ix1, iy1, src_w, src_h, flags, dst_is_16f);
+                nir_def *t00 = fetch_texel(&b, src_va, src_pitch, ix0, iy0, src_w, src_h, flags);
+                nir_def *t10 = fetch_texel(&b, src_va, src_pitch, ix1, iy0, src_w, src_h, flags);
+                nir_def *t01 = fetch_texel(&b, src_va, src_pitch, ix0, iy1, src_w, src_h, flags);
+                nir_def *t11 = fetch_texel(&b, src_va, src_pitch, ix1, iy1, src_w, src_h, flags);
                 nir_def *top = nir_flrp(&b, t00, t10, fx);
                 nir_def *bot = nir_flrp(&b, t01, t11, fx);
                 nir_store_var(&b, sampled, nir_flrp(&b, top, bot, fy), 0xFu);
@@ -313,8 +283,7 @@ nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_option
             {
                 nir_def *ix = nir_f2i32(&b, nir_ffloor(&b, u));
                 nir_def *iy = nir_f2i32(&b, nir_ffloor(&b, v));
-                nir_store_var(&b, sampled,
-                              fetch_texel(&b, src_va, src_pitch, ix, iy, src_w, src_h, flags, dst_is_16f), 0xFu);
+                nir_store_var(&b, sampled, fetch_texel(&b, src_va, src_pitch, ix, iy, src_w, src_h, flags), 0xFu);
             }
             nir_pop_if(&b, nullptr);
 
@@ -347,7 +316,9 @@ nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_option
 
         nir_def *final_c = nir_load_var(&b, out_col);
         if (dst_is_16f) {
-            nir_store_global(&b, pack_rgba16f(&b, final_c), daddr, .align_mul = 8);
+            nir_def *is_unbounded = nir_ine_imm(&b, nir_iand_imm(&b, flags, MALI_QUAD_F_UNBOUNDED), 0u);
+            nir_def *out16 = nir_bcsel(&b, is_unbounded, final_c, nir_fsat(&b, final_c));
+            nir_store_global(&b, pack_rgba16f(&b, out16), daddr, .align_mul = 8);
         } else {
             nir_store_global(&b, pack_u8x4(&b, final_c, dst_swap), daddr, .align_mul = 4);
         }

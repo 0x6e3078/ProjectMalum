@@ -25,6 +25,8 @@ enum MaliQuadFlags {
     MALI_QUAD_F_SRC_XRG = 1u << 5,     /* Override sampled source alpha to 1.0 */
     MALI_QUAD_F_SRC_16F = 1u << 6,     /* Source is 8 bpp RGBA16Float */
     MALI_QUAD_F_DST_SWAP_RB = 1u << 7, /* Destination 8-bit format is RGBA8 instead of BGRA8 */
+    MALI_QUAD_F_UNBOUNDED = 1u << 8,   /* Preserve unclamped extended-sRGB on RGBA16F target */
+    MALI_QUAD_F_SRC_RAW = 1u << 9,     /* Read RGBA16F source raw without [0, 1] clamp */
 };
 
 typedef struct {

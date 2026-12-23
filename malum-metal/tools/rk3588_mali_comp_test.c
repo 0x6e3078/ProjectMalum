@@ -46,18 +46,6 @@ static float f16_to_f32(uint16_t u) {
     return (float)h;
 }
 
-static float lin_to_srgb(float c) {
-    if (c <= 0.0f) return 0.0f;
-    if (c >= 1.0f) return 1.0f;
-    return (c <= 0.0031308f) ? (c * 12.92f) : (1.055f * powf(c, 1.0f / 2.4f) - 0.055f);
-}
-
-static float srgb_to_lin(float c) {
-    if (c <= 0.0f) return 0.0f;
-    if (c >= 1.0f) return 1.0f;
-    return (c <= 0.04045f) ? (c / 12.92f) : powf((c + 0.055f) / 1.055f, 2.4f);
-}
-
 static uint8_t clamp_u8(float f) {
     if (f <= 0.0f) return 0u;
     if (f >= 1.0f) return 255u;
@@ -313,7 +301,7 @@ int main(void) {
     }
     printf("PASS Test 3: mali_quad_bgra8 (128x128 bilinear+SOVER max_err=%d/255, %llu us)\n", max_err, (unsigned long long)us);
 
-    /* Test 4: mali_quad_rgba16f (BGRA8 sRGB -> RGBA16F linear + SOVER) */
+    /* Test 4: mali_quad_rgba16f (BGRA8 -> extended-sRGB RGBA16F + SOVER, matching mfws.c) */
     for (uint32_t i = 0; i < 64u * 64u; ++i) {
         uint16_t *p = (uint16_t *)((uint8_t *)f16_bo.cpu + i * 8u);
         p[0] = f32_to_f16(0.1f); p[1] = f32_to_f16(0.2f); p[2] = f32_to_f16(0.3f); p[3] = f32_to_f16(1.0f);
@@ -328,15 +316,16 @@ int main(void) {
     for (uint32_t y = 0; y < 64u; ++y) {
         for (uint32_t x = 0; x < 64u; ++x) {
             uint32_t sp = src32[y * 64u + x];
-            float sr = srgb_to_lin(((sp >> 16) & 255u) / 255.0f);
-            float sg = srgb_to_lin(((sp >> 8) & 255u) / 255.0f);
-            float sb = srgb_to_lin((sp & 255u) / 255.0f);
+            float sr = ((sp >> 16) & 255u) / 255.0f;
+            float sg = ((sp >> 8) & 255u) / 255.0f;
+            float sb = (sp & 255u) / 255.0f;
             float sa = ((sp >> 24) & 255u) / 255.0f;
             float ia = 1.0f - sa;
             float exp[4] = {sr + 0.1f * ia, sg + 0.2f * ia, sb + 0.3f * ia, sa + ia};
             uint16_t *got = (uint16_t *)((uint8_t *)f16_bo.cpu + (y * 64u + x) * 8u);
             for (int c = 0; c < 4; ++c) {
-                float e = fabsf(f16_to_f32(got[c]) - exp[c]);
+                float cl = exp[c] < 0.0f ? 0.0f : (exp[c] > 1.0f ? 1.0f : exp[c]);
+                float e = fabsf(f16_to_f32(got[c]) - cl);
                 if (e > max_ferr) max_ferr = e;
             }
         }
@@ -345,9 +334,9 @@ int main(void) {
         fprintf(stderr, "FAIL quad_rgba16f max_ferr=%.5f\n", max_ferr);
         return 1;
     }
-    printf("PASS Test 4: mali_quad_rgba16f (64x64 sRGB->linear+SOVER max_err=%.5f, %llu us)\n", max_ferr, (unsigned long long)us);
+    printf("PASS Test 4: mali_quad_rgba16f (64x64 ext-sRGB+SOVER max_err=%.5f, %llu us)\n", max_ferr, (unsigned long long)us);
 
-    /* Test 5: Full 1920x1080 RGBA16F -> BGRA8 sRGB scanout blit (correctness + 10-run benchmark) */
+    /* Test 5: Full 1920x1080 extended-sRGB RGBA16F -> clamped BGRA8 scanout blit */
     uint16_t *f16_px = (uint16_t *)f16_bo.cpu;
     for (uint32_t y = 0; y < 1080u; ++y) {
         uint16_t hg = f32_to_f16((float)y / 1079.0f);
@@ -373,11 +362,11 @@ int main(void) {
     }
     max_err = 0;
     for (uint32_t y = 0; y < 1080u; ++y) {
-        uint8_t eg = clamp_u8(lin_to_srgb(f16_to_f32(f32_to_f16((float)y / 1079.0f))));
+        uint8_t eg = clamp_u8(f16_to_f32(f32_to_f16((float)y / 1079.0f)));
         for (uint32_t x = 0; x < 1920u; ++x) {
             size_t p = (size_t)y * 1920u + x;
-            uint8_t er = clamp_u8(lin_to_srgb(f16_to_f32(f16_px[p * 4u + 0])));
-            uint8_t eb = clamp_u8(lin_to_srgb(f16_to_f32(f16_px[p * 4u + 2])));
+            uint8_t er = clamp_u8(f16_to_f32(f16_px[p * 4u + 0]));
+            uint8_t eb = clamp_u8(f16_to_f32(f16_px[p * 4u + 2]));
             uint32_t exp = 0xFF000000u | ((uint32_t)er << 16) | ((uint32_t)eg << 8) | eb;
             int d = diff_bgra(dst32[p], exp);
             if (d > max_err) max_err = d;
