@@ -423,6 +423,69 @@ int main() {
                 )
                 subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_mfws_mali_quad_extractor_debug_and_release(self) -> None:
+        cpp_src = r"""
+#include <cmath>
+#include "mfws_mali.h"
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+static bool nearf(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
+
+int main() {
+    // 1. 4-vertex strip, normalized UV, clipped on left/top
+    struct mfws_vertex strip[4] = {
+        {10.0f, 20.0f, 0.0f, 0.0f, 0, 0, 1.0f, 0.5f, 0.25f, 1.0f},
+        {110.0f, 20.0f, 1.0f, 0.0f, 0, 0, 1.0f, 0.5f, 0.25f, 1.0f},
+        {10.0f, 70.0f, 0.0f, 1.0f, 0, 0, 1.0f, 0.5f, 0.25f, 1.0f},
+        {110.0f, 70.0f, 1.0f, 1.0f, 0, 0, 1.0f, 0.5f, 0.25f, 1.0f},
+    };
+    MaliRectQuad q{};
+    CHECK(mfws_mali_extract_quad(strip, nullptr, 4u, 1, 1, 200u, 100u, 1, 1920u, 1080u, 20, 30, 100, 60, &q) == 1);
+    CHECK(q.x0 == 20u && q.y0 == 30u && q.w == 80u && q.h == 30u);
+    CHECK(nearf(q.du_dx, 2.0f) && nearf(q.dv_dy, 2.0f));
+    CHECK(nearf(q.u0, 21.0f) && nearf(q.v0, 21.0f));
+
+    // 2. 6-vertex triangle list, unnormalized 1:1 fullscreen 1920x1080
+    struct mfws_vertex tris[6] = {
+        {0, 0, 0, 0, 0, 0, 1, 1, 1, 1}, {1920, 0, 1920, 0, 0, 0, 1, 1, 1, 1},
+        {0, 1080, 0, 1080, 0, 0, 1, 1, 1, 1}, {1920, 0, 1920, 0, 0, 0, 1, 1, 1, 1},
+        {1920, 1080, 1920, 1080, 0, 0, 1, 1, 1, 1}, {0, 1080, 0, 1080, 0, 0, 1, 1, 1, 1},
+    };
+    CHECK(mfws_mali_extract_quad(tris, nullptr, 6u, 0, 1, 1920u, 1080u, 0, 1920u, 1080u, 0, 0, 1920, 1080, &q) == 1);
+    CHECK(q.x0 == 0u && q.y0 == 0u && q.w == 1920u && q.h == 1080u);
+    CHECK(nearf(q.u0, 0.5f) && nearf(q.v0, 0.5f) && nearf(q.du_dx, 1.0f) && nearf(q.dv_dy, 1.0f));
+
+    // 3. Fully clipped away -> returns 2 (no-op)
+    CHECK(mfws_mali_extract_quad(strip, nullptr, 4u, 1, 1, 200u, 100u, 1, 1920u, 1080u, 200, 200, 300, 300, &q) == 2);
+
+    // 4. Negative: rotated UVs MUST be rejected (returns 0)
+    struct mfws_vertex rot[4] = {
+        {0, 0, 0, 1, 0, 0, 1, 1, 1, 1}, {10, 0, 0, 0, 0, 0, 1, 1, 1, 1},
+        {0, 10, 1, 1, 0, 0, 1, 1, 1, 1}, {10, 10, 1, 0, 0, 0, 1, 1, 1, 1},
+    };
+    CHECK(mfws_mali_extract_quad(rot, nullptr, 4u, 1, 1, 10u, 10u, 1, 100u, 100u, 0, 0, 100, 100, &q) == 0);
+
+    // 5. Negative: per-vertex color gradient MUST be rejected (returns 0)
+    strip[1].r = 0.0f;
+    CHECK(mfws_mali_extract_quad(strip, nullptr, 4u, 1, 0, 0u, 0u, 0, 1920u, 1080u, 0, 0, 1920, 1080, &q) == 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_mfws_mali_quad.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_mfws_mali_quad_{tag}"
+                subprocess.run(
+                    [
+                        "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags,
+                        f"-I{ROOT / 'malum-metal/mali'}", f"-I{ROOT / 'malum-metal/compositor'}",
+                        str(src), "-o", str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

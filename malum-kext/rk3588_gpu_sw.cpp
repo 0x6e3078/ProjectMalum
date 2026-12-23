@@ -166,7 +166,10 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
     if (!args) return kIOReturnBadArgument;
     /* Shared AS1 GPU VM & scanout VA are restricted to privileged callers (root / WindowServer)
      * until per-client hardware address spaces (AS1..AS7) are introduced. */
-    const bool priv_mali_op = selector >= MALUM_MALI_BO_ALLOC && selector <= MALUM_MALI_GET_FB_VA;
+    const bool priv_mali_op = (selector >= MALUM_MALI_BO_ALLOC && selector <= MALUM_MALI_GET_FB_VA) ||
+                              selector == MALUM_CREATE_BUFFER || selector == MALUM_RELEASE_BUFFER ||
+                              selector == MALUM_SYNC_BUFFER || selector == MALUM_IMPORT_SURFACE ||
+                              selector == MALUM_FRAMEBUFFER_VA;
     if (priv_mali_op && !can_access_scanout()) return kIOReturnNotPrivileged;
 
     switch (selector) {
@@ -202,6 +205,59 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         args->scalarOutput[3] = stride;
         args->scalarOutput[4] = sz;
         args->scalarOutputCount = 5u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_CREATE_BUFFER: {
+        if (!args->scalarInput || args->scalarInputCount != 1u || !args->scalarOutput || args->scalarOutputCount < 3u) {
+            return kIOReturnBadArgument;
+        }
+        rk3588_mali::BoCreateResult res{};
+        const IOReturn rc = rk3588_mali::create_bo(args->scalarInput[0], 0u, uc_owner(self), res);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = res.handle;
+        args->scalarOutput[1] = res.gpu_va;
+        args->scalarOutput[2] = res.aligned_size;
+        args->scalarOutputCount = 3u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_RELEASE_BUFFER: {
+        if (!args->scalarInput || args->scalarInputCount != 1u || args->scalarInput[0] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        return rk3588_mali::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self));
+    }
+    case MALUM_SYNC_BUFFER: {
+        if (!args->scalarInput || args->scalarInputCount != 1u || args->scalarInput[0] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        return rk3588_mali::sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self), 0ULL, 0ULL,
+                                    MALUM_MALI_SYNC_CLEAN_INV);
+    }
+    case MALUM_IMPORT_SURFACE: {
+        if (!args->scalarInput || args->scalarInputCount != 1u || !args->scalarOutput || args->scalarOutputCount < 3u ||
+            args->scalarInput[0] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        rk3588_mali::BoCreateResult res{};
+        const IOReturn rc = rk3588_mali::import_iosurface(static_cast<uint32_t>(args->scalarInput[0]), 0u,
+                                                          uc_state(self)->owner, uc_owner(self), res);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = res.handle;
+        args->scalarOutput[1] = res.gpu_va;
+        args->scalarOutput[2] = res.aligned_size;
+        args->scalarOutputCount = 3u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_FRAMEBUFFER_VA: {
+        if (!args->scalarOutput || args->scalarOutputCount < 3u) return kIOReturnBadArgument;
+        uint64_t fb_va = 0ULL;
+        uint32_t sz = 0u, w = 0u, h = 0u, stride = 0u;
+        const IOReturn rc = rk3588_mali::get_or_map_fb_va(fb_va, sz, w, h, stride);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = MALUM_FB_PRIMARY;
+        args->scalarOutput[1] = fb_va;
+        args->scalarOutput[2] = sz;
+        args->scalarOutputCount = 3u;
         return kIOReturnSuccess;
     }
     case MALUM_MALI_GET_INFO: {
@@ -369,12 +425,16 @@ IOService *publish_accelerator() noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelRk3588UserClient");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "RavynRk3588Metal");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "RavynV3DMTLDevice");
-    kpi_IORegistryEntry_setPropStr(svc, "model", "RK3588 Software Metal (Mali-G610 bring-up)");
+    const auto &mali = rk3588_mali::hardware_info();
+    kpi_IORegistryEntry_setPropStr(
+        svc, "model",
+        mali.compute_verified ? "ARM Mali-G610 MP4 (RK3588 CSF)" : "RK3588 Software Metal (Mali-G610 bring-up)");
     kpi_IORegistryEntry_setPropU64(svc, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 0ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "gpu-core-count", 0ULL, 32u);
-    if (const auto &mali = rk3588_mali::hardware_info(); mali.online) {
+    const uint64_t reported_cores = mali.compute_verified ? rk3588_mali::popcount64(mali.shader_present) : 0ULL;
+    kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", reported_cores, 32u);
+    kpi_IORegistryEntry_setPropU64(svc, "gpu-core-count", reported_cores, 32u);
+    if (mali.online) {
         kpi_IORegistryEntry_setPropU64(svc, "MaliGpuId", mali.gpu_id, 32u);
         kpi_IORegistryEntry_setPropU64(svc, "MaliCsfId", mali.csf_id, 32u);
         kpi_IORegistryEntry_setPropU64(svc, "MaliShaderPresent", mali.shader_present, 64u);

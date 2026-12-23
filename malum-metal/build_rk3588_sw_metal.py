@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a signed universal experimental RK3588 Software Metal plug-in (RavynRk3588Metal.bundle).
+"""Build a signed universal RK3588 Metal plug-in (RavynRk3588Metal.bundle) backed by Mali-G610 MP4.
 
-Reuses the CPU software compositor/rasterizer in MalumV3DMetal.m compiled with
--DMALUM_RK3588_SW_METAL=1 (all V3D hardware paths disabled, honest RK3588 software identity)
-so macOS 27.2.1 WindowServer boots to the desktop on ROCK 5B ahead of native Mali-G610 MP4.
+Compiles MalumV3DMetal.m with -DMALUM_RK3588_MALI_METAL=1 and links malum-metal/mali/mfws_mali.c
+(Mesa 26.3.2 Valhall Gen 10 compositor shaders over MALUM_MALI_* CSF submission) so macOS 27.2.1
+WindowServer runs 1080p compositing & scanout presentation natively on RK3588 Mali-G610 MP4.
 Leaves Raspberry Pi 5's build_malum_metal.py and RavynV3DMetal.bundle untouched.
 """
 from __future__ import annotations
@@ -100,8 +100,45 @@ def main() -> None:
         (tbd / name).write_text(body)
 
     res_dir = subprocess.check_output([base.CLANG, "-print-resource-dir"], text=True).strip()
+    sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
+    mali_gen = base.PROJECT / "build/graphics/out-mali/generated"
+    if not (mali_gen / "malum_mali_programs.h").is_file():
+        raise SystemExit(
+            f"Missing {mali_gen / 'malum_mali_programs.h'} "
+            "(run malum-metal/mali/build_mesa_panfrost.sh and compile-mali-shaders first)."
+        )
+
     obj = WORK / "device.arm64.o"
+    mfws_mali_obj = WORK / "mfws_mali.arm64.o"
     arm64_bin = WORK / "device.arm64"
+
+    subprocess.run(
+        [
+            base.CLANG,
+            "-arch",
+            "arm64",
+            "-mmacosx-version-min=15.0",
+            "-mcpu=cortex-a76",
+            "-isysroot",
+            sdk,
+            "-O2",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(base.GRAPHICS / "compositor"),
+            "-I",
+            str(base.GRAPHICS / "mali"),
+            "-I",
+            str(mali_gen),
+            "-c",
+            str(base.GRAPHICS / "mali" / "mfws_mali.c"),
+            "-o",
+            str(mfws_mali_obj),
+        ],
+        check=True,
+    )
 
     subprocess.run(
         [
@@ -130,7 +167,7 @@ def main() -> None:
             "-fno-stack-protector",
             "-fno-builtin",
             "-DMALUM_GRAPHICS_DIAGNOSTICS=0",
-            "-DMALUM_RK3588_SW_METAL=1",
+            "-DMALUM_RK3588_MALI_METAL=1",
             "-fobjc-runtime=macosx-15.0",
             "-fno-objc-arc",
             "-fobjc-weak",
@@ -138,6 +175,8 @@ def main() -> None:
             "-fno-objc-msgsend-class-selector-stubs",
             "-I",
             str(base.GRAPHICS / "compositor"),
+            "-I",
+            str(base.GRAPHICS / "mali"),
             "-I",
             str(base.PROJECT / "malum-air2v3d/runtime"),
             "-c",
@@ -148,12 +187,12 @@ def main() -> None:
         check=True,
     )
 
-    sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     rt = Path(subprocess.check_output(["xcrun", "clang", "-print-resource-dir"], text=True).strip())
     llvm_libdir = subprocess.check_output([base.LLVM_CONFIG, "--libdir"], text=True).strip()
     mfcs_libs = [str(base.MFCS_LIB), str(base.MFCS_ZSTD), "-L" + llvm_libdir] + base.MFCS_LLVM_LIST.read_text().split()
     link_libs = (
-        mfcs_libs
+        [str(mfws_mali_obj)]
+        + mfcs_libs
         + [str(p) for p in base.MFWS_LIBS]
         + [str(tbd / name) for name in base.TBDS]
         + [

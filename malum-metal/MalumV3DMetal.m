@@ -123,8 +123,11 @@ extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
-#ifdef MALUM_RK3588_SW_METAL
+#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
 #define mfcs_init(conn) (0)
+#endif
+#ifdef MALUM_RK3588_MALI_METAL
+#include "mfws_mali.h"
 #endif
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
 extern void *_os_log_default_sym __asm__("__os_log_default");
@@ -1267,7 +1270,7 @@ static void malum_refresh_display_size(int force) {
     if (!gMalumMfbSvc) {
         if (gMalumMfbTried >= 8) return;
         ++gMalumMfbTried;
-#ifdef MALUM_RK3588_SW_METAL
+#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
         void *m = IOServiceMatching("RavynRk3588MobileFramebuffer");
 #else
         void *m = IOServiceMatching("RavynPi5MobileFramebuffer");
@@ -13305,6 +13308,32 @@ static int malum_present_timing_fd(void) {
     const double timingAcquired = timingFd >= 0 ? rv_host_seconds() : 0.0;
     int directPresented = 0;
     MalumV3DTexture *gpuStage = nil;
+#ifdef MALUM_RK3588_MALI_METAL
+    if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
+        uint32_t srcVa = malum_tex_ensure_gpu_va(_presentTex);
+        if (srcVa && _presentTex->_boHandle) {
+            if (_cpuWrotePresent) {
+                mfws_flush();
+                uint64_t sh = _presentTex->_boHandle;
+                IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+            }
+            NSUInteger baseOff = _presentTex->_rvViewBaseOff;
+            if (_presentTex->_iosurface && _presentTex->_contents &&
+                IOSurfaceGetBaseAddress(_presentTex->_iosurface)) {
+                uintptr_t ioBase = (uintptr_t)IOSurfaceGetBaseAddress(_presentTex->_iosurface);
+                uintptr_t p0 = (uintptr_t)_presentTex->_contents;
+                if (p0 >= ioBase) baseOff = (NSUInteger)(p0 - ioBase);
+            }
+            if (mfws_mali_present(gDev.conn, _presentTex->_boHandle, (uint64_t)srcVa + baseOff,
+                                  (uint32_t)_presentTex->_width, (uint32_t)_presentTex->_height,
+                                  (uint32_t)_presentTex->_pitch, (uint32_t)_presentTex->_pixelFormat,
+                                  (uint64_t)scanVa, gDisplay.mode.width, gDisplay.mode.height,
+                                  gDisplay.mode.pitch, fitX, fitY, fitW, fitH)) {
+                directPresented = 1;
+            }
+        }
+    }
+#else
     if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
         NSUInteger ppf = _presentTex->_pixelFormat;
         BOOL sameSize =
@@ -13357,6 +13386,7 @@ static int malum_present_timing_fd(void) {
             }
         }
     }
+#endif
     const double timingBeforeFinalFlush = timingFd >= 0 ? rv_host_seconds() : 0.0;
     /* the conversion may join the open job (onepass), so it comes before the flush */
     uint64_t overlapJob = 0;
@@ -14124,7 +14154,7 @@ static id rv_sim_retagged_library_data(id data) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-#ifdef MALUM_RK3588_SW_METAL
+#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
     gDev.useHwBo = 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
@@ -14161,7 +14191,7 @@ static id rv_sim_retagged_library_data(id data) {
             malum_public_log(msg);
         }
     }
-#ifndef MALUM_RK3588_SW_METAL
+#if !defined(MALUM_RK3588_SW_METAL) && !defined(MALUM_RK3588_MALI_METAL)
     if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !getenv("MALUM_CPU_ONLY")) {
         uint64_t version = 2u, outputs = 0u;
         uint32_t count = 1u;
@@ -14214,7 +14244,11 @@ static id rv_sim_retagged_library_data(id data) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
-#ifdef MALUM_RK3588_SW_METAL
+#ifdef MALUM_RK3588_MALI_METAL
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610 MP4"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
+#elif defined(MALUM_RK3588_SW_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Rockchip (Software Bring-Up)"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"RK3588 Software Metal"]; }
 - (NSString *)productName {
