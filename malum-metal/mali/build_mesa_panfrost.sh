@@ -82,6 +82,27 @@ for t in "${TARGETS[@]}"; do
 done
 find "$TMP" -name '*.o' -print0 | xargs -0 "$AR" rcs "$COMBINED"
 
+# Panfrost-only archive (for linking alongside libmalum_mesa.a without duplicate NIR/util symbols)
+PAN_ONLY="$OUTLIB/libpanfrost_only.a"
+rm -f "$PAN_ONLY"
+TMP_PAN="$(mktemp -d "$OUT/.arpan.XXXXXX")"
+j=0
+for t in \
+  src/panfrost/compiler/libpanfrost_compiler.a \
+  src/panfrost/compiler/bifrost/libpanfrost_bifrost.a \
+  src/panfrost/compiler/midgard/libpanfrost_midgard.a \
+  src/panfrost/compiler/midgard/libpanfrost_midgard_disasm.a \
+  src/panfrost/model/libpanfrost_model_lib.a \
+  src/panfrost/shared/libpanfrost_shared.a; do
+  j=$((j+1)); d="$TMP_PAN/$j"; mkdir -p "$d"
+  (cd "$d" && "$AR" x "$BUILD/$t")
+  for o in "$d"/*.o; do
+    [ -e "$o" ] && mv "$o" "$d/${j}_$(basename "$o")"
+  done
+done
+find "$TMP_PAN" -name '*.o' -print0 | xargs -0 "$AR" rcs "$PAN_ONLY"
+rm -rf "$TMP_PAN"
+
 cat > "$OUT/panfrost.flags" <<EOF
 -I$DEPS/compat/include -I$MESA/include -I$MESA/src -I$MESA/src/panfrost -I$MESA/src/panfrost/compiler
 -I$MESA/src/panfrost/compiler/bifrost -I$MESA/src/panfrost/compiler/bifrost/valhall -I$MESA/src/panfrost/model

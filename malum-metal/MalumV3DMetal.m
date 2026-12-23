@@ -122,8 +122,8 @@ extern const char *object_getClassName(id obj);
 extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);
-#include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
-#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#include "mfcs.h"       /* Metal compute pipelines from AIR (V3D CSD or RK3588 Mali-G610 CSF) */
+#ifdef MALUM_RK3588_SW_METAL
 #define mfcs_init(conn) (0)
 #endif
 #ifdef MALUM_RK3588_MALI_METAL

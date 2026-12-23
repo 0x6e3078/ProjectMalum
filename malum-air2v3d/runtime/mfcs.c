@@ -20,6 +20,9 @@
 #include "air2nir.h"
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
+#ifdef MALUM_MALI_COMPUTE
+#include "mfcs_mali_hooks.h"
+#endif
 
 #include "compiler/nir/nir.h"
 #include "texel_fetch.h"
@@ -81,7 +84,11 @@ static const char *rp_wait_why(char *buf, size_t size) {
     return buf;
 }
 static inline uint64_t rp_last_job_us(void) {
+#ifdef MALUM_MALI_COMPUTE
+    return mf_mali_last_job_us();
+#else
     return g_kio_used ? g_kio_used->last_job_us : 0u;
+#endif
 }
 /* mfrp_set_async: shadow copies join the kernel's in-order job queue, and a
  * pass only waits for earlier passes where the CPU or an unordered job needs
@@ -151,6 +158,9 @@ static void open_log_locked(void) {
 }
 
 int mfcs_init(uint32_t conn) {
+#ifdef MALUM_MALI_COMPUTE
+    return mfcs_mali_init(conn);
+#else
     pthread_mutex_lock(&g_lock);
     if (!g_inited) {
         g_inited = true;
@@ -164,6 +174,7 @@ int mfcs_init(uint32_t conn) {
     int ok = g_ok;
     pthread_mutex_unlock(&g_lock);
     return ok;
+#endif
 }
 
 static void shadow_cache_clear_locked(void);
@@ -4023,7 +4034,11 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
         .fetches = &v->fetches,
         .nunits = &v->nunits,
         .tex32 = &tex32,
+#ifdef MALUM_MALI_COMPUTE
+        .tmu_forbidden_mask = ~0u,
+#else
         .tmu_forbidden_mask = p->tex_write_mask | exact_mem | key->raster_reads,
+#endif
         .max_units = MF_CS_MAX_TEXTURES,
         .ib_w = key->ib_w,
         .ib_h = key->ib_h,

@@ -546,6 +546,129 @@ int main(void) {
             )
             subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_mfcs_mali_nir_to_valhall_compiler(self) -> None:
+        mali_out = ROOT / "build/graphics/out-mali"
+        pan_lib = mali_out / "lib/libmalum_panfrost.a"
+        if not pan_lib.is_file() or not (mali_out / "panfrost.flags").is_file():
+            self.skipTest("libmalum_panfrost.a not built")
+        cpp_src = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "mfcs_mali_hooks.h"
+#include "compiler/glsl_types.h"
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+#include "util/ralloc.h"
+extern "C" {
+#include "panfrost/compiler/pan_compiler.h"
+void mfws_log(const char *fmt, ...) { (void)fmt; }
+int mfcs_init_backend(const struct mf_backend_ops *ops, void *backend) {
+    (void)ops; (void)backend; return 1;
+}
+}
+#define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL line %d\n", __LINE__); return __LINE__; } } while (0)
+
+int main() {
+    glsl_type_singleton_init_or_ref();
+    const nir_shader_compiler_options *opts =
+        pan_get_nir_shader_compiler_options(10u, MESA_SHADER_COMPUTE, false);
+
+    // 1. UBO + SSBO + atomic + workgroup_id + num_workgroups
+    {
+        nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, opts, "test_ubo_ssbo_atomic");
+        b.shader->info.workgroup_size[0] = 16;
+        b.shader->info.workgroup_size[1] = 1;
+        b.shader->info.workgroup_size[2] = 1;
+        nir_def *gid = nir_channel(&b, nir_load_global_invocation_id(&b, 32), 0);
+        nir_def *nwg = nir_channel(&b, nir_load_num_workgroups(&b), 0);
+        nir_def *scale = nir_load_ubo(&b, 1, 32, nir_imm_int(&b, 0), nir_imm_int(&b, 0), .align_mul = 4);
+        nir_def *off = nir_ishl_imm(&b, gid, 2);
+        nir_def *x = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), off, .align_mul = 4);
+        nir_def *y = nir_iadd(&b, nir_imul(&b, x, scale), nwg);
+        nir_store_ssbo(&b, y, nir_imm_int(&b, 1), off, .write_mask = 1, .align_mul = 4);
+        (void)nir_ssbo_atomic(&b, 32, nir_imm_int(&b, 2), nir_imm_int(&b, 0), nir_imm_int(&b, 1),
+                              .atomic_op = nir_atomic_op_iadd);
+        uint32_t qw = 0, tls = 0, wls = 0, fau = 0;
+        uint16_t preload = 0, regs = 0;
+        uint8_t alloc = 0;
+        uint64_t *code = nullptr;
+        CHECK(mf_mali_lower_and_compile_nir(b.shader, &qw, &preload, &regs, &tls, &wls, &fau, &alloc, &code, stderr));
+        CHECK(qw >= 16u && code != nullptr && fau >= 4u && regs > 0u && regs <= 64u);
+        free(code);
+        ralloc_free(b.shader);
+    }
+
+    // 2. Shared memory (WLS) + workgroup barrier
+    {
+        nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, opts, "test_wls_barrier");
+        b.shader->info.workgroup_size[0] = 32;
+        b.shader->info.workgroup_size[1] = 1;
+        b.shader->info.workgroup_size[2] = 1;
+        b.shader->info.shared_size = 256;
+        b.shader->info.shared_memory_explicit_layout = true;
+        nir_def *lid = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
+        nir_def *soff = nir_ishl_imm(&b, lid, 2);
+        nir_def *v = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), soff, .align_mul = 4);
+        nir_store_shared(&b, v, soff, .write_mask = 1, .align_mul = 4);
+        nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                    .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared);
+        nir_def *rev = nir_ishl_imm(&b, nir_isub_imm(&b, 31, lid), 2);
+        nir_def *r = nir_load_shared(&b, 1, 32, rev, .align_mul = 4);
+        nir_store_ssbo(&b, r, nir_imm_int(&b, 1), soff, .write_mask = 1, .align_mul = 4);
+        uint32_t qw = 0, tls = 0, wls = 0, fau = 0;
+        uint16_t preload = 0, regs = 0;
+        uint8_t alloc = 0;
+        uint64_t *code = nullptr;
+        CHECK(mf_mali_lower_and_compile_nir(b.shader, &qw, &preload, &regs, &tls, &wls, &fau, &alloc, &code, stderr));
+        CHECK(qw >= 16u && code != nullptr && wls >= 256u);
+        free(code);
+        ralloc_free(b.shader);
+    }
+
+    glsl_type_singleton_decref();
+    return 0;
+}
+"""
+        sys_flags: list[str] = []
+        for tok in (mali_out / "panfrost.flags").read_text().split():
+            if tok.startswith("-I"):
+                sys_flags.extend(["-isystem", tok[2:]])
+            else:
+                sys_flags.append(tok)
+        libs = (mali_out / "panfrost.libs").read_text().split()
+        mesa_defs = [
+            "-D__STDC_CONSTANT_MACROS", "-D__STDC_FORMAT_MACROS", "-D__STDC_LIMIT_MACROS",
+            "-DMESA_DEBUG=0", "-DNDEBUG", "-DHAVE_GFX_COMPUTE", "-D_GNU_SOURCE",
+            "-DHAVE___BUILTIN_CLZ", "-DHAVE___BUILTIN_CLZLL", "-DHAVE___BUILTIN_CTZ",
+            "-DHAVE___BUILTIN_FFS", "-DHAVE___BUILTIN_FFSLL", "-DHAVE___BUILTIN_POPCOUNT",
+            "-DHAVE___BUILTIN_POPCOUNTLL", "-DHAVE___BUILTIN_EXPECT", "-DHAVE___BUILTIN_UNREACHABLE",
+            "-DHAVE_FUNC_ATTRIBUTE_PACKED", "-DHAVE_FUNC_ATTRIBUTE_UNUSED",
+            "-DUSE_GCC_ATOMIC_BUILTINS", "-DHAVE_STRUCT_TIMESPEC", "-DHAVE_TIMESPEC_GET", "-DHAVE_PTHREAD",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_mfcs_mali.cpp"
+            exe = Path(td) / "test_mfcs_mali"
+            src.write_text(cpp_src)
+            subprocess.run(
+                [
+                    "clang++", "-std=c++20", "-O2", "-fno-rtti", "-fno-exceptions",
+                    "-Wno-c99-designator", "-Wno-missing-field-initializers",
+                    "-Wno-missing-designated-field-initializers", "-Wno-unused-parameter",
+                    *mesa_defs,
+                    f"-I{ROOT / 'malum-metal/mali'}", f"-I{ROOT / 'malum-metal/v3d'}",
+                    f"-I{ROOT / 'malum-air2v3d/runtime'}",
+                    *sys_flags,
+                    str(src), str(ROOT / "malum-metal/mali/mfcs_mali.cpp"),
+                    str(pan_lib), *libs,
+                    "-framework", "IOKit", "-framework", "CoreFoundation",
+                    "-o", str(exe),
+                ],
+                env=_clean_env(),
+                check=True,
+            )
+            subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
