@@ -51,7 +51,10 @@ static int alloc_and_map_bo(io_connect_t conn, uint64_t size, uint64_t flags, ui
     }
     mach_vm_address_t addr = 0;
     mach_vm_size_t map_sz = 0;
-    kr = IOConnectMapMemory64(conn, (uint32_t)out[0], mach_task_self(), &addr, &map_sz, kIOMapAnywhere);
+    /* IOUserClient::mapClientMemory64 overrides clientMemoryForType cache bits with caller flags;
+     * kIOMapCopybackCache avoids Device-memory DC ZVA alignment faults in memset/memcpy. */
+    const IOOptionBits map_opts = kIOMapAnywhere | ((flags & MALUM_MALI_BO_UNCACHED) ? kIOMapWriteThruCache : kIOMapCopybackCache);
+    kr = IOConnectMapMemory64(conn, (uint32_t)out[0], mach_task_self(), &addr, &map_sz, map_opts);
     if (kr != KERN_SUCCESS || !addr || map_sz < out[2]) {
         fprintf(stderr, "FAIL: IOConnectMapMemory64(handle=0x%llx) -> 0x%x\n",
                 (unsigned long long)out[0], kr);
