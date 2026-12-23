@@ -486,6 +486,66 @@ int main() {
                 )
                 subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_iokit_probe_rk3588_mali_macro(self) -> None:
+        c_src = r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "v3d_jobs.h"
+typedef unsigned int mach_port_t;
+typedef int kern_return_t;
+#define KERN_SUCCESS 0
+static MalumGpuInfo g_info;
+static kern_return_t IOConnectCallStructMethod(mach_port_t c, uint32_t sel, const void *in, size_t in_sz,
+                                               void *out, size_t *out_sz) {
+    (void)c; (void)in; (void)in_sz;
+    if (sel != MALUM_GPU_INFO || !out || !out_sz || *out_sz < sizeof(MalumGpuInfo)) return -1;
+    memcpy(out, &g_info, sizeof(MalumGpuInfo));
+    *out_sz = sizeof(MalumGpuInfo);
+    return KERN_SUCCESS;
+}
+static kern_return_t IOConnectCallScalarMethod(mach_port_t c, uint32_t sel, const uint64_t *in, uint32_t in_cnt,
+                                               uint64_t *out, uint32_t *out_cnt) {
+    (void)c; (void)in; (void)in_cnt;
+    if (sel != MALUM_QUERY_QUEUE || !out || !out_cnt) return -1;
+    memset(out, 0, (size_t)(*out_cnt) * sizeof(uint64_t));
+    return KERN_SUCCESS;
+}
+#include "iokit_probe.h"
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+int main(void) {
+    MalumGpuInfo info;
+    memset(&g_info, 0, sizeof(g_info));
+    g_info.board_rev = 0x3588u;
+    /* Valid RK3588 Mali accelerator identity: board_rev=0x3588, zero V3D fields */
+    CHECK(malum_probe_gpu(1u, &info) == 1);
+    /* Wrong board_rev rejected */
+    g_info.board_rev = 0x2712u;
+    CHECK(malum_probe_gpu(1u, &info) == 0);
+    /* Non-zero V3D version rejected under MALUM_RK3588_MALI_METAL */
+    g_info.board_rev = 0x3588u;
+    g_info.ver = 71u;
+    CHECK(malum_probe_gpu(1u, &info) == 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_iokit_probe.c"
+            exe = Path(td) / "test_iokit_probe"
+            src.write_text(c_src)
+            subprocess.run(
+                [
+                    "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-DMALUM_RK3588_MALI_METAL=1",
+                    f"-I{ROOT / 'malum-kext'}",
+                    f"-I{ROOT / 'malum-metal/v3d'}",
+                    str(src), "-o", str(exe),
+                ],
+                env=_clean_env(),
+                check=True,
+            )
+            subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

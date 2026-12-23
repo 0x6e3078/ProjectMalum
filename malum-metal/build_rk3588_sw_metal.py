@@ -123,6 +123,7 @@ def main() -> None:
             sdk,
             "-O2",
             "-std=c11",
+            "-fno-stack-protector",
             "-Wall",
             "-Wextra",
             "-Werror",
