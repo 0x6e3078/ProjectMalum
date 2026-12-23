@@ -441,9 +441,8 @@ static const struct mf_air_constants *rp_constants(const struct mfcs_constants *
 /* deferred pipelines with the same description (mfrp_pipeline_desc.defer_translation) */
 static pthread_mutex_t g_rp_share_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct mfrp_pipeline *g_rp_share;
-/* counters (mfrp_debug_counts) and the compile thread limit (mfrp_set_compile_threads) */
+/* counters (mfrp_debug_counts) */
 static uint64_t g_rp_ntranslations, g_rp_ncompiles;
-static unsigned g_rp_thread_limit;
 
 /* The AIR of both stages translated into the pipeline's NIR templates, and what the draws need
  * from them (attributes, texture masks); false + err if it does not translate or does not fit the

@@ -64,6 +64,10 @@ bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, voi
     return dev->compiler != NULL;
 }
 
+void mf_device_set_strategy_threads(struct mf_device *dev, unsigned n) {
+    ((struct v3d_compiler *)dev->compiler)->strategy_threads = n;
+}
+
 void mf_device_finish(struct mf_device *dev) {
     if (dev->csd_shared_bo) mf_bo_destroy(dev, dev->csd_shared_bo);
     if (dev->csd_unif_bo) mf_bo_destroy(dev, dev->csd_unif_bo);

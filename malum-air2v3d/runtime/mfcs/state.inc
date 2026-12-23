@@ -83,7 +83,12 @@ static void logf_(const char *fmt, ...) {
     fflush(g_log);
 }
 
+/* the compile thread limit (mfrp_set_compile_threads) */
+static unsigned g_rp_thread_limit;
+
 static bool finish_init_locked(void) {
+    /* A process that limits its compile threads (WindowServer) keeps the other cores for drawing. */
+    mf_device_set_strategy_threads(&g_dev, g_rp_thread_limit ? g_rp_thread_limit - 1 : 3);
     g_scratch = mf_bo_create(&g_dev, SCRATCH_SIZE, "mfcs_scratch");
     if (!g_scratch || !g_scratch->map) {
         logf_("mfcs: scratch BO allocation failed");
