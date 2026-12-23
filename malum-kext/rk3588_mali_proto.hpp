@@ -196,6 +196,7 @@ struct MaliHardwareInfo {
     bool timestamp_ticking;
     bool fw_booted;
     bool fw_ping_ok;
+    bool compute_verified;
     uint32_t gpu_id;
     uint32_t csf_id;
     uint32_t l2_features;

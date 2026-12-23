@@ -11,6 +11,9 @@
 #include "vma2_kpi.hpp"
 
 namespace ravyn::rk3588_mali {
+
+bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept;
+
 namespace {
 
 inline constexpr uint32_t kIOMapWriteThruCache = 0x00000200u;
@@ -40,6 +43,9 @@ struct PhysMapping {
 PhysMapping g_fw_mem{};
 PhysMapping g_pt_mem{};
 MmioRegion g_doorbell0{};
+uint8_t *g_shared_va = nullptr;
+uint32_t g_shared_size = 0u;
+uint64_t *g_as0_l0 = nullptr;
 
 struct PtPool {
     uint8_t *va_base;
@@ -86,6 +92,8 @@ struct PtPool {
     }
 };
 
+PtPool g_as0_pt{};
+
 void wr64_pair(const MmioRegion &gpu, uint32_t lo_off, uint32_t hi_off, uint64_t val) noexcept {
     gpu.wr32(lo_off, static_cast<uint32_t>(val & 0xFFFFFFFFULL));
     gpu.wr32(hi_off, static_cast<uint32_t>(val >> 32));
@@ -103,32 +111,6 @@ bool write_as_cmd(const MmioRegion &gpu, uint32_t as, uint32_t cmd) noexcept {
     if (!wait_as_ready(gpu, as)) return false;
     gpu.wr32(mmu_as_reg(as, kAsCommand), cmd);
     __asm__ volatile("dsb sy" ::: "memory");
-    return true;
-}
-
-bool enable_as0(const MmioRegion &gpu, uint64_t l0_pa, uint32_t va_bits) noexcept {
-    if (!wait_as_ready(gpu, 0u)) {
-        klog("[RK3588-MALI] AS0 busy before flush\n");
-        return false;
-    }
-    wr64_pair(gpu, mmu_as_reg(0u, kAsLockaddrLo), mmu_as_reg(0u, kAsLockaddrHi), kAsLockFullSpace);
-    if (!write_as_cmd(gpu, 0u, kAsCmdLock)) {
-        klog("[RK3588-MALI] AS0 LOCK timeout\n");
-        return false;
-    }
-    if (!write_as_cmd(gpu, 0u, kAsCmdFlushMem) || !wait_as_ready(gpu, 0u)) {
-        klog("[RK3588-MALI] AS0 FLUSH_MEM timeout\n");
-        return false;
-    }
-
-    const uint64_t transcfg = make_as_transcfg_aarch64_4k(va_bits, false);
-    wr64_pair(gpu, mmu_as_reg(0u, kAsTranstabLo), mmu_as_reg(0u, kAsTranstabHi), l0_pa);
-    wr64_pair(gpu, mmu_as_reg(0u, kAsMemattrLo), mmu_as_reg(0u, kAsMemattrHi), kAsMemattrNonCoherent);
-    wr64_pair(gpu, mmu_as_reg(0u, kAsTranscfgLo), mmu_as_reg(0u, kAsTranscfgHi), transcfg);
-    if (!write_as_cmd(gpu, 0u, kAsCmdUpdate) || !wait_as_ready(gpu, 0u)) {
-        klog("[RK3588-MALI] AS0 UPDATE timeout\n");
-        return false;
-    }
     return true;
 }
 
@@ -168,6 +150,58 @@ void log_mmu_fault_state(const MmioRegion &gpu, const uint8_t *shared_va) noexce
 
 } // namespace
 
+bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_bits) noexcept {
+    if (!wait_as_ready(gpu, as)) {
+        klog("[RK3588-MALI] AS%u busy before flush\n", as);
+        return false;
+    }
+    wr64_pair(gpu, mmu_as_reg(as, kAsLockaddrLo), mmu_as_reg(as, kAsLockaddrHi), kAsLockFullSpace);
+    if (!write_as_cmd(gpu, as, kAsCmdLock)) {
+        klog("[RK3588-MALI] AS%u LOCK timeout\n", as);
+        return false;
+    }
+    if (!write_as_cmd(gpu, as, kAsCmdFlushMem) || !wait_as_ready(gpu, as)) {
+        klog("[RK3588-MALI] AS%u FLUSH_MEM timeout\n", as);
+        return false;
+    }
+
+    const uint64_t transcfg = make_as_transcfg_aarch64_4k(va_bits, false);
+    wr64_pair(gpu, mmu_as_reg(as, kAsTranstabLo), mmu_as_reg(as, kAsTranstabHi), l0_pa);
+    wr64_pair(gpu, mmu_as_reg(as, kAsMemattrLo), mmu_as_reg(as, kAsMemattrHi), kAsMemattrNonCoherent);
+    wr64_pair(gpu, mmu_as_reg(as, kAsTranscfgLo), mmu_as_reg(as, kAsTranscfgHi), transcfg);
+    if (!write_as_cmd(gpu, as, kAsCmdUpdate) || !wait_as_ready(gpu, as)) {
+        klog("[RK3588-MALI] AS%u UPDATE timeout\n", as);
+        return false;
+    }
+    return true;
+}
+
+bool map_as0_range(const MmioRegion &gpu, uint64_t va, uint64_t pa, uint32_t bytes, bool wr, bool ex,
+                   bool nc) noexcept {
+    if (!g_as0_l0 || bytes == 0u || (va & (kMaliPageSize - 1u)) != 0ULL || (pa & (kMaliPageSize - 1u)) != 0ULL ||
+        (bytes & (kMaliPageSize - 1u)) != 0u) {
+        return false;
+    }
+    for (uint32_t off = 0u; off < bytes; off += kMaliPageSize) {
+        if (!g_as0_pt.map_page_4k(g_as0_l0, va + off, pa + off, wr, ex, nc)) return false;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (!wait_as_ready(gpu, 0u)) return false;
+    wr64_pair(gpu, mmu_as_reg(0u, kAsLockaddrLo), mmu_as_reg(0u, kAsLockaddrHi), kAsLockFullSpace);
+    if (!write_as_cmd(gpu, 0u, kAsCmdLock)) return false;
+    return write_as_cmd(gpu, 0u, kAsCmdFlushPt) && wait_as_ready(gpu, 0u);
+}
+
+void ring_glb_doorbell() noexcept {
+    g_doorbell0.wr32(0u, 1u);
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+uint8_t *fw_shared_va(uint32_t &out_size) noexcept {
+    out_size = g_shared_size;
+    return g_shared_va;
+}
+
 bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
     if (!info.online || !info.l2_ready) return false;
 
@@ -196,10 +230,10 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
         return false;
     }
 
-    PtPool pt{g_pt_mem.va, g_pt_mem.pa, kMaliAs0PtBytes / kMaliPageSize, 0u};
+    g_as0_pt = {g_pt_mem.va, g_pt_mem.pa, kMaliAs0PtBytes / kMaliPageSize, 0u};
     uint64_t l0_pa = 0ULL;
-    uint64_t *l0 = pt.alloc_table(l0_pa);
-    if (!l0) return false;
+    g_as0_l0 = g_as0_pt.alloc_table(l0_pa);
+    if (!g_as0_l0) return false;
 
     uint32_t mem_cursor = 0u;
     uint8_t *shared_va = nullptr;
@@ -225,7 +259,7 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
         const bool ex = (sec.flags & kFwIfaceEx) != 0u;
         const bool nc = (sec.flags & kFwIfaceCacheModeMask) != kFwIfaceCacheCached;
         for (uint32_t off = 0u; off < sec_sz; off += kMaliPageSize) {
-            if (!pt.map_page_4k(l0, static_cast<uint64_t>(sec.va_start) + off, sec_pa + off, wr, ex, nc)) {
+            if (!g_as0_pt.map_page_4k(g_as0_l0, static_cast<uint64_t>(sec.va_start) + off, sec_pa + off, wr, ex, nc)) {
                 klog("[RK3588-MALI] AS0 page-table pool exhausted at VA 0x%x\n", sec.va_start + off);
                 return false;
             }
@@ -236,11 +270,13 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
         }
     }
     if (!shared_va || shared_size < sizeof(GlbControlIface)) return false;
+    g_shared_va = shared_va;
+    g_shared_size = shared_size;
 
     __asm__ volatile("dsb sy" ::: "memory");
 
     const uint32_t va_bits = mmu_va_bits(info.mmu_features);
-    if (!enable_as0(gpu, l0_pa, va_bits)) return false;
+    if (!enable_as(gpu, 0u, l0_pa, va_bits)) return false;
 
     gpu.wr32(kMmuIntClear, 0xFFFFFFFFu);
     gpu.wr32(kJobIntClear, 0xFFFFFFFFu);
@@ -321,11 +357,15 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
 
     klog("[RK3588-MALI] CSF MCU BOOTED (B2)! bin=v%u.%u(%u secs, %uKiB, %u pt pgs) iface=v%u.%u.%u "
          "groups=%u stride=0x%x feat=0x%x GLB_PING=%s (req=0x%x ack=0x%x mcu_st=%u)\n",
-         parsed.major, parsed.minor, parsed.section_count, mem_cursor / 1024u, pt.used_pages,
+         parsed.major, parsed.minor, parsed.section_count, mem_cursor / 1024u, g_as0_pt.used_pages,
          (iface_ver >> 24) & 0xFFu, (iface_ver >> 16) & 0xFFu, iface_ver & 0xFFFFu, group_num, group_stride,
          iface_feat, ping_ok ? "OK" : "TIMEOUT", next_req, final_ack, gpu.rd32(kMcuStatus));
-    if (!ping_ok) log_mmu_fault_state(gpu, shared_va);
-    return ping_ok;
+    if (!ping_ok) {
+        log_mmu_fault_state(gpu, shared_va);
+        return false;
+    }
+    (void)run_compute_selftest(gpu, info);
+    return true;
 }
 
 } // namespace ravyn::rk3588_mali

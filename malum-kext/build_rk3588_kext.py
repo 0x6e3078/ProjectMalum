@@ -42,6 +42,7 @@ SOURCES = (
     ("rk3588_hdmi_iomfb.cpp", "-O2"),
     ("rk3588_mali.cpp", "-Oz"),
     ("rk3588_mali_fw.cpp", "-Oz"),
+    ("rk3588_mali_csf.cpp", "-Oz"),
     ("rk3588_gpu_sw.cpp", "-Oz"),
     ("rk3588_fan.cpp", "-Oz"),
     ("rk3588_apple_usb.cpp", "-O2"),

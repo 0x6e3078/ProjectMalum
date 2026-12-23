@@ -241,6 +241,86 @@ int main(int argc, char **argv) {
         with self.assertRaises(ValueError):
             sd_img.inject_mali_fw_uboot_cmd("pci enum\n", "mali_csffw.bin", 1024)
 
+    def test_mali_csf_v10_encoders_and_valhall_shader_debug_and_release(self) -> None:
+        cpp_src = r"""
+#include <cstdlib>
+#include "rk3588_mali_csf_proto.hpp"
+#include "rk3588_mali_fw_proto.hpp"
+using namespace ravyn::rk3588_mali;
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+
+int main(int argc, char **argv) {
+    // 1. Low-DRAM apertures must be strictly non-overlapping and page-aligned
+    CHECK((kMaliAs0PtPhys & 0xFFFu) == 0ULL);
+    CHECK(kMaliAs0PtPhys + kMaliAs0PtBytes == kMaliAs1PtPhys);
+    CHECK(kMaliAs1PtPhys + kMaliAs1PtBytes == kMaliCsg0SuspendPhys);
+    CHECK(kMaliCsg0SuspendPhys + kMaliCsg0SuspendMaxBytes == kMaliCs0IoPhys);
+    CHECK(kMaliCs0IoPhys + kMaliCs0IoBytes <= kMaliWorkPhys);
+
+    // 2. CSG/CS config helpers
+    CHECK(make_csg_ep_req(4u, 4u, 1u, 0u) == 0x00010404u);
+    CHECK(make_csg_ep_req(4u, 4u, 1u, 15u) == 0xF0010404u);
+    CHECK(make_cs_config(0u, 1u) == 0x00000100u);
+    CHECK(make_cs_config(3u, 7u) == 0x00000703u);
+
+    // 3. CSF v10 64-bit instruction encodings (Mesa v10.xml)
+    CHECK(cs_req_resource(true, false, false, false) == 0x2200000000000001ULL);
+    CHECK(cs_req_resource(true, true, true, true) == 0x220000000000000FULL);
+    CHECK(cs_set_sb_entry(0u, 0u) == 0x1700000000000000ULL);
+    CHECK(cs_set_sb_entry(2u, 5u) == 0x1700000000000052ULL);
+    CHECK(cs_move48(kSrSpd0, 0x0000000010210000ULL) == 0x0110000010210000ULL);
+    CHECK(cs_move32(kSrFau0 + 1u, 0x01000000u) == 0x0209000001000000ULL);
+    CHECK(cs_run_compute(1u, 0u) == 0x0400000000000001ULL);
+    CHECK(cs_run_compute(4u, 2u, 1u, 2u, 3u, 1u) == 0x0400790000008004ULL);
+    CHECK(cs_wait(1u << 1) == 0x0300000000020000ULL);
+    CHECK(cs_flush_cache2(3u, 3u, 2u, 1u << 0, 40u, 1u) == 0x2401280000010233ULL);
+    CHECK(cs_sync_add64(0u, 0u, 44u, 42u, 0u) == 0x33002A2C00000000ULL);
+    CHECK(cs_sync_add64(2u, 1u << 1, 44u, 42u, 2u) == 0x33022A2C00020004ULL);
+
+    // 4. Compute descriptors (Workgroup Size, SPD, TSD)
+    CHECK(pack_wg_size(16u, 1u, 1u) == 0x0000000Fu);
+    CHECK(pack_wg_size(8u, 4u, 2u, true) == (0x80000000u | 7u | (3u << 10) | (1u << 20)));
+
+    const auto spd = make_compute_spd(0x0000000010200000ULL, static_cast<uint16_t>(1u << 12));
+    CHECK(spd.words[0] == 0x18u);
+    CHECK(spd.words[1] == 0x1000u);
+    CHECK(spd.words[2] == 0x10200000u && spd.words[3] == 0u);
+
+    const auto tsd = make_empty_tsd();
+    CHECK(tsd.words[0] == 0u && tsd.words[1] == 31u);
+
+    // 5. Differential check of Valhall Gen 10 shader qwords against Mesa asm.py when supplied
+    if (argc == 9) {
+        for (int i = 0; i < 8; ++i) {
+            const uint64_t expected = std::strtoull(argv[i + 1], nullptr, 16);
+            CHECK(kValhallTestComputeShader[i] == expected);
+        }
+    }
+    return 0;
+}
+"""
+        extra: list[str] = []
+        valhall_dir = ROOT / "build/graphics/mesa/src/panfrost/compiler/bifrost/valhall"
+        if (valhall_dir / "asm.py").is_file():
+            sys.path.insert(0, str(valhall_dir))
+            try:
+                import asm as valhall_asm
+
+                src_lines = [
+                    "IADD.u32 r2, r60, r60",
+                    "IADD.u32 r2, r2, r2",
+                    "IADD_IMM.i32 r0, r60, #0x524B0000",
+                    "IADD.u32 r4, u0.w0, r2",
+                    "MOV.i32 r5, u0.w1",
+                    "STORE.i32.slot0 @r0, [r4:r5], offset:0",
+                    "NOP.wait0",
+                    "NOP.end",
+                ]
+                extra = [f"{valhall_asm.parse_asm(line):016x}" for line in src_lines]
+            finally:
+                sys.path.remove(str(valhall_dir))
+        _compile_and_run_cpp(cpp_src, "test_mali_csf", extra)
+
 
 if __name__ == "__main__":
     unittest.main()

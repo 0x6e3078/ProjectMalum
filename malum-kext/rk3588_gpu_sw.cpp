@@ -263,6 +263,7 @@ IOService *publish_accelerator() noexcept {
             kpi_IORegistryEntry_setPropU64(svc, "MaliFwPingOk", mali.fw_ping_ok ? 1ULL : 0ULL, 32u);
             kpi_IORegistryEntry_setPropU64(svc, "MaliFwVersion", mali.fw_version, 32u);
             kpi_IORegistryEntry_setPropU64(svc, "MaliFwGroups", mali.fw_groups, 32u);
+            kpi_IORegistryEntry_setPropU64(svc, "MaliComputeVerified", mali.compute_verified ? 1ULL : 0ULL, 32u);
         }
     }
 
