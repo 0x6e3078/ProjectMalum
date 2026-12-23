@@ -204,7 +204,7 @@ MmioRegion g_doorbell1{};
 As1PtPool g_as1_pool{};
 uint64_t *g_as1_l0 = nullptr;
 bool g_as1_l0_cached = false;
-const MmioRegion *g_gpu_mmio = nullptr;
+MmioRegion g_gpu_mmio{};
 const volatile CsgOutputIface *g_csg0_out = nullptr;
 const volatile CsOutputIface *g_cs0_out = nullptr;
 volatile RingbufInputIface *g_rb_in = nullptr;
@@ -314,16 +314,16 @@ void as1_unmap_page_4k(uint64_t va) noexcept {
 }
 
 bool as1_flush_pt() noexcept {
-    if (!g_gpu_mmio) return false;
+    if (!g_gpu_mmio.valid()) return false;
     __asm__ volatile("dsb sy" ::: "memory");
-    return flush_as_pt(*g_gpu_mmio, 1u);
+    return flush_as_pt(g_gpu_mmio, 1u);
 }
 
 /* Lock order: callers in rk3588_mali_vm.cpp must NOT hold the VM lock across submit_cs0_commands()
  * (or only acquire g_cs0_lock after releasing/never nesting VM lock inside CS0 lock). */
 bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us, uint64_t &out_seqno,
                          uint32_t &out_elapsed_us) noexcept {
-    if (!g_csf_ready || !g_gpu_mmio || !cmds || cmd_count == 0u || cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
+    if (!g_csf_ready || !g_gpu_mmio.valid() || !cmds || cmd_count == 0u || cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
         return false;
     }
     if (timeout_us == 0u || timeout_us > MALUM_MALI_MAX_TIMEOUT_US) timeout_us = 1000000u;
@@ -384,7 +384,7 @@ bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t time
         __atomic_add_fetch(&g_fault_count, 1ULL, __ATOMIC_RELAXED);
         klog("[RK3588-MALI] CS0 submit timeout/fault (seq=%llu, cmds=%u, timeout=%uus)\n",
              static_cast<unsigned long long>(target_seq), cmd_count, timeout_us);
-        log_cs_diag(*g_gpu_mmio, g_csg0_out, g_cs0_out, g_rb_out);
+        log_cs_diag(g_gpu_mmio, g_csg0_out, g_cs0_out, g_rb_out);
     }
 
     if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
@@ -538,8 +538,8 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
         return false;
     }
 
-    /* Persist live CS0 state so both B3 self-test and B4a userspace submits share one ring. */
-    g_gpu_mmio = &gpu;
+    /* Persist live CS0 state by value so g_gpu_mmio outlives rk3588_mali::bring_up(). */
+    g_gpu_mmio = gpu;
     g_csg0_out = csg0_out;
     g_cs0_out = cs0_out;
     g_rb_in = rb_in;
