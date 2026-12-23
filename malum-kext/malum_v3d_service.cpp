@@ -784,6 +784,14 @@ void update_perf_stats() noexcept {
     put_u64("V3DMmuFaultJobs", cur.mmu_fault_jobs);
     put_u64("V3DTimeoutJobs", cur.timeout_jobs);
     put_u64("V3DLastFailure", cur.last_failure); /* QUERY_QUEUE word [6] */
+    put_u64("V3DLastFailureJob", cur.last_failure_job);
+    put_u64("V3DLastFailureAddress", cur.last_failure_words[0]); /* words [7] to [9] */
+    put_u64("V3DLastFailureBuffer", cur.last_failure_words[1]);
+    put_u64("V3DLastFailureUs", cur.last_failure_words[2]);
+    put_u64("V3DSoftFaultJob", cur.soft_fault_last[0]);
+    put_u64("V3DSoftFaultAddress", cur.soft_fault_last[1]);
+    put_u64("V3DSoftFaultBuffer", cur.soft_fault_last[2]);
+    put_u64("V3DSoftFaultFlags", cur.soft_fault_last[3]);
     put_u64("V3DSoftMmuFaults", cur.soft_faults);
     put_u64("V3DSoftMmuFaultJobs", cur.soft_fault_jobs);
     put_u64("V3DSoftMmuMutedJobs", cur.soft_muted_jobs);

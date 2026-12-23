@@ -103,7 +103,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `pi5_v3d_d4` | `1` | Skips redundant cache maintenance for buffers with no CPU mapping. |
 | `malum_bo_cache` | `1` | GPU buffers are cached for the kernel from the start. `0` allocates them uncached, as older versions did: clearing a new buffer is slow. `V3DBuffersCleared`, `V3DBuffersClearedBytes` and `V3DBuffersClearUs` in the GPU's `PerformanceStatistics` count the clearing. |
 | `malum_bo_bench` | `0` | `1` measures allocating, clearing, reading and writing 1, 8 and 32 MiB buffers in both modes once at startup (`[malum:bo]` lines). |
-| `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |
+| `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`, the newest one in `V3DSoftFaultJob`, `Address`, `Buffer` and `Flags`); see `v3d_mmu_fault.hpp`. `V3DLastFailure` and its `Job`, `Address`, `Buffer` and `Us` describe the last job that failed, also at a timeout; `v3d_jobs.h` explains the bits. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | `1` publishes the HDMI audio output (LPCM in stereo, 5.1 and 7.1 at 32 to 192 kHz, 16 bit: what the monitor's EDID lists and the video mode has room for) as a CoreAudio device. Clean-room driver, see [docs/CLEANROOM-HDMI-AUDIO.md](../docs/CLEANROOM-HDMI-AUDIO.md). |

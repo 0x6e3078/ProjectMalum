@@ -30,11 +30,15 @@ struct SoftFaults {
     uint64_t jobs;     // jobs that took one or more (read without hw_lock)
     uint64_t muted;    // jobs that reached kSoftFaultWakes (read without hw_lock)
     LogGate log;
+    uint64_t address; // the newest fault of the running job, and what the job was doing
+    uint32_t phase;   // FaultPhase bits
 
     // Callers hold hw_lock for all of the below.
     void begin(uint64_t seq) noexcept {
         seqno = seq;
         absorbed = 0u;
+        address = 0u;
+        phase = 0u;
     }
 
     // hub: HUB status bits a wait returned; pti, errors: the page-table-invalid bit and
@@ -76,6 +80,24 @@ bool wait_past_faults(const SoftFaults &soft, bool control_list, uint32_t pti, u
         if ((silenced || soft.silenced(control_list)) && (hub_mask & pti)) settle();
         return got;
     }
+}
+
+// The last fault that was let past, for ioreg: the job, the address, the buffer there as in
+// QUERY_QUEUE word [8], and MALUM_FAILF_* bits | FaultPhase << 16.
+struct SoftFaultReport {
+    uint64_t seqno, address, buffer, flags;
+};
+enum FaultPhase : uint32_t { kFaultBinning = 1u, kFaultRendering = 2u, kFaultCompute = 4u };
+
+constexpr uint32_t fault_phase_bits(bool rendering, bool binning, bool compute) noexcept {
+    return (binning ? kFaultBinning : 0u) | (rendering ? kFaultRendering : 0u) |
+           (compute ? kFaultCompute : 0u);
+}
+
+constexpr SoftFaultReport soft_fault_report(uint64_t seqno, uint64_t address, uint32_t handle, uint32_t rel,
+                                            uint32_t flags, uint32_t phase) noexcept {
+    return {seqno, address, handle | (uint64_t{rel} << 32),
+            uint64_t{flags | MALUM_FAILF_VA} | (uint64_t{phase} << 16)};
 }
 
 // What the waiting job was doing, from the completion bits it waited for.

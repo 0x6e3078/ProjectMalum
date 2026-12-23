@@ -201,14 +201,18 @@ enum MalumJobFailure {
 };
 
 enum {
-    MALUM_FAILF_VA = 1,       // [7] is the faulting address
-    MALUM_FAILF_IN_BO = 2,    // ... inside buffer [8]
-    MALUM_FAILF_PAST_BO = 4,  // ... past the end of buffer [8]
-    MALUM_FAILF_FREED = 8,    // ... inside buffer [8], released since
-    MALUM_FAILF_LISTED = 16,  // buffer [8] is in the job's buffer list
-    MALUM_FAILF_MOVING = 32,  // the control list was still advancing at the timeout
-    MALUM_FAILF_RESET = 64,   // the GPU was reset after the failure
-    MALUM_FAILF_BLOCKED = 128 // ... and that reset failed
+    MALUM_FAILF_VA = 1,        // [7] is the faulting address
+    MALUM_FAILF_IN_BO = 2,     // ... inside buffer [8]
+    MALUM_FAILF_PAST_BO = 4,   // ... past the end of buffer [8]
+    MALUM_FAILF_FREED = 8,     // ... inside buffer [8], released since
+    MALUM_FAILF_LISTED = 16,   // buffer [8] is in the job's buffer list
+    MALUM_FAILF_MOVING = 32,   // the control list was still advancing at the timeout
+    MALUM_FAILF_RESET = 64,    // the GPU was reset after the failure
+    MALUM_FAILF_BLOCKED = 128, // ... and that reset failed
+    // bits 8..11: MALUM_FAILF_WHERE
+    MALUM_FAILF_WRITE = 4096, // the MMU fault was a write to a page without write permission
+    MALUM_FAILF_CAP = 8192    // ... an address past the MMU's limit. Neither: the page is not mapped,
+                              // and the hardware does not say whether it was read or written
 };
 
 // A render list that stopped: (flags >> MALUM_FAILF_WHERE_SHIFT) & MALUM_FAILF_WHERE_MASK

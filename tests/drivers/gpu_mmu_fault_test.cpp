@@ -130,7 +130,28 @@ static void reporting() {
     assert(!strcmp(fault_phase(true, false, false), "rendering"));
 }
 
+static void report() {
+    // Job 41 faulted 0x40 bytes into buffer 7, which it lists, while it rendered beside a binning.
+    constexpr SoftFaultReport r =
+        soft_fault_report(41, 0x850af000u, 7, 0x40, MALUM_FAILF_IN_BO | MALUM_FAILF_LISTED,
+                          fault_phase_bits(true, true, false));
+    static_assert(r.seqno == 41 && r.address == 0x850af000u && r.buffer == ((0x40ull << 32) | 7));
+    static_assert((r.flags & 0xffff) == (MALUM_FAILF_VA | MALUM_FAILF_IN_BO | MALUM_FAILF_LISTED));
+    static_assert(r.flags >> 16 == (kFaultBinning | kFaultRendering));
+    // The kinds of fault use neither the bits of a stopped list nor any other flag.
+    constexpr unsigned kinds = MALUM_FAILF_WRITE | MALUM_FAILF_CAP;
+    static_assert(!(kinds & (0xffu | (unsigned{MALUM_FAILF_WHERE_MASK} << MALUM_FAILF_WHERE_SHIFT))));
+    static_assert(((failure_word(MALUM_FAIL_RCL_MMU, kinds, 0, 0) >> 16) & 0xffff) == kinds);
+    // A new job starts without the address of the one before it.
+    SoftFaults soft{};
+    soft.address = 5;
+    soft.phase = kFaultCompute;
+    soft.begin(42);
+    assert(!soft.address && !soft.phase);
+}
+
 int main() {
+    report();
     storm_is_bounded();
     deadline_is_kept();
     fatal_cases();

@@ -70,6 +70,8 @@ struct PerfStats {
     uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */
     uint64_t timeout_jobs;   /* v2 jobs lost to a deadline */
     uint64_t last_failure;   /* QUERY_QUEUE word [6] of the most recent failure */
+    uint64_t last_failure_job, last_failure_words[3]; /* its seqno and words [7] to [9] */
+    uint64_t soft_fault_last[4]; /* SoftFaultReport of the newest fault that was let past */
     uint64_t soft_faults;    /* page-table faults running control lists were let past */
     uint64_t soft_fault_jobs;
     uint64_t soft_muted_jobs; /* jobs whose later faults no longer woke the driver */

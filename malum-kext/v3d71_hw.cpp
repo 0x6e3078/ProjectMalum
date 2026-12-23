@@ -659,6 +659,9 @@ bool absorb_page_fault(uint32_t core_mask, uint32_t c, uint32_t &h) noexcept {
     acknowledge_page_fault(ctl);
     h &= ~kHubIntMmuPti;
     g.soft.take();
+    g.soft.address = fault_address(vio, g.va_width);
+    g.soft.phase = fault_phase_bits((core_mask & kIntFrDone) != 0u, (core_mask & kIntFlDone) != 0u,
+                                    (core_mask & kIntCsdDoneV7) != 0u);
     uint64_t held = 0;
     if (g.soft.log.admit(now_usec(), held)) {
         klog("[malum:gpu] MMU fault absorbed: pte invalid at va=0x%llx while %s, job seq=%llu fault %u, "
@@ -1109,7 +1112,7 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     return true;
 }
 
-bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us, FailNote *note = nullptr) noexcept {
     if (!begin_job_locked()) return false;
     clear_irq_state(0u, kHubIntTfuC | kHubIntMmuErr);
 
@@ -1133,6 +1136,7 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     const uint64_t dt = now_usec() - t0;
 
     if (!done || (sts & kHubIntMmuErr) != 0u) {
+        if (note) note_failure(*note, MALUM_FAIL_TFU, csts, sts, dt); /* before the reset */
         klog("[malum:gpu] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n", done ? 1 : 0, sts,
              g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
         (void)
@@ -1153,7 +1157,7 @@ static void start_compute(const CsdJobReq &req) noexcept {
     g.core0.wr32(kCsdQueuedCfg0, req.cfg[0]);
 }
 
-bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us, FailNote *note = nullptr) noexcept {
     if (!begin_job_locked()) return false;
     invalidate_gpu_caches();
     clear_irq_state(kIntCsdDoneV7, kHubIntMmuErr);
@@ -1167,6 +1171,7 @@ bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
     const uint64_t dt = now_usec() - t0;
 
     if (!clean || !done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
+        if (note) note_failure(*note, MALUM_FAIL_CSD, csts, hsts, dt);
         klog("[malum:gpu] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n", done ? 1 : 0,
              csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
         (void)reset_after_fault_locked(); /* as for the TFU */
@@ -2332,6 +2337,7 @@ struct QueueStorage {
     FailRecord failures[kFailRecords];
     uint32_t next_failure;
     uint64_t mmu_faults, timeouts, last_failure; /* read without q.lock by query_perf_stats */
+    uint64_t last_failure_job, last_failure_words[3], soft_fault[4]; /* the same */
     struct {                                     /* report_stuck_rcl's, worker thread only */
         uint8_t rcl[2048], list[256], near[96];
         char text[1024];
@@ -2467,6 +2473,8 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
     bool own = false;
     if ((n.hsts & kHubIntMmuErr) != 0u && n.regs) {
         flags |= MALUM_FAILF_VA;
+        if (n.hsts & kHubIntMmuWrv) flags |= MALUM_FAILF_WRITE;
+        if (n.hsts & kHubIntMmuCap) flags |= MALUM_FAILF_CAP;
         kpi_IOLockLock(g.lock);
         const BoEntry *bo = nullptr;
         flags |= classify_va_locked(va, job, handle, rel, bo);
@@ -2484,7 +2492,11 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
         rel = n.where_offset;
     }
     r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs) | (uint64_t{soft_faults & 0xffu} << 8);
-    r.words[1] = (flags & MALUM_FAILF_VA) ? va : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca : n.ct1ca;
+    /* compute and TFU jobs have no control list */
+    r.words[1] = (flags & MALUM_FAILF_VA)             ? va
+                 : job.type != kJobCl                 ? 0u
+                 : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca
+                                                      : n.ct1ca;
     r.words[2] = handle | (uint64_t{rel} << 32);
     r.words[3] = n.phase_us;
 
@@ -2787,6 +2799,22 @@ void remember_failure_locked(const FailRecord &r) noexcept {
     if (mmu_failure(reason)) __atomic_add_fetch(&s.mmu_faults, 1ULL, __ATOMIC_RELAXED);
     if (timeout_failure(reason)) __atomic_add_fetch(&s.timeouts, 1ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&s.last_failure, r.words[0], __ATOMIC_RELAXED);
+    __atomic_store_n(&s.last_failure_job, r.seqno, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < 3u; ++i)
+        __atomic_store_n(&s.last_failure_words[i], r.words[i + 1u], __ATOMIC_RELAXED);
+}
+
+/* Before the job's buffers are unpinned, so that the one at the address is still there. */
+void remember_soft_fault(const QueuedJob &job, uint64_t address, uint32_t phase) noexcept {
+    uint32_t handle = 0u, rel = 0u;
+    const BoEntry *bo = nullptr;
+    kpi_IOLockLock(g.lock);
+    const uint32_t flags = classify_va_locked(address, job, handle, rel, bo);
+    kpi_IOLockUnlock(g.lock);
+    const SoftFaultReport r = soft_fault_report(job.seqno, address, handle, rel, flags, phase);
+    const uint64_t words[4] = {r.seqno, r.address, r.buffer, r.flags};
+    for (uint32_t i = 0; i < 4u; ++i)
+        __atomic_store_n(&q.storage->soft_fault[i], words[i], __ATOMIC_RELAXED);
 }
 
 inline uint64_t recovery_count() noexcept {
@@ -2967,7 +2995,8 @@ void worker_thread(void *) noexcept {
 
         bool paired = false;
         bool ok = !job.cancelled && g.online;
-        uint32_t reset_flags = 0u, soft_faults = 0u;
+        uint32_t reset_flags = 0u, soft_faults = 0u, soft_phase = 0u;
+        uint64_t soft_address = 0u;
         if (!job.cancelled && !g.online) note_failure(cur_bcl.note, MALUM_FAIL_OFFLINE, 0u, 0u, 0u);
         if (ok) {
             kpi_IOLockLock(g.hw_lock);
@@ -2977,9 +3006,10 @@ void worker_thread(void *) noexcept {
             g.soft.begin(job.seqno);
             if (job.type == kJobTfu || job.type == kJobCsd) {
                 uint64_t dt = 0;
-                ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt) : submit_csd_locked(job.csd, &dt);
-                /* their own FAIL lines carry the registers, read before the reset */
-                if (!ok) cur_bcl.note.reason = job.type == kJobTfu ? MALUM_FAIL_TFU : MALUM_FAIL_CSD;
+                ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt, &cur_bcl.note)
+                                         : submit_csd_locked(job.csd, &dt, &cur_bcl.note);
+                if (!ok && !cur_bcl.note.reason)
+                    cur_bcl.note.reason = job.type == kJobTfu ? MALUM_FAIL_TFU : MALUM_FAIL_CSD;
             } else {
                 /* a binning that ran ahead and failed was followed by a reset already */
                 bool did_reset = !cur_bcl.ok;
@@ -3254,11 +3284,14 @@ void worker_thread(void *) noexcept {
             if (recovery_count() != resets_before) reset_flags |= MALUM_FAILF_RESET;
             if (g.recovery.blocked()) reset_flags |= MALUM_FAILF_BLOCKED;
             soft_faults = g.soft.reported();
+            soft_address = g.soft.address;
+            soft_phase = g.soft.phase;
             v3d_svc::charge_client(job.owner, busy_locked() - busy);
             kpi_IOLockUnlock(g.hw_lock);
         } else {
             retire_tiles(cur_bcl, true);
         }
+        if (soft_faults) remember_soft_fault(job, soft_address, soft_phase);
         const bool failed = !ok && !job.cancelled;
         const FailRecord why =
             failed ? describe_failure(job, cur_bcl.note, reset_flags, soft_faults) : FailRecord{};
@@ -3597,6 +3630,11 @@ void query_perf_stats(PerfStats &out) noexcept {
         out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);
         out.timeout_jobs = __atomic_load_n(&s->timeouts, __ATOMIC_RELAXED);
         out.last_failure = __atomic_load_n(&s->last_failure, __ATOMIC_RELAXED);
+        out.last_failure_job = __atomic_load_n(&s->last_failure_job, __ATOMIC_RELAXED);
+        for (uint32_t i = 0; i < 3u; ++i)
+            out.last_failure_words[i] = __atomic_load_n(&s->last_failure_words[i], __ATOMIC_RELAXED);
+        for (uint32_t i = 0; i < 4u; ++i)
+            out.soft_fault_last[i] = __atomic_load_n(&s->soft_fault[i], __ATOMIC_RELAXED);
     }
 }
 
