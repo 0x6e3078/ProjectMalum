@@ -364,6 +364,65 @@ int main() {
 """
         _compile_and_run_cpp(cpp_src, "test_mali_uapi")
 
+    def test_mali_comp_abi_and_compiled_valhall_programs(self) -> None:
+        gen_hdr = ROOT / "build/graphics/out-mali/generated/malum_mali_programs.h"
+        has_gen = gen_hdr.is_file()
+        cpp_src = (
+            '#include "mali_comp_abi.h"\n'
+            + ('#include "malum_mali_programs.h"\n' if has_gen else "")
+            + r"""
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+int main() {
+    CHECK(sizeof(MaliClearBgra8Args) % 8u == 0u);
+    CHECK(sizeof(MaliClearRgba16fArgs) % 8u == 0u);
+    CHECK(sizeof(MaliBlit16fToBgra8Args) % 8u == 0u);
+    CHECK(sizeof(MaliQuadArgs) % 8u == 0u);
+"""
+            + (
+                r"""
+    const MaliCompiledProgram *progs[5] = {
+        &k_mali_clear_bgra8_prog,
+        &k_mali_clear_rgba16f_prog,
+        &k_mali_blit_16f_to_bgra8_prog,
+        &k_mali_quad_bgra8_prog,
+        &k_mali_quad_rgba16f_prog,
+    };
+    const uint32_t exp_fau[5] = {
+        sizeof(MaliClearBgra8Args) / 8u,
+        sizeof(MaliClearRgba16fArgs) / 8u,
+        sizeof(MaliBlit16fToBgra8Args) / 8u,
+        sizeof(MaliQuadArgs) / 8u,
+        sizeof(MaliQuadArgs) / 8u,
+    };
+    for (int i = 0; i < 5; ++i) {
+        CHECK(progs[i]->code != nullptr && progs[i]->qwords >= 16u);
+        CHECK(progs[i]->tls_size == 0u);
+        CHECK(progs[i]->preload == 0x3000u);
+        CHECK(progs[i]->reg_alloc == 0u || progs[i]->reg_alloc == 2u);
+        CHECK(progs[i]->fau_slots == exp_fau[i]);
+        CHECK(progs[i]->wg_x == 16u && progs[i]->wg_y == 8u && progs[i]->wg_z == 1u);
+    }
+"""
+                if has_gen
+                else ""
+            )
+            + "    return 0;\n}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_mali_comp.cpp"
+            src.write_text(cpp_src)
+            inc_flags = [f"-I{ROOT / 'malum-metal/mali'}"]
+            if has_gen:
+                inc_flags.append(f"-I{gen_hdr.parent}")
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_mali_comp_{tag}"
+                subprocess.run(
+                    ["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, *inc_flags, str(src), "-o", str(exe)],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
