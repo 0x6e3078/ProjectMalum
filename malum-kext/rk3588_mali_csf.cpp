@@ -1,13 +1,14 @@
-/* Radxa ROCK 5B (RK3588) ARM Mali-G610 Milestone B3: AS1 VM + CSG0/CS0 ring + Valhall Compute.
+/* Radxa ROCK 5B (RK3588) ARM Mali-G610 Milestone B3/B4a: AS1 VM + CSG0/CS0 ring + Valhall Compute.
  *
- * Sets up GPU address space AS1, binds CSG0 + CS0 over CSF_DOORBELL(1), dispatches a Mesa-26.3.2
- * assembled Valhall Gen 10 compute shader across 4 workgroups x 16 threads (64 threads), flushes
- * L2/LSC caches, awaits the SYNC_ADD64 fence, and verifies every output word read back from RAM.
+ * Sets up GPU address space AS1, binds CSG0 + CS0 over CSF_DOORBELL(1), verifies a Mesa-26.3.2
+ * assembled Valhall Gen 10 compute shader across 4 workgroups x 16 threads (64 threads) at boot,
+ * and exposes live AS1 page-table edit + CS0 circular ring submission helpers for userspace B4a.
  */
 
 #include "rk3588_mali_csf_proto.hpp"
 #include "rk3588_mali_fw_proto.hpp"
 #include "rk3588_mali_proto.hpp"
+#include "rk3588_mali_uapi.h"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::rk3588_mali {
@@ -16,12 +17,15 @@ namespace ravyn::rk3588_mali {
 bool map_as0_range(const MmioRegion &gpu, uint64_t va, uint64_t pa, uint32_t bytes, bool wr, bool ex,
                    bool nc) noexcept;
 bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_bits) noexcept;
+bool flush_as_pt(const MmioRegion &gpu, uint32_t as) noexcept;
 void ring_glb_doorbell() noexcept;
 uint8_t *fw_shared_va(uint32_t &out_size) noexcept;
 
 namespace {
 
 inline constexpr uint32_t kIOMapWriteThruCache = 0x00000200u;
+inline constexpr uint32_t kMaxPtChunks = 128u;   /* Up to 128 x 16 KiB = 512 x 4 KiB extra LPAE tables (~1 GiB VA) */
+inline constexpr uint32_t kMaxPtTables = (kMaliAs1PtBytes / kMaliPageSize) + kMaxPtChunks * 4u;
 
 struct PhysMapping {
     IOMemoryDescriptor *md = nullptr;
@@ -44,61 +48,185 @@ struct PhysMapping {
     }
 };
 
-PhysMapping g_as1_pt{};
-PhysMapping g_csg0_suspend{};
-PhysMapping g_cs0_io{};
-PhysMapping g_work{};
-MmioRegion g_doorbell1{};
+struct PtTableEntry {
+    uint64_t pa;
+    uint64_t *va;
+    bool cached;
+};
 
 struct As1PtPool {
-    uint8_t *va_base;
-    uint64_t pa_base;
-    uint32_t max_pages;
-    uint32_t used_pages;
+    uint8_t *low_va = nullptr;
+    uint64_t low_pa = 0ULL;
+    uint32_t low_max = 0u;
+    uint32_t low_used = 0u;
 
-    uint64_t *alloc_table(uint64_t &out_pa) noexcept {
-        if (used_pages >= max_pages) return nullptr;
-        const uint32_t idx = used_pages++;
-        out_pa = pa_base + static_cast<uint64_t>(idx) * kMaliPageSize;
-        auto *tbl = reinterpret_cast<uint64_t *>(va_base + static_cast<size_t>(idx) * kMaliPageSize);
+    IOBufferMemoryDescriptor **chunks = nullptr;
+    uint32_t chunk_count = 0u;
+    uint8_t *chunk_va = nullptr;
+    uint64_t chunk_pa = 0ULL;
+    uint32_t chunk_sub = 4u; /* 4 x 4 KiB Mali tables per 16 KiB host page */
+
+    PtTableEntry *tables = nullptr;
+    uint32_t table_count = 0u;
+
+    bool init(uint8_t *va_base, uint64_t pa_base, uint32_t max_low_pages) noexcept {
+        low_va = va_base;
+        low_pa = pa_base;
+        low_max = max_low_pages;
+        low_used = 0u;
+        chunk_count = 0u;
+        chunk_va = nullptr;
+        chunk_pa = 0ULL;
+        chunk_sub = 4u;
+        table_count = 0u;
+        if (!chunks) chunks = static_cast<IOBufferMemoryDescriptor **>(kpi_IOMallocData(sizeof(*chunks) * kMaxPtChunks));
+        if (!tables) tables = static_cast<PtTableEntry *>(kpi_IOMallocData(sizeof(*tables) * kMaxPtTables));
+        if (!chunks || !tables) return false;
+        mem_zero(chunks, sizeof(*chunks) * kMaxPtChunks);
+        mem_zero(tables, sizeof(*tables) * kMaxPtTables);
+        return true;
+    }
+
+    uint64_t *alloc_table(uint64_t &out_pa, bool &out_cached) noexcept {
+        if (table_count >= kMaxPtTables) return nullptr;
+        uint64_t *tbl = nullptr;
+        if (low_used < low_max) {
+            const uint32_t idx = low_used++;
+            out_pa = low_pa + static_cast<uint64_t>(idx) * kMaliPageSize;
+            tbl = reinterpret_cast<uint64_t *>(low_va + static_cast<size_t>(idx) * kMaliPageSize);
+            out_cached = false;
+        } else {
+            if (chunk_sub >= 4u) {
+                if (chunk_count >= kMaxPtChunks) return nullptr;
+                auto *bmd = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
+                if (!bmd) return nullptr;
+                auto *md = reinterpret_cast<IOMemoryDescriptor *>(bmd);
+                if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) != kIOReturnSuccess) {
+                    kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+                    return nullptr;
+                }
+                IOByteCount seg_len = 0u;
+                const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, 0u, &seg_len, 0u);
+                void *kv = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd);
+                if (!pa || !kv || seg_len < kHostPageSize || (pa & (kHostPageSize - 1u)) != 0ULL) {
+                    kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+                    kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
+                    return nullptr;
+                }
+                chunks[chunk_count++] = bmd;
+                chunk_va = static_cast<uint8_t *>(kv);
+                chunk_pa = pa;
+                chunk_sub = 0u;
+            }
+            const uint32_t sub = chunk_sub++;
+            out_pa = chunk_pa + static_cast<uint64_t>(sub) * kMaliPageSize;
+            tbl = reinterpret_cast<uint64_t *>(chunk_va + static_cast<size_t>(sub) * kMaliPageSize);
+            out_cached = true;
+        }
         for (uint32_t i = 0u; i < 512u; ++i) tbl[i] = 0ULL;
+        if (out_cached) cpu_cache_clean_inv(tbl, kMaliPageSize);
+        tables[table_count++] = {out_pa, tbl, out_cached};
         return tbl;
     }
 
-    uint64_t *pa_to_table(uint64_t pa) const noexcept {
-        if (pa < pa_base) return nullptr;
-        const uint64_t off = pa - pa_base;
-        if (off >= static_cast<uint64_t>(max_pages) * kMaliPageSize || (off & (kMaliPageSize - 1u)) != 0ULL) {
-            return nullptr;
+    bool find_table(uint64_t pa, uint64_t *&out_va, bool &out_cached) const noexcept {
+        if (pa >= low_pa && pa < low_pa + static_cast<uint64_t>(low_used) * kMaliPageSize) {
+            const uint64_t off = pa - low_pa;
+            if ((off & (kMaliPageSize - 1u)) != 0ULL) return false;
+            out_va = reinterpret_cast<uint64_t *>(low_va + static_cast<size_t>(off));
+            out_cached = false;
+            return true;
         }
-        return reinterpret_cast<uint64_t *>(va_base + static_cast<size_t>(off));
+        for (uint32_t i = low_used; i < table_count; ++i) {
+            if (tables[i].pa == pa) {
+                out_va = tables[i].va;
+                out_cached = tables[i].cached;
+                return true;
+            }
+        }
+        return false;
     }
 
-    bool map_page_4k(uint64_t *l0, uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept {
+    static void store_pte(uint64_t *slot, uint64_t val, bool cached) noexcept {
+        *slot = val;
+        if (cached) cpu_cache_clean_inv(slot, sizeof(uint64_t));
+    }
+
+    bool map_page_4k(uint64_t *l0, bool l0_cached, uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept {
         uint64_t *tbl = l0;
+        bool tbl_cached = l0_cached;
         for (uint32_t lvl = 0u; lvl < 3u; ++lvl) {
             const uint32_t idx = lpae_level_index(va, lvl);
             const uint64_t entry = tbl[idx];
             if ((entry & 0x3ULL) != 0x3ULL) {
                 uint64_t next_pa = 0ULL;
-                uint64_t *next_tbl = alloc_table(next_pa);
+                bool next_cached = false;
+                uint64_t *next_tbl = alloc_table(next_pa, next_cached);
                 if (!next_tbl) return false;
-                tbl[idx] = lpae_table_desc(next_pa);
+                store_pte(&tbl[idx], lpae_table_desc(next_pa), tbl_cached);
                 tbl = next_tbl;
+                tbl_cached = next_cached;
             } else {
-                tbl = pa_to_table(entry & 0x0000FFFFFFFFF000ULL);
-                if (!tbl) return false;
+                uint64_t *next_tbl = nullptr;
+                bool next_cached = false;
+                if (!find_table(entry & 0x0000FFFFFFFFF000ULL, next_tbl, next_cached)) return false;
+                tbl = next_tbl;
+                tbl_cached = next_cached;
             }
         }
-        tbl[lpae_level_index(va, 3u)] = lpae_page_desc(pa, wr, ex, nc);
+        store_pte(&tbl[lpae_level_index(va, 3u)], lpae_page_desc(pa, wr, ex, nc), tbl_cached);
         return true;
     }
+
+    void unmap_page_4k(uint64_t *l0, bool l0_cached, uint64_t va) noexcept {
+        uint64_t *tbl = l0;
+        bool tbl_cached = l0_cached;
+        for (uint32_t lvl = 0u; lvl < 3u; ++lvl) {
+            const uint32_t idx = lpae_level_index(va, lvl);
+            const uint64_t entry = tbl[idx];
+            if ((entry & 0x3ULL) != 0x3ULL) return;
+            uint64_t *next_tbl = nullptr;
+            bool next_cached = false;
+            if (!find_table(entry & 0x0000FFFFFFFFF000ULL, next_tbl, next_cached)) return;
+            tbl = next_tbl;
+            tbl_cached = next_cached;
+        }
+        store_pte(&tbl[lpae_level_index(va, 3u)], 0ULL, tbl_cached);
+    }
 };
+
+PhysMapping g_as1_pt_mem{};
+PhysMapping g_csg0_suspend{};
+PhysMapping g_cs0_io{};
+PhysMapping g_work{};
+MmioRegion g_doorbell1{};
+
+As1PtPool g_as1_pool{};
+uint64_t *g_as1_l0 = nullptr;
+bool g_as1_l0_cached = false;
+const MmioRegion *g_gpu_mmio = nullptr;
+const volatile CsgOutputIface *g_csg0_out = nullptr;
+const volatile CsOutputIface *g_cs0_out = nullptr;
+volatile RingbufInputIface *g_rb_in = nullptr;
+const volatile RingbufOutputIface *g_rb_out = nullptr;
+IOLock *g_cs0_lock = nullptr;
+uint64_t g_ring_insert = 0ULL;
+uint64_t g_sync_seq = 0ULL;
+uint64_t g_submit_count = 0ULL;
+uint64_t g_fault_count = 0ULL;
+bool g_csf_ready = false;
 
 inline uint32_t nc_rd32(const volatile uint32_t *p) noexcept {
     const uint32_t v = *p;
     __asm__ volatile("dsb ld" ::: "memory");
     return v;
+}
+
+inline uint64_t nc_rd64(const volatile uint32_t *lo, const volatile uint32_t *hi) noexcept {
+    const uint32_t l = *lo;
+    const uint32_t h = *hi;
+    __asm__ volatile("dsb ld" ::: "memory");
+    return static_cast<uint64_t>(l) | (static_cast<uint64_t>(h) << 32);
 }
 
 inline void nc_wr32(volatile uint32_t *p, uint32_t v) noexcept {
@@ -118,18 +246,149 @@ void log_cs_diag(const MmioRegion &gpu, const volatile CsgOutputIface *csg_out,
                  const volatile CsOutputIface *cs_out, const volatile RingbufOutputIface *rb_out) noexcept {
     const uint64_t as1_fa = static_cast<uint64_t>(gpu.rd32(mmu_as_reg(1u, kAsFaultaddrLo))) |
                             (static_cast<uint64_t>(gpu.rd32(mmu_as_reg(1u, kAsFaultaddrHi))) << 32);
-    const uint64_t cmd_ptr = static_cast<uint64_t>(nc_rd32(&cs_out->status_cmd_ptr_lo)) |
-                             (static_cast<uint64_t>(nc_rd32(&cs_out->status_cmd_ptr_hi)) << 32);
-    klog("[RK3588-MALI] B3 diag: csg_ack=0x%x csg_st=0x%x cs_ack=0x%x cmd_ptr=0x%llx blk=0x%x "
-         "fault=0x%x fatal=0x%x ext=%u act=%u mmu_raw=0x%x as1_fst=0x%x as1_fa=0x%llx\n",
+    const uint64_t cmd_ptr = nc_rd64(&cs_out->status_cmd_ptr_lo, &cs_out->status_cmd_ptr_hi);
+    klog("[RK3588-MALI] CSF diag: csg_ack=0x%x csg_st=0x%x cs_ack=0x%x cmd_ptr=0x%llx blk=0x%x "
+         "fault=0x%x fatal=0x%x ext=%llu ins=%llu act=%u mmu_raw=0x%x as1_fst=0x%x as1_fa=0x%llx\n",
          nc_rd32(&csg_out->ack), nc_rd32(&csg_out->status_state), nc_rd32(&cs_out->ack),
          static_cast<unsigned long long>(cmd_ptr), nc_rd32(&cs_out->status_blocked_reason),
-         nc_rd32(&cs_out->fault), nc_rd32(&cs_out->fatal), nc_rd32(&rb_out->extract_lo),
-         nc_rd32(&rb_out->active), gpu.rd32(kMmuIntRawstat), gpu.rd32(mmu_as_reg(1u, kAsFaultstatus)),
+         nc_rd32(&cs_out->fault), nc_rd32(&cs_out->fatal),
+         static_cast<unsigned long long>(nc_rd64(&rb_out->extract_lo, &rb_out->extract_hi)),
+         static_cast<unsigned long long>(g_ring_insert), nc_rd32(&rb_out->active),
+         gpu.rd32(kMmuIntRawstat), gpu.rd32(mmu_as_reg(1u, kAsFaultstatus)),
          static_cast<unsigned long long>(as1_fa));
 }
 
+void write_ring_qword(uint64_t byte_pos, uint64_t insn) noexcept {
+    const uint32_t off = static_cast<uint32_t>(byte_pos & (kGpuCs0RingBytes - 1u));
+    auto *slot = reinterpret_cast<volatile uint64_t *>(g_work.va + kWorkRingOff + off);
+    *slot = insn;
+}
+
+uint64_t now_us() noexcept {
+    uint64_t ns = 0ULL;
+    kpi_absolutetime_to_nanoseconds(kpi_mach_absolute_time(), &ns);
+    return ns / 1000ULL;
+}
+
+bool wait_sync_seq_locked(uint64_t target_seq, uint32_t timeout_us, uint32_t &out_elapsed_us) noexcept {
+    const auto *sync_lo = reinterpret_cast<const volatile uint32_t *>(g_work.va + kWorkSyncOff);
+    const auto *sync_hi = sync_lo + 1;
+    const uint64_t t0 = now_us();
+    uint32_t waited_fallback = 0u;
+    for (;;) {
+        if (nc_rd64(sync_lo, sync_hi) >= target_seq) {
+            const uint64_t dt = now_us() - t0;
+            out_elapsed_us = (dt <= 0xFFFFFFFFULL) ? static_cast<uint32_t>(dt) : 0xFFFFFFFFu;
+            return true;
+        }
+        const uint64_t dt = now_us() - t0;
+        if (dt >= timeout_us || waited_fallback >= timeout_us) {
+            out_elapsed_us = timeout_us;
+            return false;
+        }
+        kpi_IODelay(20u);
+        waited_fallback += 20u;
+    }
+}
+
 } // namespace
+
+bool csf_ready() noexcept { return g_csf_ready; }
+uint64_t csf_submit_count() noexcept { return __atomic_load_n(&g_submit_count, __ATOMIC_RELAXED); }
+uint64_t csf_fault_count() noexcept { return __atomic_load_n(&g_fault_count, __ATOMIC_RELAXED); }
+
+void drain_cs0() noexcept {
+    if (!g_cs0_lock) return;
+    kpi_IOLockLock(g_cs0_lock);
+    kpi_IOLockUnlock(g_cs0_lock);
+}
+
+bool as1_map_page_4k(uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept {
+    if (!g_as1_l0 || (va & (kMaliPageSize - 1u)) != 0ULL || (pa & (kMaliPageSize - 1u)) != 0ULL) return false;
+    return g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, va, pa, wr, ex, nc);
+}
+
+void as1_unmap_page_4k(uint64_t va) noexcept {
+    if (!g_as1_l0 || (va & (kMaliPageSize - 1u)) != 0ULL) return;
+    g_as1_pool.unmap_page_4k(g_as1_l0, g_as1_l0_cached, va);
+}
+
+bool as1_flush_pt() noexcept {
+    if (!g_gpu_mmio) return false;
+    __asm__ volatile("dsb sy" ::: "memory");
+    return flush_as_pt(*g_gpu_mmio, 1u);
+}
+
+/* Lock order: callers in rk3588_mali_vm.cpp must NOT hold the VM lock across submit_cs0_commands()
+ * (or only acquire g_cs0_lock after releasing/never nesting VM lock inside CS0 lock). */
+bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us, uint64_t &out_seqno,
+                         uint32_t &out_elapsed_us) noexcept {
+    if (!g_csf_ready || !g_gpu_mmio || !cmds || cmd_count == 0u || cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
+        return false;
+    }
+    if (timeout_us == 0u || timeout_us > MALUM_MALI_MAX_TIMEOUT_US) timeout_us = 1000000u;
+
+    if (!g_cs0_lock) g_cs0_lock = kpi_IOLockAlloc();
+    if (g_cs0_lock) kpi_IOLockLock(g_cs0_lock);
+
+    /* Epilogue drains all user scoreboards, cleans+invalidates L2/LSC, and increments kGpuSyncVa. */
+    const uint64_t epilogue[8] = {
+        cs_wait(0xFFFFu),
+        cs_move32(40u, 0u),
+        cs_flush_cache2(3u, 3u, 2u, 0u, 40u, 1u),
+        cs_wait(1u << 1),
+        cs_move48(42u, kGpuSyncVa),
+        cs_move32(44u, 1u),
+        cs_move32(45u, 0u),
+        cs_sync_add64(0u, 0u, 44u, 42u, 0u),
+    };
+
+    const uint32_t raw_insns = cmd_count + 8u;
+    const uint32_t padded_insns = (raw_insns + 7u) & ~7u; /* 64-byte cache-line multiple */
+    const uint32_t total_bytes = padded_insns * 8u;
+
+    uint64_t pos = g_ring_insert;
+    for (uint32_t i = 0u; i < cmd_count; ++i) {
+        write_ring_qword(pos, cmds[i]);
+        pos += 8u;
+    }
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        write_ring_qword(pos, epilogue[i]);
+        pos += 8u;
+    }
+    for (uint32_t i = raw_insns; i < padded_insns; ++i) {
+        write_ring_qword(pos, 0ULL); /* CSF NOP */
+        pos += 8u;
+    }
+
+    const uint64_t target_seq = g_sync_seq + 1ULL;
+    const uint64_t next_insert = g_ring_insert + total_bytes;
+
+    __asm__ volatile("dsb st" ::: "memory");
+    const uint64_t cur_ext = nc_rd64(&g_rb_out->extract_lo, &g_rb_out->extract_hi);
+    nc_wr64(&g_rb_in->extract_lo, &g_rb_in->extract_hi, cur_ext);
+    nc_wr64(&g_rb_in->insert_lo, &g_rb_in->insert_hi, next_insert);
+    g_ring_insert = next_insert;
+    g_doorbell1.wr32(0u, 1u);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    uint32_t elapsed_us = 0u;
+    const bool ok = wait_sync_seq_locked(target_seq, timeout_us, elapsed_us);
+    if (ok) {
+        g_sync_seq = target_seq;
+        __atomic_add_fetch(&g_submit_count, 1ULL, __ATOMIC_RELAXED);
+        out_seqno = target_seq;
+        out_elapsed_us = elapsed_us;
+    } else {
+        __atomic_add_fetch(&g_fault_count, 1ULL, __ATOMIC_RELAXED);
+        klog("[RK3588-MALI] CS0 submit timeout/fault (seq=%llu, cmds=%u, timeout=%uus)\n",
+             static_cast<unsigned long long>(target_seq), cmd_count, timeout_us);
+        log_cs_diag(*g_gpu_mmio, g_csg0_out, g_cs0_out, g_rb_out);
+    }
+
+    if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
+    return ok;
+}
 
 bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
     if (!info.fw_booted || !info.fw_ping_ok) return false;
@@ -177,7 +436,8 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
     const auto *cs0_out = reinterpret_cast<const volatile CsOutputIface *>(shared + (cs0_out_va - kCsfMcuSharedVa));
 
     const uint32_t susp_aligned = (suspend_sz + kMaliPageSize - 1u) & ~(kMaliPageSize - 1u);
-    if (!g_as1_pt.init(kMaliAs1PtPhys, kMaliAs1PtBytes) || !g_csg0_suspend.init(kMaliCsg0SuspendPhys, susp_aligned) ||
+    if (!g_as1_pt_mem.init(kMaliAs1PtPhys, kMaliAs1PtBytes) ||
+        !g_csg0_suspend.init(kMaliCsg0SuspendPhys, susp_aligned) ||
         !g_cs0_io.init(kMaliCs0IoPhys, kMaliCs0IoBytes) || !g_work.init(kMaliWorkPhys, kMaliWorkBytes) ||
         !g_doorbell1.map(kMaliPhys + kCsfDoorbell1Offset, kMaliPageSize)) {
         klog("[RK3588-MALI] B3 failed to map AS1/CSG0/CS0/doorbell1 apertures\n");
@@ -211,15 +471,15 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
     nc_wr64(&fau_dst[0], &fau_dst[1], kGpuOutVa);
 
     /* Build AS1 4-level LPAE page table and enable AS1. */
-    As1PtPool pt{g_as1_pt.va, g_as1_pt.pa, kMaliAs1PtBytes / kMaliPageSize, 0u};
+    if (!g_as1_pool.init(g_as1_pt_mem.va, g_as1_pt_mem.pa, kMaliAs1PtBytes / kMaliPageSize)) return false;
     uint64_t as1_l0_pa = 0ULL;
-    uint64_t *as1_l0 = pt.alloc_table(as1_l0_pa);
-    if (!as1_l0) return false;
-    if (!pt.map_page_4k(as1_l0, kGpuCs0RingVa, kMaliWorkPhys + kWorkRingOff, true, false, true) ||
-        !pt.map_page_4k(as1_l0, kGpuSyncVa, kMaliWorkPhys + kWorkSyncOff, true, false, true) ||
-        !pt.map_page_4k(as1_l0, kGpuShaderVa, kMaliWorkPhys + kWorkShaderOff, false, true, false) ||
-        !pt.map_page_4k(as1_l0, kGpuDescVa, kMaliWorkPhys + kWorkDescOff, true, false, true) ||
-        !pt.map_page_4k(as1_l0, kGpuOutVa, kMaliWorkPhys + kWorkOutOff, true, false, true)) {
+    g_as1_l0 = g_as1_pool.alloc_table(as1_l0_pa, g_as1_l0_cached);
+    if (!g_as1_l0) return false;
+    if (!as1_map_page_4k(kGpuCs0RingVa, kMaliWorkPhys + kWorkRingOff, true, false, true) ||
+        !as1_map_page_4k(kGpuSyncVa, kMaliWorkPhys + kWorkSyncOff, true, false, true) ||
+        !as1_map_page_4k(kGpuShaderVa, kMaliWorkPhys + kWorkShaderOff, false, true, false) ||
+        !as1_map_page_4k(kGpuDescVa, kMaliWorkPhys + kWorkDescOff, true, false, true) ||
+        !as1_map_page_4k(kGpuOutVa, kMaliWorkPhys + kWorkOutOff, true, false, true)) {
         klog("[RK3588-MALI] B3 failed to build AS1 page table\n");
         return false;
     }
@@ -277,7 +537,16 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
         return false;
     }
 
-    /* Emit Valhall v10 compute command stream into CS0 ringbuf. */
+    /* Persist live CS0 state so both B3 self-test and B4a userspace submits share one ring. */
+    g_gpu_mmio = &gpu;
+    g_csg0_out = csg0_out;
+    g_cs0_out = cs0_out;
+    g_rb_in = rb_in;
+    g_rb_out = rb_out;
+    g_ring_insert = 0ULL;
+    g_sync_seq = 0ULL;
+    g_csf_ready = true;
+
     const uint64_t fau_ptr = (kGpuDescVa + kDescFauOff) | (1ULL << 56); /* 1 x 64-bit FAU slot */
     const uint64_t cmds[] = {
         cs_req_resource(true, false, false, false),
@@ -295,38 +564,14 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
         cs_move32(kSrJobSizeX, kB3TestJobsX),
         cs_move32(kSrJobSizeY, 1u),
         cs_move32(kSrJobSizeZ, 1u),
-        cs_run_compute(1u, 0u), /* task_inc=1, axis=X -> signals EP scoreboard 0 */
-        cs_move32(40u, 0u),     /* latest_flush_id = 0 -> unconditional flush */
-        cs_flush_cache2(3u, 3u, 2u, 1u << 0, 40u, 1u), /* waits slot 0, signals slot 1 */
-        cs_wait(1u << 1),
-        cs_move48(42u, kGpuSyncVa),
-        cs_move32(44u, 1u),
-        cs_move32(45u, 0u),
-        /* wait_mask == 0 executes synchronously; signal_slot must be 0 (Mesa cs_builder.h). */
-        cs_sync_add64(0u, 0u, 44u, 42u, 0u),
+        cs_run_compute(1u, 0u),
     };
-    const uint32_t cmd_bytes = static_cast<uint32_t>(sizeof(cmds));
-    auto *ring_dst = reinterpret_cast<volatile uint64_t *>(g_work.va + kWorkRingOff);
-    for (size_t i = 0u; i < sizeof(cmds) / sizeof(cmds[0]); ++i) ring_dst[i] = cmds[i];
 
-    nc_wr64(&rb_in->insert_lo, &rb_in->insert_hi, cmd_bytes);
-    g_doorbell1.wr32(0u, 1u);
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    const auto *sync_lo = reinterpret_cast<const volatile uint32_t *>(g_work.va + kWorkSyncOff);
+    uint64_t seqno = 0ULL;
     uint32_t elapsed_us = 0u;
-    bool done = false;
-    for (uint32_t i = 0u; i < 5000u; ++i) {
-        if (nc_rd32(sync_lo) == 1u) {
-            done = true;
-            elapsed_us = i * 100u;
-            break;
-        }
-        kpi_IODelay(100u);
-    }
-    if (!done) {
-        klog("[RK3588-MALI] B3 compute dispatch timeout!\n");
-        log_cs_diag(gpu, csg0_out, cs0_out, rb_out);
+    if (!submit_cs0_commands(cmds, static_cast<uint32_t>(sizeof(cmds) / sizeof(cmds[0])), 500000u, seqno,
+                             elapsed_us)) {
+        g_csf_ready = false;
         return false;
     }
 
@@ -346,12 +591,14 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
     const uint32_t guard_word = nc_rd32(&out_words[kB3TestThreads]);
     const bool ok = (matched == kB3TestThreads) && (guard_word == 0u);
     info.compute_verified = ok;
+    if (!ok) g_csf_ready = false;
 
     if (ok) {
         klog("[RK3588-MALI] COMPUTE SELF-TEST PASSED (B3)! %u/%u Valhall threads verified "
-             "(0x%08x..0x%08x) extract=%u/%u ~%u us\n",
+             "(0x%08x..0x%08x) extract=%llu/%llu ~%u us\n",
              matched, kB3TestThreads, nc_rd32(&out_words[0]), nc_rd32(&out_words[kB3TestThreads - 1u]),
-             nc_rd32(&rb_out->extract_lo), cmd_bytes, elapsed_us);
+             static_cast<unsigned long long>(nc_rd64(&rb_out->extract_lo, &rb_out->extract_hi)),
+             static_cast<unsigned long long>(g_ring_insert), elapsed_us);
     } else {
         klog("[RK3588-MALI] COMPUTE SELF-TEST MISMATCH (B3): %u/%u matched (first bad [%u]=0x%08x guard=0x%08x)\n",
              matched, kB3TestThreads, first_bad_idx, first_bad_val, guard_word);

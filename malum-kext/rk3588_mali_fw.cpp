@@ -176,6 +176,13 @@ bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_b
     return true;
 }
 
+bool flush_as_pt(const MmioRegion &gpu, uint32_t as) noexcept {
+    if (!wait_as_ready(gpu, as)) return false;
+    wr64_pair(gpu, mmu_as_reg(as, kAsLockaddrLo), mmu_as_reg(as, kAsLockaddrHi), kAsLockFullSpace);
+    if (!write_as_cmd(gpu, as, kAsCmdLock)) return false;
+    return write_as_cmd(gpu, as, kAsCmdFlushPt) && wait_as_ready(gpu, as);
+}
+
 bool map_as0_range(const MmioRegion &gpu, uint64_t va, uint64_t pa, uint32_t bytes, bool wr, bool ex,
                    bool nc) noexcept {
     if (!g_as0_l0 || bytes == 0u || (va & (kMaliPageSize - 1u)) != 0ULL || (pa & (kMaliPageSize - 1u)) != 0ULL ||
@@ -186,10 +193,7 @@ bool map_as0_range(const MmioRegion &gpu, uint64_t va, uint64_t pa, uint32_t byt
         if (!g_as0_pt.map_page_4k(g_as0_l0, va + off, pa + off, wr, ex, nc)) return false;
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    if (!wait_as_ready(gpu, 0u)) return false;
-    wr64_pair(gpu, mmu_as_reg(0u, kAsLockaddrLo), mmu_as_reg(0u, kAsLockaddrHi), kAsLockFullSpace);
-    if (!write_as_cmd(gpu, 0u, kAsCmdLock)) return false;
-    return write_as_cmd(gpu, 0u, kAsCmdFlushPt) && wait_as_ready(gpu, 0u);
+    return flush_as_pt(gpu, 0u);
 }
 
 void ring_glb_doorbell() noexcept {

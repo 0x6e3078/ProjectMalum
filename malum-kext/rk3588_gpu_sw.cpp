@@ -12,12 +12,30 @@
  */
 
 #include "rk3588_mali_proto.hpp"
+#include "rk3588_mali_uapi.h"
 #include "v3d_jobs.h"
 #include "v3d_service_class.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::rk3588_mali {
+struct BoCreateResult {
+    uint32_t handle;
+    uint64_t gpu_va;
+    uint64_t aligned_size;
+};
 const MaliHardwareInfo &hardware_info() noexcept;
+void query_mali_info(MalumMaliInfo &out) noexcept;
+IOReturn create_bo(uint64_t req_size, uint32_t flags, uintptr_t owner, BoCreateResult &out) noexcept;
+IOReturn import_iosurface(uint32_t surface_id, uint32_t flags, task_t task, uintptr_t owner,
+                          BoCreateResult &out) noexcept;
+IOReturn destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
+uint32_t release_owner(uintptr_t owner) noexcept;
+IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner, bool &out_uncached) noexcept;
+IOReturn sync_bo(uint32_t handle, uintptr_t owner, uint64_t offset, uint64_t length, uint32_t sync_op) noexcept;
+IOReturn get_or_map_fb_va(uint64_t &out_va, uint32_t &out_size, uint32_t &out_w, uint32_t &out_h,
+                          uint32_t &out_stride) noexcept;
+IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &out_seqno,
+                    uint32_t &out_elapsed_us) noexcept;
 } // namespace ravyn::rk3588_mali
 
 namespace ravyn::rk3588_hdmi {
@@ -34,6 +52,7 @@ inline constexpr uint32_t kSvcInstanceSize = 0x400u;
 inline constexpr uint32_t kUcInstanceSize = 0x200u;
 inline constexpr uint32_t kUcStateOffset = 0x180u;
 inline constexpr uint32_t kIOMapWriteThruCache = 0x00000200u;
+inline constexpr uint32_t kIOMapCopybackCache = 0x00000300u;
 
 struct SwUcState {
     task_t owner;
@@ -83,8 +102,11 @@ void release_fb_map_ref(SwUcState *st) noexcept {
     }
 }
 
+inline uintptr_t uc_owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
+
 void uc_dtor_d1(void *self) noexcept {
     release_fb_map_ref(uc_state(self));
+    (void)rk3588_mali::release_owner(uc_owner(self));
     if (g_uc_base_dtor) g_uc_base_dtor(self);
 }
 
@@ -103,6 +125,8 @@ bool uc_initWithTask4(void *self, task_t task, void *sec, uint32_t type, OSDicti
 
 IOReturn uc_clientClose(void *self) noexcept {
     release_fb_map_ref(uc_state(self));
+    const uint32_t freed = rk3588_mali::release_owner(uc_owner(self));
+    if (freed != 0u) klog("[RK3588-MALI] clientClose freed %u leaked BO(s)\n", freed);
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
@@ -110,27 +134,41 @@ IOReturn uc_clientClose(void *self) noexcept {
 IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options,
                                 IOMemoryDescriptor **memory) noexcept {
     if (!memory) return kIOReturnBadArgument;
-    if (type != MALUM_FB_PRIMARY) return kIOReturnUnsupported;
-    if (!can_access_scanout()) return kIOReturnNotPrivileged;
+    if (type == MALUM_FB_PRIMARY) {
+        if (!can_access_scanout()) return kIOReturnNotPrivileged;
 
-    IOMemoryDescriptor *md = rk3588_hdmi::retain_primary_fb_md();
-    if (!md) return kIOReturnNotFound;
+        IOMemoryDescriptor *md = rk3588_hdmi::retain_primary_fb_md();
+        if (!md) return kIOReturnNotFound;
 
-    auto *st = uc_state(self);
-    if (!st->mapped_fb) {
-        st->mapped_fb = true;
-        if (__atomic_fetch_add(&g_fb_map_refs, 1u, __ATOMIC_ACQ_REL) == 0u) {
-            rk3588_hdmi::set_sw_accel_fb_mapped(true);
+        auto *st = uc_state(self);
+        if (!st->mapped_fb) {
+            st->mapped_fb = true;
+            if (__atomic_fetch_add(&g_fb_map_refs, 1u, __ATOMIC_ACQ_REL) == 0u) {
+                rk3588_hdmi::set_sw_accel_fb_mapped(true);
+            }
         }
+        *memory = md;
+        if (options) *options = kIOMapWriteThruCache;
+        return kIOReturnSuccess;
     }
-    *memory = md;
-    if (options) *options = kIOMapWriteThruCache;
+
+    if (type < MALUM_MALI_BO_HANDLE_BASE) return kIOReturnUnsupported;
+    bool uncached = false;
+    IOMemoryDescriptor *bo_md = rk3588_mali::retain_bo_memory(type, uc_owner(self), uncached);
+    if (!bo_md) return kIOReturnNotFound;
+    *memory = bo_md;
+    if (options) *options = uncached ? kIOMapWriteThruCache : kIOMapCopybackCache;
     return kIOReturnSuccess;
 }
 
-IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments *args,
+IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
+    /* Shared AS1 GPU VM & scanout VA are restricted to privileged callers (root / WindowServer)
+     * until per-client hardware address spaces (AS1..AS7) are introduced. */
+    const bool priv_mali_op = selector >= MALUM_MALI_BO_ALLOC && selector <= MALUM_MALI_GET_FB_VA;
+    if (priv_mali_op && !can_access_scanout()) return kIOReturnNotPrivileged;
+
     switch (selector) {
     case MALUM_GPU_INFO: {
         if (!args->structureOutput || args->structureOutputSize < sizeof(MalumGpuInfo)) {
@@ -138,7 +176,7 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         }
         MalumGpuInfo info{};
         mem_zero(&info, sizeof(info));
-        /* Honest RK3588 software-only identity: ver=0, iprev=0, total_qpus=0, board_rev=0x3588. */
+        /* Honest RK3588 software-only identity until WindowServer runs on Mali-G610 in B4b. */
         info.board_rev = 0x3588u;
         mem_copy(args->structureOutput, &info, sizeof(info));
         args->structureOutputSize = sizeof(info);
@@ -163,6 +201,91 @@ IOReturn uc_externalMethod(void *, uint32_t selector, IOExternalMethodArguments 
         args->scalarOutput[2] = h;
         args->scalarOutput[3] = stride;
         args->scalarOutput[4] = sz;
+        args->scalarOutputCount = 5u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_MALI_GET_INFO: {
+        if (!args->structureOutput || args->structureOutputSize < sizeof(MalumMaliInfo)) {
+            return kIOReturnBadArgument;
+        }
+        MalumMaliInfo info{};
+        rk3588_mali::query_mali_info(info);
+        mem_copy(args->structureOutput, &info, sizeof(info));
+        args->structureOutputSize = sizeof(info);
+        return kIOReturnSuccess;
+    }
+    case MALUM_MALI_BO_ALLOC: {
+        if (!args->scalarInput || args->scalarInputCount != 2u || !args->scalarOutput || args->scalarOutputCount < 3u ||
+            args->scalarInput[1] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        rk3588_mali::BoCreateResult res{};
+        const IOReturn rc = rk3588_mali::create_bo(args->scalarInput[0], static_cast<uint32_t>(args->scalarInput[1]),
+                                                   uc_owner(self), res);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = res.handle;
+        args->scalarOutput[1] = res.gpu_va;
+        args->scalarOutput[2] = res.aligned_size;
+        args->scalarOutputCount = 3u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_MALI_BO_IMPORT_IOSURFACE: {
+        if (!args->scalarInput || args->scalarInputCount != 2u || !args->scalarOutput || args->scalarOutputCount < 3u ||
+            args->scalarInput[0] > 0xFFFFFFFFULL || args->scalarInput[1] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        rk3588_mali::BoCreateResult res{};
+        const IOReturn rc = rk3588_mali::import_iosurface(
+            static_cast<uint32_t>(args->scalarInput[0]), static_cast<uint32_t>(args->scalarInput[1]),
+            uc_state(self)->owner, uc_owner(self), res);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = res.handle;
+        args->scalarOutput[1] = res.gpu_va;
+        args->scalarOutput[2] = res.aligned_size;
+        args->scalarOutputCount = 3u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_MALI_BO_FREE: {
+        if (!args->scalarInput || args->scalarInputCount != 1u || args->scalarInput[0] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        return rk3588_mali::destroy_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self));
+    }
+    case MALUM_MALI_BO_SYNC: {
+        if (!args->scalarInput || args->scalarInputCount != 4u || args->scalarInput[0] > 0xFFFFFFFFULL ||
+            args->scalarInput[3] > 0xFFFFFFFFULL) {
+            return kIOReturnBadArgument;
+        }
+        return rk3588_mali::sync_bo(static_cast<uint32_t>(args->scalarInput[0]), uc_owner(self), args->scalarInput[1],
+                                    args->scalarInput[2], static_cast<uint32_t>(args->scalarInput[3]));
+    }
+    case MALUM_MALI_SUBMIT_CSF: {
+        if (!args->structureInput || args->structureInputSize != sizeof(MalumMaliCsfSubmit) || !args->scalarOutput ||
+            args->scalarOutputCount < 2u) {
+            return kIOReturnBadArgument;
+        }
+        MalumMaliCsfSubmit req{};
+        mem_copy(&req, args->structureInput, sizeof(req));
+        uint64_t seqno = 0ULL;
+        uint32_t elapsed_us = 0u;
+        const IOReturn rc = rk3588_mali::submit_csf(uc_owner(self), req, seqno, elapsed_us);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = seqno;
+        args->scalarOutput[1] = elapsed_us;
+        args->scalarOutputCount = 2u;
+        return kIOReturnSuccess;
+    }
+    case MALUM_MALI_GET_FB_VA: {
+        if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
+        uint64_t fb_va = 0ULL;
+        uint32_t sz = 0u, w = 0u, h = 0u, stride = 0u;
+        const IOReturn rc = rk3588_mali::get_or_map_fb_va(fb_va, sz, w, h, stride);
+        if (rc != kIOReturnSuccess) return rc;
+        args->scalarOutput[0] = fb_va;
+        args->scalarOutput[1] = sz;
+        args->scalarOutput[2] = w;
+        args->scalarOutput[3] = h;
+        args->scalarOutput[4] = stride;
         args->scalarOutputCount = 5u;
         return kIOReturnSuccess;
     }

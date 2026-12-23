@@ -321,6 +321,40 @@ int main(int argc, char **argv) {
                 sys.path.remove(str(valhall_dir))
         _compile_and_run_cpp(cpp_src, "test_mali_csf", extra)
 
+    def test_mali_uapi_and_opcode_allowlist_debug_and_release(self) -> None:
+        cpp_src = r"""
+#include "rk3588_mali_uapi.h"
+#include "v3d_jobs.h"
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+
+int main() {
+    // 1. Selector namespace must never overlap V3D selectors (0..22)
+    CHECK(static_cast<uint32_t>(MALUM_MALI_GET_INFO) > static_cast<uint32_t>(MALUM_SUBMIT_CSD2));
+    CHECK(static_cast<uint32_t>(MALUM_MALI_BO_HANDLE_BASE) < static_cast<uint32_t>(MALUM_FB_PRIMARY));
+
+    // 2. Positive allowlist checks (all 14 permitted Valhall v10 opcodes)
+    const uint32_t allowed[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 23u, 34u, 36u};
+    for (uint32_t op : allowed) {
+        CHECK(malum_mali_csf_op_allowed(static_cast<uint64_t>(op) << 56) == 1);
+    }
+
+    // 3. Negative checks: control flow, raw mem, sync, protm, unknown opcodes MUST be rejected
+    const uint32_t denied[] = {10u, 12u, 16u, 17u, 20u, 21u, 22u, 25u, 32u, 33u, 37u, 38u, 39u, 41u, 51u, 52u, 53u, 255u};
+    for (uint32_t op : denied) {
+        CHECK(malum_mali_csf_op_allowed(static_cast<uint64_t>(op) << 56) == 0);
+    }
+
+    // 4. Exhaustive count check over all 256 8-bit opcodes
+    uint32_t total_allowed = 0u;
+    for (uint32_t op = 0u; op < 256u; ++op) {
+        if (malum_mali_csf_op_allowed(static_cast<uint64_t>(op) << 56)) ++total_allowed;
+    }
+    CHECK(total_allowed == 14u);
+    return 0;
+}
+"""
+        _compile_and_run_cpp(cpp_src, "test_mali_uapi")
+
 
 if __name__ == "__main__":
     unittest.main()
