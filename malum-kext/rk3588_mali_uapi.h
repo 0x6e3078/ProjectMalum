@@ -96,7 +96,6 @@ static inline int malum_mali_csf_op_allowed(uint64_t insn) {
     case 0u:  /* NOP */
     case 1u:  /* MOVE48 */
     case 2u:  /* MOVE32 */
-    case 3u:  /* WAIT */
     case 4u:  /* RUN_COMPUTE */
     case 5u:  /* RUN_TILING */
     case 6u:  /* RUN_IDVS */
@@ -104,10 +103,14 @@ static inline int malum_mali_csf_op_allowed(uint64_t insn) {
     case 8u:  /* RUN_FULLSCREEN */
     case 9u:  /* FINISH_TILING */
     case 11u: /* FINISH_FRAGMENT */
-    case 23u: /* SET_SB_ENTRY */
     case 34u: /* REQ_RESOURCE */
-    case 36u: /* FLUSH_CACHE2 */
         return 1;
+    case 3u:  /* WAIT: Valhall v10 has 8 scoreboard slots (bits [23:16] only) */
+        return ((insn >> 24) & 0xFFu) == 0ULL;
+    case 23u: /* SET_SB_ENTRY: ep_slot [3:0] and other_slot [7:4] must be < 8 */
+        return ((insn & 0xFu) < 8ULL) && (((insn >> 4) & 0xFu) < 8ULL);
+    case 36u: /* FLUSH_CACHE2: wait_mask [23:16] only and signal_slot [51:48] < 8 */
+        return (((insn >> 24) & 0xFFu) == 0ULL) && (((insn >> 48) & 0xFu) < 8ULL);
     default:
         return 0;
     }

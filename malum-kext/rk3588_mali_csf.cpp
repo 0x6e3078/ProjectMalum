@@ -331,9 +331,10 @@ bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t time
     if (!g_cs0_lock) g_cs0_lock = kpi_IOLockAlloc();
     if (g_cs0_lock) kpi_IOLockLock(g_cs0_lock);
 
-    /* Epilogue drains all user scoreboards, cleans+invalidates L2/LSC, and increments kGpuSyncVa. */
+    /* Epilogue drains all 8 Valhall v10 scoreboards (CS_MAX_SB_COUNT=8), flushes L2/LSC, and
+     * increments kGpuSyncVa synchronously (wait_mask=0 -> signal_slot=0). */
     const uint64_t epilogue[8] = {
-        cs_wait(0xFFFFu),
+        cs_wait(0x00FFu),
         cs_move32(40u, 0u),
         cs_flush_cache2(3u, 3u, 2u, 0u, 40u, 1u),
         cs_wait(1u << 1),

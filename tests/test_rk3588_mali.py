@@ -350,6 +350,15 @@ int main() {
         if (malum_mali_csf_op_allowed(static_cast<uint64_t>(op) << 56)) ++total_allowed;
     }
     CHECK(total_allowed == 14u);
+
+    // 5. Regression: Valhall v10 has 8 scoreboard slots (CS_MAX_SB_COUNT=8); slots >= 8 must fail
+    CHECK(malum_mali_csf_op_allowed((3ULL << 56) | (0x00FFULL << 16)) == 1);
+    CHECK(malum_mali_csf_op_allowed((3ULL << 56) | (0xFFFFULL << 16)) == 0);
+    CHECK(malum_mali_csf_op_allowed((23ULL << 56) | 7ULL | (7ULL << 4)) == 1);
+    CHECK(malum_mali_csf_op_allowed((23ULL << 56) | 8ULL) == 0);
+    CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x00FFULL << 16) | (7ULL << 48)) == 1);
+    CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x0100ULL << 16) | (1ULL << 48)) == 0);
+    CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x0001ULL << 16) | (8ULL << 48)) == 0);
     return 0;
 }
 """
