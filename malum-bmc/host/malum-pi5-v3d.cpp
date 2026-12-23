@@ -1020,11 +1020,11 @@ static void v3dRunCsdGflopsTestLocked() {
         code[n++] = (21ULL << 58) | (rc << 38) | (ra << 32) | (5ULL << 24) |
                     (rc << 18) | (rd << 12) | (ra << 6) | rb;
     }
-    /* V3D 7.1 thread-end epilogue: thrsw ; thrsw ; nop ; nop ; nop ; nop */
+    /* V3D 7.1 thread-end epilogue: thrsw ; nop ... A second thrsw would reach the next thread on the QPU */
     static constexpr uint64_t kQpuNop   = 0x38000000bb03f000ULL;
     static constexpr uint64_t kQpuThrsw = 0x38200000bb03f000ULL;
     code[n++] = kQpuThrsw;
-    code[n++] = kQpuThrsw;
+    code[n++] = kQpuNop;
     code[n++] = kQpuNop;
     code[n++] = kQpuNop;
     code[n++] = kQpuNop;
@@ -1040,7 +1040,7 @@ static void v3dRunCsdGflopsTestLocked() {
     csd.cfg[3] = (1u << 26) | (15u << 20) | ((kBatchesPerWg - 1u) << 12) | (1u << 8) | 0u;
     /* V3D 7.1.6+ takes exact num_batches; older takes num_batches - 1 */
     csd.cfg[4] = (gV3d.iprev >= 6u) ? kTotalBatches : (kTotalBatches - 1u);
-    /* Shader VA + SINGLE_SEG (bit 1) + THREADING (bit 2, 4 threads/QPU) */
+    /* Shader VA + SINGLE_SEG (bit 1) + PROPAGATE_NANS (bit 2) */
     csd.cfg[5] = shBo->gpuVa | 0x6u;
     csd.cfg[6] = unBo->gpuVa;
     csd.cfg7   = 0u;

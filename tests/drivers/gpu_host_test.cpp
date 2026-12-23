@@ -55,7 +55,7 @@ static void dispatch() {
                               0x540002880528b209, 0x5400038c0538f30d};
     for (unsigned i = 0; i < 512; ++i) assert(program[i] == banks[i % 4]);
     for (unsigned i = 512; i < 518; ++i)
-        assert(program[i] == (i < 514 ? 0x38200000bb03f000ull : 0x38000000bb03f000ull));
+        assert(program[i] == (i < 513 ? 0x38200000bb03f000ull : 0x38000000bb03f000ull));
     constexpr auto old = compute::request(5, 0, 0);
     static_assert(old.cfg[4] == 16383);
     constexpr auto job = compute::request(7, 0x10000, 0x20000);

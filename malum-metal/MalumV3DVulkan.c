@@ -276,8 +276,9 @@ VkResult vkCreateDevice(VkPhysicalDevice pdev, const void *pInfo, const void *pA
             code[n++] = (21ULL << 58) | (rc << 38) | (ra << 32) | (5ULL << 24) |
                         (rc << 18) | (rd << 12) | (ra << 6) | rb;
         }
+        /* one thread switch ends it: a second would reach the next thread on the same QPU */
         code[n++] = 0x38200000bb03f000ULL;
-        code[n++] = 0x38200000bb03f000ULL;
+        code[n++] = 0x38000000bb03f000ULL;
         code[n++] = 0x38000000bb03f000ULL;
         code[n++] = 0x38000000bb03f000ULL;
         code[n++] = 0x38000000bb03f000ULL;

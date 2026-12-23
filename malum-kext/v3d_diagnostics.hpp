@@ -81,8 +81,10 @@ inline void prepare(uint64_t *program) {
     for (unsigned i = 0; i < instructions; i += 4)
         for (unsigned bank = 0; bank < 4; ++bank)
             program[i + bank] = arithmetic(bank);
+    // The job starts in its last thread section (SINGLE_SEG), so one switch ends the thread.
+    // A second one would reach the next thread on the same QPU and cut that short.
     for (unsigned i = 0; i < 6; ++i)
-        program[instructions + i] = nop | (i < 2 ? thread_switch : 0);
+        program[instructions + i] = nop | (i < 1 ? thread_switch : 0);
 }
 
 constexpr MalumCsdJob request(uint32_t revision, uint32_t code, uint32_t uniforms) {
