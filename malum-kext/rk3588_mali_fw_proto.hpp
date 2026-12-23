@@ -66,10 +66,10 @@ inline constexpr uint32_t kMcuCtrlAuto = 2u;
 
 inline constexpr uint32_t kCsfDoorbell0Offset = 0x80000u;
 
-/* Non-coherent RK3588 AArch64 4 KiB LPAE Stage-1 MMU settings (panthor_mmu.c:767,1944).
- * MEMATTR index 0 = WB + SH_MIDGARD_INNER + RW alloc (0x8F)
- * MEMATTR index 1 = NC + SH_MIDGARD_INNER + no alloc (0x4C) for SHARED/UNCACHED MCU regions. */
-inline constexpr uint64_t kAsMemattrNonCoherent = 0x0000000000004C8FULL;
+/* Non-coherent RK3588 AArch64 4 KiB LPAE Stage-1 MMU settings (panthor_mmu.c:767,1944 + io-pgtable-arm.c).
+ * MEMATTR index 0 = NC + SH_MIDGARD_INNER + no alloc (0x4C) for SHARED/UNCACHED MCU regions.
+ * MEMATTR index 1 = WB + SH_MIDGARD_INNER + RW alloc (0x8F) for cached code/data regions. */
+inline constexpr uint64_t kAsMemattrNonCoherent = 0x0000000000008F4CULL;
 
 constexpr uint64_t make_as_transcfg_aarch64_4k(uint32_t va_bits, bool coherent) noexcept {
     const uint64_t ina = (va_bits <= 55u) ? static_cast<uint64_t>(55u - va_bits) : 0ULL;
@@ -96,10 +96,10 @@ constexpr uint64_t lpae_table_desc(uint64_t next_table_pa) noexcept {
 
 constexpr uint64_t lpae_page_desc(uint64_t pa, bool writable, bool executable, bool uncached) noexcept {
     uint64_t d = (pa & 0x0000FFFFFFFFF000ULL) | 0x3ULL; /* VALID | PAGE */
-    d |= uncached ? (1ULL << 2) : (0ULL << 2);         /* AttrIndx: 0=WB, 1=NC */
+    d |= uncached ? (0ULL << 2) : (1ULL << 2);         /* AttrIndx: 0=NC, 1=WB (io-pgtable-arm.c) */
     d |= writable ? (1ULL << 6) : (3ULL << 6);         /* AP[2:1]: 01=RW, 11=RO */
     d |= uncached ? (2ULL << 8) : (3ULL << 8);         /* SH: 10=OS(NC), 11=IS(Midgard-inner) */
-    d |= (1ULL << 10);                                 /* AF=1 */
+    d |= (1ULL << 10) | (1ULL << 11);                  /* AF=1 | nG=1 */
     if (!executable) {
         d |= (1ULL << 53) | (1ULL << 54);              /* PXN | UXN */
     }

@@ -154,21 +154,23 @@ int main(int argc, char **argv) {
 
     const uint64_t pte_code = lpae_page_desc(0x55080000ULL, false, true, false);
     CHECK((pte_code & 0x3ULL) == 0x3ULL);
-    CHECK(((pte_code >> 2) & 7ULL) == 0ULL);      // WB cached
+    CHECK(((pte_code >> 2) & 7ULL) == 1ULL);      // WB cached (index 1)
     CHECK(((pte_code >> 6) & 3ULL) == 3ULL);      // RO
     CHECK(((pte_code >> 8) & 3ULL) == 3ULL);      // IS
     CHECK((pte_code & (1ULL << 10)) != 0ULL);     // AF
+    CHECK((pte_code & (1ULL << 11)) != 0ULL);     // nG
     CHECK((pte_code & ((1ULL << 53) | (1ULL << 54))) == 0ULL); // executable
 
     const uint64_t pte_shared = lpae_page_desc(0x55160000ULL, true, false, true);
-    CHECK(((pte_shared >> 2) & 7ULL) == 1ULL);    // NC uncached
+    CHECK(((pte_shared >> 2) & 7ULL) == 0ULL);    // NC uncached (index 0)
     CHECK(((pte_shared >> 6) & 3ULL) == 1ULL);    // RW
     CHECK(((pte_shared >> 8) & 3ULL) == 2ULL);    // OS
+    CHECK((pte_shared & (1ULL << 11)) != 0ULL);   // nG
     CHECK((pte_shared & ((1ULL << 53) | (1ULL << 54))) == ((1ULL << 53) | (1ULL << 54))); // PXN|UXN
 
     CHECK(make_as_transcfg_aarch64_4k(48u, false) == 0x420001C6ULL);
     CHECK(make_as_transcfg_aarch64_4k(48u, true) == 0x620001C6ULL);
-    CHECK(kAsMemattrNonCoherent == 0x4C8FULL);
+    CHECK(kAsMemattrNonCoherent == 0x8F4CULL);
     CHECK(mmu_as_reg(0u, kAsTranscfgLo) == 0x2430u);
 
     // 2. Positive & negative synthetic CSF firmware parsing

@@ -99,16 +99,24 @@ bool wait_as_ready(const MmioRegion &gpu, uint32_t as) noexcept {
     return false;
 }
 
+bool write_as_cmd(const MmioRegion &gpu, uint32_t as, uint32_t cmd) noexcept {
+    if (!wait_as_ready(gpu, as)) return false;
+    gpu.wr32(mmu_as_reg(as, kAsCommand), cmd);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return true;
+}
+
 bool enable_as0(const MmioRegion &gpu, uint64_t l0_pa, uint32_t va_bits) noexcept {
     if (!wait_as_ready(gpu, 0u)) {
         klog("[RK3588-MALI] AS0 busy before flush\n");
         return false;
     }
     wr64_pair(gpu, mmu_as_reg(0u, kAsLockaddrLo), mmu_as_reg(0u, kAsLockaddrHi), kAsLockFullSpace);
-    gpu.wr32(mmu_as_reg(0u, kAsCommand), kAsCmdLock);
-    gpu.wr32(mmu_as_reg(0u, kAsCommand), kAsCmdFlushMem);
-    __asm__ volatile("dsb sy" ::: "memory");
-    if (!wait_as_ready(gpu, 0u)) {
+    if (!write_as_cmd(gpu, 0u, kAsCmdLock)) {
+        klog("[RK3588-MALI] AS0 LOCK timeout\n");
+        return false;
+    }
+    if (!write_as_cmd(gpu, 0u, kAsCmdFlushMem) || !wait_as_ready(gpu, 0u)) {
         klog("[RK3588-MALI] AS0 FLUSH_MEM timeout\n");
         return false;
     }
@@ -117,9 +125,7 @@ bool enable_as0(const MmioRegion &gpu, uint64_t l0_pa, uint32_t va_bits) noexcep
     wr64_pair(gpu, mmu_as_reg(0u, kAsTranstabLo), mmu_as_reg(0u, kAsTranstabHi), l0_pa);
     wr64_pair(gpu, mmu_as_reg(0u, kAsMemattrLo), mmu_as_reg(0u, kAsMemattrHi), kAsMemattrNonCoherent);
     wr64_pair(gpu, mmu_as_reg(0u, kAsTranscfgLo), mmu_as_reg(0u, kAsTranscfgHi), transcfg);
-    gpu.wr32(mmu_as_reg(0u, kAsCommand), kAsCmdUpdate);
-    __asm__ volatile("dsb sy" ::: "memory");
-    if (!wait_as_ready(gpu, 0u)) {
+    if (!write_as_cmd(gpu, 0u, kAsCmdUpdate) || !wait_as_ready(gpu, 0u)) {
         klog("[RK3588-MALI] AS0 UPDATE timeout\n");
         return false;
     }
@@ -138,14 +144,26 @@ inline void nc_wr32(volatile uint32_t *p, uint32_t v) noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-void log_mmu_fault_state(const MmioRegion &gpu) noexcept {
+void log_mmu_fault_state(const MmioRegion &gpu, const uint8_t *shared_va) noexcept {
     const uint64_t faddr = static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsFaultaddrLo))) |
                            (static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsFaultaddrHi))) << 32);
-    klog("[RK3588-MALI] fault diag: mcu_st=%u job_raw=0x%08x mmu_raw=0x%08x as0_fst=0x%08x as0_fa=0x%llx "
-         "gpu_fst=0x%08x\n",
-         gpu.rd32(kMcuStatus), gpu.rd32(kJobIntRawstat), gpu.rd32(kMmuIntRawstat),
+    const uint64_t tt = static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsTranstabLo))) |
+                        (static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsTranstabHi))) << 32);
+    const uint64_t tc = static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsTranscfgLo))) |
+                        (static_cast<uint64_t>(gpu.rd32(mmu_as_reg(0u, kAsTranscfgHi))) << 32);
+    uint32_t sh_ver = 0u, sh_in = 0u, sh_out = 0u;
+    if (shared_va) {
+        const auto *ctrl = reinterpret_cast<const volatile GlbControlIface *>(shared_va);
+        sh_ver = nc_rd32(&ctrl->version);
+        sh_in = nc_rd32(&ctrl->input_va);
+        sh_out = nc_rd32(&ctrl->output_va);
+    }
+    klog("[RK3588-MALI] fault diag: mcu_st=%u gpu_st=0x%x gpu_raw=0x%x job_raw=0x%x mmu_raw=0x%x "
+         "as0_st=0x%x as0_fst=0x%x as0_fa=0x%llx tt=0x%llx tc=0x%llx sh=(ver=0x%x in=0x%x out=0x%x)\n",
+         gpu.rd32(kMcuStatus), gpu.rd32(kGpuStatus), gpu.rd32(kGpuIntRawstat), gpu.rd32(kJobIntRawstat),
+         gpu.rd32(kMmuIntRawstat), gpu.rd32(mmu_as_reg(0u, kAsStatus)),
          gpu.rd32(mmu_as_reg(0u, kAsFaultstatus)), static_cast<unsigned long long>(faddr),
-         gpu.rd32(kGpuFaultStatus));
+         static_cast<unsigned long long>(tt), static_cast<unsigned long long>(tc), sh_ver, sh_in, sh_out);
 }
 
 } // namespace
@@ -240,7 +258,7 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
     }
     if (!booted) {
         klog("[RK3588-MALI] CSF MCU boot timeout!\n");
-        log_mmu_fault_state(gpu);
+        log_mmu_fault_state(gpu, shared_va);
         return false;
     }
     gpu.wr32(kJobIntClear, kJobIntGlobalIf);
@@ -306,7 +324,7 @@ bool boot_csf_firmware(const MmioRegion &gpu, MaliHardwareInfo &info) noexcept {
          parsed.major, parsed.minor, parsed.section_count, mem_cursor / 1024u, pt.used_pages,
          (iface_ver >> 24) & 0xFFu, (iface_ver >> 16) & 0xFFu, iface_ver & 0xFFFFu, group_num, group_stride,
          iface_feat, ping_ok ? "OK" : "TIMEOUT", next_req, final_ack, gpu.rd32(kMcuStatus));
-    if (!ping_ok) log_mmu_fault_state(gpu);
+    if (!ping_ok) log_mmu_fault_state(gpu, shared_va);
     return ping_ok;
 }
 
