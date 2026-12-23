@@ -1,6 +1,8 @@
 // Host test of 2z2 (sweep P4: what pipeline and pass descriptors ask for). Functions are compiled by
 // this Mac's Metal (their AIR is what the plug-in translates); objects only Apple's device makes (a
 // rasterization rate map, a counter sample buffer) come from it too. Checked:
+//  - render pipelines without a vertex function get nil and the reason in applications, however they are
+//    asked for; WindowServer's still get a pipeline state ("ws", as a process of that name);
 //  - render pipelines with a post-tessellation vertex function, maxVertexAmplificationCount 2, or
 //    preloaded dynamic libraries, and mesh render pipelines, are refused with the reason;
 //  - compute pipeline descriptors: their linkedFunctions are read (a linked function without AIR is
@@ -15,6 +17,9 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@interface NSObject (MalumDevice)
+- (instancetype)initWithAcceleratorPort:(uint32_t)port;
+@end
 static int fails = 0;
 #define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); ++fails; } printf("\n"); } while (0)
 static const char *es(NSError *e) { return e ? e.localizedDescription.UTF8String : "(no error)"; }
@@ -37,6 +42,31 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id<MTLLibrary> L = [apple newLibraryWithSource:kSrc options:nil error:&e];
   if (!L) { printf("FAIL library: %s\n", es(e)); return 2; }
   id<MTLDevice> dev = (__bridge id)CFBridgingRetain(class_createInstance(objc_getClass(MALUM_DEVICE_CLASS), 0));
+  const BOOL ws = argc > 2 && !strcmp(argv[2], "ws");
+
+  // 0. no vertex function (Apple's Metal stops the program: "vertexFunction must not be nil")
+  if (ws) {
+    // The plug-in learns here which process it is in; there is no accelerator to open
+    if ([[objc_getClass(MALUM_DEVICE_CLASS) alloc] initWithAcceleratorPort:0]) return 2;
+  }
+  for (int k = 0; k < 9; ++k) { // nothing, only a fragment function, no descriptor; three ways to ask
+    MTLRenderPipelineDescriptor *d = k / 3 == 2 ? nil : [MTLRenderPipelineDescriptor new];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.label = @"glass";
+    if (k / 3 == 1) d.fragmentFunction = [L newFunctionWithName:@"pfs"];
+    __block id state = nil; __block NSError *why = nil;
+    if (k % 3 == 0) { NSError *x = nil; state = [dev newRenderPipelineStateWithDescriptor:d error:&x]; why = x; }
+    if (k % 3 == 1) { NSError *x = nil; MTLRenderPipelineReflection *r = nil; state = [dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionBindingInfo reflection:&r error:&x]; why = x; }
+    if (k % 3 == 2) {
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      [dev newRenderPipelineStateWithDescriptor:d completionHandler:^(id p_, NSError *x) { state = p_; why = x; dispatch_semaphore_signal(done); }];
+      if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) why = nil;
+    }
+    const char *what = k / 3 == 0 ? "no functions" : k / 3 == 1 ? "only a fragment function" : "no descriptor";
+    if (ws) CHECK(state && !why, "WindowServer, %s (%d): a pipeline as before", what, k % 3);
+    else CHECK(!state && has(why, k / 3 == 2 ? "pipeline descriptor is nil" : "vertexFunction must not be nil"), "%s (%d): %s", what, k % 3, es(why));
+  }
+  if (ws) { printf(fails ? "FAILED: %d failure(s)\n" : "PASSED: %d failure(s)\n", fails); return fails ? 1 : 0; }
 
   CHECK([dev respondsToSelector:@selector(supportsVertexAmplificationCount:)],
         "device implements the vertex amplification query");
@@ -107,11 +137,14 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   // Slot 2 holds arbitrary client bytes. A label must never turn them into geometry.
   uint32_t pixels[2][16 * 16] = {0};
   for (int i = 0; i < 2; ++i) {
-    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    d.colorAttachments[0].pixelFormat = td.pixelFormat;
-    d.label = i ? @"glass" : @"ordinary";
-    id<MTLRenderPipelineState> state = [dev newRenderPipelineStateWithDescriptor:d error:&e];
-    CHECK(state && !e && [state.label isEqualToString:d.label], "pipeline label %s", d.label.UTF8String);
+    // Only WindowServer gets such a pipeline state from the device
+    Class states = objc_getClass("MalumV3DRenderPipelineState");
+    Ivar named = class_getInstanceVariable(states, "_label");
+    NSString *label = i ? @"glass" : @"ordinary";
+    id<MTLRenderPipelineState> state = class_createInstance(states, 0);
+    if (!named) return 2;
+    object_setIvar(state, named, label);
+    CHECK([state.label isEqualToString:label], "pipeline label %s", label.UTF8String);
     // App command buffers route to the AIR encoder. Exercise the built-in
     // encoder directly, giving it the same retained attachment as WindowServer.
     Class cls = objc_getClass("MalumV3DRenderCommandEncoder");
@@ -129,7 +162,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
     [enc endEncoding];
     [rt getBytes:pixels[i] bytesPerRow:64 fromRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0];
     CHECK(pixels[i][0] == UINT32_MAX,
-          "read back corner for %s", d.label.UTF8String);
+          "read back corner for %s", label.UTF8String);
   }
   CHECK(!memcmp(pixels[0], pixels[1], sizeof pixels[0]), "pipeline labels leave pixels unchanged");
   MTLRasterizationRateMapDescriptor *rmd = [MTLRasterizationRateMapDescriptor rasterizationRateMapDescriptorWithScreenSize:MTLSizeMake(16, 16, 1)];

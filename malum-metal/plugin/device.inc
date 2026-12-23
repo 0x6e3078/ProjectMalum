@@ -1507,8 +1507,15 @@ static void malum_warn_stub_library(void) {
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;
-    if (!gDev.isWindowServer && desc) {
+    if (!gDev.isWindowServer) {
         id vf = [desc respondsToSelector:@selector(vertexFunction)] ? [desc vertexFunction] : nil;
+        if (!vf) { /* Apple's Metal stops the program here, or returns this error for no descriptor */
+            const char *why = desc ? "render pipeline: vertexFunction must not be nil"
+                                   : "render pipeline: pipeline descriptor is nil";
+            malum_public_log(why);
+            if (err) *err = rv_make_error(3 /* MTLLibraryErrorCompileFailure */, why);
+            return nil;
+        }
         id ff = [desc respondsToSelector:@selector(fragmentFunction)] ? [desc fragmentFunction] : nil;
         if ((vf && !malum_is_cls(vf, "MalumV3DFunction")) || (ff && !malum_is_cls(ff, "MalumV3DFunction")))
             return rv_new_air_render_pipeline(self, desc, err);
