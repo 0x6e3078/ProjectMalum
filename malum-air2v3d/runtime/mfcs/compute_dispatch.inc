@@ -285,8 +285,9 @@ static void decode_inline_sampler(uint64_t bits, struct sampler_key *k) {
     k->used = 1;
     k->addr_s = addr[bits & 7];
     k->addr_t = addr[(bits >> 3) & 7];
-    k->mag_linear = (bits >> 9) & 1;
-    k->min_linear = (bits >> 11) & 1;
+    /* 0 nearest, 1 linear, 2 bicubic, which V3D doesn't have: linear comes closest */
+    k->mag_linear = ((bits >> 9) & 3) != 0;
+    k->min_linear = ((bits >> 11) & 3) != 0;
     k->normalized = !((bits >> 15) & 1);
     k->border = (bits >> 56) & 3;
     k->addr_r = addr[(bits >> 6) & 7];

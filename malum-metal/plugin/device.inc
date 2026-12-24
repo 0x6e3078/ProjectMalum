@@ -1603,10 +1603,10 @@ static void malum_warn_stub_library(void) {
         [desc respondsToSelector:@selector(magFilter)] && [desc respondsToSelector:@selector(minFilter)]) {
         s->_rvValid = 1;
         s->_rvNormalized = [desc normalizedCoordinates] ? 1 : 0;
-        s->_rvLinear =
-            ([desc magFilter] == 1 || [desc minFilter] == 1) ? 1 : 0; /* MTLSamplerMinMagFilterLinear */
-        s->_rvMinLinear = [desc minFilter] == 1;
-        s->_rvMagLinear = [desc magFilter] == 1;
+        /* MTLSamplerMinMagFilter: 0 nearest, 1 linear, 2 bicubic, which V3D doesn't have: linear comes closest */
+        s->_rvMinLinear = [desc minFilter] != 0;
+        s->_rvMagLinear = [desc magFilter] != 0;
+        s->_rvLinear = s->_rvMinLinear || s->_rvMagLinear;
         if ([desc respondsToSelector:@selector(sAddressMode)]) s->_rvAddrS = (uint8_t)[desc sAddressMode];
         if ([desc respondsToSelector:@selector(tAddressMode)]) s->_rvAddrT = (uint8_t)[desc tAddressMode];
         if ([desc respondsToSelector:@selector(borderColor)]) s->_rvBorder = (uint8_t)[desc borderColor];
