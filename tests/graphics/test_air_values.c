@@ -12,6 +12,7 @@
 #include "air2nir.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "util/half_float.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -108,8 +109,10 @@ static size_t get_output(nir_shader *s, uint8_t *out, size_t size) {
     return stored;
 }
 
-static bool evaluate(const void *bc, size_t bc_size, const char *name, const uint8_t *in, size_t in_size,
-                     uint8_t *out, size_t out_size) {
+/* 'stored': how many of the out_size bytes the kernel stores. 'lower_bools': true becomes ~0 before the
+ * values are known, as in the V3D compiler. */
+static bool evaluate_stores(const void *bc, size_t bc_size, const char *name, const uint8_t *in,
+                            size_t in_size, uint8_t *out, size_t out_size, size_t stored, bool lower_bools) {
     struct mf_air_varyings v = {0};
     struct mf_air_info info;
     char err[256];
@@ -119,16 +122,22 @@ static bool evaluate(const void *bc, size_t bc_size, const char *name, const uin
         return false;
     }
     optimise(s);
+    if (lower_bools) NIR_PASS(_, s, nir_lower_bool_to_int32);
     set_input(s, in, in_size);
     fold(s);
     optimise(s);
-    const bool ok = get_output(s, out, out_size) == out_size;
+    const bool ok = get_output(s, out, out_size) == stored;
     if (!ok) {
         fprintf(stderr, "FAIL %s: the results do not fold to constants\n", name);
         nir_print_shader(s, stderr);
     }
     ralloc_free(s);
     return ok;
+}
+
+static bool evaluate(const void *bc, size_t bc_size, const char *name, const uint8_t *in, size_t in_size,
+                     uint8_t *out, size_t out_size) {
+    return evaluate_stores(bc, bc_size, name, in, in_size, out, out_size, out_size, false);
 }
 
 static void check_bits(const void *bc, size_t bc_size, const char *name, unsigned bits, unsigned ncomp) {
@@ -216,6 +225,106 @@ static void check_round(const void *bc, size_t bc_size, const char *name, unsign
         }
     }
     failures += !!bad;
+}
+
+static void check_narrow(const void *bc, size_t bc_size, const char *name, bool half, unsigned ncomp) {
+    static const float values[] = {0,      0.9f,  -0.9f,  1.5f,  -1.5f, 127.9f, 128,      -128.9f,   -129,
+                                   255.5f, 256,   300,    32767, 32768, -32768, -32769,   65504,     65535,
+                                   65536,  70000, -70000, 3e9f,  -3e9f, 1e30f,  INFINITY, -INFINITY, NAN};
+    static const struct {
+        double lo, hi;
+        unsigned bytes;
+    } to[4] = {{-32768, 32767, 2}, {0, 65535, 2}, {-128, 127, 1}, {0, 255, 1}};
+    const unsigned n = sizeof(values) / sizeof(values[0]);
+    unsigned bad = 0;
+    for (unsigned k = 0; k < n; k++) {
+        uint8_t in[16] = {0}, out[24] = {0};
+        double x[4];
+        for (unsigned c = 0; c < ncomp; c++) {
+            const float f = values[(k + c) % n];
+            const uint16_t h = _mesa_float_to_half(f);
+            x[c] = half ? _mesa_half_to_float(h) : f;
+            memcpy(in + c * (half ? 2 : 4), half ? (const void *)&h : (const void *)&f, half ? 2 : 4);
+        }
+        if (!evaluate(bc, bc_size, name, in, ncomp * (half ? 2 : 4), out, 6 * ncomp)) {
+            failures++;
+            return;
+        }
+        const uint8_t *p = out;
+        for (unsigned t = 0; t < 4; t++)
+            for (unsigned c = 0; c < ncomp; c++, p += to[t].bytes) {
+                const int32_t want = isnan(x[c]) ? 0 : (int32_t)fmin(fmax(x[c], to[t].lo), to[t].hi);
+                uint32_t got = 0;
+                memcpy(&got, p, to[t].bytes);
+                const uint32_t mask = to[t].bytes == 2 ? 0xffff : 0xff;
+                if (got != ((uint32_t)want & mask) && bad++ < 4)
+                    fprintf(stderr, "FAIL %s: %g to %s%u = 0x%x, want 0x%x\n", name, x[c], t & 1 ? "u" : "s",
+                            to[t].bytes * 8, got, (uint32_t)want & mask);
+            }
+    }
+    failures += !!bad;
+}
+
+static double to_srgb(double c) {
+    c = fmin(fmax(c, 0), 1);
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+}
+
+static double to_linear(double c) {
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static void check_srgb(const void *bc, size_t bc_size) {
+    unsigned bad = 0;
+    for (unsigned k = 0; k < 64; k++) {
+        const float x[4] = {k / 63.0f, k / 2048.0f, k * 0.02f - 0.1f, k / 63.0f};
+        uint32_t packed[2];
+        if (!evaluate(bc, bc_size, "srgb_pack", (const uint8_t *)x, 16, (uint8_t *)packed, 8)) {
+            failures++;
+            return;
+        }
+        for (unsigned h = 0; h < 2; h++)
+            for (unsigned c = 0; c < 4; c++) {
+                const double v = h ? _mesa_half_to_float(_mesa_float_to_half(x[c])) : x[c];
+                const double want = (c == 3 ? v : to_srgb(v)) * 255;
+                const unsigned got = packed[h] >> (8 * c) & 255;
+                if (fabs(got - want) > 0.51 && !bad++)
+                    fprintf(stderr, "FAIL srgb_pack: %g in component %u = %u, want %g\n", v, c, got, want);
+            }
+        const uint32_t in = k * 4 | (255 - k) << 8 | (k + 5) << 16 | (k * 4) << 24;
+        float out[4];
+        if (!evaluate(bc, bc_size, "srgb_unpack", (const uint8_t *)&in, 4, (uint8_t *)out, 16)) {
+            failures++;
+            return;
+        }
+        for (unsigned c = 0; c < 4; c++) {
+            const double v = (in >> (8 * c) & 255) / 255.0, want = c == 3 ? v : to_linear(v);
+            if (fabs(out[c] - want) > 1e-5 && !bad++)
+                fprintf(stderr, "FAIL srgb_unpack: %g in component %u = %g, want %g\n", v, c, out[c], want);
+        }
+    }
+    failures += !!bad;
+}
+
+static void check_bool_index(const void *bc, size_t bc_size) {
+    for (uint32_t n = 5; n <= 6; n++) {
+        struct {
+            float v[4];
+            uint32_t n;
+        } in = {{1, 2, 3, 4}, n};
+        float out[4] = {0}; /* out[1] is a gap */
+        const float want[4] = {in.v[n > 5], 0, n > 5 ? 1 : 50, n > 5 ? 50 : 2};
+        uint8_t bytes[16] = {0};
+        if (!evaluate_stores(bc, bc_size, "bool_index", (const uint8_t *)&in, 20, bytes, 16, 12, true)) {
+            failures++;
+            return;
+        }
+        memcpy(out, bytes, 16);
+        if (!memcmp(out, want, 16)) continue;
+        fprintf(stderr, "FAIL bool_index %d: %g, %g %g, want %g, %g %g\n", n > 5, out[0], out[2], out[3],
+                want[0], want[2], want[3]);
+        failures++;
+    }
 }
 
 /* Kernels that move elements through vectors NIR has no size for: out[i] = in[from[i]] + add[i]; a
@@ -513,6 +622,10 @@ int main(int argc, char **argv) {
     check_pow(bc, size, "pow_f32", false);
     check_pow(bc, size, "pow_fast_f32", false);
     check_pow(bc, size, "pow_f16", true);
+    check_narrow(bc, size, "narrow_f32", false, 1);
+    check_narrow(bc, size, "narrow_v4f16", true, 4);
+    check_srgb(bc, size);
+    check_bool_index(bc, size);
     size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));
     check_odd_vectors(bc, size);
     size = read_module(argv[1], "varyings", bc, sizeof(bc));

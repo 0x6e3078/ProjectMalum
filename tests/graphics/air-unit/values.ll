@@ -3,6 +3,10 @@
 ;  @bits_*: ctz(x), clz(x), popcount(x), each of x's own type. Metal: ctz(0) and clz(0) are the width.
 ;  @round_*: round(x), halves away from zero; a zero result is +0.0, also for a negative x.
 ;  @pow_*: x and y in, pow(x, y) and powr(x, y) out.
+;  @narrow_*: x as short, ushort, char, uchar: towards zero, the nearest value outside the range, 0 for NaN.
+;  @srgb_pack: pack_float_to_srgb_unorm4x8(x), pack_half_to_srgb_unorm4x8(half4(x)); alpha stays linear.
+;  @srgb_unpack: unpack_unorm4x8_srgb_to_float(x).
+;  @bool_index: bool b = n > 5; v[b], then float2 w = v.xy; w[b] = 50.
 ; Apple's GPU gives the values the test expects of all (measured on an M1 with macOS 27).
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
@@ -140,7 +144,85 @@ define void @round_v4f16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
   ret void
 }
 
+define void @narrow_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load float, ptr addrspace(2) %in, align 4
+  %r0 = call i16 @air.convert.s.i16.f.f32(float %x)
+  %p0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i16 %r0, ptr addrspace(1) %p0, align 2
+  %r1 = call i16 @air.convert.u.i16.f.f32(float %x)
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 2
+  store i16 %r1, ptr addrspace(1) %p1, align 2
+  %r2 = call i8 @air.convert.s.i8.f.f32(float %x)
+  %p2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i8 %r2, ptr addrspace(1) %p2, align 1
+  %r3 = call i8 @air.convert.u.i8.f.f32(float %x)
+  %p3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 5
+  store i8 %r3, ptr addrspace(1) %p3, align 1
+  ret void
+}
+
+define void @narrow_v4f16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load <4 x half>, ptr addrspace(2) %in, align 8
+  %r0 = call <4 x i16> @air.convert.s.v4i16.f.v4f16(<4 x half> %x)
+  %p0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <4 x i16> %r0, ptr addrspace(1) %p0, align 8
+  %r1 = call <4 x i16> @air.convert.u.v4i16.f.v4f16(<4 x half> %x)
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store <4 x i16> %r1, ptr addrspace(1) %p1, align 8
+  %r2 = call <4 x i8> @air.convert.s.v4i8.f.v4f16(<4 x half> %x)
+  %p2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store <4 x i8> %r2, ptr addrspace(1) %p2, align 4
+  %r3 = call <4 x i8> @air.convert.u.v4i8.f.v4f16(<4 x half> %x)
+  %p3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 20
+  store <4 x i8> %r3, ptr addrspace(1) %p3, align 4
+  ret void
+}
+
+define void @srgb_pack(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load <4 x float>, ptr addrspace(2) %in, align 16
+  %r = call i32 @air.pack.unorm4x8.srgb.v4f32(<4 x float> %x)
+  store i32 %r, ptr addrspace(1) %out, align 4
+  %h = call <4 x half> @air.convert.f.v4f16.f.v4f32(<4 x float> %x)
+  %rh = call i32 @air.pack.unorm4x8.srgb.v4f16(<4 x half> %h)
+  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 1
+  store i32 %rh, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+define void @srgb_unpack(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load i32, ptr addrspace(2) %in, align 4
+  %r = call <4 x float> @air.unpack.unorm4x8.srgb.v4f32(i32 %x)
+  store <4 x float> %r, ptr addrspace(1) %out, align 16
+  ret void
+}
+
+define void @bool_index(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %v = load <4 x float>, ptr addrspace(2) %in, align 16
+  %pn = getelementptr inbounds i32, ptr addrspace(2) %in, i64 4
+  %n = load i32, ptr addrspace(2) %pn, align 4
+  %b = icmp ugt i32 %n, 5
+  %r = extractelement <4 x float> %v, i1 %b
+  store float %r, ptr addrspace(1) %out, align 4
+  %w = shufflevector <4 x float> %v, <4 x float> poison, <2 x i32> <i32 0, i32 1>
+  %i = insertelement <2 x float> %w, float 5.000000e+01, i1 %b
+  %p = getelementptr inbounds <2 x float>, ptr addrspace(1) %out, i64 1
+  store <2 x float> %i, ptr addrspace(1) %p, align 8
+  ret void
+}
+
 declare i8 @air.ctz.i8(i8, i1)
+declare i16 @air.convert.s.i16.f.f32(float)
+declare i16 @air.convert.u.i16.f.f32(float)
+declare i8 @air.convert.s.i8.f.f32(float)
+declare i8 @air.convert.u.i8.f.f32(float)
+declare <4 x i16> @air.convert.s.v4i16.f.v4f16(<4 x half>)
+declare <4 x i16> @air.convert.u.v4i16.f.v4f16(<4 x half>)
+declare <4 x i8> @air.convert.s.v4i8.f.v4f16(<4 x half>)
+declare <4 x i8> @air.convert.u.v4i8.f.v4f16(<4 x half>)
+declare <4 x half> @air.convert.f.v4f16.f.v4f32(<4 x float>)
+declare i32 @air.pack.unorm4x8.srgb.v4f32(<4 x float>)
+declare i32 @air.pack.unorm4x8.srgb.v4f16(<4 x half>)
+declare <4 x float> @air.unpack.unorm4x8.srgb.v4f32(i32)
 declare i8 @air.clz.i8(i8, i1)
 declare i8 @air.popcount.i8(i8)
 declare i16 @air.ctz.i16(i16, i1)
@@ -211,7 +293,7 @@ declare half @air.powr.f16(half, half)
 declare float @air.fast_pow.f32(float, float)
 declare float @air.fast_powr.f32(float, float)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17}
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !90, !91, !92}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -223,10 +305,15 @@ declare float @air.fast_powr.f32(float, float)
 !8 = !{ptr @round_f32, !11, !12}
 !9 = !{ptr @round_f16, !11, !12}
 !10 = !{ptr @round_v4f16, !11, !12}
+!15 = !{ptr @narrow_f32, !11, !12}
+!16 = !{ptr @narrow_v4f16, !11, !12}
+!17 = !{ptr @srgb_pack, !11, !12}
+!18 = !{ptr @srgb_unpack, !11, !12}
+!19 = !{ptr @bool_index, !11, !12}
 !11 = !{}
 !12 = !{!13, !14}
 !13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"in"}
 !14 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
-!15 = !{ptr @pow_f32, !11, !12}
-!16 = !{ptr @pow_fast_f32, !11, !12}
-!17 = !{ptr @pow_f16, !11, !12}
+!90 = !{ptr @pow_f32, !11, !12}
+!91 = !{ptr @pow_fast_f32, !11, !12}
+!92 = !{ptr @pow_f16, !11, !12}
