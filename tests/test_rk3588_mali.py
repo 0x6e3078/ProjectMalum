@@ -669,6 +669,17 @@ int main() {
             )
             subprocess.run([str(exe)], env=_clean_env(), check=True)
 
+    def test_mfrp_disabled_on_mali_compute_backend(self) -> None:
+        # Regression: enabling mfcs_init() on Mali-G610 must NOT activate V3D's
+        # mfrp 3D render pipeline (whose NULL V3D devinfo crashed WindowServer
+        # in v3d_choose_tile_size and rp_compile_worker -> air_path).
+        metal_src = (ROOT / "malum-metal/MalumV3DMetal.m").read_text(encoding="utf-8")
+        self.assertIn("#define mfrp_backend_available(conn) (0)", metal_src)
+        self.assertEqual(metal_src.count("mfrp_backend_available(gDev.conn)"), 3)
+        mfcs_src = (ROOT / "malum-air2v3d/runtime/mfcs.c").read_text(encoding="utf-8")
+        self.assertIn("V3D 3D render pipeline unavailable on Mali-G610 compute backend", mfcs_src)
+        self.assertIn("V3D 3D render pass unavailable on Mali-G610 compute backend", mfcs_src)
+
 
 if __name__ == "__main__":
     unittest.main()

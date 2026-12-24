@@ -126,6 +126,12 @@ extern void *method_getImplementation(void *m);
 #ifdef MALUM_RK3588_SW_METAL
 #define mfcs_init(conn) (0)
 #endif
+#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+/* V3D 3D render pipeline (mfrp) targets VideoCore VII only; RK3588 Mali-G610 uses mfws_mali + mfcs_mali. */
+#define mfrp_backend_available(conn) (0)
+#else
+#define mfrp_backend_available(conn) mfcs_init(conn)
+#endif
 #ifdef MALUM_RK3588_MALI_METAL
 #include "mfws_mali.h"
 #endif
@@ -10717,7 +10723,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
         [self rvFail:err];
     } else if (!w || !h) {
         [self rvFail:"render pass without attachments or size"];
-    } else if (!mfcs_init(gDev.conn)) {
+    } else if (!mfrp_backend_available(gDev.conn)) {
         [self rvFail:"render pass: V3D back end unavailable"];
     } else {
         mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */
@@ -15218,7 +15224,7 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);
-    } else if (!mfcs_init(gDev.conn)) {
+    } else if (!mfrp_backend_available(gDev.conn)) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): V3D back end unavailable", d.vs_name,
                  d.fs_name);
     } else {
@@ -15612,7 +15618,7 @@ static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why)
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
     char err[360];
-    if (!mfcs_init(gDev.conn)) {
+    if (!mfrp_backend_available(gDev.conn)) {
         snprintf(w->why, sizeof(w->why), "V3D back end unavailable");
         pso->_rvAirState = -1;
     } else {
