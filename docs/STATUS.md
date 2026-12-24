@@ -100,6 +100,7 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
   holding while it starts that job. We haven't seen this in an app yet.
 - Boards with less than 8 GB of memory aren't supported yet and probably won't start. A 16 GB board should work, but
   macOS uses only about 7 GB of it. We've only tested 8 GB.
+- Metal's bicubic texture filter is drawn as linear.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
