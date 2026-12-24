@@ -4299,6 +4299,8 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     }
     if (starts(name, "air.unpack.unorm4x8.")) {
         d = nir_unpack_unorm_4x8(b, nir_u2u32(b, a[0]));
+        if (starts(name, "air.unpack.unorm4x8.srgb.")) /* alpha is linear */
+            d = nir_vector_insert_imm(b, nir_format_srgb_to_linear(b, d), nir_channel(b, d, 3), 3);
         if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
         set_def(c, inst, d);
         return;
@@ -4334,9 +4336,13 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_imin(b, nir_imax(b, a[0], a[1]), a[2]);
     else if (starts(name, "air.clamp.u."))
         d = nir_umin(b, nir_umax(b, a[0], a[1]), a[2]);
-    else if (starts(name, "air.pack.unorm4x8."))
-        d = nir_pack_unorm_4x8(b, a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0]);
-    else if (starts(name, "air.pack.unorm.rgb565.")) {
+    else if (starts(name, "air.pack.unorm4x8.")) {
+        d = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+        if (starts(name, "air.pack.unorm4x8.srgb.")) /* alpha is linear */
+            d = nir_vector_insert_imm(b, nir_format_linear_to_srgb(b, nir_fsat(b, d)), nir_channel(b, d, 3),
+                                      3);
+        d = nir_pack_unorm_4x8(b, d);
+    } else if (starts(name, "air.pack.unorm.rgb565.")) {
         /* pack_{float,half}_to_unorm565: x in bits 4:0, y 10:5, z 15:11, each
        * saturated and rounded to nearest (measured on the M5 Max: host-verify/pack565) */
         static const unsigned bits565[3] = {5, 6, 5};
