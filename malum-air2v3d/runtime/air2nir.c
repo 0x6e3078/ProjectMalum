@@ -3095,6 +3095,12 @@ static nir_def *subgroup_narrow(nir_builder *b, nir_def *v, unsigned orig_bits, 
     return is_signed ? nir_i2iN(b, v, orig_bits) : nir_u2uN(b, v, orig_bits);
 }
 
+/* The index of an extractelement or insertelement. A bool is 0 or 1; u2u32 would make ~0 of true, as the V3D
+ * compiler has 32-bit bools. */
+static nir_def *element_index(nir_builder *b, nir_def *i) {
+    return i->bit_size == 1 ? nir_b2i32(b, i) : nir_u2u32(b, i);
+}
+
 /* Parse the scalar kind (float / signed / unsigned) from an AIR SIMD suffix
  * such as ".f32", ".v3f32", ".v4f16", ".s.i32", ".u.i32", ".s.v4i16". */
 static void simd_type_flags(const char *suffix, bool *is_float, bool *is_signed) {
@@ -5033,7 +5039,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         if (c->failed) break;
         set_def(c, inst,
                 LLVMIsAConstantInt(idx) ? nir_channel(b, v, (unsigned)LLVMConstIntGetZExtValue(idx))
-                                        : nir_vector_extract(b, v, nir_u2u32(b, getd(c, idx))));
+                                        : nir_vector_extract(b, v, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMInsertElement: {
@@ -5045,7 +5051,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         set_def(c, inst,
                 LLVMIsAConstantInt(idx)
                     ? nir_vector_insert_imm(b, v, s, (unsigned)LLVMConstIntGetZExtValue(idx))
-                    : nir_vector_insert(b, v, s, nir_u2u32(b, getd(c, idx))));
+                    : nir_vector_insert(b, v, s, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMShuffleVector: {
