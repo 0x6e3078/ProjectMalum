@@ -95,9 +95,10 @@ struct MaliCsState {
     uint64_t last_job_us;
     uint64_t total_compiles;
     uint64_t total_dispatches;
+    uint32_t consecutive_fails;
 };
 
-MaliCsState g_cs = {PTHREAD_MUTEX_INITIALIZER, false, false, 0, 19u, nullptr, {}, {}, {}, 0, 0, 0};
+MaliCsState g_cs = {PTHREAD_MUTEX_INITIALIZER, false, false, 0, 19u, nullptr, {}, {}, {}, 0, 0, 0, 0};
 
 inline uint64_t cs_move48(uint8_t dst, uint64_t imm) {
     return (1ULL << 56) | ((uint64_t)dst << 48) | (imm & 0x0000FFFFFFFFFFFFULL);
@@ -702,9 +703,10 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
         const struct mf_bo *b = disp->ubo_bo[i];
         if (!b || !b->offset) continue;
         /* Match mfv3d_job.c: ubo_size is already the slice size from ubo_offset (b->size may be the slice span). */
-        const uint32_t sz = disp->ubo_size[i]
-                                ? disp->ubo_size[i]
-                                : ((disp->ubo_offset[i] < b->size) ? (b->size - disp->ubo_offset[i]) : 0u);
+        uint32_t sz = disp->ubo_size[i]
+                          ? disp->ubo_size[i]
+                          : ((disp->ubo_offset[i] < b->size) ? (b->size - disp->ubo_offset[i]) : 0u);
+        if (sz > MALUM_MALI_MAX_BO_BYTES) sz = MALUM_MALI_MAX_BO_BYTES;
         table[i] = {(uint64_t)b->offset + disp->ubo_offset[i], sz, 0u};
         bos_ok = bos_ok && add_submit_bo(&req, b->handle);
     }
@@ -712,9 +714,10 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
         const struct mf_bo *b = disp->ssbo_bo[i];
         if (!b || !b->offset) continue;
         /* Match mfv3d_job.c: ssbo_size is already the exact texture/buffer span from ssbo_offset. */
-        const uint32_t sz = disp->ssbo_size[i]
-                                ? disp->ssbo_size[i]
-                                : ((disp->ssbo_offset[i] < b->size) ? (b->size - disp->ssbo_offset[i]) : 0u);
+        uint32_t sz = disp->ssbo_size[i]
+                          ? disp->ssbo_size[i]
+                          : ((disp->ssbo_offset[i] < b->size) ? (b->size - disp->ssbo_offset[i]) : 0u);
+        if (sz > MALUM_MALI_MAX_BO_BYTES) sz = MALUM_MALI_MAX_BO_BYTES;
         table[MF_CS_MAX_UBOS + i] = {(uint64_t)b->offset + disp->ssbo_offset[i], sz, 0u};
         bos_ok = bos_ok && add_submit_bo(&req, b->handle);
     }
@@ -749,6 +752,7 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
     const kern_return_t kr = IOConnectCallMethod(st->conn, MALUM_MALI_SUBMIT_CSF, nullptr, 0, &req, sizeof(req), out,
                                                  &out_cnt, nullptr, nullptr);
     if (kr == KERN_SUCCESS) {
+        st->consecutive_fails = 0u;
         st->last_job_us = out[1];
         ++st->total_dispatches;
         if (st->total_dispatches <= 8ULL || (st->total_dispatches % 64ULL) == 0ULL) {
@@ -757,8 +761,13 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
                      (unsigned long long)out[1]);
         }
     } else {
-        mfws_log("[mfcs-mali] SUBMIT_CSF failed (kr=0x%x wg=%ux%ux%u bos=%u tls=%u wls=%u)", kr, disp->wg_x,
-                 disp->wg_y, disp->wg_z, req.bo_count, prog->tls_size, prog->wls_size);
+        ++st->consecutive_fails;
+        mfws_log("[mfcs-mali] SUBMIT_CSF failed (kr=0x%x wg=%ux%ux%u bos=%u tls=%u wls=%u fails=%u)", kr, disp->wg_x,
+                 disp->wg_y, disp->wg_z, req.bo_count, prog->tls_size, prog->wls_size, st->consecutive_fails);
+        if (st->consecutive_fails >= 2u) {
+            mfws_log("[mfcs-mali] disabling Mali compute after consecutive CSF timeouts to avoid GUI stall");
+            st->ready = false;
+        }
     }
     pthread_mutex_unlock(&st->lock);
     return kr == KERN_SUCCESS;
