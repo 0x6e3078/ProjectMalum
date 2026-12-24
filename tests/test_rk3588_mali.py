@@ -377,24 +377,31 @@ int main() {
     CHECK(sizeof(MaliClearRgba16fArgs) % 8u == 0u);
     CHECK(sizeof(MaliBlit16fToBgra8Args) % 8u == 0u);
     CHECK(sizeof(MaliQuadArgs) % 8u == 0u);
+    const uint32_t bcfg = mali_pack_blend_cfg(MALI_BLEND_STATE, 4u, 5u, 0u, 1u, 5u, 0u);
+    CHECK(((bcfg >> 22u) & 0xFu) == MALI_BLEND_STATE);
+    CHECK((bcfg & 0xFu) == 4u && ((bcfg >> 4u) & 0xFu) == 5u && ((bcfg >> 11u) & 0xFu) == 1u);
 """
             + (
                 r"""
-    const MaliCompiledProgram *progs[5] = {
+    const MaliCompiledProgram *progs[7] = {
         &k_mali_clear_bgra8_prog,
         &k_mali_clear_rgba16f_prog,
         &k_mali_blit_16f_to_bgra8_prog,
         &k_mali_quad_bgra8_prog,
         &k_mali_quad_rgba16f_prog,
+        &k_mali_quad_ext_bgra8_prog,
+        &k_mali_quad_ext_rgba16f_prog,
     };
-    const uint32_t exp_fau[5] = {
+    const uint32_t exp_fau[7] = {
         sizeof(MaliClearBgra8Args) / 8u,
         sizeof(MaliClearRgba16fArgs) / 8u,
         sizeof(MaliBlit16fToBgra8Args) / 8u,
         sizeof(MaliQuadArgs) / 8u,
         sizeof(MaliQuadArgs) / 8u,
+        sizeof(MaliQuadArgs) / 8u,
+        sizeof(MaliQuadArgs) / 8u,
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 7; ++i) {
         CHECK(progs[i]->code != nullptr && progs[i]->qwords >= 16u);
         CHECK(progs[i]->tls_size == 0u);
         CHECK(progs[i]->preload == 0x3000u);
@@ -563,6 +570,7 @@ int main(void) {
 extern "C" {
 #include "panfrost/compiler/pan_compiler.h"
 void mfws_log(const char *fmt, ...) { (void)fmt; }
+void mfws_flush(void) {}
 int mfcs_init_backend(const struct mf_backend_ops *ops, void *backend) {
     (void)ops; (void)backend; return 1;
 }

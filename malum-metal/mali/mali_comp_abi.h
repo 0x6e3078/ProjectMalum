@@ -27,7 +27,43 @@ enum MaliQuadFlags {
     MALI_QUAD_F_DST_SWAP_RB = 1u << 7, /* Destination 8-bit format is RGBA8 instead of BGRA8 */
     MALI_QUAD_F_UNBOUNDED = 1u << 8,   /* Preserve unclamped extended-sRGB on RGBA16F target */
     MALI_QUAD_F_SRC_RAW = 1u << 9,     /* Read RGBA16F source raw without [0, 1] clamp */
+    MALI_QUAD_F_SWIZ_SHIFT = 10u,      /* 4-bit MaliQuadSwizzle in bits [13:10] (extended shader) */
+    MALI_QUAD_F_SWIZ_MASK = 0xFu << 10u,
+    MALI_QUAD_F_SRC_RG8 = 1u << 14,    /* Source is 2 bpp RG8 -> (r, r, r, g) (extended shader) */
+    MALI_QUAD_F_SRC_XR10 = 1u << 15,   /* Source is 4 bpp BGR10_XR -> (r, g, b, 1) (extended shader) */
+    MALI_QUAD_F_OP_SHADOW = 1u << 16,  /* Output (0, 0, 0, t.a) * col.a? -> (0, 0, 0, t.a) */
+    MALI_QUAD_F_OP_SPL = 1u << 17,     /* Output col * t.a */
+    MALI_QUAD_F_OP_S1A = 1u << 18,     /* Output col * (1 - t.a) */
+    MALI_QUAD_F_TF_GAIN = 1u << 19,    /* MFWS_TF_GAIN: clamp(rgb * gain, 0..a) where gain in col.rgb */
 };
+
+enum MaliQuadSwizzle {
+    MALI_SWIZ_TEX = 0u,  /* t */
+    MALI_SWIZ_XRG = 1u,  /* (t.rgb, 1) */
+    MALI_SWIZ_AAAA = 2u, /* t.aaaa */
+    MALI_SWIZ_RRRR = 3u, /* t.rrrr */
+    MALI_SWIZ_GGGG = 4u, /* t.gggg */
+    MALI_SWIZ_BBBB = 5u, /* t.bbbb */
+    MALI_SWIZ_RRRG = 6u, /* t.rrrg */
+    MALI_SWIZ_INV = 7u,  /* 1 - t */
+    MALI_SWIZ_AAA1 = 8u, /* (t.aaa, 1) */
+    MALI_SWIZ_RRR1 = 9u, /* (t.rrr, 1) */
+    MALI_SWIZ_SXR = 10u, /* (t.gra, 1) */
+};
+
+enum MaliQuadBlendMode {
+    MALI_BLEND_NONE = 0u,
+    MALI_BLEND_SOVER = 1u,
+    MALI_BLEND_STATE = 2u,
+    MALI_BLEND_PLUS_DARKER = 3u,
+};
+
+static inline uint32_t mali_pack_blend_cfg(uint32_t mode, uint32_t srgb, uint32_t drgb, uint32_t oprgb,
+                                           uint32_t sa, uint32_t da, uint32_t opa) {
+    return (srgb & 0xFu) | ((drgb & 0xFu) << 4u) | ((oprgb & 0x7u) << 8u) |
+           ((sa & 0xFu) << 11u) | ((da & 0xFu) << 15u) | ((opa & 0x7u) << 19u) |
+           ((mode & 0xFu) << 22u);
+}
 
 typedef struct {
     uint64_t dst_va;
@@ -74,7 +110,7 @@ typedef struct {
     uint32_t src_w;
     uint32_t src_h;
     uint32_t flags;
-    uint32_t pad0;
+    uint32_t blend_cfg; /* Packed via mali_pack_blend_cfg() for mali_quad_ext_* (0 for fast path) */
     float u0;
     float v0;
     float du_dx;

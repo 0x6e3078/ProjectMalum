@@ -31,6 +31,7 @@ extern "C" {
 }
 
 extern "C" void mfws_log(const char *fmt, ...);
+extern "C" void mfws_flush(void);
 
 namespace {
 
@@ -76,6 +77,9 @@ struct MaliComputeProg {
     uint32_t fau_slots;
     uint8_t reg_alloc;
     uint32_t local_size[3];
+    uint32_t fau_words;
+    uint32_t fau_consts[PAN_MAX_PUSH];
+    uint8_t fau_const_mask[(PAN_MAX_PUSH + 7u) / 8u];
 };
 
 struct MaliCsState {
@@ -393,14 +397,10 @@ bool add_submit_bo(MalumMaliCsfSubmit *req, uint32_t handle) {
     return true;
 }
 
-} // namespace
-
-extern "C" {
-
-bool mf_mali_lower_and_compile_nir(struct nir_shader *cs, uint32_t *out_code_qwords, uint16_t *out_preload,
-                                   uint16_t *out_work_regs, uint32_t *out_tls_size, uint32_t *out_wls_size,
-                                   uint32_t *out_fau_slots, uint8_t *out_reg_alloc, uint64_t **out_code,
-                                   FILE *log) {
+bool compile_nir_internal(struct nir_shader *cs, uint32_t *out_code_qwords, uint16_t *out_preload,
+                          uint16_t *out_work_regs, uint32_t *out_tls_size, uint32_t *out_wls_size,
+                          uint32_t *out_fau_slots, uint8_t *out_reg_alloc, uint64_t **out_code,
+                          uint32_t *out_fau_words, uint32_t *out_fau_consts, uint8_t *out_fau_mask, FILE *log) {
     if (!cs) return false;
     const struct pan_model *model = pan_get_model(kMaliG610GpuId, 0u, 4u, 0ULL);
     if (!model) return false;
@@ -466,6 +466,18 @@ bool mf_mali_lower_and_compile_nir(struct nir_shader *cs, uint32_t *out_code_qwo
     memcpy(code_copy, binary.data, binary.size);
 
     const uint32_t total_words = (info.fau.count > inputs.fau.reserved) ? info.fau.count : inputs.fau.reserved;
+    if (out_fau_words && out_fau_consts && out_fau_mask) {
+        const uint32_t n = total_words < PAN_MAX_PUSH ? total_words : PAN_MAX_PUSH;
+        *out_fau_words = n;
+        memset(out_fau_consts, 0, sizeof(uint32_t) * PAN_MAX_PUSH);
+        memset(out_fau_mask, 0, (PAN_MAX_PUSH + 7u) / 8u);
+        for (uint32_t w = inputs.fau.reserved; w < n; ++w) {
+            if (BITSET_TEST(info.fau.is_const, w)) {
+                out_fau_consts[w] = info.fau.words[w].constant;
+                out_fau_mask[w >> 3] |= static_cast<uint8_t>(1u << (w & 7u));
+            }
+        }
+    }
     *out_code = code_copy;
     *out_code_qwords = binary.size / 8u;
     *out_preload = static_cast<uint16_t>((info.preload >> 48) & 0xFFFFULL);
@@ -477,6 +489,18 @@ bool mf_mali_lower_and_compile_nir(struct nir_shader *cs, uint32_t *out_code_qwo
 
     util_dynarray_fini(&binary);
     return true;
+}
+
+} // namespace
+
+extern "C" {
+
+bool mf_mali_lower_and_compile_nir(struct nir_shader *cs, uint32_t *out_code_qwords, uint16_t *out_preload,
+                                   uint16_t *out_work_regs, uint32_t *out_tls_size, uint32_t *out_wls_size,
+                                   uint32_t *out_fau_slots, uint8_t *out_reg_alloc, uint64_t **out_code,
+                                   FILE *log) {
+    return compile_nir_internal(cs, out_code_qwords, out_preload, out_work_regs, out_tls_size, out_wls_size,
+                                out_fau_slots, out_reg_alloc, out_code, nullptr, nullptr, nullptr, log);
 }
 
 bool mf_mali_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend) {
@@ -545,18 +569,21 @@ bool mf_mali_compute_compile(struct mf_device *dev, struct nir_shader *cs, uint3
     const uint32_t ly = cs->info.workgroup_size[1] ? cs->info.workgroup_size[1] : 1u;
     const uint32_t lz = cs->info.workgroup_size[2] ? cs->info.workgroup_size[2] : 1u;
 
+    auto *prog = static_cast<MaliComputeProg *>(calloc(1, sizeof(MaliComputeProg)));
+    if (!prog) {
+        ralloc_free(cs);
+        return false;
+    }
     uint32_t qwords = 0, tls_size = 0, wls_size = 0, fau_slots = 0;
     uint16_t preload = 0, work_regs = 0;
     uint8_t reg_alloc = 0;
     uint64_t *code = nullptr;
-    const bool ok = mf_mali_lower_and_compile_nir(cs, &qwords, &preload, &work_regs, &tls_size, &wls_size, &fau_slots,
-                                                  &reg_alloc, &code, log);
+    const bool ok = compile_nir_internal(cs, &qwords, &preload, &work_regs, &tls_size, &wls_size, &fau_slots,
+                                         &reg_alloc, &code, &prog->fau_words, prog->fau_consts,
+                                         prog->fau_const_mask, log);
     ralloc_free(cs);
-    if (!ok || !code) return false;
-
-    auto *prog = static_cast<MaliComputeProg *>(calloc(1, sizeof(MaliComputeProg)));
-    if (!prog) {
-        free(code);
+    if (!ok || !code) {
+        free(prog);
         return false;
     }
     const uint64_t code_bytes = (uint64_t)qwords * 8ULL;
@@ -600,6 +627,9 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
     if (!st || !st->ready || !disp || !disp->pipeline || !disp->pipeline->cs.prog_data) return false;
     const auto *prog = reinterpret_cast<const MaliComputeProg *>(disp->pipeline->cs.prog_data);
     if (!disp->wg_x || !disp->wg_y || !disp->wg_z) return true;
+
+    /* Flush any pending Mali compositor draws before running compute on shared BOs. */
+    mfws_flush();
 
     pthread_mutex_lock(&st->lock);
 
@@ -653,6 +683,12 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
         disp->all_z ? disp->all_z : disp->wg_z,
     };
     memcpy(desc + 0x200u, &push, sizeof(push));
+    auto *fau_u32 = reinterpret_cast<uint32_t *>(desc + 0x200u);
+    for (uint32_t w = sizeof(MaliCsPush) / 4u; w < prog->fau_words && w < PAN_MAX_PUSH; ++w) {
+        if (prog->fau_const_mask[w >> 3] & (1u << (w & 7u))) {
+            fau_u32[w] = prog->fau_consts[w];
+        }
+    }
 
     /* 4. 96-entry UBO/SSBO Binding Table (@ +0x400) + BO handle list */
     MalumMaliCsfSubmit req{};
@@ -665,16 +701,20 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
     for (uint32_t i = 0; i < MF_CS_MAX_UBOS; ++i) {
         const struct mf_bo *b = disp->ubo_bo[i];
         if (!b || !b->offset) continue;
-        const uint32_t avail = (disp->ubo_offset[i] < b->size) ? (b->size - disp->ubo_offset[i]) : 0u;
-        const uint32_t sz = (disp->ubo_size[i] && disp->ubo_size[i] < avail) ? disp->ubo_size[i] : avail;
+        /* Match mfv3d_job.c: ubo_size is already the slice size from ubo_offset (b->size may be the slice span). */
+        const uint32_t sz = disp->ubo_size[i]
+                                ? disp->ubo_size[i]
+                                : ((disp->ubo_offset[i] < b->size) ? (b->size - disp->ubo_offset[i]) : 0u);
         table[i] = {(uint64_t)b->offset + disp->ubo_offset[i], sz, 0u};
         bos_ok = bos_ok && add_submit_bo(&req, b->handle);
     }
     for (uint32_t i = 0; i < MF_CS_MAX_SSBOS; ++i) {
         const struct mf_bo *b = disp->ssbo_bo[i];
         if (!b || !b->offset) continue;
-        const uint32_t avail = (disp->ssbo_offset[i] < b->size) ? (b->size - disp->ssbo_offset[i]) : 0u;
-        const uint32_t sz = (disp->ssbo_size[i] && disp->ssbo_size[i] < avail) ? disp->ssbo_size[i] : avail;
+        /* Match mfv3d_job.c: ssbo_size is already the exact texture/buffer span from ssbo_offset. */
+        const uint32_t sz = disp->ssbo_size[i]
+                                ? disp->ssbo_size[i]
+                                : ((disp->ssbo_offset[i] < b->size) ? (b->size - disp->ssbo_offset[i]) : 0u);
         table[MF_CS_MAX_UBOS + i] = {(uint64_t)b->offset + disp->ssbo_offset[i], sz, 0u};
         bos_ok = bos_ok && add_submit_bo(&req, b->handle);
     }
