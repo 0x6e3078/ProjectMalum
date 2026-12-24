@@ -32,7 +32,7 @@ IOReturn destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
 uint32_t release_owner(uintptr_t owner) noexcept;
 IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner, bool &out_uncached) noexcept;
 IOReturn sync_bo(uint32_t handle, uintptr_t owner, uint64_t offset, uint64_t length, uint32_t sync_op) noexcept;
-IOReturn get_or_map_fb_va(uint64_t &out_va, uint32_t &out_size, uint32_t &out_w, uint32_t &out_h,
+IOReturn get_or_map_fb_va(uintptr_t owner, uint64_t &out_va, uint32_t &out_size, uint32_t &out_w, uint32_t &out_h,
                           uint32_t &out_stride) noexcept;
 IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &out_seqno,
                     uint32_t &out_elapsed_us) noexcept;
@@ -164,13 +164,11 @@ IOReturn uc_clientMemoryForType(void *self, uint32_t type, IOOptionBits *options
 IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArguments *args,
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
-    /* Shared AS1 GPU VM & scanout VA are restricted to privileged callers (root / WindowServer)
-     * until per-client hardware address spaces (AS1..AS7) are introduced. */
-    const bool priv_mali_op = (selector >= MALUM_MALI_BO_ALLOC && selector <= MALUM_MALI_GET_FB_VA) ||
-                              selector == MALUM_CREATE_BUFFER || selector == MALUM_RELEASE_BUFFER ||
-                              selector == MALUM_SYNC_BUFFER || selector == MALUM_IMPORT_SURFACE ||
-                              selector == MALUM_FRAMEBUFFER_VA;
-    if (priv_mali_op && !can_access_scanout()) return kIOReturnNotPrivileged;
+    /* Scanout framebuffer GPU-VA mapping remains strictly restricted to privileged callers
+     * (root / WindowServer). Per-client Mali BOs and CSF submissions run in hardware-isolated
+     * per-client LPAE page tables switched atomically on AS1. */
+    const bool priv_fb_op = (selector == MALUM_MALI_GET_FB_VA || selector == MALUM_FRAMEBUFFER_VA);
+    if (priv_fb_op && !can_access_scanout()) return kIOReturnNotPrivileged;
 
     switch (selector) {
     case MALUM_GPU_INFO: {
@@ -252,7 +250,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         if (!args->scalarOutput || args->scalarOutputCount < 3u) return kIOReturnBadArgument;
         uint64_t fb_va = 0ULL;
         uint32_t sz = 0u, w = 0u, h = 0u, stride = 0u;
-        const IOReturn rc = rk3588_mali::get_or_map_fb_va(fb_va, sz, w, h, stride);
+        const IOReturn rc = rk3588_mali::get_or_map_fb_va(uc_owner(self), fb_va, sz, w, h, stride);
         if (rc != kIOReturnSuccess) return rc;
         args->scalarOutput[0] = MALUM_FB_PRIMARY;
         args->scalarOutput[1] = fb_va;
@@ -335,7 +333,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         if (!args->scalarOutput || args->scalarOutputCount < 5u) return kIOReturnBadArgument;
         uint64_t fb_va = 0ULL;
         uint32_t sz = 0u, w = 0u, h = 0u, stride = 0u;
-        const IOReturn rc = rk3588_mali::get_or_map_fb_va(fb_va, sz, w, h, stride);
+        const IOReturn rc = rk3588_mali::get_or_map_fb_va(uc_owner(self), fb_va, sz, w, h, stride);
         if (rc != kIOReturnSuccess) return rc;
         args->scalarOutput[0] = fb_va;
         args->scalarOutput[1] = sz;

@@ -87,6 +87,33 @@ struct As1PtPool {
         return true;
     }
 
+    void destroy() noexcept {
+        if (chunks) {
+            for (uint32_t i = 0u; i < chunk_count; ++i) {
+                if (!chunks[i]) continue;
+                auto *md = reinterpret_cast<IOMemoryDescriptor *>(chunks[i]);
+                kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+                kpi_OSObject_release(reinterpret_cast<const OSObject *>(chunks[i]));
+                chunks[i] = nullptr;
+            }
+            kpi_IOFreeData(chunks, sizeof(*chunks) * kMaxPtChunks);
+            chunks = nullptr;
+        }
+        if (tables) {
+            kpi_IOFreeData(tables, sizeof(*tables) * kMaxPtTables);
+            tables = nullptr;
+        }
+        low_va = nullptr;
+        low_pa = 0ULL;
+        low_max = 0u;
+        low_used = 0u;
+        chunk_count = 0u;
+        chunk_va = nullptr;
+        chunk_pa = 0ULL;
+        chunk_sub = 4u;
+        table_count = 0u;
+    }
+
     uint64_t *alloc_table(uint64_t &out_pa, bool &out_cached) noexcept {
         if (table_count >= kMaxPtTables) return nullptr;
         uint64_t *tbl = nullptr;
@@ -201,9 +228,25 @@ PhysMapping g_cs0_io{};
 PhysMapping g_work{};
 MmioRegion g_doorbell1{};
 
+inline constexpr uint32_t kMaxClientAs = 32u;
+
+struct ClientAsEntry {
+    bool used;
+    uintptr_t owner;
+    As1PtPool pool;
+    uint64_t *l0_va;
+    uint64_t l0_pa;
+    bool l0_cached;
+};
+
 As1PtPool g_as1_pool{};
 uint64_t *g_as1_l0 = nullptr;
+uint64_t g_as1_l0_pa = 0ULL;
 bool g_as1_l0_cached = false;
+uint32_t g_as1_va_bits = 48u;
+uint64_t g_active_as1_l0_pa = 0ULL;
+uint32_t g_as1_pt_dirty = 0u;
+ClientAsEntry *g_client_as = nullptr;
 MmioRegion g_gpu_mmio{};
 const volatile CsgOutputIface *g_csg0_out = nullptr;
 const volatile CsOutputIface *g_cs0_out = nullptr;
@@ -291,6 +334,47 @@ bool wait_sync_seq_locked(uint64_t target_seq, uint32_t timeout_us, uint32_t &ou
     }
 }
 
+ClientAsEntry *find_client_as(uintptr_t owner) noexcept {
+    if (!g_client_as || !owner) return nullptr;
+    for (uint32_t i = 0u; i < kMaxClientAs; ++i) {
+        if (g_client_as[i].used && g_client_as[i].owner == owner) return &g_client_as[i];
+    }
+    return nullptr;
+}
+
+ClientAsEntry *ensure_client_as(uintptr_t owner) noexcept {
+    if (!owner) return nullptr;
+    if (!g_client_as) {
+        auto *arr = static_cast<ClientAsEntry *>(kpi_IOMallocData(sizeof(ClientAsEntry) * kMaxClientAs));
+        if (!arr) return nullptr;
+        mem_zero(arr, sizeof(ClientAsEntry) * kMaxClientAs);
+        g_client_as = arr;
+    }
+    if (auto *existing = find_client_as(owner)) return existing;
+    for (uint32_t i = 0u; i < kMaxClientAs; ++i) {
+        if (g_client_as[i].used) continue;
+        auto &e = g_client_as[i];
+        mem_zero(&e, sizeof(e));
+        if (!e.pool.init(nullptr, 0ULL, 0u)) {
+            e.pool.destroy();
+            return nullptr;
+        }
+        e.l0_va = e.pool.alloc_table(e.l0_pa, e.l0_cached);
+        if (!e.l0_va ||
+            !e.pool.map_page_4k(e.l0_va, e.l0_cached, kGpuCs0RingVa, kMaliWorkPhys + kWorkRingOff, true, false, true) ||
+            !e.pool.map_page_4k(e.l0_va, e.l0_cached, kGpuSyncVa, kMaliWorkPhys + kWorkSyncOff, true, false, true)) {
+            e.pool.destroy();
+            mem_zero(&e, sizeof(e));
+            return nullptr;
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        e.owner = owner;
+        e.used = true;
+        return &e;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 bool csf_ready() noexcept { return g_csf_ready; }
@@ -303,33 +387,85 @@ void drain_cs0() noexcept {
     kpi_IOLockUnlock(g_cs0_lock);
 }
 
-bool as1_map_page_4k(uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept {
-    if (!g_as1_l0 || (va & (kMaliPageSize - 1u)) != 0ULL || (pa & (kMaliPageSize - 1u)) != 0ULL) return false;
-    return g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, va, pa, wr, ex, nc);
+/* Per-client AS1 LPAE page table operations (caller holds g_vm_lock; never acquires g_cs0_lock). */
+bool as1_client_map_page_4k(uintptr_t owner, uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept {
+    if ((va & (kMaliPageSize - 1u)) != 0ULL || (pa & (kMaliPageSize - 1u)) != 0ULL) return false;
+    auto *c = ensure_client_as(owner);
+    if (!c) return false;
+    const bool ok = c->pool.map_page_4k(c->l0_va, c->l0_cached, va, pa, wr, ex, nc);
+    if (ok) __atomic_store_n(&g_as1_pt_dirty, 1u, __ATOMIC_RELEASE);
+    return ok;
 }
 
-void as1_unmap_page_4k(uint64_t va) noexcept {
-    if (!g_as1_l0 || (va & (kMaliPageSize - 1u)) != 0ULL) return;
-    g_as1_pool.unmap_page_4k(g_as1_l0, g_as1_l0_cached, va);
+void as1_client_unmap_page_4k(uintptr_t owner, uint64_t va) noexcept {
+    if ((va & (kMaliPageSize - 1u)) != 0ULL) return;
+    auto *c = find_client_as(owner);
+    if (!c) return;
+    c->pool.unmap_page_4k(c->l0_va, c->l0_cached, va);
+    __atomic_store_n(&g_as1_pt_dirty, 1u, __ATOMIC_RELEASE);
 }
 
-bool as1_flush_pt() noexcept {
-    if (!g_gpu_mmio.valid()) return false;
-    __asm__ volatile("dsb sy" ::: "memory");
-    return flush_as_pt(g_gpu_mmio, 1u);
+uint64_t as1_client_l0_pa(uintptr_t owner) noexcept {
+    auto *c = ensure_client_as(owner);
+    return c ? c->l0_pa : 0ULL;
 }
 
-/* Lock order: callers in rk3588_mali_vm.cpp must NOT hold the VM lock across submit_cs0_commands()
- * (or only acquire g_cs0_lock after releasing/never nesting VM lock inside CS0 lock). */
-bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us, uint64_t &out_seqno,
-                         uint32_t &out_elapsed_us) noexcept {
-    if (!g_csf_ready || !g_gpu_mmio.valid() || !cmds || cmd_count == 0u || cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
+/* Detaches the client's AS slot under g_vm_lock and returns an opaque handle to destroy after unlock. */
+void *as1_client_detach_locked(uintptr_t owner, uint64_t &out_l0_pa) noexcept {
+    out_l0_pa = 0ULL;
+    auto *c = find_client_as(owner);
+    if (!c) return nullptr;
+    auto *detached = static_cast<ClientAsEntry *>(kpi_IOMallocData(sizeof(ClientAsEntry)));
+    if (!detached) return nullptr;
+    *detached = *c;
+    out_l0_pa = detached->l0_pa;
+    mem_zero(c, sizeof(*c));
+    return detached;
+}
+
+/* Must be called OUTSIDE g_vm_lock: switches hardware AS1 away if needed, then frees PT memory. */
+void as1_client_destroy_detached(void *opaque, uint64_t l0_pa) noexcept {
+    if (!opaque) return;
+    if (g_cs0_lock) kpi_IOLockLock(g_cs0_lock);
+    if (g_gpu_mmio.valid() && l0_pa != 0ULL && g_active_as1_l0_pa == l0_pa && g_as1_l0_pa != 0ULL) {
+        if (enable_as(g_gpu_mmio, 1u, g_as1_l0_pa, g_as1_va_bits)) {
+            g_active_as1_l0_pa = g_as1_l0_pa;
+        }
+    }
+    if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
+
+    auto *detached = static_cast<ClientAsEntry *>(opaque);
+    detached->pool.destroy();
+    kpi_IOFreeData(detached, sizeof(ClientAsEntry));
+}
+
+/* Lock order: callers in rk3588_mali_vm.cpp must NOT hold g_vm_lock across submit_cs0_commands(). */
+bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us,
+                         uint64_t &out_seqno, uint32_t &out_elapsed_us) noexcept {
+    if (!g_csf_ready || !g_gpu_mmio.valid() || !client_l0_pa || !cmds || cmd_count == 0u ||
+        cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
         return false;
     }
     if (timeout_us == 0u || timeout_us > MALUM_MALI_MAX_TIMEOUT_US) timeout_us = 1000000u;
 
     if (!g_cs0_lock) g_cs0_lock = kpi_IOLockAlloc();
     if (g_cs0_lock) kpi_IOLockLock(g_cs0_lock);
+
+    /* Atomically switch hardware AS1 page table to this client's isolated LPAE root (or flush TLB). */
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (client_l0_pa != g_active_as1_l0_pa) {
+        if (!enable_as(g_gpu_mmio, 1u, client_l0_pa, g_as1_va_bits)) {
+            if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
+            return false;
+        }
+        g_active_as1_l0_pa = client_l0_pa;
+        __atomic_store_n(&g_as1_pt_dirty, 0u, __ATOMIC_RELEASE);
+    } else if (__atomic_exchange_n(&g_as1_pt_dirty, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        if (!flush_as_pt(g_gpu_mmio, 1u)) {
+            if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
+            return false;
+        }
+    }
 
     /* Epilogue drains all 8 Valhall v10 scoreboards (CS_MAX_SB_COUNT=8), flushes L2/LSC, and
      * increments kGpuSyncVa synchronously (wait_mask=0 -> signal_slot=0). */
@@ -471,25 +607,32 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
     auto *fau_dst = reinterpret_cast<volatile uint32_t *>(g_work.va + kWorkDescOff + kDescFauOff);
     nc_wr64(&fau_dst[0], &fau_dst[1], kGpuOutVa);
 
-    /* Build AS1 4-level LPAE page table and enable AS1. */
+    /* Build kernel boot AS1 4-level LPAE page table and enable AS1 for B3 self-test. */
     if (!g_as1_pool.init(g_as1_pt_mem.va, g_as1_pt_mem.pa, kMaliAs1PtBytes / kMaliPageSize)) return false;
     uint64_t as1_l0_pa = 0ULL;
     g_as1_l0 = g_as1_pool.alloc_table(as1_l0_pa, g_as1_l0_cached);
     if (!g_as1_l0) return false;
-    if (!as1_map_page_4k(kGpuCs0RingVa, kMaliWorkPhys + kWorkRingOff, true, false, true) ||
-        !as1_map_page_4k(kGpuSyncVa, kMaliWorkPhys + kWorkSyncOff, true, false, true) ||
-        !as1_map_page_4k(kGpuShaderVa, kMaliWorkPhys + kWorkShaderOff, false, true, false) ||
-        !as1_map_page_4k(kGpuDescVa, kMaliWorkPhys + kWorkDescOff, true, false, true) ||
-        !as1_map_page_4k(kGpuOutVa, kMaliWorkPhys + kWorkOutOff, true, false, true)) {
+    g_as1_l0_pa = as1_l0_pa;
+    g_as1_va_bits = mmu_va_bits(info.mmu_features);
+    if (!g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, kGpuCs0RingVa, kMaliWorkPhys + kWorkRingOff, true, false,
+                                true) ||
+        !g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, kGpuSyncVa, kMaliWorkPhys + kWorkSyncOff, true, false,
+                                true) ||
+        !g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, kGpuShaderVa, kMaliWorkPhys + kWorkShaderOff, false, true,
+                                false) ||
+        !g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, kGpuDescVa, kMaliWorkPhys + kWorkDescOff, true, false,
+                                true) ||
+        !g_as1_pool.map_page_4k(g_as1_l0, g_as1_l0_cached, kGpuOutVa, kMaliWorkPhys + kWorkOutOff, true, false, true)) {
         klog("[RK3588-MALI] B3 failed to build AS1 page table\n");
         return false;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 
-    if (!enable_as(gpu, 1u, as1_l0_pa, mmu_va_bits(info.mmu_features))) {
+    if (!enable_as(gpu, 1u, as1_l0_pa, g_as1_va_bits)) {
         klog("[RK3588-MALI] B3 failed to enable AS1\n");
         return false;
     }
+    g_active_as1_l0_pa = as1_l0_pa;
 
     /* Program CS0 & CSG0 and start them via GLB_DOORBELL(0). */
     nc_wr64(&cs0_in->ringbuf_base_lo, &cs0_in->ringbuf_base_hi, kGpuCs0RingVa);
@@ -570,7 +713,7 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
 
     uint64_t seqno = 0ULL;
     uint32_t elapsed_us = 0u;
-    if (!submit_cs0_commands(cmds, static_cast<uint32_t>(sizeof(cmds) / sizeof(cmds[0])), 500000u, seqno,
+    if (!submit_cs0_commands(g_as1_l0_pa, cmds, static_cast<uint32_t>(sizeof(cmds) / sizeof(cmds[0])), 500000u, seqno,
                              elapsed_us)) {
         g_csf_ready = false;
         return false;

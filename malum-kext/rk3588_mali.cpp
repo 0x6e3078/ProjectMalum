@@ -84,8 +84,9 @@ bool power_on_pd_gpu(const MmioRegion &pmu) noexcept {
 }
 
 void enable_gpu_clocks_and_resets(const MmioRegion &cru) noexcept {
-    /* Configure safe 198 MHz boot clock (GPLL 1188 MHz / 6, stacks / 1) and ungate clocks. */
-    cru.wr32(kCruClkSel158, gpu_clksel158_gpll_div(6u));
+    /* Configure 594 MHz GPU clock (GPLL 1188 MHz / 2, stacks / 1), strictly within the
+     * RK3588 600 MHz @ 675 mV baseline OPP (Linux rk3588-base.dtsi gpu_opp_table). */
+    cru.wr32(kCruClkSel158, gpu_clksel158_gpll_div(2u));
     cru.wr32(kCruClkSel159, gpu_clksel159_stacks_div(1u));
     cru.wr32(kCruClkGate66, hiword_update(0u, kGpuClkGate66Mask));
     /* Ensure all GPU core, BIU, and GRF soft resets are deasserted. */
@@ -220,7 +221,7 @@ bool bring_up() noexcept {
     klog("[RK3588-MALI] ONLINE (B1 probe)! Mali-G610 id=0x%08x (arch %u.%u.%u r%up%u) csf=0x%08x\n",
          gpu_id, d.arch_major, d.arch_minor, d.arch_rev, d.ver_major, d.ver_minor, csf_id);
     klog("[RK3588-MALI] cores=%u (shader=0x%llx tiler=0x%llx l2=0x%llx) L2=%uKiB VA=%ub PA=%ub AS=0x%x "
-         "L2_READY=%u ts_delta=%llu\n",
+         "L2_READY=%u clk=594MHz ts_delta=%llu\n",
          popcount64(shader_pres), static_cast<unsigned long long>(shader_pres),
          static_cast<unsigned long long>(tiler_pres), static_cast<unsigned long long>(l2_pres),
          l2_cache_bytes(l2_feat) / 1024u, mmu_va_bits(mmu_feat), mmu_pa_bits(mmu_feat), as_pres,

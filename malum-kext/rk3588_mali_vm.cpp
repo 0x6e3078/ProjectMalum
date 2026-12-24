@@ -26,12 +26,14 @@ const MaliHardwareInfo &hardware_info() noexcept;
 bool csf_ready() noexcept;
 uint64_t csf_submit_count() noexcept;
 uint64_t csf_fault_count() noexcept;
-bool as1_map_page_4k(uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept;
-void as1_unmap_page_4k(uint64_t va) noexcept;
-bool as1_flush_pt() noexcept;
+bool as1_client_map_page_4k(uintptr_t owner, uint64_t va, uint64_t pa, bool wr, bool ex, bool nc) noexcept;
+void as1_client_unmap_page_4k(uintptr_t owner, uint64_t va) noexcept;
+uint64_t as1_client_l0_pa(uintptr_t owner) noexcept;
+void *as1_client_detach_locked(uintptr_t owner, uint64_t &out_l0_pa) noexcept;
+void as1_client_destroy_detached(void *opaque, uint64_t l0_pa) noexcept;
 void drain_cs0() noexcept;
-bool submit_cs0_commands(const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us, uint64_t &out_seqno,
-                         uint32_t &out_elapsed_us) noexcept;
+bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us,
+                         uint64_t &out_seqno, uint32_t &out_elapsed_us) noexcept;
 
 struct BoCreateResult {
     uint32_t handle;
@@ -41,8 +43,8 @@ struct BoCreateResult {
 
 namespace {
 
-inline constexpr uint32_t kMaxBos = 512u;
-inline constexpr uint64_t kMaxTotalBoBytes = 512ULL * 1024ULL * 1024ULL;
+inline constexpr uint32_t kMaxBos = 1024u;
+inline constexpr uint64_t kMaxTotalBoBytes = 1024ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kGpuFbVa = 0x20000000ULL;
 inline constexpr uint32_t kGpuFbMaxBytes = 16u * 1024u * 1024u;
 inline constexpr uint64_t kUserVaBase = 0x40000000ULL;
@@ -81,6 +83,7 @@ uint64_t g_total_bytes = 0ULL;
 IOSurfaceRoot *g_surface_root = nullptr;
 
 bool g_fb_mapped = false;
+uintptr_t g_fb_owner = 0u;
 uint64_t g_fb_pa = 0ULL;
 uint32_t g_fb_size = 0u;
 
@@ -142,15 +145,15 @@ uint32_t alloc_handle_locked() noexcept {
     return 0u;
 }
 
-/* First-fit VA allocator over [kUserVaBase, kUserVaLimit) with guard gap. */
-uint64_t alloc_va_locked(uint64_t span) noexcept {
-    if (span == 0ULL || span > (kUserVaLimit - kUserVaBase)) return 0ULL;
+/* Per-client first-fit VA allocator over [kUserVaBase, kUserVaLimit) with guard gap. */
+uint64_t alloc_va_locked(uintptr_t owner, uint64_t span) noexcept {
+    if (!owner || span == 0ULL || span > (kUserVaLimit - kUserVaBase)) return 0ULL;
     uint64_t cand = kUserVaBase;
     for (;;) {
         if (cand + span > kUserVaLimit) return 0ULL;
         uint64_t bump = 0ULL;
         for (uint32_t i = 0u; i < kMaxBos; ++i) {
-            if (!g_bos[i].used) continue;
+            if (!g_bos[i].used || g_bos[i].owner != owner) continue;
             const uint64_t lo = g_bos[i].gpu_va;
             const uint64_t hi = lo + g_bos[i].va_span;
             if (cand < hi && (cand + span) > lo) {
@@ -162,13 +165,14 @@ uint64_t alloc_va_locked(uint64_t span) noexcept {
     }
 }
 
-void unmap_va_range_locked(uint64_t va, uint64_t bytes) noexcept {
+void unmap_va_range_locked(uintptr_t owner, uint64_t va, uint64_t bytes) noexcept {
     for (uint64_t off = 0ULL; off < bytes; off += kMaliPageSize) {
-        as1_unmap_page_4k(va + off);
+        as1_client_unmap_page_4k(owner, va + off);
     }
 }
 
-bool map_md_into_as1_locked(IOMemoryDescriptor *md, uint64_t va, uint64_t bytes, uint32_t flags) noexcept {
+bool map_md_into_as1_locked(uintptr_t owner, IOMemoryDescriptor *md, uint64_t va, uint64_t bytes,
+                            uint32_t flags) noexcept {
     const bool ex = (flags & MALUM_MALI_BO_EXEC) != 0u;
     const bool wr = !ex; /* Strict GPU W^X: executable shader BOs are GPU read-only */
     const bool nc = (flags & MALUM_MALI_BO_UNCACHED) != 0u;
@@ -178,15 +182,15 @@ bool map_md_into_as1_locked(IOMemoryDescriptor *md, uint64_t va, uint64_t bytes,
         IOByteCount seg_len = 0u;
         const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, mapped, &seg_len, 0u);
         if (!pa || seg_len == 0u || (pa & (kMaliPageSize - 1u)) != 0ULL) {
-            unmap_va_range_locked(va, mapped);
+            unmap_va_range_locked(owner, va, mapped);
             return false;
         }
         const uint64_t rem = bytes - mapped;
         const uint64_t chunk = (seg_len < rem) ? seg_len : rem;
         const uint64_t chunk_4k = (chunk + kMaliPageSize - 1u) & ~(static_cast<uint64_t>(kMaliPageSize) - 1ULL);
         for (uint64_t off = 0ULL; off < chunk_4k && (mapped + off) < bytes; off += kMaliPageSize) {
-            if (!as1_map_page_4k(va + mapped + off, pa + off, wr, ex, nc)) {
-                unmap_va_range_locked(va, mapped + off);
+            if (!as1_client_map_page_4k(owner, va + mapped + off, pa + off, wr, ex, nc)) {
+                unmap_va_range_locked(owner, va, mapped + off);
                 return false;
             }
         }
@@ -196,7 +200,7 @@ bool map_md_into_as1_locked(IOMemoryDescriptor *md, uint64_t va, uint64_t bytes,
 }
 
 void release_bo_entry_locked(BoEntry &bo) noexcept {
-    unmap_va_range_locked(bo.gpu_va, bo.size_bytes);
+    unmap_va_range_locked(bo.owner, bo.gpu_va, bo.size_bytes);
     if (g_total_bytes >= bo.size_bytes) {
         g_total_bytes -= bo.size_bytes;
     } else {
@@ -288,29 +292,24 @@ IOReturn create_bo(uint64_t req_size, uint32_t flags, uintptr_t owner, BoCreateR
     const uint32_t handle = (slot >= 0) ? alloc_handle_locked() : 0u;
     const uint64_t va_span = aligned + kUserVaGuard;
     const uint64_t gpu_va =
-        (handle != 0u && g_total_bytes + aligned <= kMaxTotalBoBytes) ? alloc_va_locked(va_span) : 0ULL;
+        (handle != 0u && g_total_bytes + aligned <= kMaxTotalBoBytes) ? alloc_va_locked(owner, va_span) : 0ULL;
 
-    if (gpu_va != 0ULL && map_md_into_as1_locked(md, gpu_va, aligned, flags)) {
-        if (as1_flush_pt()) {
-            auto &bo = g_bos[slot];
-            bo.used = true;
-            bo.kind = kBoAlloc;
-            bo.prepared = true;
-            bo.flags = static_cast<uint8_t>(flags);
-            bo.handle = handle;
-            bo.owner = owner;
-            bo.gpu_va = gpu_va;
-            bo.size_bytes = aligned;
-            bo.va_span = va_span;
-            bo.buf_md = bmd;
-            bo.kvaddr = kv;
-            g_total_bytes += aligned;
-            out = {handle, gpu_va, aligned};
-            rc = kIOReturnSuccess;
-        } else {
-            unmap_va_range_locked(gpu_va, aligned);
-            rc = kIOReturnIOError;
-        }
+    if (gpu_va != 0ULL && map_md_into_as1_locked(owner, md, gpu_va, aligned, flags)) {
+        auto &bo = g_bos[slot];
+        bo.used = true;
+        bo.kind = kBoAlloc;
+        bo.prepared = true;
+        bo.flags = static_cast<uint8_t>(flags);
+        bo.handle = handle;
+        bo.owner = owner;
+        bo.gpu_va = gpu_va;
+        bo.size_bytes = aligned;
+        bo.va_span = va_span;
+        bo.buf_md = bmd;
+        bo.kvaddr = kv;
+        g_total_bytes += aligned;
+        out = {handle, gpu_va, aligned};
+        rc = kIOReturnSuccess;
     }
 
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
@@ -351,35 +350,30 @@ IOReturn import_iosurface(uint32_t surface_id, uint32_t flags, task_t task, uint
     const uint32_t handle = (slot >= 0) ? alloc_handle_locked() : 0u;
     const uint64_t va_span = aligned + kUserVaGuard;
     const uint64_t gpu_va =
-        (handle != 0u && g_total_bytes + aligned <= kMaxTotalBoBytes) ? alloc_va_locked(va_span) : 0ULL;
+        (handle != 0u && g_total_bytes + aligned <= kMaxTotalBoBytes) ? alloc_va_locked(owner, va_span) : 0ULL;
 
     IOReturn rc = kIOReturnNoMemory;
-    if (gpu_va != 0ULL && map_md_into_as1_locked(md, gpu_va, aligned, flags)) {
-        if (as1_flush_pt()) {
-            auto &bo = g_bos[slot];
-            bo.used = true;
-            bo.kind = kBoIOSurface;
-            bo.prepared = prepared;
-            bo.flags = static_cast<uint8_t>(flags);
-            bo.handle = handle;
-            bo.owner = owner;
-            bo.gpu_va = gpu_va;
-            bo.size_bytes = aligned;
-            bo.va_span = va_span;
-            bo.ext_md = md;
-            bo.iosurf = surf;
-            bo.iomap = kpi_IOMemoryDescriptor_map(md, (flags & MALUM_MALI_BO_UNCACHED) ? kIOMapWriteThruCache : 0u);
-            if (bo.iomap) {
-                bo.kvaddr = reinterpret_cast<void *>(kpi_IOMemoryMap_getVirtualAddress(bo.iomap));
-                if (bo.kvaddr) cpu_cache_clean_inv(bo.kvaddr, static_cast<size_t>(raw_len));
-            }
-            g_total_bytes += aligned;
-            out = {handle, gpu_va, aligned};
-            rc = kIOReturnSuccess;
-        } else {
-            unmap_va_range_locked(gpu_va, aligned);
-            rc = kIOReturnIOError;
+    if (gpu_va != 0ULL && map_md_into_as1_locked(owner, md, gpu_va, aligned, flags)) {
+        auto &bo = g_bos[slot];
+        bo.used = true;
+        bo.kind = kBoIOSurface;
+        bo.prepared = prepared;
+        bo.flags = static_cast<uint8_t>(flags);
+        bo.handle = handle;
+        bo.owner = owner;
+        bo.gpu_va = gpu_va;
+        bo.size_bytes = aligned;
+        bo.va_span = va_span;
+        bo.ext_md = md;
+        bo.iosurf = surf;
+        bo.iomap = kpi_IOMemoryDescriptor_map(md, (flags & MALUM_MALI_BO_UNCACHED) ? kIOMapWriteThruCache : 0u);
+        if (bo.iomap) {
+            bo.kvaddr = reinterpret_cast<void *>(kpi_IOMemoryMap_getVirtualAddress(bo.iomap));
+            if (bo.kvaddr) cpu_cache_clean_inv(bo.kvaddr, static_cast<size_t>(raw_len));
         }
+        g_total_bytes += aligned;
+        out = {handle, gpu_va, aligned};
+        rc = kIOReturnSuccess;
     }
 
     if (rc != kIOReturnSuccess) {
@@ -403,7 +397,6 @@ IOReturn destroy_bo(uint32_t handle, uintptr_t owner) noexcept {
         return kIOReturnBusy;
     }
     release_bo_entry_locked(*bo);
-    (void)as1_flush_pt();
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
     return kIOReturnSuccess;
 }
@@ -421,8 +414,16 @@ uint32_t release_owner(uintptr_t owner) noexcept {
             ++freed;
         }
     }
-    if (freed != 0u) (void)as1_flush_pt();
+    if (g_fb_mapped && g_fb_owner == owner) {
+        g_fb_mapped = false;
+        g_fb_owner = 0u;
+        g_fb_pa = 0ULL;
+        g_fb_size = 0u;
+    }
+    uint64_t dead_l0_pa = 0ULL;
+    void *detached = as1_client_detach_locked(owner, dead_l0_pa);
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
+    as1_client_destroy_detached(detached, dead_l0_pa);
     return freed;
 }
 
@@ -466,9 +467,10 @@ IOReturn sync_bo(uint32_t handle, uintptr_t owner, uint64_t offset, uint64_t len
     return kIOReturnSuccess;
 }
 
-IOReturn get_or_map_fb_va(uint64_t &out_va, uint32_t &out_size, uint32_t &out_w, uint32_t &out_h,
+IOReturn get_or_map_fb_va(uintptr_t owner, uint64_t &out_va, uint32_t &out_size, uint32_t &out_w, uint32_t &out_h,
                           uint32_t &out_stride) noexcept {
     if (!csf_ready()) return kIOReturnNotReady;
+    if (!owner) return kIOReturnBadArgument;
     uint64_t pa = 0ULL;
     uint32_t w = 0u, h = 0u, stride = 0u, sz = 0u;
     if (!rk3588_hdmi::get_fb_snapshot(pa, w, h, stride, sz)) return kIOReturnNotReady;
@@ -477,21 +479,22 @@ IOReturn get_or_map_fb_va(uint64_t &out_va, uint32_t &out_size, uint32_t &out_w,
 
     if (!ensure_vm_ready()) return kIOReturnNoMemory;
     kpi_IOLockLock(g_vm_lock);
-    if (!g_fb_mapped || g_fb_pa != pa || g_fb_size != aligned) {
-        if (g_fb_mapped) unmap_va_range_locked(kGpuFbVa, g_fb_size);
+    if (!g_fb_mapped || g_fb_owner != owner || g_fb_pa != pa || g_fb_size != aligned) {
+        if (g_fb_mapped && g_fb_owner == owner) unmap_va_range_locked(owner, kGpuFbVa, g_fb_size);
         bool ok = true;
         for (uint32_t off = 0u; off < aligned; off += kMaliPageSize) {
-            if (!as1_map_page_4k(kGpuFbVa + off, pa + off, true, false, true)) {
-                unmap_va_range_locked(kGpuFbVa, off);
+            if (!as1_client_map_page_4k(owner, kGpuFbVa + off, pa + off, true, false, true)) {
+                unmap_va_range_locked(owner, kGpuFbVa, off);
                 ok = false;
                 break;
             }
         }
-        if (!ok || !as1_flush_pt()) {
+        if (!ok) {
             if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
             return kIOReturnIOError;
         }
         g_fb_mapped = true;
+        g_fb_owner = owner;
         g_fb_pa = pa;
         g_fb_size = aligned;
     }
@@ -533,12 +536,18 @@ IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &ou
             cpu_cache_clean_range(bo->kvaddr, static_cast<size_t>(bo->size_bytes));
         }
     }
+    const uint64_t client_l0_pa = as1_client_l0_pa(owner);
+    if (!client_l0_pa) {
+        for (uint32_t j = 0u; j < req.bo_count; ++j) --pinned[j]->pins;
+        if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
+        return kIOReturnNoMemory;
+    }
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
 
     const uint32_t timeout = (req.timeout_us == 0u || req.timeout_us > MALUM_MALI_MAX_TIMEOUT_US)
                                  ? 1000000u
                                  : req.timeout_us;
-    const bool ok = submit_cs0_commands(req.cmds, req.cmd_count, timeout, out_seqno, out_elapsed_us);
+    const bool ok = submit_cs0_commands(client_l0_pa, req.cmds, req.cmd_count, timeout, out_seqno, out_elapsed_us);
 
     /* Invalidate CPU cache lines and release BO pins on both success and failure. */
     if (g_vm_lock) kpi_IOLockLock(g_vm_lock);
