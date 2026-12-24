@@ -3650,6 +3650,12 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
         if (c->failed) return true;
         bool is_float = false, is_signed = false;
         simd_type_flags(strchr(base, '.'), &is_float, &is_signed);
+        if (is_quad) { /* the first active lane of the thread's own quad */
+            nir_def *first = nir_reduce(b, nir_load_subgroup_invocation(b), .reduction_op = nir_op_umin,
+                                        .cluster_size = 4);
+            set_def(c, inst, emit_simd_shuffle(b, val, first, is_float));
+            return true;
+        }
         const unsigned orig_bits = val->bit_size;
         nir_def *w = subgroup_widen(b, val, is_float, is_signed);
         nir_def *res;
