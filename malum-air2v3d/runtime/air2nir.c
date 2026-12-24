@@ -3066,6 +3066,20 @@ static nir_def *convert(nir_builder *b, nir_def *x, char k, char dk, unsigned bi
     return k == 's' ? nir_i2iN(b, x, bits) : nir_u2uN(b, x, bits);
 }
 
+/* float or half -> short, ushort, char, uchar (dk 's' or 'u'): towards zero, the nearest value outside the
+ * type's range, 0 for NaN. The conversion itself is 32 bits wide, so without this the upper bits are cut off. */
+static nir_def *narrow_int(nir_builder *b, nir_def *x, char dk, unsigned bits) {
+    const uint32_t ctrl = b->fp_math_ctrl;
+    b->fp_math_ctrl |= nir_fp_exact | nir_fp_preserve_nan | nir_fp_preserve_inf;
+    x = nir_f2fN(b, x, 32); /* half can't hold 32767 or 65535 */
+    x = nir_bcsel(b, nir_feq(b, x, x), x, nir_imm_float(b, 0));
+    const float lo = dk == 's' ? -(float)(1u << (bits - 1)) : 0;
+    const float hi = (float)((1u << (dk == 's' ? bits - 1 : bits)) - 1);
+    x = nir_fmin(b, nir_fmax(b, x, nir_imm_float(b, lo)), nir_imm_float(b, hi));
+    b->fp_math_ctrl = ctrl;
+    return dk == 's' ? nir_i2iN(b, nir_f2i32(b, x), bits) : nir_u2uN(b, nir_f2u32(b, x), bits);
+}
+
 /* Widen narrow (16-bit / 8-bit) values to 32-bit for V3D subgroup shuffles/reductions
  * (V3D vir_SHUFFLE operates on 32-bit registers) and narrow back after. */
 static nir_def *subgroup_widen(nir_builder *b, nir_def *v, bool is_float, bool is_signed) {
@@ -4277,7 +4291,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         const char *q = strchr(name + 14, '.');
         const char sk = q ? q[1] : 0;
         if ((dk == 'f' || dk == 's' || dk == 'u') && (sk == 'f' || sk == 's' || sk == 'u')) {
-            set_def(c, inst, convert(b, a[0], sk, dk, result_bits(LLVMTypeOf(inst))));
+            const unsigned bits = result_bits(LLVMTypeOf(inst));
+            const bool narrow = sk == 'f' && dk != 'f' && (bits == 8 || bits == 16);
+            set_def(c, inst, narrow ? narrow_int(b, a[0], dk, bits) : convert(b, a[0], sk, dk, bits));
             return;
         }
     }
