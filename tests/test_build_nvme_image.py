@@ -265,6 +265,26 @@ class TestAttachedImage(unittest.TestCase):
                 bni.isc_partition("/dev/disk6")
 
 
+class TestStoppedBuild(unittest.TestCase):
+    def test_the_tools_folder_is_handed_back_before_the_first_tool(self) -> None:
+        """Otherwise rm -rf ~/Malum fails after a build that was stopped."""
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            for name in (bni.OS_DMG, bni.SYSTEMOS_DMG, bni.APPOS_DMG):
+                (top / name).touch()
+            argv = ["x", "--rootfs-dir", tmp, "--out", str(top / "o.img"), "--size", "30g", "--tools-dir", str(top / "tools")]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(bni.signal, "signal"), \
+                    mock.patch.dict(os.environ, {"SUDO_UID": "501", "SUDO_GID": "20"}), \
+                    mock.patch.object(bni, "build_apfs_grow", side_effect=Stop), \
+                    mock.patch.object(os, "chown") as chown, self.assertRaises(Stop):
+                bni.main()
+            chown.assert_called_once_with(top / "tools", 501, 20)
+
+
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")
 class TestProvisionData(unittest.TestCase):
     def setUp(self) -> None:

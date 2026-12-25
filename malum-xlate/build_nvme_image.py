@@ -421,6 +421,13 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def to_caller(*paths: Path) -> None:
+    """What root made here belongs to whoever called sudo."""
+    if os.environ.get("SUDO_UID"):
+        for path in paths:
+            os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+
+
 def main() -> None:
     ap = build_parser()
     args = ap.parse_args()
@@ -457,6 +464,8 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tools = args.tools_dir or args.out.parent
     tools.mkdir(parents=True, exist_ok=True)
+    if args.tools_dir:  # at once: a build that is stopped must leave nothing that only root can remove
+        to_caller(tools)
     grow = tools / "apfs_grow"
     grow_xart = tools / "apfs_grow_xart"
     build_apfs_grow(grow, grow_xart)
@@ -565,10 +574,7 @@ def main() -> None:
         sys.exit("the APFS partition GUID changed after BOOT was written")
     if receipt is not None:
         args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    if os.environ.get("SUDO_UID"):
-        for path in (args.out, grow, grow_xart, grow.with_suffix(".entitlements"),
-                     *([tools] if args.tools_dir else []), *([args.receipt] if args.receipt else [])):
-            os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+    to_caller(args.out, grow, grow_xart, grow.with_suffix(".entitlements"), *([args.receipt] if args.receipt else []))
     print(f"[NVME-IMG] {args.out}, {grow} and {grow_xart} ready")
     if args.boot_dir:
         print(f"[NVME-IMG] BOOT holds the boot files and cmdline.txt root=PARTUUID={str(uuid.UUID(root_guid)).upper()}")
