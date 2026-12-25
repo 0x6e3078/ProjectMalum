@@ -506,6 +506,7 @@ static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     case 94:
     case 554:
     case 555: /* 32-bit */
+    case 250:
     case 252:
     case 253:
     case 255:

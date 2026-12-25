@@ -43,15 +43,14 @@ static size_t uif_at(uint32_t x, uint32_t y, uint32_t rows, bool xor) {
     const uint32_t column = x / 64, row = xor&&column % 2 ? y / 16 ^ 16 : y / 16;
     return ((size_t)column * rows + row) * 1024 + x / 16 % 4 * 256 + (y / 8 % 2 * 2 + x / 8 % 2) * 64 + y % 8 * 8 + x % 8;
 }
-/* the plane the last pass loaded: bytes of stencil, or floats of depth. False if it loaded none, or as something else */
-__attribute__((visibility("default"))) bool stencil_access_loaded(int stencil, uint32_t w, uint32_t h, void *out) {
+/* the plane the last pass loaded: bytes of stencil, or depth of 'cpp' bytes. False if it loaded none, or as something else */
+__attribute__((visibility("default"))) bool stencil_access_loaded(int stencil, uint32_t cpp, uint32_t w, uint32_t h, void *out) {
     pthread_mutex_lock(&gLock);
     uint32_t left = 0, base;
     const uint8_t *m = gLoad[stencil].set ? pm_at(gLoad[stencil].va, &left, &base) : NULL;
     const uint32_t memory = gLoad[stencil].memory, rows = gLoad[stencil].rows;
     const bool raster = memory == V3D_MEMORY_FORMAT_RASTER, xor = memory == V3D_MEMORY_FORMAT_UIF_XOR;
-    const uint32_t cpp = stencil ? 1 : 4;
-    bool ok = m && gLoad[stencil].format == (stencil ? V3D_OUTPUT_IMAGE_FORMAT_S8 : V3D_OUTPUT_IMAGE_FORMAT_D32F) &&
+    bool ok = m && gLoad[stencil].format == (stencil ? V3D_OUTPUT_IMAGE_FORMAT_S8 : cpp == 2 ? V3D_OUTPUT_IMAGE_FORMAT_D16 : V3D_OUTPUT_IMAGE_FORMAT_D32F) &&
               (raster || (stencil && (xor || memory == V3D_MEMORY_FORMAT_UIF_NO_XOR)));
     for (uint32_t y = 0; ok && y < h; y++)
         for (uint32_t x = 0; ok && x < w; x++) {
@@ -66,9 +65,9 @@ __attribute__((visibility("default"))) bool stencil_access_loaded(int stencil, u
     return ok;
 }
 #else
-// Stencil8, Depth32Float and Depth32Float_Stencil8 textures filled, copied and read by an app hold what Metal says:
-// replaceRegion, getBytes, blits from and to buffers and between textures, levels, slices and parts of an image; and a
-// pass that loads them tests against the same values.
+// Stencil8, Depth16Unorm, Depth32Float and Depth32Float_Stencil8 textures filled, copied and read by an app hold what
+// Metal says: replaceRegion, getBytes, blits from and to buffers and between textures, levels, slices and parts of an
+// image down to a single texel; and a pass that loads them tests against the same values.
 //   stencil_access_test BUNDLE    the plug-in on the stand-in (metal.sh)
 //   stencil_access_test gpu       this machine's GPU, which draws: Apple's, or the Pi's with the plug-in installed
 #import <Foundation/Foundation.h>
@@ -80,14 +79,14 @@ __attribute__((visibility("default"))) bool stencil_access_loaded(int stencil, u
 #ifdef STENCIL_ACCESS_HOST
 extern id<MTLDevice> gWebGLHostDevice;
 extern mach_port_t gWebGLHostAccelerator;
-bool stencil_access_loaded(int stencil, uint32_t w, uint32_t h, void *out);
+bool stencil_access_loaded(int stencil, uint32_t cpp, uint32_t w, uint32_t h, void *out);
 #endif
 static id<MTLDevice> gDevice;
 static id<MTLCommandQueue> gQueue;
 static id<MTLLibrary> gLibrary;
 static BOOL gStandin;
 static int gCases, gWrong;
-enum { S8 = 253, D32 = 252, D32S8 = 260 };
+enum { S8 = 253, D16 = 250, D32 = 252, D32S8 = 260 };
 enum { DEPTH, STENCIL };
 static const uint8_t kStencil[16] = {0, 1, 2, 3, 7, 16, 31, 64, 85, 127, 128, 170, 192, 240, 254, 255};
 typedef struct {
@@ -96,10 +95,14 @@ typedef struct {
 static uint32_t value(int plane, NSUInteger x, NSUInteger y, unsigned salt) {
     return (uint32_t)(plane ? x * 7 + y * 13 + x * y / 5 + salt : x * 5 + y * 3 + x * y / 7 + salt * 3) & 15;
 }
-static size_t bytes_of(int plane) { return plane ? 1 : 4; }
-static void put(int plane, uint8_t *at, uint32_t v) {
-    const float f = (float)v / 16;
+static size_t bytes_of(NSUInteger format, int plane) { return plane ? 1 : format == D16 ? 2 : 4; }
+/* 16 depths that the format holds exactly */
+static float depth(NSUInteger format, uint32_t v) { return (float)v / (format == D16 ? 15 : 16); }
+static void put(NSUInteger format, int plane, uint8_t *at, uint32_t v) {
+    const float f = depth(format, v);
+    const uint16_t u = (uint16_t)(v * 4369);
     if (plane) *at = kStencil[v];
+    else if (format == D16) memcpy(at, &u, 2);
     else memcpy(at, &f, 4);
 }
 static NSUInteger side(NSUInteger n, NSUInteger level) { return n >> level ?: 1; }
@@ -157,17 +160,18 @@ static id<MTLTexture> texture(NSUInteger format, NSUInteger w, NSUInteger h) {
 enum { BY_CPU, BY_BUFFER, BY_TEXTURE, WAYS };
 static const char *const kIn[WAYS] = {"replaceRegion", "buffer to texture", "texture to texture"};
 static const char *const kOut[WAYS] = {"pass", "getBytes", "texture to buffer"};
-static NSMutableData *rows_of(int plane, Part p, unsigned salt, NSUInteger row) {
+static NSMutableData *rows_of(NSUInteger format, int plane, Part p, unsigned salt, NSUInteger row) {
     NSMutableData *d = [NSMutableData dataWithLength:row * p.h];
     for (NSUInteger y = 0; y < p.h; y++)
         for (NSUInteger x = 0; x < p.w; x++)
-            put(plane, (uint8_t *)d.mutableBytes + y * row + x * bytes_of(plane), value(plane, p.x + x, p.y + y, salt));
+            put(format, plane, (uint8_t *)d.mutableBytes + y * row + x * bytes_of(format, plane),
+                value(plane, p.x + x, p.y + y, salt));
     return d;
 }
 /* the values value(.., salt) into part p of a level and slice */
 static void fill(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice, Part p, unsigned salt, int way, char *why) {
-    const NSUInteger format = t.pixelFormat, row = (p.w + (p.w & 1 ? 3 : 0)) * bytes_of(plane);
-    NSData *d = rows_of(plane, p, salt, row);
+    const NSUInteger format = t.pixelFormat, row = (p.w + (p.w & 1 ? 3 : 0)) * bytes_of(format, plane);
+    NSData *d = rows_of(format, plane, p, salt, row);
     if (way == BY_CPU) {
         [t replaceRegion:MTLRegionMake2D(p.x, p.y, p.w, p.h) mipmapLevel:level slice:slice withBytes:d.bytes
              bytesPerRow:row bytesPerImage:0];
@@ -189,8 +193,8 @@ static void fill_from_texture(id<MTLTexture> t, NSUInteger level, NSUInteger sli
     id<MTLTexture> s = texture(format, t.width + (4u << level), t.height + (4u << level));
     for (int plane = 0; plane < 2; plane++) {
         if (!has(format, plane)) continue;
-        const NSUInteger row = p.w * bytes_of(plane);
-        NSData *d = rows_of(plane, p, salt, row);
+        const NSUInteger row = p.w * bytes_of(format, plane);
+        NSData *d = rows_of(format, plane, p, salt, row);
         id<MTLBuffer> b = [gDevice newBufferWithBytes:d.bytes length:d.length options:MTLResourceStorageModeShared];
         id<MTLCommandBuffer> cb = [gQueue commandBuffer];
         id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
@@ -227,7 +231,7 @@ static void draw(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice
     r.fragmentFunction = [gLibrary newFunctionWithName:plane ? @"fs" : @"fd"];
     r.colorAttachments[0].pixelFormat = MTLPixelFormatR8Unorm;
     if (format != S8) r.depthAttachmentPixelFormat = (MTLPixelFormat)format;
-    if (format != D32) r.stencilAttachmentPixelFormat = (MTLPixelFormat)format;
+    if (format == S8 || format == D32S8) r.stencilAttachmentPixelFormat = (MTLPixelFormat)format;
     NSError *error = nil;
     id<MTLRenderPipelineState> pipeline = [gDevice newRenderPipelineStateWithDescriptor:r error:&error];
     if (!pipeline) {
@@ -247,7 +251,7 @@ static void draw(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice
     if (format != S8)
         p.depthAttachment.texture = t, p.depthAttachment.level = level, p.depthAttachment.slice = slice,
         p.depthAttachment.loadAction = MTLLoadActionLoad, p.depthAttachment.storeAction = MTLStoreActionStore;
-    if (format != D32)
+    if (format == S8 || format == D32S8)
         p.stencilAttachment.texture = t, p.stencilAttachment.level = level, p.stencilAttachment.slice = slice,
         p.stencilAttachment.loadAction = MTLLoadActionLoad, p.stencilAttachment.storeAction = MTLStoreActionStore;
     id<MTLCommandBuffer> cb = [gQueue commandBuffer];
@@ -255,7 +259,7 @@ static void draw(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice
     [e setRenderPipelineState:pipeline];
     [e setDepthStencilState:[gDevice newDepthStencilStateWithDescriptor:z]];
     for (uint32_t i = 0; i < 16; i++) {
-        const float k[2] = {(float)i / 255, (float)i / 16};
+        const float k[2] = {(float)i / 255, depth(format, i)};
         [e setFragmentBytes:k length:sizeof(k) atIndex:0];
         if (plane) [e setStencilReferenceValue:kStencil[i]];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -264,14 +268,15 @@ static void draw(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice
     finish(cb, why);
 #ifdef STENCIL_ACCESS_HOST
     if (gStandin) { /* the values the pass loaded */
-        NSMutableData *m = [NSMutableData dataWithLength:w * h * bytes_of(plane)];
-        if (!stencil_access_loaded(plane, (uint32_t)w, (uint32_t)h, m.mutableBytes)) snprintf(why, 200, "the pass loaded nothing");
+        NSMutableData *m = [NSMutableData dataWithLength:w * h * bytes_of(format, plane)];
+        if (!stencil_access_loaded(plane, (uint32_t)bytes_of(format, plane), (uint32_t)w, (uint32_t)h, m.mutableBytes)) snprintf(why, 200, "the pass loaded nothing");
         for (NSUInteger i = 0; i < w * h; i++) {
             index[i] = 255;
             for (uint32_t k = 0; k < 16; k++) {
                 uint8_t one[4];
-                put(plane, one, k);
-                if (!memcmp(one, (const uint8_t *)m.bytes + i * bytes_of(plane), bytes_of(plane))) index[i] = (uint8_t)k;
+                put(format, plane, one, k);
+                if (!memcmp(one, (const uint8_t *)m.bytes + i * bytes_of(format, plane), bytes_of(format, plane)))
+                    index[i] = (uint8_t)k;
             }
         }
         return;
@@ -282,7 +287,7 @@ static void draw(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice
 /* pixels of part p that are not in the way out as 'want' has them; the bytes around it must stay */
 static NSUInteger read_back(id<MTLTexture> t, int plane, NSUInteger level, NSUInteger slice, Part p, const uint8_t *want,
                             NSUInteger w, NSUInteger h, int way, char *why) {
-    const size_t cpp = bytes_of(plane);
+    const size_t cpp = bytes_of(t.pixelFormat, plane);
     NSUInteger wrong = 0;
     if (way == 0) {
         NSMutableData *m = [NSMutableData dataWithLength:w * h];
@@ -312,7 +317,7 @@ static NSUInteger read_back(id<MTLTexture> t, int plane, NSUInteger level, NSUIn
     for (NSUInteger y = 0; y < p.h; y++)
         for (NSUInteger x = 0; x < p.w + 5; x++) {
             uint8_t one[4] = {0xa5, 0xa5, 0xa5, 0xa5};
-            if (x < p.w) put(plane, one, want[(p.y + y) * w + p.x + x]);
+            if (x < p.w) put(t.pixelFormat, plane, one, want[(p.y + y) * w + p.x + x]);
             wrong += memcmp(one, m + 256 + y * row + x * cpp, cpp) != 0;
         }
     for (NSUInteger i = 0; i < 256; i++)
@@ -321,8 +326,8 @@ static NSUInteger read_back(id<MTLTexture> t, int plane, NSUInteger level, NSUIn
 }
 static void cases(NSUInteger format, NSUInteger tw, NSUInteger th, NSUInteger level, NSUInteger slice) {
     const NSUInteger w = side(tw, level), h = side(th, level);
-    const Part all = {0, 0, w, h}, part = {3, 5, w - 12, h - 9};
-    const char *name = format == S8 ? "Stencil8" : format == D32 ? "Depth32Float" : "Depth32Float_Stencil8";
+    const Part all = {0, 0, w, h}, part = {3, 5, w - 12, h - 9}, texel = {w / 2 + 1, h / 2 + 3, 1, 1};
+    const char *name = format == S8 ? "Stencil8" : format == D16 ? "Depth16Unorm" : format == D32 ? "Depth32Float" : "Depth32Float_Stencil8";
     for (int in = 0; in < WAYS; in++) {
         for (int whole = 1; whole >= 0; whole--) {
             id<MTLTexture> t = texture(format, tw, th);
@@ -356,6 +361,7 @@ static void cases(NSUInteger format, NSUInteger tw, NSUInteger th, NSUInteger le
                     memcpy(failed, why, sizeof(why));
                     NSUInteger wrong = read_back(t, plane, level, slice, all, want[plane].bytes, w, h, out, failed);
                     if (out) wrong += read_back(t, plane, level, slice, part, want[plane].bytes, w, h, out, failed);
+                    if (out) wrong += read_back(t, plane, level, slice, texel, want[plane].bytes, w, h, out, failed);
                     gCases++, gWrong += wrong || failed[0];
                     printf("%s %s%s %lux%lu level %lu slice %lu, %s%s, %s: %lu wrong%s%s\n", wrong || failed[0] ? "FAIL" : "ok  ", name,
                            format == D32S8 ? (plane ? " stencil" : " depth") : "", (unsigned long)tw, (unsigned long)th, (unsigned long)level,
@@ -396,8 +402,8 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("%s\n", gDevice.name.UTF8String);
-        static const NSUInteger formats[3] = {S8, D32, D32S8}, sizes[3][2] = {{256, 256}, {131, 156}, {200, 512}};
-        for (int f = 0; f < 3; f++)
+        static const NSUInteger formats[4] = {S8, D16, D32, D32S8}, sizes[3][2] = {{256, 256}, {131, 156}, {200, 512}};
+        for (int f = 0; f < 4; f++)
             for (int s = 0; s < 3; s++)
                 for (int at = 0; at < 3; at++) @autoreleasepool {
                     static const NSUInteger where[3][2] = {{0, 0}, {1, 0}, {1, 2}};

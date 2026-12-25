@@ -64,6 +64,49 @@ static void transfers(struct mfrp_pass_desc pd, unsigned load, unsigned store, u
    CHECK(*p == (load == 3 ? V3D71_END_OF_TILE_MARKER_opcode : V3D71_CLEAR_RENDER_TARGETS_opcode));
 }
 
+/* Depth16Unorm: rows of two bytes a sample, loaded, tested and stored as 16-bit depth. */
+static void depth16(struct mfrp_pass_desc pd, struct mf_bo *bo)
+{
+   for (unsigned f = 1; f <= 2; f++) {
+      pd.samples = f * f;
+      pd.depth = (struct mfrp_attachment){.pixel_format = 250,
+                                          .handle = bo->handle,
+                                          .va = bo->offset,
+                                          .width = pd.width,
+                                          .height = pd.height,
+                                          .offset = 4096,
+                                          .pitch = (pd.width * f * 2 + 63) & ~63u,
+                                          .load = 1,
+                                          .store = 1};
+      struct mfrp_pass *pass = mfrp_pass_begin(&pd, err, sizeof(err));
+      CHECK(pass && pass->job.zs[0].surf.bo && !pass->job.zs[1].surf.bo && pass->zs_fmt == MF_FORMAT_D16);
+      const uint8_t *p = pass->job.indirect.base;
+      const uint8_t *r = pass->job.rcl.base;
+      CHECK(mfrp_pass_end(pass, NULL, err, sizeof(err)));
+      CHECK(!mf_validate_submit(&g_dev, &gpu.cl[gpu.cl_count - 1], gpu.bos, gpu.bo_count, NULL, stderr));
+      struct V3D71_TILE_RENDERING_MODE_CFG_COMMON cfg;
+      CHECK(*r == V3D71_TILE_RENDERING_MODE_CFG_COMMON_opcode);
+      V3D71_TILE_RENDERING_MODE_CFG_COMMON_unpack(r, &cfg);
+      CHECK(cfg.internal_depth_type == V3D_INTERNAL_TYPE_DEPTH_16);
+      p += V3D71_TILE_COORDINATES_IMPLICIT_length;
+      struct V3D71_LOAD_TILE_BUFFER_GENERAL ld;
+      CHECK(*p == V3D71_LOAD_TILE_BUFFER_GENERAL_opcode);
+      V3D71_LOAD_TILE_BUFFER_GENERAL_unpack(p, &ld);
+      CHECK(ld.buffer_to_load == Z && ld.input_image_format == V3D_OUTPUT_IMAGE_FORMAT_D16);
+      CHECK(ld.memory_format == V3D_MEMORY_FORMAT_RASTER && ld.height_in_ub_or_stride == pd.depth.pitch);
+      CHECK(ld.address == bo->offset + 4096);
+      p += V3D71_LOAD_TILE_BUFFER_GENERAL_length + V3D71_END_OF_LOADS_length;
+      struct V3D71_STORE_TILE_BUFFER_GENERAL st;
+      CHECK(*p == V3D71_STORE_TILE_BUFFER_GENERAL_opcode);
+      V3D71_STORE_TILE_BUFFER_GENERAL_unpack(p, &st);
+      CHECK(st.buffer_to_store == Z && st.output_image_format == V3D_OUTPUT_IMAGE_FORMAT_D16);
+      CHECK(st.memory_format == V3D_MEMORY_FORMAT_RASTER && st.height_in_ub_or_stride == pd.depth.pitch);
+      CHECK(st.address == bo->offset + 4096);
+      pd.depth.pitch -= 64; /* under one row */
+      CHECK(!mfrp_pass_begin(&pd, err, sizeof(err)));
+   }
+}
+
 /* Where sample (x, y) of a UIF S8 image is: 8 x 8 samples in a microtile, 2 x 2 microtiles in a
  * block, columns of 4 blocks. In XOR images odd columns swap their halves of the page cache. */
 static size_t s8_at(unsigned x, unsigned y, unsigned block_rows)
@@ -112,6 +155,7 @@ int main(void)
    struct mf_bo *bo = mf_bo_create(&g_dev, 4 * 1024 * 1024, "depth/stencil");
    CHECK(bo);
    struct mfrp_pass_desc pd = { .width = 65, .height = 47 };
+   depth16(pd, bo);
    for (unsigned f = 1; f <= 2; f++) {
       pd.samples = f * f;
       pd.depth = pd.stencil = (struct mfrp_attachment){

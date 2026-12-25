@@ -483,7 +483,8 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
     if (!a->pixel_format || (a->load != 1 && !a->store)) return true;
     const char *name = stencil ? "stencil" : "depth";
     const bool combined = a->pixel_format == 260;
-    if (!combined && a->pixel_format != (stencil ? 253 : 252)) {
+    const bool d16 = !stencil && a->pixel_format == 250;
+    if (!combined && !d16 && a->pixel_format != (stencil ? 253 : 252)) {
         snprintf(err, err_size, "%s attachment format %u does not support load/store", name, a->pixel_format);
         return false;
     }
@@ -497,8 +498,11 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
                       a->pitch < mfrp_zs_pitch(a->width * f, a->height * f))) ||
         (stencil && !combined &&
          (a->offset % 64 || a->layer_stride % 64 || a->pitch < mfrp_s8_pitch(a->width * f, a->height * f))) ||
-        pitch < (uint64_t)f * a->width * (combined || !stencil ? 4 : 1) || end > UINT32_MAX ||
-        end > (uint64_t)UINT32_MAX + 1 - a->va ||
+        pitch < (uint64_t)f * a->width *
+                    (d16                    ? 2
+                     : combined || !stencil ? 4
+                                            : 1) ||
+        end > UINT32_MAX || end > (uint64_t)UINT32_MAX + 1 - a->va ||
         (ps->layers > 1 && (a->layer_stride % 16 || a->layer_stride < image))) {
         snprintf(err, err_size, "%s attachment has invalid GPU memory or layout", name);
         return false;
@@ -513,7 +517,8 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
         mf_surface_init_uif(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
                             MF_FORMAT_S8);
     else
-        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
+        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch,
+                               d16 ? MF_FORMAT_D16 : MF_FORMAT_D32F);
     t->load = a->load == 1;
     t->store = a->store != 0;
     t->layer_stride = a->layer_stride;
