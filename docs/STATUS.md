@@ -72,7 +72,7 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 
 | Feature | Status | Notes |
 |---|---|---|
-| More than 8 GB of RAM | Works | Found at startup. macOS shows 14.93 GB on one 16 GB Pi 500+. On 4 GB and 8 GB boards the detection has only been tried in an emulator. |
+| Boards with 4 or 16 GB of RAM | 16 GB: works on one board. 4 GB: untested | Malum finds the size at startup. [ZoidCTF](https://github.com/Cam396/ProjectMalum/pull/53) tried it on a 16 GB Pi 500+, where macOS shows 14.93 GB. Our own board has 8 GB, and this detection hasn't run on it yet. We know of no test on a 4 GB board. 1 GB and 2 GB boards aren't supported. |
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |

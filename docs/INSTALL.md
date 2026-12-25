@@ -191,7 +191,9 @@ licences; a test rebuilds it and compares). The Mac build takes:
 
 - `--console debug` for a serial console on the 3-pin debug connector instead of GPIO14/15.
 - `--mem-gb 3|7|15` gives macOS a fixed amount of RAM, for 4, 8 or 16 GB boards. Without it the Pi finds the
-  amount at startup, and uses 7 GiB if the firmware's information isn't clear.
+  amount at startup. It uses 7 GiB if the firmware's information isn't clear, or if the firmware keeps something in
+  memory that another size needs. A 4 GB board can't start with 7 GiB, so try `--mem-gb 3` there if it doesn't
+  start. [Which boards were tested](STATUS.md#raspberry-pi-hardware)
 - `--boot-args "..."` for more XNU boot-args. They're added to `malum_pi5=1 malum_sdhci_rw=1 fips_mode=4`; a word
   with the same name replaces the default.
 - `--kernel PATH` and `--armstub PATH` for your own kernel instead.
