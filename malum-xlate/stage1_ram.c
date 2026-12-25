@@ -2,8 +2,9 @@
  *
  * The image is packed for one RAM size. The firmware's device tree says what is installed: /memory nodes and
  * /system/linux,revision, whose bits 22:20 are the factory RAM size. Both have to agree, and the firmware must not
- * reserve anything in the part that is added. Then boot_args and the Apple DeviceTree copies in RAM are changed to
- * the layout malum_pack.py's panic_region_layout() makes for that size. In every other case nothing is changed and
+ * reserve anything in the part that is added, or where the panic log and the framebuffer move to in a smaller size.
+ * Then boot_args and the Apple DeviceTree copies in RAM are changed to the layout malum_pack.py's
+ * panic_region_layout() makes for that size. In every other case nothing is changed and
  * the packed size stays. The result goes into /chosen/malum-ram (docs in malum_pack.py), whatever happens.
  *
  * Runs at EL2 with the MMU off, where an unaligned access faults: build with -mstrict-align, read the FDT one byte
@@ -32,7 +33,7 @@ enum {
     RAM_BAD_REVISION = 19, /* not a BCM2712 with 4, 8 or 16 GB */
     RAM_NOT_COVERED = 20,  /* the /memory nodes don't hold all of the range */
     RAM_TOO_MUCH = 21,     /* they hold more than the revision says */
-    RAM_RESERVED = 22,     /* the firmware keeps something in the added part */
+    RAM_RESERVED = 22,     /* the firmware keeps something in the added part or at the new top */
     RAM_BAD_LAYOUT = 23,   /* the copies in RAM aren't what malum_pack.py packed */
 };
 
@@ -224,8 +225,9 @@ static int decide(const struct ram_layout *l, struct found *f, uint64_t *covered
     if (*covered < new_end) return RAM_NOT_COVERED;
     for (uint32_t i = 0; i < f->count; ++i)
         if (f->memory[i].end > installed) return RAM_TOO_MUCH;
-    if (new_end > packed_end) {
-        f->added.start = packed_end - l->fb_reserve - l->panic_size;
+    if (new_end != packed_end) {
+        /* From the lower of the two panic logs up: the added RAM, or the top 5 MiB of a smaller size. */
+        f->added.start = (new_end < packed_end ? new_end : packed_end) - l->fb_reserve - l->panic_size;
         f->added.end = new_end;
         f->count = 0; /* the second pass reads the same nodes again */
         if (!walk(fdt, size, f)) return RAM_BAD_FDT;

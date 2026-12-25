@@ -173,6 +173,8 @@ class DetectRam(unittest.TestCase):
             "old style": (tree(8, revision=0x504170), BAD_REVISION),
             "reserved above 8 GB": (tree(16, reserved=[(12 * GIB, 12 * GIB + 4096)]), RESERVED),
             "reserved at the old top": (tree(16, reserved=[(0x1FEB04000, 0x1FEB05000)]), RESERVED),
+            "reserved where a 4 GB board's panic log goes": (tree(4, reserved=[(0xFEA04000, 0xFEA05000)]), RESERVED),
+            "reserved in a 4 GB board's framebuffer": (tree(4, reserved=[(0xFEF03000, 0xFEF04000)]), RESERVED),
             "overflowing": (tree(16, memory=[(0, 16 * GIB), (0xFFFFFFFFFFFFF000, 0x1000000000000FFFF)][:1],
                                  extra=[(b"memory@1", [(b"reg", b"\xff" * 16)], [])]), BAD_FDT),
             "odd reg": (tree(16, extra=[(b"memory@1", [(b"reg", bytes(12))], [])]), BAD_FDT),
@@ -187,6 +189,7 @@ class DetectRam(unittest.TestCase):
 
     def test_reservations_elsewhere_are_fine(self) -> None:
         self.check(self.one(tree(16, reserved=[(0x3FD00000, 0x3FE00000), (0x3FEF05000, 16 * GIB)])), CHANGED, 15)
+        self.check(self.one(tree(4, reserved=[(0xFEA03000, 0xFEA04000), (0xFEF04000, 4 * GIB)])), CHANGED, 3)
 
     def test_reservation_block(self) -> None:
         blob = build_fdt(tree(16))
