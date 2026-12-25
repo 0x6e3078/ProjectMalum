@@ -137,15 +137,19 @@ static void powers(id<MTLComputePipelineState> pso, const char *mode) {
 
 // x = m * y for whole m and y: the remainder is 0, but a quotient that is a little too small makes it y.
 static void remainders(id<MTLComputePipelineState> pso, const char *mode) {
-    enum { SIDE = 64, MORE = 6, N = SIDE * SIDE + MORE };
+    enum { SIDE = 64, MORE = 10, N = SIDE * SIDE + MORE };
+    // The last four only count in safe math, where Metal asks for 0 ulp. With fast math its accuracy is "Undefined"
+    // (Metal Shading Language Specification 4.1, 8.4), and the M1 gives -6e-6 and NaN for the last two.
+    const int n = strcmp(mode, "fast") ? N : N - 4;
     static float in[N][2];
     for (int m = 0; m < SIDE; m++)
         for (int y = 0; y < SIDE; y++) {
             in[m * SIDE + y][0] = (float)((m + 1) * (y + 1));
             in[m * SIDE + y][1] = (float)(y + 1);
         }
-    static const float more[MORE][2] = {{3, 0.75f},    {-3, 0.75f}, {1e9f, 1536},
-                                        {-1e9f, 1536}, {7.5f, 2},   {-7.5f, 2}};
+    static const float more[MORE][2] = {{3, 0.75f},     {-3, 0.75f},  {1e9f, 1536}, {-1e9f, 1536},
+                                        {7.5f, 2},      {-7.5f, 2},   {5.3f, 0.7f}, {-5.3f, 0.7f},
+                                        {409.5f, 0.1f}, {1, INFINITY}};
     memcpy(in + SIDE * SIDE, more, sizeof(more));
     char name[24];
     snprintf(name, sizeof(name), "fmod %s", mode);
@@ -157,13 +161,13 @@ static void remainders(id<MTLComputePipelineState> pso, const char *mode) {
     }
     const struct out *o = ob.contents;
     int wrong = 0, whole = 0;
-    for (int i = 0; i < N; i++) {
+    for (int i = 0; i < n; i++) {
         const float want = fmodf(in[i][0], in[i][1]);
         if (o[i].fmod == want) continue;
         whole += i < SIDE * SIDE && o[i].fmod == in[i][1];
         if (wrong++ < 8) printf("  BAD fmod(%g, %g) = %.9g, want %g\n", in[i][0], in[i][1], o[i].fmod, want);
     }
-    item(name, wrong, N);
+    item(name, wrong, n);
     if (whole) printf("    %d of them are y instead of 0\n", whole);
 }
 

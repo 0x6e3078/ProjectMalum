@@ -3,6 +3,8 @@
 ;  @bits_*: ctz(x), clz(x), popcount(x), each of x's own type. Metal: ctz(0) and clz(0) are the width.
 ;  @round_*: round(x), halves away from zero; a zero result is +0.0, also for a negative x.
 ;  @pow_*: x and y in, pow(x, y) and powr(x, y) out.
+;  @fmod_*: x and y in, fmod(x, y) out.
+;  @frexp_*: x in, its fraction and exponent out.
 ;  @narrow_*: x as short, ushort, char, uchar: towards zero, the nearest value outside the range, 0 for NaN.
 ;  @srgb_pack: pack_float_to_srgb_unorm4x8(x), pack_half_to_srgb_unorm4x8(half4(x)); alpha stays linear.
 ;  @srgb_unpack: unpack_unorm4x8_srgb_to_float(x).
@@ -440,7 +442,7 @@ declare i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1), ptr, i32, i32,
 declare float @air.atomic.global.cmpxchg.weak.f32(ptr addrspace(1), ptr, float, i32, i32, i32, i32, i1)
 declare i32 @air.atomic.local.cmpxchg.weak.i32(ptr addrspace(3), ptr, i32, i32, i32, i32, i32, i1)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !90, !91, !92}
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !90, !91, !92, !93, !94, !95, !96, !97, !98}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -470,3 +472,76 @@ declare i32 @air.atomic.local.cmpxchg.weak.i32(ptr addrspace(3), ptr, i32, i32, 
 !90 = !{ptr @pow_f32, !11, !12}
 !91 = !{ptr @pow_fast_f32, !11, !12}
 !92 = !{ptr @pow_f16, !11, !12}
+!93 = !{ptr @fmod_f32, !11, !12}
+!94 = !{ptr @fmod_fast_f32, !11, !12}
+!95 = !{ptr @fmod_f16, !11, !12}
+!96 = !{ptr @frexp_f32, !11, !12}
+!97 = !{ptr @frexp_fast_f32, !11, !12}
+!98 = !{ptr @frexp_f16, !11, !12}
+
+define void @fmod_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load float, ptr addrspace(2) %in, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load float, ptr addrspace(2) %py, align 4
+  %mod = call float @air.fmod.f32(float %x, float %y)
+  store float %mod, ptr addrspace(1) %out, align 4
+  ret void
+}
+
+define void @fmod_fast_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load float, ptr addrspace(2) %in, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load float, ptr addrspace(2) %py, align 4
+  %mod = call float @air.fast_fmod.f32(float %x, float %y)
+  store float %mod, ptr addrspace(1) %out, align 4
+  ret void
+}
+
+define void @fmod_f16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load half, ptr addrspace(2) %in, align 2
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 2
+  %y = load half, ptr addrspace(2) %py, align 2
+  %mod = call half @air.fmod.f16(half %x, half %y)
+  store half %mod, ptr addrspace(1) %out, align 2
+  ret void
+}
+
+define void @frexp_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca i32, align 4
+  %x = load float, ptr addrspace(2) %in, align 4
+  %sig = call float @air.frexp.f32.i32(float %x, ptr %e)
+  store float %sig, ptr addrspace(1) %out, align 4
+  %exp = load i32, ptr %e, align 4
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i32 %exp, ptr addrspace(1) %p1, align 4
+  ret void
+}
+
+define void @frexp_fast_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca i32, align 4
+  %x = load float, ptr addrspace(2) %in, align 4
+  %sig = call float @air.fast_frexp.f32.i32(float %x, ptr %e)
+  store float %sig, ptr addrspace(1) %out, align 4
+  %exp = load i32, ptr %e, align 4
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i32 %exp, ptr addrspace(1) %p1, align 4
+  ret void
+}
+
+define void @frexp_f16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca i32, align 4
+  %x = load half, ptr addrspace(2) %in, align 2
+  %sig = call half @air.frexp.f16.i32(half %x, ptr %e)
+  store half %sig, ptr addrspace(1) %out, align 2
+  %exp = load i32, ptr %e, align 4
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i32 %exp, ptr addrspace(1) %p1, align 4
+  ret void
+}
+
+declare float @air.fmod.f32(float, float)
+declare float @air.fast_fmod.f32(float, float)
+declare half @air.fmod.f16(half, half)
+declare float @air.frexp.f32.i32(float, ptr)
+declare float @air.fast_frexp.f32.i32(float, ptr)
+declare half @air.frexp.f16.i32(half, ptr)

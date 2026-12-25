@@ -3106,6 +3106,45 @@ static nir_def *narrow_int(nir_builder *b, nir_def *x, char dk, unsigned bits) {
     return dk == 's' ? nir_i2iN(b, nir_f2i32(b, x), bits) : nir_u2uN(b, nir_f2u32(b, x), bits);
 }
 
+/* fmod(x, y) = x - y * trunc(x / y) with the sign of x. V3D divides by multiplying with a rounded reciprocal, so the
+ * quotient can come out one too low or too high, and y * quotient does not fit a float. y is split into two halves of
+ * 12 bits, which keeps both products exact up to a quotient of 4096, and the remainder is then moved back into 0..|y|. */
+static nir_def *float_mod(nir_builder *b, nir_def *x, nir_def *y) {
+    const unsigned bits = x->bit_size;
+    const uint32_t ctrl = b->fp_math_ctrl;
+    b->fp_math_ctrl |= nir_fp_exact | nir_fp_preserve_nan | nir_fp_preserve_inf;
+    x = nir_f2fN(b, x, 32);
+    y = nir_f2fN(b, y, 32);
+    nir_def *ax = nir_iand_imm(b, x, 0x7fffffff), *ay = nir_iand_imm(b, y, 0x7fffffff);
+    nir_def *q = nir_ftrunc(b, nir_fdiv(b, ax, ay));
+    nir_def *hi = nir_iand_imm(b, ay, 0xfffff000);
+    nir_def *lo = nir_fsub(b, ay, hi);
+    nir_def *r = nir_fsub(b, nir_fsub(b, ax, nir_fmul(b, q, hi)), nir_fmul(b, q, lo));
+    r = nir_bcsel(b, nir_flt(b, r, nir_imm_float(b, 0)), nir_fadd(b, r, ay), r);
+    r = nir_bcsel(b, nir_fge(b, r, ay), nir_fsub(b, r, ay), r);
+    r = nir_bcsel(b, nir_flt(b, ax, ay), ax, r); /* also for an infinite y */
+    r = nir_ior(b, r, nir_iand_imm(b, x, 0x80000000));
+    r = nir_f2fN(b, r, bits);
+    b->fp_math_ctrl = ctrl;
+    return r;
+}
+
+/* frexp on the bits of x: V3D's instruction gives other results for subnormal numbers, infinities and NaNs on the Pi.
+ * 0, infinities and NaNs come back as they are, with the exponent 0. */
+static nir_def *float_frexp(nir_builder *b, nir_def *x, nir_def **exponent) {
+    const unsigned bits = x->bit_size;
+    x = nir_f2fN(b, x, 32);
+    nir_def *a = nir_iand_imm(b, x, 0x7fffffff);
+    nir_def *small = nir_ult_imm(b, a, 0x00800000);
+    nir_def *shift = nir_iadd_imm(b, nir_uclz(b, a), -8);
+    nir_def *fraction = nir_iand_imm(b, nir_bcsel(b, small, nir_ishl(b, a, shift), a), 0x007fffff);
+    nir_def *e = nir_bcsel(b, small, nir_isub_imm(b, 1, shift), nir_ushr_imm(b, a, 23));
+    nir_def *keep = nir_ior(b, nir_ieq_imm(b, a, 0), nir_uge_imm(b, a, 0x7f800000));
+    nir_def *sig = nir_ior(b, nir_iand_imm(b, x, 0x80000000), nir_ior_imm(b, fraction, 0x3f000000));
+    *exponent = nir_bcsel(b, keep, nir_imm_int(b, 0), nir_iadd_imm(b, e, -126));
+    return nir_f2fN(b, nir_bcsel(b, keep, x, sig), bits);
+}
+
 /* Widen narrow (16-bit / 8-bit) values to 32-bit for V3D subgroup shuffles/reductions
  * (V3D vir_SHUFFLE operates on 32-bit registers) and narrow back after. */
 static nir_def *subgroup_widen(nir_builder *b, nir_def *v, bool is_float, bool is_signed) {
@@ -4292,8 +4331,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             fail(c, "frexp with an unsupported exponent pointer");
             return;
         }
-        if (ep->kind != AV_NULL_PTR) store_ptr(c, ep, nir_frexp_exp(b, x), 0);
-        set_def(c, inst, nir_frexp_sig(b, x));
+        nir_def *exponent, *sig = float_frexp(b, x, &exponent);
+        if (ep->kind != AV_NULL_PTR) store_ptr(c, ep, exponent, 0);
+        set_def(c, inst, sig);
         return;
     }
     if ((starts(name, "air.modf.") || starts(name, "air.fast_modf.")) && nargs == 2) {
@@ -4442,8 +4482,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fadd(b, t, up);
         b->fp_math_ctrl = ctrl;
     } else if (starts(name, "air.fmod."))
-        /* Metal fmod(x, y) = x - y * trunc(x / y) (preserves sign of x) */
-        d = nir_fsub(b, a[0], nir_fmul(b, a[1], nir_ftrunc(b, nir_fdiv(b, a[0], a[1]))));
+        d = float_mod(b, a[0], a[1]);
     else if (starts(name, "air.fract."))
         d = nir_ffract(b, a[0]);
     else if (starts(name, "air.log2."))

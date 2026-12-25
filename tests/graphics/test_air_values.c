@@ -14,6 +14,7 @@
 #include "compiler/nir/nir_builder.h"
 #include "util/half_float.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,8 @@
 /* Linux does not build the V3D winsys that provides this, and its pinned Mesa has no room for
  * all of v3d/nir_options.h: these are the fields that touch the operations below. */
 static const nir_shader_compiler_options options = {
-    .lower_fpow = true, /* as malum-metal/v3d/nir_options.h */
+    .lower_fdiv = true, /* as malum-metal/v3d/nir_options.h */
+    .lower_fpow = true,
     .lower_bit_count = true,
     .lower_find_lsb = true,
     .lower_ufind_msb = true,
@@ -717,6 +719,65 @@ static void check_pow(const void *bc, size_t bc_size, const char *name, bool hal
     }
 }
 
+/* Whole multiples whose quotient V3D's reciprocal puts just below the whole number, products that don't fit a float, and
+ * the ends of the range. C's fmod is exact, and the M1 agrees with it. */
+static void check_fmod(const void *bc, size_t bc_size, const char *name, bool half) {
+    static const float in[][2] = {
+        {41, 41}, {82, 41},      {47, 47},      {94, 47},      {55, 55},      {61, 61},
+        {63, 63}, {126, 63},     {5.3f, 0.7f},  {-5.3f, 0.7f}, {3, 0.75f},    {7.5f, -2},
+        {-4, 2},  {2.9f, 3.1f},  {409.5f, .1f}, {1e9f, 1536},  {-1e9f, 1536}, {1, INFINITY},
+        {0, 3},   {INFINITY, 2}, {1, 0},        {NAN, 1},
+    };
+    for (unsigned k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+        float v[2] = {in[k][0], in[k][1]}, got;
+        uint16_t h[2] = {_mesa_float_to_half(v[0]), _mesa_float_to_half(v[1])}, r;
+        if (half && fabsf(v[0]) > 65504 && isfinite(v[0])) continue;
+        if (half) v[0] = _mesa_half_to_float(h[0]), v[1] = _mesa_half_to_float(h[1]);
+        if (!evaluate(bc, bc_size, name, half ? (const uint8_t *)h : (const uint8_t *)v, half ? 4 : 8,
+                      half ? (uint8_t *)&r : (uint8_t *)&got, half ? 2 : 4)) {
+            failures++;
+            return;
+        }
+        if (half) got = _mesa_half_to_float(r);
+        const float want = fmodf(v[0], v[1]);
+        if (isnan(want) ? isnan(got) : got == want) continue;
+        fprintf(stderr, "FAIL %s(%.9g, %.9g) = %.9g, want %.9g\n", name, v[0], v[1], got, want);
+        failures++;
+    }
+}
+
+static void check_frexp(const void *bc, size_t bc_size, const char *name, bool half) {
+    static const float in[] = {
+        0,       -0.0f,     1,          3,         -3,        0.5f,        0x1.fffffep-1f,
+        65504,   0x1p-14f,  0x1.8p-15f, -0x1p-24f, 0x1p-126f, 0x1.8p-127f, 1e-40f,
+        -1e-40f, 0x1p-149f, FLT_MAX,    INFINITY,  -INFINITY, NAN,
+    };
+    for (unsigned k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+        const uint16_t h = _mesa_float_to_half(in[k]);
+        const float x = half ? _mesa_half_to_float(h) : in[k];
+        uint8_t out[8] = {0};
+        if (!evaluate_stores(bc, bc_size, name, half ? (const uint8_t *)&h : (const uint8_t *)&x,
+                             half ? 2 : 4, out, 8, half ? 6 : 8, false)) {
+            failures++;
+            return;
+        }
+        float got;
+        uint16_t r;
+        int32_t e;
+        memcpy(&got, out, 4);
+        memcpy(&r, out, 2);
+        memcpy(&e, out + 4, 4);
+        if (half) got = _mesa_half_to_float(r);
+        int want_e = 0;
+        const float want = frexpf(x, &want_e);
+        if (!isfinite(x)) want_e = 0; /* C and Metal leave it open, the M1 gives 0 */
+        if ((isnan(want) ? isnan(got) : got == want && signbit(got) == signbit(want)) && e == want_e)
+            continue;
+        fprintf(stderr, "FAIL %s(%.9g) = %.9g, %d, want %.9g, %d\n", name, x, got, e, want, want_e);
+        failures++;
+    }
+}
+
 static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
@@ -824,6 +885,12 @@ int main(int argc, char **argv) {
     check_pow(bc, size, "pow_f32", false);
     check_pow(bc, size, "pow_fast_f32", false);
     check_pow(bc, size, "pow_f16", true);
+    check_fmod(bc, size, "fmod_f32", false);
+    check_fmod(bc, size, "fmod_fast_f32", false);
+    check_fmod(bc, size, "fmod_f16", true);
+    check_frexp(bc, size, "frexp_f32", false);
+    check_frexp(bc, size, "frexp_fast_f32", false);
+    check_frexp(bc, size, "frexp_f16", true);
     check_narrow(bc, size, "narrow_f32", false, 1);
     check_narrow(bc, size, "narrow_v4f16", true, 4);
     check_narrow_constant(bc, size);
