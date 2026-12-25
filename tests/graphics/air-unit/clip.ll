@@ -27,6 +27,35 @@ define <{ <4 x float>, [6 x float] }> @clip_vertex(<4 x float> %p, <2 x i16> %ma
   ret <{ <4 x float>, [6 x float] }> %out
 }
 
+; One distance that is no array, as Apple's compiler writes "float c [[clip_distance]]".
+define <{ <4 x float>, float }> @one_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %x = extractelement <4 x float> %p, i32 0
+  %pos = insertvalue <{ <4 x float>, float }> poison, <4 x float> %p, 0
+  %out = insertvalue <{ <4 x float>, float }> %pos, float %x, 1
+  ret <{ <4 x float>, float }> %out
+}
+
+; Distances that are constants: all of them, in an array the size of no vector, and all zero.
+define <{ <4 x float>, [2 x float] }> @fixed_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %pos = insertvalue <{ <4 x float>, [2 x float] }> poison, <4 x float> %p, 0
+  %out = insertvalue <{ <4 x float>, [2 x float] }> %pos, [2 x float] [float 1.0, float 5.0e-01], 1
+  ret <{ <4 x float>, [2 x float] }> %out
+}
+
+define <{ <4 x float>, [7 x float] }> @mixed_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %x = extractelement <4 x float> %p, i32 0
+  %a = insertvalue [7 x float] [float 1.0, float 2.0, float 3.0, float poison, float 5.0, float 6.0, float 7.0], float %x, 3
+  %pos = insertvalue <{ <4 x float>, [7 x float] }> poison, <4 x float> %p, 0
+  %out = insertvalue <{ <4 x float>, [7 x float] }> %pos, [7 x float] %a, 1
+  ret <{ <4 x float>, [7 x float] }> %out
+}
+
+define <{ <4 x float>, [8 x float] }> @zero_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %pos = insertvalue <{ <4 x float>, [8 x float] }> poison, <4 x float> %p, 0
+  %out = insertvalue <{ <4 x float>, [8 x float] }> %pos, [8 x float] zeroinitializer, 1
+  ret <{ <4 x float>, [8 x float] }> %out
+}
+
 define <4 x float> @clip_fragment() {
   ret <4 x float> <float 1.0, float 0.0, float 0.0, float 1.0>
 }
@@ -54,7 +83,7 @@ define <4 x float> @facing_fragment(i8 %facing) {
   ret <4 x float> %c1
 }
 
-!air.vertex = !{!0, !11}
+!air.vertex = !{!0, !11, !22, !25, !28, !31}
 !0 = !{ptr @clip_vertex, !1, !4}
 !1 = !{!2, !3}
 !2 = !{!"air.position", !"air.arg_type_name", !"float4"}
@@ -78,3 +107,15 @@ define <4 x float> @facing_fragment(i8 %facing) {
 !19 = !{ptr @facing_fragment, !8, !20}
 !20 = !{!21}
 !21 = !{i32 0, !"air.front_facing", !"air.arg_type_name", !"bool"}
+!22 = !{ptr @one_vertex, !23, !4}
+!23 = !{!2, !24}
+!24 = !{!"air.clip_distance", !"air.arg_type_name", !"float"}
+!25 = !{ptr @fixed_vertex, !26, !4}
+!26 = !{!2, !27}
+!27 = !{!"air.clip_distance", !"air.clip_distance_array_size", i32 2, !"air.arg_type_name", !"float"}
+!28 = !{ptr @mixed_vertex, !29, !4}
+!29 = !{!2, !30}
+!30 = !{!"air.clip_distance", !"air.clip_distance_array_size", i32 7, !"air.arg_type_name", !"float"}
+!31 = !{ptr @zero_vertex, !32, !4}
+!32 = !{!2, !33}
+!33 = !{!"air.clip_distance", !"air.clip_distance_array_size", i32 8, !"air.arg_type_name", !"float"}

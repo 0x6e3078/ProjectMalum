@@ -37,6 +37,42 @@ int main(void)
    }
    mfrp_pipeline_destroy(p);
    puts("PASS integer vertex fetch, bit extraction and six clip distances");
+
+   /* Every kind of draw has a variant that takes the distances of its own vertex function in and tests depth
+    * after them: colour, no fragment function, four samples, points and the shader of one draw of many. */
+   static const struct { const char *name; unsigned n; } cuts[] = {
+      { "one_vertex", 1 }, { "fixed_vertex", 2 }, { "clip_vertex", 6 }, { "mixed_vertex", 7 }, { "zero_vertex", 8 } };
+   unsigned cut_variants = 0;
+   for (unsigned c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++)
+      for (unsigned shape = 0; shape < 4; shape++) {
+         struct mfrp_pipeline_desc e = d;
+         e.vs_name = cuts[c].name;
+         if (shape) e.depth_format = 252;
+         if (shape == 1) {
+            e.fs_bitcode = NULL;
+            e.fs_size = 0;
+            e.fs_name = NULL;
+         }
+         if (shape == 2) e.sample_count = 4;
+         if (shape == 3) e.color[1] = (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 15 };
+         struct mf_fs_inputs want = { .valid = true, .n = cuts[c].n };
+         for (unsigned i = 0; i < want.n; i++)
+            want.slots[i] =
+               v3d_slot_from_slot_and_component(VARYING_SLOT_CLIP_DIST0 + i / 4, i % 4).slot_and_component;
+         p = mfrp_pipeline_create(&e, err, sizeof(err));
+         for (unsigned k = 0; k < 3; k++) {
+            struct rp_key vk = { .points = k == 1, .raster_fragment_mask = k == 2 };
+            v = p ? rp_get_variant(p, &vk, err, sizeof(err)) : NULL;
+            const struct v3d_fs_prog_data *cut = v ? (const void *)v->rp.fs.prog_data : NULL;
+            if (!cut || !cut->disable_ez || !mf_pipeline_fs_inputs_equal(&v->rp, &want)) {
+               fprintf(stderr, "%s, shape %u, key %u: %s\n", cuts[c].name, shape, k, err);
+               return 1;
+            }
+            cut_variants++;
+         }
+         mfrp_pipeline_destroy(p);
+      }
+   printf("PASS one to eight distances, constants too, in every kind of draw (%u variants)\n", cut_variants);
    d.vs_name = "packed_vertex";
    d.fs_name = "depth_fragment";
    d.depth_format = 252;

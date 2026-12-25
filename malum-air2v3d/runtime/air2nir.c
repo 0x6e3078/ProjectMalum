@@ -583,6 +583,31 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
         }
         return a;
     }
+    /* clip distances: one vector, as insertvalue keeps them */
+    if (LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMArrayTypeKind &&
+        LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMFloatTypeKind &&
+        LLVMGetArrayLength(LLVMTypeOf(v)) <= MAX_CLIP_DISTANCES) {
+        nir_builder *b = &c->b;
+        const unsigned len = LLVMGetArrayLength(LLVMTypeOf(v)), size = nir_round_up_components(len);
+        nir_cursor saved = b->cursor;
+        b->cursor = nir_before_impl(b->impl);
+        nir_def *lane[MAX_CLIP_DISTANCES];
+        bool known = len > 0;
+        for (unsigned i = 0; i < size && known; i++) {
+            LLVMValueRef e = i < len ? LLVMGetAggregateElement(v, i) : NULL;
+            lane[i] = e ? const_scalar(c, e, 32, true) : nir_undef(b, 1, 32);
+            known = lane[i] != NULL;
+        }
+        nir_def *d = known ? nir_vec(b, lane, size) : NULL;
+        b->cursor = saved;
+        if (!d) {
+            fail(c, "unsupported constant array");
+            return NULL;
+        }
+        struct aval *a = new_val(c, v, AV_VALUE);
+        a->def = d;
+        return a;
+    }
     /* constants: scalars and vectors of scalars */
     unsigned n, bits;
     bool f;
@@ -1263,10 +1288,11 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
         LLVMTypeRef ty = is_struct ? LLVMStructGetTypeAtIndex(ret, e) : ret;
         if (kind && !strcmp(kind, "air.clip_distance") && b->shader->info.stage == MESA_SHADER_VERTEX) {
             const int idx = md_find(ops, nops, "air.clip_distance_array_size");
-            const int64_t count = idx >= 0 && idx + 1 < nops ? md_int(ops[idx + 1], 0) : 0;
-            if (count < 1 || count > MAX_CLIP_DISTANCES || LLVMGetTypeKind(ty) != LLVMArrayTypeKind ||
-                LLVMGetArrayLength(ty) != count ||
-                LLVMGetTypeKind(LLVMGetElementType(ty)) != LLVMFloatTypeKind) {
+            /* one distance may also be a plain float, then without a size */
+            const bool many = LLVMGetTypeKind(ty) == LLVMArrayTypeKind;
+            const int64_t count = idx >= 0 && idx + 1 < nops ? md_int(ops[idx + 1], 0) : !many;
+            if (count < 1 || count > MAX_CLIP_DISTANCES || (many ? LLVMGetArrayLength(ty) : 1) != count ||
+                LLVMGetTypeKind(many ? LLVMGetElementType(ty) : ty) != LLVMFloatTypeKind) {
                 fail(c, "unsupported clip distance array");
                 return;
             }
