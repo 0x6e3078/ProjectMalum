@@ -160,7 +160,7 @@ class TestDeviceTree(unittest.TestCase):
         import malum_pack as mp
 
         self.assertEqual(mp.PANIC_SIZE, 0x100000)
-        for mem_size in (mp.MEM_SIZE, 0x1BC000000):
+        for mem_gb, mem_size in mp.MEM_PROFILES.items():
             fb_pa = mp.PHYS_BASE + mem_size - mp.FB_RESERVE
             panic_pa, managed, dram = mp.panic_region_layout(mem_size)
             self.assertEqual(panic_pa % 0x4000, 0)
@@ -168,6 +168,7 @@ class TestDeviceTree(unittest.TestCase):
             self.assertEqual(mp.PHYS_BASE + managed, panic_pa)  # VM-managed RAM ends where it starts
             self.assertEqual(dram, mem_size - mp.FB_RESERVE)  # dram-size is unchanged by the carve-out
             self.assertGreater(panic_pa, mp.RD_PA)
+            self.assertLess(mp.PHYS_BASE + mem_size, (mem_gb + 1) << 30)  # inside a 4, 8 or 16 GB board's RAM
         with self.assertRaises(ValueError):
             mp.panic_region_layout(mp.MEM_SIZE, mp.FB_RESERVE + 0x1000)
 

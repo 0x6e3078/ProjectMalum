@@ -48,7 +48,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def identity(console: str, boot_args: str, cdhashes: list) -> str:
+def identity(console: str, boot_args: str, cdhashes: list, mem_gb: int | None = None) -> str:
     """One SHA-256 over everything of ours that goes into the kernel: sources, compiler and options."""
     h = hashlib.sha256()
     for top in SOURCES:
@@ -58,7 +58,7 @@ def identity(console: str, boot_args: str, cdhashes: list) -> str:
         compiler = subprocess.run(["clang", "--version"], capture_output=True, text=True).stdout
     except OSError:
         compiler = ""
-    h.update(json.dumps([compiler, os.environ.get("MALUM_TOOLS"), console, boot_args, sorted(cdhashes)]).encode())
+    h.update(json.dumps([compiler, os.environ.get("MALUM_TOOLS"), console, boot_args, sorted(cdhashes), mem_gb]).encode())
     return h.hexdigest()
 
 
@@ -77,8 +77,8 @@ def say(text: str) -> None:
     print(f"[KERNEL] {text}", flush=True)
 
 
-def build(ipsw: Path, out: Path, console: str, boot_args: str, cdhashes: list) -> dict:
-    ident, started = identity(console, boot_args, cdhashes), time.monotonic()
+def build(ipsw: Path, out: Path, console: str, boot_args: str, cdhashes: list, mem_gb: int | None = None) -> dict:
+    ident, started = identity(console, boot_args, cdhashes, mem_gb), time.monotonic()
     if out.exists():
         shutil.rmtree(out)
     work = out / "work"
@@ -99,7 +99,8 @@ def build(ipsw: Path, out: Path, console: str, boot_args: str, cdhashes: list) -
     step("Building the drivers", ROOT / "malum-kext/build_malum_kext.py")
     trust = ",".join(str(p) for p in sorted(apple.glob("*.trustcache")))
     step("Packing the image", HERE / "malum_pack.py", "--trustcaches", trust, "--console", console,
-         "--extra-args", boot_args, "--extra-cdhashes", ",".join(cdhashes), "--out", str(out / KERNEL))
+         *(["--mem-gb", str(mem_gb)] if mem_gb else []), "--extra-args", boot_args,
+         "--extra-cdhashes", ",".join(cdhashes), "--out", str(out / KERNEL))
     build_armstub.write_prebuilt(out)
     shutil.rmtree(work)
     result = {"identity": ident, "files": {n: sha256_file(out / n)
@@ -115,12 +116,13 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=Path("build/kernel"))
     ap.add_argument("--console", choices=("rp1", "debug"), default="rp1")
     ap.add_argument("--boot-args", default=DEFAULT_BOOT_ARGS)
+    ap.add_argument("--mem-gb", type=int, choices=(3, 7, 15), help="a fixed size instead of the one found at boot")
     ap.add_argument("--cdhashes", default="", help="comma-separated CDHashes to trust, e.g. the Metal plug-in's")
     args = ap.parse_args()
     if not args.ipsw.is_file():
         raise SystemExit(f"no IPSW at {args.ipsw}")
     build(args.ipsw.resolve(), args.out_dir.resolve(), args.console, args.boot_args,
-          [h for h in args.cdhashes.split(",") if h])
+          [h for h in args.cdhashes.split(",") if h], args.mem_gb)
 
 
 if __name__ == "__main__":

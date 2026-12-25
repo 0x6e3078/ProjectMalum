@@ -144,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Mac build: serial console on GPIO14/15 (rp1, the default) or the 3-pin debug connector")
     b.add_argument("--boot-args", help=f"Mac build: more XNU boot-args, e.g. pi5_pcie_gen=3 for an NVMe drive; they "
                                        f"are added to {build_kernel.DEFAULT_BOOT_ARGS}")
+    b.add_argument("--mem-gb", type=int, choices=(3, 7, 15),
+                   help="Mac build: always give macOS this many GiB of RAM instead of what the Pi finds at boot")
     b.add_argument("--kernel", type=Path, help="use this image from malum_pack.py instead of building one (with "
                                                "--base-image the default is build/work/kernel_2712_macos27.img)")
     b.add_argument("--armstub", type=Path, help=f"with --kernel or --base-image: {build_armstub.STUB}, with "
@@ -219,10 +221,10 @@ def validate(args) -> None:
     args.build_kernel = not args.base_image and args.kernel is None
     if args.build_kernel and args.armstub:
         raise usage("--armstub goes with --kernel or --base-image")
-    given = [f for f, v in (("--console", args.console), ("--boot-args", args.boot_args)) if v is not None]
+    given = [f for f, v in (("--console", args.console), ("--boot-args", args.boot_args), ("--mem-gb", args.mem_gb)) if v is not None]
     if given and not args.build_kernel:
         raise usage(f"{' and '.join(given)} only work when this run builds the kernel; a finished kernel has its "
-                    "console and boot-args packed in")
+                    "console, boot-args and RAM size packed in")
     if "-s" in (args.boot_args or "").split():
         raise usage("--boot-args with -s boots single-user; the installer sets xART on the Mac, so leave it out")
     args.console = args.console or "rp1"
@@ -784,7 +786,7 @@ def prepare(args, rep, mode: str) -> Plan:
     elif mode == "build":
         rep.warning("metal", "--no-metal-bundle: " + NO_DRIVER)
     if args.build_kernel:
-        p.kernel_source = build_kernel.identity(args.console, args.boot_args, p.cdhashes)
+        p.kernel_source = build_kernel.identity(args.console, args.boot_args, p.cdhashes, args.mem_gb)
     if mode == "compose":
         msrc = compose.manifest_source(args.base_image, args.base_manifest)
         if compose.is_url(msrc):
@@ -1098,7 +1100,8 @@ def make_kernel(args, rep, p: Plan, ipsw: Path, out: Path) -> None:
         log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-kernel.log")
         rep.start("kernel", f"Building the kernel (about 2 minutes; log: {log})")
         cmd = [sys.executable, str(HERE / "build_kernel.py"), str(ipsw), "--out-dir", str(out), "--console",
-               args.console, "--boot-args", args.boot_args, "--cdhashes", ",".join(p.cdhashes)]
+               args.console, "--boot-args", args.boot_args, "--cdhashes", ",".join(p.cdhashes),
+               *(["--mem-gb", str(args.mem_gb)] if args.mem_gb else [])]
         if run_logged(cmd, log, rep, "kernel", args.verbose, "[KERNEL]"):
             raise InstallError(f"the kernel build failed. Last lines of {log}:\n{tail(log)}", events.BUILD)
     args.kernel, args.armstub = out / build_kernel.KERNEL, out / build_armstub.STUB

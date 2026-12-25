@@ -399,6 +399,8 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+#define PI5_DRAM_END 0x400000000ULL /* 16 GiB: the largest BCM2712 board */
+
 static void el2_flush_xnu_smp_handoff(void) {
     const uint64_t reset_data_pa = 0x43890000ULL;
     const uint64_t boot_args_pa  = 0x438a4c40ULL;
@@ -411,11 +413,11 @@ static void el2_flush_xnu_smp_handoff(void) {
     el2_clean_poc_range(cpu_ttep_pa,   0x100ULL);
 
     uint64_t entries_pa = *(volatile uint64_t *)(reset_data_pa + 8ULL);
-    if (entries_pa >= 0x40000000ULL && entries_pa < 0x200000000ULL) {
+    if (entries_pa >= 0x40000000ULL && entries_pa < PI5_DRAM_END) {
         el2_clean_poc_range(entries_pa, 0x200ULL);
         for (uint32_t i = 0; i < 32u; ++i) {
             uint64_t cd_pa = *(volatile uint64_t *)(entries_pa + (uint64_t)i * 16ULL);
-            if (cd_pa >= 0x40000000ULL && cd_pa < 0x200000000ULL) {
+            if (cd_pa >= 0x40000000ULL && cd_pa < PI5_DRAM_END) {
                 el2_clean_poc_range(cd_pa, 0x1000ULL);
             }
         }

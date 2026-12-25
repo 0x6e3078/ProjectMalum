@@ -40,7 +40,7 @@ class TestMalumPackCli(unittest.TestCase):
         args = mod.build_parser().parse_args([])
         self.assertEqual(args.cpus, 4)
         self.assertTrue(args.keep_rtc)
-        self.assertEqual(args.mem_gb, 7)
+        self.assertIsNone(args.mem_gb)
         self.assertEqual(args.console, "rp1")
         self.assertEqual(args.extra_args, "malum_pi5=1")
         self.assertFalse(args.with_ramdisk)

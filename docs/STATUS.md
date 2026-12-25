@@ -72,6 +72,7 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 
 | Feature | Status | Notes |
 |---|---|---|
+| More than 8 GB of RAM | Works | Found at startup. macOS shows 14.93 GB on one 16 GB Pi 500+. On 4 GB and 8 GB boards the detection has only been tried in an emulator. |
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
