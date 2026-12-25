@@ -481,9 +481,9 @@ def sudo_prefix(args) -> list:
     return [SUDO, "--"] if getattr(args, "interactive", True) else [SUDO, "-n", "--"]
 
 
-def helper(args, script: str) -> list:
-    """The start of a command that runs one of our scripts as root, but no longer than this process."""
-    return sudo_prefix(args) + [sys.executable, str(HERE / "install_helper.py"), str(args.cache), str(HERE / script)]
+def helper(args, script: str, root: bool = True) -> list:
+    """The start of a command that runs one of our scripts, mostly as root, but no longer than this process."""
+    return (sudo_prefix(args) if root else []) + [sys.executable, str(HERE / "install_helper.py"), str(args.cache), str(HERE / script)]
 
 
 def check_sudo(args) -> str | None:
@@ -694,8 +694,9 @@ def tail(path: Path, count: int = 12) -> str:
         return ""
 
 
-def relay(cmd: list, rep, step: str) -> int:
-    """Run a helper that writes a drive; with --json or the screens its events become ours. Returns its exit code."""
+def relay(cmd: list, rep, step: str, stopped=None) -> int:
+    """Run a helper that writes a drive; with --json or the screens its events become ours. Returns its exit code. After
+    Ctrl-C stopped() comes before the wait for the helper; any other end of this process ends the helper too."""
     ours = rep.json or rep.pretty
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE if ours else None, text=True, errors="replace")
     try:
@@ -711,6 +712,8 @@ def relay(cmd: list, rep, step: str) -> int:
             rep.raw(line)
         return proc.wait()
     except KeyboardInterrupt:  # the helper got it too; it says what state the drive is in, so let it end first
+        if stopped:
+            stopped()
         if rep.pretty:
             rep.wait_for(proc)
         else:
@@ -1199,11 +1202,18 @@ def direct_flow(args, rep, p: Plan) -> tuple:
         partial = image.with_name(image.name + ".malum-partial")
         if args.rebuild:
             install_linux.resume_file(args, p).unlink(missing_ok=True)
-        private = Path(tempfile.mkdtemp(prefix="private.", dir=work)) if args.account else None
+        private = work / f"private.{secrets.token_hex(4)}" if args.account else None
+
+        def tidy() -> None:
+            if private:
+                shutil.rmtree(private, ignore_errors=True)
+
         result = work / "write-result.json"
         result.unlink(missing_ok=True)
+        atexit.register(tidy)  # a second signal can interrupt the first try
         try:
             if private:
+                os.mkdir(private, 0o700)
                 write_secrets(args, private, secret)
                 secret = None
             media.STEP = "parts"
@@ -1218,15 +1228,14 @@ def direct_flow(args, rep, p: Plan) -> tuple:
             receipt = {**stage(args, rep, p, work), "mode": "direct", "images": {
                 name: digest for name, digest in media.IMAGES.values()}}
             spec = install_linux.write_spec(args, p, work, private, receipt, partial, protect_paths(args), public_key)
-            cmd = [sys.executable, str(HERE / "linux_build.py"), str(spec), "--result", str(result)]
+            cmd = helper(args, "linux_build.py", root=bool(p.drive)) + [str(spec), "--result", str(result)]
             if os.environ.get(install_drive.TEST_IMAGES_ENV) == "1":
                 cmd.append("--test-disk-images")
             if rep.json or rep.pretty:
                 cmd.append("--json")
             if p.drive:
                 rep.before_sudo("Writing the drive needs administrator rights.")
-                cmd = sudo_prefix(args) + cmd
-            code = relay(cmd, rep, "macos")
+            code = relay(cmd, rep, "macos", stopped=tidy)
             if code == events.INTERRUPTED:
                 raise KeyboardInterrupt
             if code:
@@ -1237,8 +1246,8 @@ def direct_flow(args, rep, p: Plan) -> tuple:
             receipt = json.loads(result.read_text())
             result.unlink()
         finally:
-            if private:
-                shutil.rmtree(private, ignore_errors=True)
+            tidy()
+            atexit.unregister(tidy)
         if p.drive:
             rep.info("eject", f"{p.drive.name} is written and synced. Unplug it; Linux still shows the old partitions "
                      "until it's plugged in again.")

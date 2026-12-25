@@ -45,7 +45,7 @@ class TestDirect(cli.Contract):
         (bundle / "Info.plist").write_bytes(b"info")
         self.calls, self.ends = [], []
 
-        def relay(cmd, rep, step) -> int:
+        def relay(cmd, rep, step, stopped=None) -> int:
             spec = json.loads(Path(cmd[cmd.index("--result") - 1]).read_text())
             self.calls.append((cmd, spec))
             if self.ends:
