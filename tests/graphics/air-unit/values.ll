@@ -7,6 +7,9 @@
 ;  @srgb_pack: pack_float_to_srgb_unorm4x8(x), pack_half_to_srgb_unorm4x8(half4(x)); alpha stays linear.
 ;  @srgb_unpack: unpack_unorm4x8_srgb_to_float(x).
 ;  @bool_index: bool b = n > 5; v[b], then float2 w = v.xy; w[b] = 50.
+;  @cas_*: expected and desired from buffer 0, atomic_compare_exchange_weak_explicit on out[4] or threadgroup
+;    memory; its result, then expected. The AIR call returns what it found; Apple's compiler compares that.
+;  @cas_loop, @cas_lock: exchanges repeated until one succeeds.
 ; Apple's GPU gives the values the test expects of all (measured on an M1 with macOS 27).
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
@@ -348,7 +351,96 @@ declare half @air.powr.f16(half, half)
 declare float @air.fast_pow.f32(float, float)
 declare float @air.fast_powr.f32(float, float)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !90, !91, !92}
+define void @cas_u32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca i32, align 4
+  %expected = load i32, ptr addrspace(2) %in, align 4
+  %pd = getelementptr inbounds i32, ptr addrspace(2) %in, i64 1
+  %desired = load i32, ptr addrspace(2) %pd, align 4
+  store i32 %expected, ptr %e, align 4
+  %mem = getelementptr inbounds i32, ptr addrspace(1) %out, i64 4
+  %old = call i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1) %mem, ptr %e, i32 %desired, i32 0, i32 0, i32 2, i32 0, i1 false)
+  %ok = icmp eq i32 %old, %expected
+  %r = zext i1 %ok to i32
+  store i32 %r, ptr addrspace(1) %out, align 4
+  %after = load i32, ptr %e, align 4
+  %p1 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 1
+  store i32 %after, ptr addrspace(1) %p1, align 4
+  ret void
+}
+define void @cas_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca float, align 4
+  %expected = load float, ptr addrspace(2) %in, align 4
+  %pd = getelementptr inbounds float, ptr addrspace(2) %in, i64 1
+  %desired = load float, ptr addrspace(2) %pd, align 4
+  store float %expected, ptr %e, align 4
+  %mem = getelementptr inbounds float, ptr addrspace(1) %out, i64 4
+  %old = call float @air.atomic.global.cmpxchg.weak.f32(ptr addrspace(1) %mem, ptr %e, float %desired, i32 0, i32 0, i32 2, i32 0, i1 false)
+  %a = bitcast float %expected to i32
+  %b = bitcast float %old to i32
+  %ok = icmp eq i32 %a, %b
+  %r = zext i1 %ok to i32
+  store i32 %r, ptr addrspace(1) %out, align 4
+  %after = load float, ptr %e, align 4
+  %p1 = getelementptr inbounds float, ptr addrspace(1) %out, i64 1
+  store float %after, ptr addrspace(1) %p1, align 4
+  ret void
+}
+@cas_shared = internal unnamed_addr addrspace(3) global [8 x i32] undef, align 4
+define void @cas_local(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %e = alloca i32, align 4
+  %expected = load i32, ptr addrspace(2) %in, align 4
+  %pd = getelementptr inbounds i32, ptr addrspace(2) %in, i64 1
+  %desired = load i32, ptr addrspace(2) %pd, align 4
+  store i32 %expected, ptr %e, align 4
+  %old = call i32 @air.atomic.local.cmpxchg.weak.i32(ptr addrspace(3) @cas_shared, ptr %e, i32 %desired, i32 0, i32 0, i32 1, i32 0, i1 false)
+  %ok = icmp eq i32 %old, %expected
+  %r = zext i1 %ok to i32
+  store i32 %r, ptr addrspace(1) %out, align 4
+  %after = load i32, ptr %e, align 4
+  %p1 = getelementptr inbounds i32, ptr addrspace(1) %out, i64 1
+  store i32 %after, ptr addrspace(1) %p1, align 4
+  ret void
+}
+define void @cas_loop(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+entry:
+  %e = alloca i32, align 4
+  %first = load i32, ptr addrspace(2) %in, align 4
+  %pd = getelementptr inbounds i32, ptr addrspace(2) %in, i64 1
+  %add = load i32, ptr addrspace(2) %pd, align 4
+  %mem = getelementptr inbounds i32, ptr addrspace(1) %out, i64 4
+  br label %again
+again:
+  %expected = phi i32 [ %first, %entry ], [ %after, %again ]
+  %desired = add i32 %expected, %add
+  store i32 %expected, ptr %e, align 4
+  %old = call i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1) %mem, ptr %e, i32 %desired, i32 0, i32 0, i32 2, i32 0, i1 false)
+  %ok = icmp eq i32 %expected, %old
+  %after = load i32, ptr %e, align 4
+  br i1 %ok, label %done, label %again
+done:
+  store i32 %after, ptr addrspace(1) %out, align 4
+  ret void
+}
+define void @cas_lock(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+entry:
+  %e = alloca i32, align 4
+  %mem = getelementptr inbounds i32, ptr addrspace(1) %out, i64 4
+  br label %again
+again:
+  store i32 0, ptr %e, align 4
+  %old = call i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1) %mem, ptr %e, i32 1, i32 0, i32 0, i32 2, i32 0, i1 false)
+  %taken = icmp eq i32 %old, 0
+  %after = load i32, ptr %e, align 4
+  br i1 %taken, label %done, label %again
+done:
+  store i32 %after, ptr addrspace(1) %out, align 4
+  ret void
+}
+declare i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1), ptr, i32, i32, i32, i32, i32, i1)
+declare float @air.atomic.global.cmpxchg.weak.f32(ptr addrspace(1), ptr, float, i32, i32, i32, i32, i1)
+declare i32 @air.atomic.local.cmpxchg.weak.i32(ptr addrspace(3), ptr, i32, i32, i32, i32, i32, i1)
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !90, !91, !92}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -366,6 +458,11 @@ declare float @air.fast_powr.f32(float, float)
 !18 = !{ptr @srgb_unpack, !11, !12}
 !19 = !{ptr @bool_index, !11, !12}
 !20 = !{ptr @narrow_constant, !11, !12}
+!21 = !{ptr @cas_u32, !11, !12}
+!22 = !{ptr @cas_f32, !11, !12}
+!23 = !{ptr @cas_local, !11, !12}
+!24 = !{ptr @cas_loop, !11, !12}
+!25 = !{ptr @cas_lock, !11, !12}
 !11 = !{}
 !12 = !{!13, !14}
 !13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"in"}

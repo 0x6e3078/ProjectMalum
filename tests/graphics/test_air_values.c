@@ -352,6 +352,113 @@ static void check_bool_index(const void *bc, size_t bc_size) {
     }
 }
 
+/* Put 'found' in place of the exchange's result. False if there is not exactly one exchange, or if it does not
+ * get the operands 'args' (expected, desired). */
+static bool set_exchanged(nir_shader *s, uint32_t found, const uint32_t args[2]) {
+    unsigned seen = 0;
+    bool ok = true;
+    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr_safe(instr, block) {
+        if (instr->type != nir_instr_type_intrinsic) continue;
+        nir_intrinsic_instr *swap = nir_instr_as_intrinsic(instr);
+        const bool shared = swap->intrinsic == nir_intrinsic_shared_atomic_swap;
+        if (!shared && swap->intrinsic != nir_intrinsic_ssbo_atomic_swap) continue;
+        const nir_src *operands = &swap->src[shared ? 1 : 2];
+        for (unsigned i = 0; i < 2; i++)
+            ok &= nir_src_is_const(operands[i]) && nir_src_as_uint(operands[i]) == args[i];
+        nir_builder b = nir_builder_at(nir_before_instr(instr));
+        nir_def_replace(&swap->def, nir_imm_int(&b, (int)found));
+        seen++;
+    }
+    return ok && seen == 1;
+}
+
+/* What a loop carries from one round to the next gets the value of the first round. */
+static void first_round(nir_shader *s) {
+    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) {
+        nir_cf_node *loop = block->cf_node.parent;
+        if (loop->type != nir_cf_node_loop || block != nir_loop_first_block(nir_cf_node_as_loop(loop)))
+            continue;
+        const nir_block *before = nir_cf_node_as_block(nir_cf_node_prev(loop));
+        nir_foreach_phi_safe(phi, block) nir_foreach_phi_src_safe(src, phi) {
+            if (src->pred != before) continue;
+            nir_def_rewrite_uses(&phi->def, src->src.ssa);
+            break;
+        }
+    }
+}
+
+/* Run kernel 'name' with the input 'in' and 'found' in memory; 'args' are the operands the exchange must get.
+ * It must store 'n' words. A loop that goes on after its first round stores none. */
+static bool evaluate_cas(const void *bc, size_t bc_size, const char *name, const uint32_t in[2],
+                         const uint32_t args[2], uint32_t found, uint32_t *out, unsigned n) {
+    struct mf_air_varyings v = {0};
+    struct mf_air_info info;
+    char err[256];
+    nir_shader *s = mf_air_to_nir(NULL, bc, bc_size, name, NULL, &v, &info, err, sizeof(err));
+    if (!s) {
+        fprintf(stderr, "FAIL %s: %s\n", name, err);
+        return false;
+    }
+    optimise(s);
+    NIR_PASS(_, s, nir_lower_bool_to_int32); /* true becomes ~0, as in the V3D compiler */
+    set_input(s, (const uint8_t *)in, 8);
+    first_round(s);
+    optimise(s);
+    const bool swapped = set_exchanged(s, found, args);
+    optimise(s);
+    const size_t stored = get_output(s, (uint8_t *)out, 8) / 4;
+    ralloc_free(s);
+    if (!swapped)
+        fprintf(stderr, "FAIL %s: not one exchange of 0x%x for 0x%x\n", name, args[0], args[1]);
+    else if (stored != n)
+        fprintf(stderr, "FAIL %s: expected 0x%x, found 0x%x: %zu results, want %u\n", name, args[0], found,
+                stored, n);
+    return swapped && stored == n;
+}
+
+/* atomic_compare_exchange: the success flag and what becomes of 'expected'. Bits are compared, not floats. */
+static void check_cas(const void *bc, size_t bc_size, const char *name) {
+    static const uint32_t cases[][3] = {/* expected, desired, found */
+                                        {0, 1, 0},
+                                        {0, 1, 1},
+                                        {1, 0, 1},
+                                        {1, 0, 0},
+                                        {285, 100095, 285},
+                                        {285, 100095, 286},
+                                        {7777, 5, 3},
+                                        {0xffffffff, 5, 0xffffffff},
+                                        {0xffffffff, 5, 0},
+                                        {0x40200000, 0x3f800000, 0x40200000}, /* 2.5f */
+                                        {0x40200000, 0x3f800000, 0xc0200000},
+                                        {0x80000000, 0x3f800000, 0},           /* -0.0f, 0.0f */
+                                        {0x7fc00000, 0x3f800000, 0x7fc00000}}; /* NaN */
+    unsigned bad = 0;
+    for (unsigned k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        const uint32_t *c = cases[k], want = c[2] == c[0];
+        uint32_t got[2] = {0};
+        if (!evaluate_cas(bc, bc_size, name, c, c, c[2], got, 2)) {
+            failures++;
+            return;
+        }
+        if ((got[0] != want || got[1] != c[2]) && bad++ < 4)
+            fprintf(stderr,
+                    "FAIL %s: expected 0x%x, found 0x%x: returned %u, want %u; expected became 0x%x\n", name,
+                    c[0], c[2], got[0], want, got[1]);
+    }
+    failures += !!bad;
+}
+
+/* Exchanges repeated until one succeeds: a loop that adds 2, and a lock (0 is free, 1 taken). A successful
+ * exchange must end them, and a taken lock must not. */
+static void check_cas_loops(const void *bc, size_t bc_size) {
+    static const uint32_t in[2] = {40, 2}, add[2] = {40, 42}, lock[2] = {0, 1};
+    uint32_t out[2] = {7};
+    failures += !evaluate_cas(bc, bc_size, "cas_loop", in, add, 40, out, 1) || out[0] != 40;
+    failures += !evaluate_cas(bc, bc_size, "cas_loop", in, add, 41, out, 0);
+    failures += !evaluate_cas(bc, bc_size, "cas_lock", in, lock, 0, out, 1) || out[0] != 0;
+    failures += !evaluate_cas(bc, bc_size, "cas_lock", in, lock, 1, out, 0);
+}
+
 /* Kernels that move elements through vectors NIR has no size for: out[i] = in[from[i]] + add[i]; a
  * negative 'from' is 0. The bytes stored must be exactly those of 'n' elements. */
 static const struct {
@@ -652,6 +759,10 @@ int main(int argc, char **argv) {
     check_narrow_constant(bc, size);
     check_srgb(bc, size);
     check_bool_index(bc, size);
+    check_cas(bc, size, "cas_u32");
+    check_cas(bc, size, "cas_f32");
+    check_cas(bc, size, "cas_local");
+    check_cas_loops(bc, size);
     size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));
     check_odd_vectors(bc, size);
     size = read_module(argv[1], "varyings", bc, sizeof(bc));

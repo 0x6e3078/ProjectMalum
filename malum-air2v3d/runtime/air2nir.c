@@ -3829,7 +3829,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         return true;
     }
 
-    /* air.atomic.{global,local}.cmpxchg.{weak,strong}.i32(ptr, expected_ptr, desired, ...) */
+    /* air.atomic.{global,local}.cmpxchg.weak.{i32,f32}(ptr, expected_ptr, desired, ...): the value found */
     if (starts(p, "cmpxchg.")) {
         if (nargs < 3) {
             fail(c, "atomic %s missing operands", name);
@@ -3855,7 +3855,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         nir_def *ok = nir_ieq(b, old, exp_val);
         /* On failure Metal writes the observed value back to *expected_ptr */
         store_ptr(c, exp_ptr, nir_bcsel(b, ok, exp_val, old), 4);
-        set_def(c, inst, ok);
+        set_def(c, inst, old); /* Apple's compiler compares it with the expected value itself */
         return true;
     }
 
