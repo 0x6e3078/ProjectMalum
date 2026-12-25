@@ -308,6 +308,15 @@ class TestLeftPrivateFolders(unittest.TestCase):
         self.assertEqual((others[0] / "kcpassword").read_text(), "made up")
         self.assertEqual(self.told(), "")
 
+    def test_also_when_it_writes_straight_to_the_target(self) -> None:
+        old = self.folder(self.work / "private.jt__z2kq")
+        args = SimpleNamespace(cache=self.cache, account=None, rebuild=False)
+        plan = SimpleNamespace(reuse=None, image=self.dir / "x.img", drive=None)
+        with mock.patch.object(mi.install_linux, "fetch_parts", side_effect=mi.media.MediaError("far enough")), \
+                self.assertRaisesRegex(mi.media.MediaError, "far enough"):
+            mi.direct_flow(args, self.rep, plan)
+        self.assertFalse(old.exists())
+
     def test_the_folder_of_a_run_that_is_still_going_stays(self) -> None:
         running = self.folder(self.work / "private.abcdefgh")
         with mi.media.Lock(self.cache):

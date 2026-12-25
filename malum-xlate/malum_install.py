@@ -1195,6 +1195,7 @@ def direct_flow(args, rep, p: Plan) -> tuple:
     secret = read_password(args) if args.account else None
     with media.Lock(args.cache):
         work.mkdir(parents=True, exist_ok=True)
+        remove_left_private(rep, work)
         partial = image.with_name(image.name + ".malum-partial")
         if args.rebuild:
             install_linux.resume_file(args, p).unlink(missing_ok=True)
