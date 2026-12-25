@@ -655,6 +655,21 @@ class TestScreens(Folder):
             run.screen.progress("ipsw", media.IPSW_BYTES // 3, media.IPSW_BYTES, "Downloading the IPSW")
         self.assertLess(run.screen.overall(), before + 0.05)
 
+    def test_no_time_to_go_while_a_download_has_brought_nothing(self) -> None:
+        for key, label, total in (("metal", "MalumV3DMetal.bundle.tar.gz", 19_000_000),
+                                  ("ipsw", "Downloading the IPSW", media.IPSW_BYTES)):
+            run = self.run_of()
+            run.to(key)
+            for second in range(60):
+                run.screen.progress(key, total // 4, total, label)
+                text = "\n".join(run.screen.frame(100))
+                self.assertEqual(("waiting for the download" in text, "to go" in text), (second > 10, second <= 10), second)
+                run.time += 1
+            run.screen.progress(key, total // 2, total, label)
+            text = "\n".join(run.screen.frame(100))
+            self.assertNotIn("waiting", text)
+            self.assertIn("to go", text)
+
     def test_a_mistake_in_the_picture_stops_nothing(self) -> None:
         for broken in ((mascot.Worker, "grid"), (ui.Screen, "frame"), (ui.Screen, "working"), (ui.Screen, "now")):
             run = self.run_of()

@@ -191,6 +191,13 @@ class Step:
         trust = min(1.0, max(moved / self.total * 10, took / 30))
         return trust * measured + (1 - trust) * usual * togo / self.total + later
 
+    def silent(self, now: float) -> bool:
+        """A download that has brought nothing for ten seconds since it was started: its speed can't be known."""
+        if self.key not in ("ipsw", "metal") or self.label is None or self.label.startswith("Checking"):
+            return False
+        start, since = self.first[self.label]
+        return self.parts[self.label] <= start and now - since > 10
+
 
 SAME_STEP = {"dtbs": "boot", "radio": "boot", "write.table": "write", "eject": "verify", "receipt": "verify"}
 # One true sentence about each step, shown while it runs.
@@ -891,7 +898,8 @@ class Screen(events.Reporter):
         part = self.overall()
         left = self.to_go()
         right += ["", self.paint.bold(f"{int(part * 100)}% done") + f" after {duration(self.clock() - self.began)}, "
-                  + (f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
+                  + ("waiting for the download" if any(s.state == "active" and s.silent(self.clock()) for s in self.steps)
+                     else f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
         if art:
             right = [""] * max(0, (12 - len(right)) // 2) + right
             right += [""] * (12 - len(right))

@@ -239,10 +239,14 @@ class TestCurl(unittest.TestCase):
     def test_an_answer_of_the_server_is_final(self) -> None:
         with self.assertRaisesRegex(media.MediaError, "HTTP 404"):
             self.fetch((0, 22, "404"))
+        with self.assertRaisesRegex(media.MediaError, "HTTP 404"):  # what macOS's curl says over HTTP/2
+            self.fetch((0, 56, "404"))
         with self.assertRaisesRegex(media.MediaError, "curl exit 23"):  # the disk is full
             self.fetch((10, 23, "206"))
         self.assertEqual(self.waits, [])
         self.assertEqual(self.fetch((0, 22, "503"), (90, 0, "206")), 2)
+        self.part.unlink()
+        self.assertEqual(self.fetch((0, 56, "503"), (100, 0, "200")), 2)
 
     def test_what_is_left_of_the_ipsw(self) -> None:
         cache = Path(self.tmp.name)

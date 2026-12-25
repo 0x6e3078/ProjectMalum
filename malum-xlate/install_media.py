@@ -224,7 +224,8 @@ def fetch(url: str, part: Path, total: int | None, label: str) -> None:
         code, status = _curl(url, part, total, label)
         if code == 0:
             return
-        if code not in LOST and not (code == 22 and status in ("408", "429", "500", "502", "503", "504")):
+        refused = status[:1] in ("4", "5") and status not in BUSY  # curl's exit code for it is 22, over HTTP/2 also 56
+        if refused or code not in LOST and not (code == 22 and status in BUSY):
             raise MediaError(f"the download of {url} stopped (curl exit {code}, HTTP {status}). Run the same command "
                              "to resume")
         now = time.monotonic()
@@ -242,6 +243,7 @@ def fetch(url: str, part: Path, total: int | None, label: str) -> None:
 
 # curl's exit codes for a network that is gone: no DNS, no connection, cut off, too slow (--speed-time), TLS cut off.
 LOST = (5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92)
+BUSY = ("408", "429", "500", "502", "503", "504")  # answers of a server that are worth another try
 PATIENCE = 900  # seconds without a single new byte before a download is given up
 
 
