@@ -507,7 +507,7 @@ class Screen(events.Reporter):
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
                 if sys.platform == "darwin" else "The tools it needs are installed",
                 "space": "There's enough free space", "network": "The download servers answer"}
-        bad = {"host": "This needs a Mac with Apple silicon, or Linux",
+        bad = {"host": "This needs a Mac or Linux",
                "tools": "Some tools are missing. Run  xcode-select --install  and start again"
                if sys.platform == "darwin" else "Some tools are missing. Install them and start again",
                "space": "There isn't enough free space", "network": "The internet connection doesn't work yet"}

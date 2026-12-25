@@ -1,8 +1,8 @@
 # Installing Malum
 
-`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an SD card or into an image file. An Apple silicon
-Mac or a Linux computer does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the
-card.
+`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an SD card or into an image file. A Mac
+(Apple silicon or Intel) or a Linux computer does all of it: it downloads macOS from Apple, builds the kernel and the
+disk, and writes the card.
 
 **Use an SD card or an NVMe drive.** That's what we test macOS with. The installer writes an NVMe drive in a USB
 enclosure; then you move it to the Pi. It can also write a USB drive, but nobody has tried a USB stick or a USB SSD as
@@ -21,7 +21,7 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 
 ## Quick start
 
-On an Apple silicon Mac or on Linux, paste this line into Terminal:
+On a Mac or on Linux, paste this line into Terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
@@ -117,7 +117,7 @@ steps, what has been tested and how slow it is. Apps for Apple silicon don't nee
 
 ## What runs where
 
-| Step | Apple silicon Mac | Linux |
+| Step | Mac | Linux |
 |---|---|---|
 | Download macOS and check it, decrypt the images | yes, the whole IPSW | yes, only the parts it needs |
 | Build the APFS volumes: System, Data, Preboot, VM, the iSC container, xART role, System+Data group | yes | yes |
@@ -177,6 +177,9 @@ On the Mac:
   versions haven't been tried yet. A real SD card has been written once, by macOS 27.2.1 on a Pi that runs Malum. The Pi
   then started from that card alone and reached the desktop. Its NVMe drive has Malum on it too, so we switched that off
   in software first ([why](STATUS.md#known-problems)).
+- Apple silicon or an Intel processor. Everything for the Pi is compiled for the Pi's processor, so the steps are the
+  same on both; an Intel Mac only gets its own copy of the small program that groups System and Data. **Nobody has
+  tried a real Intel Mac yet.** If its built-in card slot isn't offered, use a USB card reader.
 - About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
   30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.

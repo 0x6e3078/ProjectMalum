@@ -187,8 +187,17 @@ class TestOptions(unittest.TestCase):
                     mi.run(p.parse_args(argv))
 
     def test_refuses_non_mac_hosts(self) -> None:
-        with mock.patch("platform.system", return_value="Linux"), self.assertRaisesRegex(mi.InstallError, "Apple"):
+        with mock.patch("platform.system", return_value="Linux"), self.assertRaisesRegex(mi.InstallError, "needs a Mac"):
             mi.check_host()
+
+    def test_both_kinds_of_mac_can_build(self) -> None:
+        for machine in ("arm64", "x86_64"):
+            with mock.patch("platform.system", return_value="Darwin"), \
+                    mock.patch("platform.machine", return_value=machine), \
+                    mock.patch("platform.mac_ver", return_value=("26.6.2", ("", "", ""), machine)), \
+                    mock.patch.object(mi, "HOST_TOOLS", ()), mock.patch.object(mi.os, "geteuid", return_value=501), \
+                    mock.patch.object(mi.subprocess, "run", return_value=mock.Mock(returncode=0)):
+                self.assertEqual(mi.check_host(), "26.6.2")
 
     def test_password_from_stdin(self) -> None:
         args = mi.build_parser().parse_args(["--account", "cam", "--password-file", "-"])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Installer: macOS 27.2.1 (26B131) for a Raspberry Pi 5, from an Apple silicon Mac or from Linux.
+"""Installer: macOS 27.2.1 (26B131) for a Raspberry Pi 5, from a Mac or from Linux.
 
-On an Apple silicon Mac it fetches and verifies the IPSW, decrypts the images and builds the disk
+On a Mac it fetches and verifies the IPSW, decrypts the images and builds the disk
 with build_nvme_image.py (xART role and System+Data group set on the Mac, BOOT with
 root=PARTUUID=). On Linux (or on a Mac, to skip the build) it takes a base image a Mac built and
 composes the disk for one drive (install_compose.py). Either way the result goes to an image file
@@ -97,8 +97,8 @@ def parse_size(text: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = Parser(prog="malum-install", formatter_class=argparse.RawDescriptionHelpFormatter,
-                description="Install Project Malum on an image file or a removable drive, on an Apple silicon "
-                            "Mac or on Linux. See docs/INSTALL.md.",
+                description="Install Project Malum on an image file or a removable drive, on a Mac "
+                            "or on Linux. See docs/INSTALL.md.",
                 epilog=events.EXIT_CODE_HELP + "\n\nFor agents: add --json --non-interactive. Every prompt has a "
                        "flag, and a missing one stops with exit 2 and names it.")
     ap.add_argument("command", nargs="?", default="install", choices=COMMANDS,
@@ -254,9 +254,9 @@ def validate(args) -> None:
 # ---- checks shared by both flows ---------------------------------------------------------------
 
 def check_host() -> str:
-    """The Mac build host: Apple silicon, the command line tools, not root."""
-    if platform.system() != "Darwin" or platform.machine() != "arm64":
-        raise InstallError("building the image needs an Apple silicon Mac", events.PREFLIGHT)
+    """The Mac build host, Apple silicon or Intel: the command line tools, not root."""
+    if platform.system() != "Darwin":
+        raise InstallError("building the image needs a Mac", events.PREFLIGHT)
     if os.geteuid() == 0:
         raise InstallError("run as your own user; the installer asks for sudo when it needs it", events.PREFLIGHT)
     missing = [t for t in HOST_TOOLS if not Path(t).exists()]
@@ -1429,7 +1429,7 @@ def doctor(args, rep) -> int:
     args.cache = args.cache.expanduser().resolve()
     checks = []
     hostname = install_drive.host()
-    can_build = platform.system() == "Darwin" and platform.machine() == "arm64"
+    can_build = platform.system() == "Darwin"
     caps = {"build": can_build or hostname == "linux", "compose": hostname in ("darwin", "linux"),
             "write_drives": hostname in ("darwin", "linux")}
 
@@ -1444,7 +1444,7 @@ def doctor(args, rep) -> int:
     rep.say(f"malum-install doctor on {host_label()}")
     what = ("can build images (Mac) and write drives" if can_build else
             "can make images and write drives" if hostname == "linux" else
-            "can compose from a base image and write drives; building needs an Apple silicon Mac"
+            "can compose from a base image and write drives; building needs a Mac"
             if caps["compose"] else "not supported")
     check("host", "ok" if caps["compose"] else "fail", f"{host_label()}: {what}", **caps)
     py_ok = sys.version_info >= (3, 9)

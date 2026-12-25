@@ -26,6 +26,7 @@ VERSION = "v9.8.7"
 FAKES = {
     "uname": 'case "$1" in -s) echo ${FAKE_OS:-Darwin};; -m) echo ${FAKE_CPU:-arm64};; esac',
     "sysctl": "echo ${FAKE_ARM:-1}",
+    "arch": 'shift; exec "$@"',
     "id": "echo ${FAKE_UID:-501}",
     "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/disk3s5 1 1 ${FAKE_FREE:-200000000}"',
     "xcode-select": 'if [ "$1" = -p ]; then [ -d "$FAKE_TOOLS/usr" ] && echo "$FAKE_TOOLS"; else exit 0; fi',
@@ -136,8 +137,7 @@ class TestInstallSh(unittest.TestCase):
             self.nothing_happened()
 
     def test_refuses_with_a_plain_sentence(self) -> None:
-        for env, words in (({"FAKE_OS": "FreeBSD"}, "runs FreeBSD"), ({"FAKE_ARM": "0"}, "Intel processor"),
-                           ({"FAKE_OS": "Linux", "FAKE_UID": "0"}, "without sudo"),
+        for env, words in (({"FAKE_OS": "FreeBSD"}, "runs FreeBSD"), ({"FAKE_OS": "Linux", "FAKE_UID": "0"}, "without sudo"),
                            ({"FAKE_UID": "0"}, "without sudo"), ({"FAKE_FREE": "50000000"}, "this Mac has 51 GB"),
                            ({"FAKE_XCRUN": "69"}, "accept its licence"), ({"MALUM_DIR": "here"}, "full path"),
                            ({"MALUM_VERSION": "v1.0.0"}, "needs its checksum")):
@@ -176,6 +176,17 @@ class TestInstallSh(unittest.TestCase):
         self.assertEqual(code, 3, text)
         self.assertIn("Debian calls them: clang", text)
         self.assertNotIn("sudo", self.log.read_text())
+
+    def test_the_kinds_of_mac(self) -> None:
+        # arm64 is what sysctl says about the processor (an Intel Mac says nothing), cpu what this shell runs as.
+        for arm64, cpu, intel, native in (("1", "arm64", False, False), ("1", "x86_64", False, True),
+                                          (" ", "x86_64", True, False)):
+            self.log.write_text("")
+            code, text = self.run_it("--dry-run", FAKE_ARM=arm64, FAKE_CPU=cpu)
+            self.assertEqual(code, 0, text)
+            self.assertIn("malum-install [--dry-run]", text)
+            self.assertEqual("Intel processor" in text, intel, text)
+            self.assertEqual("arch -arm64 " in self.log.read_text(), native, cpu)
 
     def test_before_the_release(self) -> None:
         text = release_source.PINS.sub(lambda m: f"{m.group(1)}{VERSION}\n{m.group(3)}", self.script.read_text())

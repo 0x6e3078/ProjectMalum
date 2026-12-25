@@ -32,6 +32,38 @@ class TestValidateNtpServer(unittest.TestCase):
             self.assertFalse(bni.validate_ntp_server(host), host)
 
 
+class TestApfsGrow(unittest.TestCase):
+    """The image always gets the arm64 program. The Mac runs one that its own processor can run."""
+
+    def build(self, machine: str) -> tuple:
+        ran = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bni, "run", lambda *cmd: ran.append(cmd)), \
+                mock.patch.object(bni.platform, "machine", return_value=machine):
+            host = bni.build_apfs_grow(Path(tmp, "apfs_grow"), Path(tmp, "apfs_grow_xart"))
+            return host.name, [" ".join(cmd).replace(f"{tmp}/", "") for cmd in ran]
+
+    def test_apple_silicon_runs_the_one_from_the_image(self) -> None:
+        self.assertEqual(self.build("arm64"), ("apfs_grow", [
+            f"clang -arch arm64 -O2 -o apfs_grow {bni.APFS_GROW_SRC}",
+            "codesign -s - -f apfs_grow",
+            "cp apfs_grow apfs_grow_xart",
+            "codesign -s - -f --entitlements apfs_grow.entitlements apfs_grow_xart"]))
+
+    def test_intel_gets_one_more(self) -> None:
+        host, ran = self.build("x86_64")
+        self.assertEqual((host, ran[:-1]), ("apfs_grow_host", self.build("arm64")[1]))
+        self.assertEqual(ran[-1], f"clang -arch x86_64 -O2 -o apfs_grow_host {bni.APFS_GROW_SRC}")
+
+    def test_groups_with_the_program_it_is_given(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp, "apfs_grow_host")
+            program.write_text('#!/bin/sh\necho "$@" >> "$0.log"\n[ "$1" = vgadd ] || '
+                               'case $3 in 0) echo old_role=1;; 1) echo old_role=64;; esac\n')
+            program.chmod(0o755)
+            self.assertTrue(bni.group_system_data(program, "disk9s1"))
+            self.assertEqual(Path(f"{program}.log").read_text().splitlines()[-1], "vgadd disk9s1 0 1")
+
+
 class TestProvisionDataHost(unittest.TestCase):
     """Non-root unit tests for provision_data (mocking os.chown so they run in Linux CI)."""
 

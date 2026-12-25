@@ -1,4 +1,4 @@
-/* apfs_grow.c — Self-contained arm64 macOS 27 APFS container resizer & Volume Group tool */
+/* apfs_grow.c — Self-contained macOS APFS container resizer & Volume Group tool */
 #include <stddef.h>
 #include <stdint.h>
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Malum's installer: macOS on a Raspberry Pi 5, made on a Mac with Apple silicon or on Linux, the Pi's own included.
+# Malum's installer: macOS on a Raspberry Pi 5, made on a Mac or on Linux, the Pi's own included.
 #
 #   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 #
@@ -37,7 +37,7 @@ main() {
     case $system in
         Darwin) check_mac "$#" ;;
         Linux) check_linux ;;
-        *) stop "Malum is made on a Mac with Apple silicon or on Linux, and this computer runs $system." ;;
+        *) stop "Malum is made on a Mac or on Linux, and this computer runs $system." ;;
     esac
     if [ -z "$sha256" ]; then
         [ "$version" = "$pinned" ] && stop "Malum $version isn't released yet. Please come back a little later."
@@ -78,11 +78,12 @@ stop() {
 }
 
 check_mac() {
-    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
-        stop "This Mac has an Intel processor. Malum needs one with Apple silicon (M1 or newer) to build macOS for the Pi."
-    fi
     if [ "$(id -u)" = 0 ]; then
         stop "Please run this as yourself, without sudo. It asks for your password when it needs it."
+    fi
+    if ! apple_silicon; then
+        say "This Mac has an Intel processor. Malum isn't tested on one yet, so this may stop somewhere."
+        say "Please tell us how it goes: https://github.com/Cam396/ProjectMalum/issues"
     fi
     # The first run needs about 96 GB. With options, or when something is there already, malum-install knows better.
     local near=$dir free
@@ -121,6 +122,10 @@ linux_packages() {
         stop "The packages couldn't be installed. Malum needs Debian 13, Raspberry Pi OS from October 2025, or newer." \
             "The line that failed: sudo apt-get install $missing"
     fi
+}
+
+apple_silicon() {
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]
 }
 
 have_tools() {
@@ -179,7 +184,7 @@ fetch() {
 # Runs malum-install with the keyboard: this script's own input is the pipe from curl.
 start() {
     local code=0 terminal='' native=''
-    if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
+    if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ] && apple_silicon; then
         native="arch -arm64"  # started from a Terminal that runs under Rosetta
     fi
     if (: < /dev/tty) 2>/dev/null; then

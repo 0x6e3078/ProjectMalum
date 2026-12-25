@@ -18,6 +18,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import platform
 import plistlib
 import re
 import shutil
@@ -262,9 +263,10 @@ def mount(dev: str) -> Path:
     return Path(plist("diskutil", "info", "-plist", dev)["MountPoint"])
 
 
-def build_apfs_grow(out: Path, xart_out: Path) -> None:
+def build_apfs_grow(out: Path, xart_out: Path) -> Path:
     """Ad-hoc signed, so malum_pack.py --extra-bins can put the CDHash in the TrustCache. The second
-    copy also claims the xART entitlement, honored because the TrustCache makes it a platform binary."""
+    copy also claims the xART entitlement, honored because the TrustCache makes it a platform binary.
+    Returns the one to run on this Mac: an Intel Mac can't run what goes to the Pi and gets a copy of its own."""
     run("clang", "-arch", "arm64", "-O2", "-o", str(out), str(APFS_GROW_SRC))
     run("codesign", "-s", "-", "-f", str(out))
     ents = out.with_suffix(".entitlements")
@@ -273,6 +275,11 @@ def build_apfs_grow(out: Path, xart_out: Path) -> None:
                     f'<plist version="1.0"><dict><key>{XART_ENTITLEMENT}</key><true/></dict></plist>\n')
     run("cp", str(out), str(xart_out))
     run("codesign", "-s", "-", "-f", "--entitlements", str(ents), str(xart_out))
+    if platform.machine() == "arm64":
+        return out
+    host = out.with_name("apfs_grow_host")
+    run("clang", "-arch", platform.machine(), "-O2", "-o", str(host), str(APFS_GROW_SRC))
+    return host
 
 
 def build_display_keep(out: Path) -> None:
@@ -605,7 +612,7 @@ def build(made: list) -> None:
         to_caller(tools)
     grow = tools / "apfs_grow"
     grow_xart = tools / "apfs_grow_xart"
-    build_apfs_grow(grow, grow_xart)
+    host_grow = build_apfs_grow(grow, grow_xart)
     display_keep = tools / "malum-display-keep"
     build_display_keep(display_keep)
     # Block-copy the OS image's container (sealed System volume intact) into an APFS partition of the
@@ -674,7 +681,7 @@ def build(made: list) -> None:
         preboot = mount(volume_with_role(c, "Preboot"))
         copy_cryptex(args.rootfs_dir / SYSTEMOS_DMG, preboot / "Cryptexes/OS")
         copy_cryptex(args.rootfs_dir / APPOS_DMG, preboot / "Cryptexes/App")
-        grouped = group_system_data(grow, system)
+        grouped = group_system_data(host_grow, system)
         print(run("diskutil", "apfs", "list", cref), flush=True)
     finally:
         try:
@@ -717,7 +724,8 @@ def build(made: list) -> None:
         sys.exit("the APFS partition GUID changed after BOOT was written")
     if receipt is not None:
         args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    to_caller(args.out, grow, grow_xart, grow.with_suffix(".entitlements"), *([args.receipt] if args.receipt else []))
+    to_caller(args.out, grow, grow_xart, grow.with_suffix(".entitlements"), *([host_grow] if host_grow != grow else []),
+              *([args.receipt] if args.receipt else []))
     print(f"[NVME-IMG] {args.out}, {grow} and {grow_xart} ready")
     if args.boot_dir:
         print(f"[NVME-IMG] BOOT holds the boot files and cmdline.txt root=PARTUUID={str(uuid.UUID(root_guid)).upper()}")

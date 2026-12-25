@@ -1,5 +1,5 @@
 #!/bin/sh
-# Malum installer for Apple silicon Macs and Linux. See docs/INSTALL.md.
+# Malum installer for Macs and Linux. See docs/INSTALL.md.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 fail() {
