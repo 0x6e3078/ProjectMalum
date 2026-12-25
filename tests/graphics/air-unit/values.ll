@@ -210,6 +210,61 @@ define void @bool_index(ptr addrspace(2) %in, ptr addrspace(1) %out) {
   ret void
 }
 
+@const_u8 = internal addrspace(2) global i8 0, align 1
+@const_s8 = internal addrspace(2) global i8 0, align 1
+@const_v2s8 = internal addrspace(2) global <2 x i8> zeroinitializer, align 2
+@const_u16 = internal addrspace(2) global i16 0, align 2
+@const_s16 = internal addrspace(2) global i16 0, align 2
+@const_s32 = internal addrspace(2) global i32 0, align 4
+@const_u32 = internal addrspace(2) global i32 0, align 4
+@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @init, ptr null }]
+
+; constant uchar const_u8 = uchar(300.0f); and so on: 300, -300, half2(200, NaN), -5, 40000, 3e9, 5e9
+define internal void @init() section "air.static_init" {
+  %a = call i8 @air.convert.u.i8.f.f32(float 3.000000e+02)
+  store i8 %a, ptr addrspace(2) @const_u8, align 1
+  %b = call i8 @air.convert.s.i8.f.f32(float -3.000000e+02)
+  store i8 %b, ptr addrspace(2) @const_s8, align 1
+  %c = call <2 x i8> @air.convert.s.v2i8.f.v2f16(<2 x half> <half 0xH6A40, half 0xH7E00>)
+  store <2 x i8> %c, ptr addrspace(2) @const_v2s8, align 2
+  %d = call i16 @air.convert.u.i16.f.f32(float -5.000000e+00)
+  store i16 %d, ptr addrspace(2) @const_u16, align 2
+  %e = call i16 @air.convert.s.i16.f.f32(float 4.000000e+04)
+  store i16 %e, ptr addrspace(2) @const_s16, align 2
+  %f = call i32 @air.convert.s.i32.f.f32(float 3.000000e+09)
+  store i32 %f, ptr addrspace(2) @const_s32, align 4
+  %g = call i32 @air.convert.u.i32.f.f32(float 5.000000e+09)
+  store i32 %g, ptr addrspace(2) @const_u32, align 4
+  ret void
+}
+
+define void @narrow_constant(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %a = load i8, ptr addrspace(2) @const_u8, align 1
+  store i8 %a, ptr addrspace(1) %out, align 1
+  %b = load i8, ptr addrspace(2) @const_s8, align 1
+  %pb = getelementptr inbounds i8, ptr addrspace(1) %out, i64 1
+  store i8 %b, ptr addrspace(1) %pb, align 1
+  %c = load <2 x i8>, ptr addrspace(2) @const_v2s8, align 2
+  %pc = getelementptr inbounds i8, ptr addrspace(1) %out, i64 2
+  store <2 x i8> %c, ptr addrspace(1) %pc, align 2
+  %d = load i16, ptr addrspace(2) @const_u16, align 2
+  %pd = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i16 %d, ptr addrspace(1) %pd, align 2
+  %e = load i16, ptr addrspace(2) @const_s16, align 2
+  %pe = getelementptr inbounds i8, ptr addrspace(1) %out, i64 6
+  store i16 %e, ptr addrspace(1) %pe, align 2
+  %f = load i32, ptr addrspace(2) @const_s32, align 4
+  %pf = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store i32 %f, ptr addrspace(1) %pf, align 4
+  %g = load i32, ptr addrspace(2) @const_u32, align 4
+  %pg = getelementptr inbounds i8, ptr addrspace(1) %out, i64 12
+  store i32 %g, ptr addrspace(1) %pg, align 4
+  ret void
+}
+
+declare <2 x i8> @air.convert.s.v2i8.f.v2f16(<2 x half>)
+declare i32 @air.convert.s.i32.f.f32(float)
+declare i32 @air.convert.u.i32.f.f32(float)
 declare i8 @air.ctz.i8(i8, i1)
 declare i16 @air.convert.s.i16.f.f32(float)
 declare i16 @air.convert.u.i16.f.f32(float)
@@ -293,7 +348,7 @@ declare half @air.powr.f16(half, half)
 declare float @air.fast_pow.f32(float, float)
 declare float @air.fast_powr.f32(float, float)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !90, !91, !92}
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !90, !91, !92}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -310,6 +365,7 @@ declare float @air.fast_powr.f32(float, float)
 !17 = !{ptr @srgb_pack, !11, !12}
 !18 = !{ptr @srgb_unpack, !11, !12}
 !19 = !{ptr @bool_index, !11, !12}
+!20 = !{ptr @narrow_constant, !11, !12}
 !11 = !{}
 !12 = !{!13, !14}
 !13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"in"}

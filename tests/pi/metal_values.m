@@ -354,6 +354,39 @@ static void convert(void) {
     }
 }
 
+// The same, but computed from a function constant before the shader runs. Only values inside the range: for the
+// others Apple's compiler leaves the result undefined (an M1 doesn't even store it).
+static void convert_constant(void) {
+    static const float x[] = {0,      1.9f,  -1.9f, 126.9f, -127.9f, 254.9f, 32766,
+                              -32767, 65534, 2e9f,  -2e9f,  3e9f,    4e9f};
+    static const double lo[] = {-128, 0, -32768, 0, -2147483648.0, 0};
+    static const double hi[] = {127, 255, 32767, 65535, 2147483647.0, 4294967295.0};
+    static const char *kTo[] = {"char", "uchar", "short", "ushort", "int", "uint"};
+    id<MTLLibrary> lib = library(@HEAD "constant float K [[function_constant(0)]];\n"
+                                       "constant char A = char(K); constant uchar B = uchar(K);\n"
+                                       "constant short C = short(K); constant ushort D = ushort(K);\n"
+                                       "constant int E = int(K); constant uint F = uint(K);\n"
+                                       "kernel void f(device int *out [[buffer(0)]]) {\n"
+                                       "  out[0] = A; out[1] = B; out[2] = C; out[3] = D; out[4] = E;\n"
+                                       "  out[5] = as_type<int>(F); }\n");
+    for (unsigned i = 0; i < sizeof(x) / sizeof(x[0]); i++) {
+        MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+        [v setConstantValue:&x[i] type:MTLDataTypeFloat atIndex:0];
+        NSError *e = nil;
+        id<MTLFunction> f = [lib newFunctionWithName:@"f" constantValues:v error:&e];
+        id<MTLComputePipelineState> ps = f ? [gDevice newComputePipelineStateWithFunction:f error:&e] : nil;
+        id<MTLBuffer> out = buffer(NULL, 24);
+        check(ps != nil, @"constant %g: %@", x[i], e.localizedDescription);
+        if (!ps || !run(ps, @[ out ], nil, nil, 1, 1)) continue;
+        for (int t = 0; t < 6; t++) {
+            if (clampd(x[i], lo[t], hi[t]) != trunc(x[i])) continue;
+            const int32_t r = ((const int32_t *)out.contents)[t];
+            const double got = t == 5 ? (double)(uint32_t)r : (double)r, want = clampd(x[i], lo[t], hi[t]);
+            check(got == want, @"constant %g to %s: %.0f, want %.0f", x[i], kTo[t], got, want);
+        }
+    }
+}
+
 // ---- 7. pack_*_to_srgb_unorm4x8 / unpack_unorm4x8_srgb_to_*
 static double to_linear(double c) {
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
@@ -748,10 +781,18 @@ int main(int argc, char **argv) {
     static const struct {
         const char *name;
         void (*test)(void);
-    } items[] = {{"cas", cas},         {"quad_first", quad_first}, {"fill", fill},
-                 {"edges", edges},     {"bool_index", bool_index}, {"convert", convert},
-                 {"srgb", srgb},       {"bicubic", bicubic},       {"border", border},
-                 {"array1d", array1d}, {"queries", queries}};
+    } items[] = {{"cas", cas},
+                 {"quad_first", quad_first},
+                 {"fill", fill},
+                 {"edges", edges},
+                 {"bool_index", bool_index},
+                 {"convert", convert},
+                 {"convert_constant", convert_constant},
+                 {"srgb", srgb},
+                 {"bicubic", bicubic},
+                 {"border", border},
+                 {"array1d", array1d},
+                 {"queries", queries}};
     @autoreleasepool {
         gDevice = MTLCreateSystemDefaultDevice();
         gQueue = [gDevice newCommandQueue];

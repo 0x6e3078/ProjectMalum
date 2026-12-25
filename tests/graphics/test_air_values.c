@@ -265,6 +265,31 @@ static void check_narrow(const void *bc, size_t bc_size, const char *name, bool 
     failures += !!bad;
 }
 
+/* The same conversions in the constructor that initialises a shader's constants. Apple leaves values outside the
+ * range undefined there; ours are the same as in the shader. */
+static void check_narrow_constant(const void *bc, size_t bc_size) {
+    static const struct {
+        uint8_t u8;
+        int8_t s8, v2s8[2];
+        uint16_t u16;
+        int16_t s16;
+        int32_t s32;
+        uint32_t u32;
+    } want = {255, -128, {127, 0}, 0, 32767, INT32_MAX, UINT32_MAX};
+    uint8_t in[4] = {0}, out[16] = {0};
+    if (!evaluate(bc, bc_size, "narrow_constant", in, sizeof(in), out, sizeof(out))) {
+        failures++;
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(out); i++)
+        if (out[i] != ((const uint8_t *)&want)[i]) {
+            fprintf(stderr, "FAIL narrow_constant: byte %u = 0x%x, want 0x%x\n", i, out[i],
+                    ((const uint8_t *)&want)[i]);
+            failures++;
+            return;
+        }
+}
+
 static double to_srgb(double c) {
     c = fmin(fmax(c, 0), 1);
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
@@ -624,6 +649,7 @@ int main(int argc, char **argv) {
     check_pow(bc, size, "pow_f16", true);
     check_narrow(bc, size, "narrow_f32", false, 1);
     check_narrow(bc, size, "narrow_v4f16", true, 4);
+    check_narrow_constant(bc, size);
     check_srgb(bc, size);
     check_bool_index(bc, size);
     size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));

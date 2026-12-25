@@ -5660,6 +5660,36 @@ static LLVMValueRef fc_const(LLVMTypeRef t, const uint8_t *raw) {
     }
 }
 
+static LLVMValueRef splat(LLVMValueRef v, LLVMTypeRef t) {
+    if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) return v;
+    LLVMValueRef el[16];
+    const unsigned n = LLVMGetVectorSize(t);
+    for (unsigned i = 0; i < n && i < 16; i++)
+        el[i] = v;
+    return LLVMConstVector(el, n);
+}
+
+static LLVMTypeRef scalar_type(LLVMTypeRef t) {
+    return LLVMGetTypeKind(t) == LLVMVectorTypeKind ? LLVMGetElementType(t) : t;
+}
+
+/* A float outside the integer type's range becomes the nearest value inside it and NaN becomes 0, as in
+ * narrow_int. LLVM's own cast leaves both undefined, and globalopt doesn't evaluate its saturating one. */
+static LLVMValueRef saturating_cast(LLVMBuilderRef bld, LLVMValueRef x, LLVMTypeRef t, bool is_signed) {
+    LLVMTypeRef ft = LLVMTypeOf(x), it = scalar_type(t);
+    const unsigned bits = LLVMGetIntTypeWidth(it);
+    const uint64_t min = is_signed ? 1ull << (bits - 1) : 0;
+    const uint64_t max = (~0ull >> (64 - bits)) >> is_signed;
+    LLVMValueRef top = splat(LLVMConstReal(scalar_type(ft), ldexp(1, (int)(bits - is_signed))), ft);
+    LLVMValueRef bottom = splat(LLVMConstReal(scalar_type(ft), is_signed ? -ldexp(1, (int)bits - 1) : 0), ft);
+    LLVMValueRef y = is_signed ? LLVMBuildFPToSI(bld, x, t, "") : LLVMBuildFPToUI(bld, x, t, "");
+    y = LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealOGE, x, top, ""), splat(LLVMConstInt(it, max, 0), t),
+                        y, "");
+    y = LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealOLT, x, bottom, ""),
+                        splat(LLVMConstInt(it, min, 0), t), y, "");
+    return LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealUNO, x, x, ""), LLVMConstNull(t), y, "");
+}
+
 static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
     const char *md = "air.function_constants";
     unsigned n = LLVMGetNamedMetadataNumOperands(c->mod, md);
@@ -5744,7 +5774,7 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
             LLVMInstructionEraseFromParent(calls[i]);
         }
     }
-    /* air.convert.<dk>.<dtype>.<sk>.<stype> in the constructor -> an LLVM cast, which globalopt folds */
+    /* air.convert.<dk>.<dtype>.<sk>.<stype> in the constructor -> LLVM casts, which globalopt folds */
     for (LLVMValueRef f = LLVMGetFirstFunction(c->mod); f; f = LLVMGetNextFunction(f)) {
         const char *sec = LLVMGetSection(f);
         if (!sec || strcmp(sec, "air.static_init")) continue;
@@ -5767,8 +5797,7 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
                 else if (dk == 's' || dk == 'u')
                     y = sk != 'f'
                             ? (sk == 's' || sk == 'u' ? LLVMBuildIntCast2(bld, x, t, sk == 's', "") : NULL)
-                        : dk == 's' ? LLVMBuildFPToSI(bld, x, t, "")
-                                    : LLVMBuildFPToUI(bld, x, t, "");
+                            : saturating_cast(bld, x, t, dk == 's');
                 else
                     y = NULL;
                 if (!y) continue;
