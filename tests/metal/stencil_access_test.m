@@ -372,6 +372,48 @@ static void cases(NSUInteger format, NSUInteger tw, NSUInteger th, NSUInteger le
         }
     }
 }
+/* What is written to only one half of a combined texture leaves the other half as it was, whichever comes last. */
+static void halves(NSUInteger level, NSUInteger slice) {
+    static const struct {
+        int plane, way;
+        const char *name;
+    } kLast[3] = {{DEPTH, BY_BUFFER, "depth-only copy"},
+                  {STENCIL, BY_BUFFER, "stencil-only copy"},
+                  {DEPTH, BY_CPU, "replaceRegion"}};
+    const NSUInteger w = side(131, level), h = side(156, level);
+    const Part all = {0, 0, w, h}, part = {3, 5, w - 12, h - 9};
+    for (int i = 0; i < 3; i++) {
+        const int last = kLast[i].plane;
+        char why[200] = "";
+        id<MTLTexture> t = texture(D32S8, 131, 156);
+        fill(t, last, level, slice, all, 4, BY_BUFFER, why);
+        fill(t, !last, level, slice, all, 2, BY_BUFFER, why);
+        fill(t, last, level, slice, part, 9, kLast[i].way, why);
+        for (int plane = 0; plane < 2; plane++) {
+            NSMutableData *want = [NSMutableData dataWithLength:w * h];
+            for (NSUInteger y = 0; y < h; y++)
+                for (NSUInteger x = 0; x < w; x++) {
+                    const BOOL in = x >= part.x && x < part.x + part.w && y >= part.y && y < part.y + part.h;
+                    ((uint8_t *)want.mutableBytes)[y * w + x] = (uint8_t)value(plane, x, y,
+                                                                               plane != last ? 2
+                                                                               : in          ? 9
+                                                                                             : 4);
+                }
+            for (int out = 0; out < WAYS; out++) {
+                if (out == 1 && plane) continue; /* the CPU reaches only the depth */
+                char failed[200] = "";
+                memcpy(failed, why, sizeof(why));
+                const NSUInteger wrong =
+                    read_back(t, plane, level, slice, all, want.bytes, w, h, out, failed);
+                gCases++, gWrong += wrong || failed[0];
+                printf("%s %s level %lu slice %lu, then the %s, %s: %lu wrong%s%s\n",
+                       wrong || failed[0] ? "FAIL" : "ok  ", kLast[i].name, (unsigned long)level,
+                       (unsigned long)slice, plane ? "stencil" : "depth", kOut[out], (unsigned long)wrong,
+                       failed[0] ? ", " : "", failed);
+            }
+        }
+    }
+}
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     @autoreleasepool {
@@ -409,6 +451,8 @@ int main(int argc, char **argv) {
                     static const NSUInteger where[3][2] = {{0, 0}, {1, 0}, {1, 2}};
                     cases(formats[f], sizes[s][0], sizes[s][1], where[at][0], where[at][1]);
                 }
+        halves(0, 0);
+        halves(1, 2);
         printf("%d of %d cases wrong\n%s\n", gWrong, gCases, gWrong ? "FAILED" : "PASSED");
     }
     return gWrong != 0;

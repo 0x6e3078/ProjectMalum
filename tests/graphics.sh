@@ -106,6 +106,12 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
     "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./occlusion
+# and the first vertex of a primitive for its flat values
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_provoking.c" -o provoking "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./provoking
 "$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/targets.ll" -o targets.bc
 xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
     "$root/tests/graphics/test_targets.c" -o targets "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \

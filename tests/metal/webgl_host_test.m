@@ -64,6 +64,15 @@ static void later(uint32_t method, uint32_t handle, const void *rec, size_t size
     gLates++;
 }
 #endif
+/* the accelerator's buffers that nobody released (buffer_owner_test.m) */
+unsigned webgl_host_live(void) {
+    unsigned n = 0;
+    pthread_mutex_lock(&gLock);
+    for (uint32_t i = 1; i < gBufs; i++)
+        n += gBuf[i].mem != NULL;
+    pthread_mutex_unlock(&gLock);
+    return n;
+}
 static bool mine(mach_port_t c) {
     return c && c == gWebGLHostAccelerator;
 }

@@ -29,6 +29,9 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework AppKi
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/heap_alias_host_test.m" libwebglhost.dylib -o heap_alias_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/root_host_test.m" libwebglhost.dylib -o root_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/surface_seed_test.m" libwebglhost.dylib -o surface_seed_test
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/buffer_owner_test.m" libwebglhost.dylib -o buffer_owner_test
+mkdir -p owner; cp libwebglhost.dylib owner/; cp buffer_owner_test owner/WindowServer
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/queue_order_test.m" libwebglhost.dylib -o queue_order_test
 # Cache maintenance, on a stand-in whose CPU cache the GPU does not see
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libcachetest.dylib -I"$ROOT/malum-kext" -fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/cache_test.m" -o libcachetest.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -O2 -framework Foundation -framework Metal "$ROOT/tests/metal/cache_test.m" libcachetest.dylib -o cache_test
@@ -106,6 +109,9 @@ run spritekit ./spritekit_host_test "$B"
 run heap_alias ./heap_alias_host_test "$B"
 run root ./root_host_test "$B"
 run surface_seed ./surface_seed_test "$B"
+run buffer_owner ./buffer_owner_test "$B"
+run buffer_owner_ws ./owner/WindowServer "$B"
+run queue_order ./queue_order_test "$B"
 run reflection ./reflection_host_test "$B" "$ROOT"/malum-air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal
 run stencil_access ./stencil_access_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
