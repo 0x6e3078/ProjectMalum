@@ -12,6 +12,7 @@ APFS partition (root=PARTUUID=), and the image boots directly. malum_install.py 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import ipaddress
@@ -41,6 +42,8 @@ ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART's
 XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
 BUSY_SECONDS = 20
+DETACH_TRIES = 20  # one second apart
+STOPPED = []  # the signal, if one ended this
 APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
@@ -103,6 +106,7 @@ def stop_once(number: int, _frame) -> None:
     """Ctrl-C, or a closed window: the disk images are detached on the way out, and nothing interrupts that."""
     for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(n, signal.SIG_IGN)
+    STOPPED.append(number)
     sys.exit(128 + number)
 
 
@@ -133,6 +137,35 @@ def attach(path: Path, *opts: str) -> list[dict]:
 
 
 APFS_CONTAINER_HINT = "EF57347C-0000-11AA-AA11-00306543ECAC"  # synthesized container disks
+
+
+def detach(*disks: str) -> None:
+    """Every image gets its tries, whatever happens to the others or to this build. macOS can go on with a step for a
+    while after its command was stopped (seen with resizeContainer), and an image that stays attached keeps its space
+    until the next restart, even without its file."""
+    failed, stop = [], None
+    for disk in disks:
+        tries = 0
+        while True:
+            try:
+                if tries:
+                    time.sleep(1)
+                run("hdiutil", "detach", disk)
+                break
+            except SystemExit as error:
+                if isinstance(error.code, int):  # stop_once, and that comes only once: this try doesn't count
+                    stop = error
+                    continue
+                tries += 1
+                if not os.path.exists(disk):  # gone all the same
+                    break
+                if tries == DETACH_TRIES:
+                    failed.append(f"{disk} is still attached: {error.code}")
+                    break
+    if failed:
+        sys.exit("\n".join(failed))
+    if stop:
+        raise stop
 
 
 def whole_disk(entities: list[dict]) -> str:
@@ -436,7 +469,7 @@ def copy_cryptex(dmg: Path, dest: Path) -> None:
         dest.mkdir(parents=True, exist_ok=True)
         run("ditto", mnt, str(dest))
     finally:
-        run("hdiutil", "detach", whole_disk(ents))
+        detach(whole_disk(ents))
 
 
 def read_public_key(path: Path) -> str:
@@ -485,6 +518,23 @@ def to_caller(*paths: Path) -> None:
 
 
 def main() -> None:
+    made = []
+    try:
+        build(made)
+    except BaseException as error:
+        if not STOPPED:
+            raise
+        if not isinstance(error, SystemExit) or isinstance(error.code, str):
+            with contextlib.suppress(OSError):  # whoever read this may be gone
+                print(error, flush=True)
+        for path in made:  # an unfinished image is of no use to the next run
+            with contextlib.suppress(OSError):
+                path.unlink()
+        sys.exit(128 + STOPPED[0])
+
+
+def build(made: list) -> None:
+    """The file of the new image goes into made before it exists."""
     ap = build_parser()
     args = ap.parse_args()
     if sys.platform != "darwin" or os.geteuid() != 0:
@@ -534,6 +584,7 @@ def main() -> None:
         src = apfs_partition(whole_disk(os_ents))
         src_bytes = plist("diskutil", "info", "-plist", src)["TotalSize"]
         part_bytes = ((src_bytes + (1 << 20) - 1) & ~((1 << 20) - 1)) + (1 << 20)  # diskutil may round down
+        made.append(args.out)
         run("mkfile", "-n", args.size, str(args.out))
         ents = attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
         disk = whole_disk(ents)
@@ -548,9 +599,7 @@ def main() -> None:
         finally:
             os.close(fd)
     finally:
-        if disk:
-            run("hdiutil", "detach", disk)
-        run("hdiutil", "detach", whole_disk(os_ents))
+        detach(*([disk] if disk else []), whole_disk(os_ents))
     with args.out.open("r+b") as f:  # apfs_boot_util aborts mount-phase-1 without an iSC container
         isc_first, isc_last = gpt.add_partition(f, ISC_BYTES, ISC_TYPE, "iSC")
 
@@ -595,8 +644,10 @@ def main() -> None:
         grouped = group_system_data(grow, system)
         print(run("diskutil", "apfs", "list", cref), flush=True)
     finally:
-        run("diskutil", "unmountDisk", "force", disk)
-        run("hdiutil", "detach", disk)
+        try:
+            run("diskutil", "unmountDisk", "force", disk)
+        finally:
+            detach(disk)
     if not grouped and args.require_group:
         sys.exit("System and Data are not volume-grouped; this image needs a single-user pass (see README)")
 
@@ -614,7 +665,7 @@ def main() -> None:
         run("diskutil", "verifyVolume", container_for_store(apfs_partition(disk))["ContainerReference"])
         root_guid = plist("diskutil", "info", "-plist", apfs_partition(disk))["DiskUUID"]
     finally:
-        run("hdiutil", "detach", disk)
+        detach(disk)
 
     if receipt is not None and args.boot_dir:
         with args.out.open("rb") as f:
