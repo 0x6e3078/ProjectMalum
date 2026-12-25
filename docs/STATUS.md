@@ -97,6 +97,8 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - An app can hang or crash if the code it runs at the end of a GPU job needs a lock or queue that the app is still
   holding while it starts that job. We haven't seen this in an app yet.
 - Metal's bicubic texture filter is drawn as linear.
+- Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
+  missing. Normal drawing isn't affected.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
