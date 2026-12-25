@@ -73,6 +73,34 @@ int main(void)
          mfrp_pipeline_destroy(p);
       }
    printf("PASS one to eight distances, constants too, in every kind of draw (%u variants)\n", cut_variants);
+
+   /* With layers the distances go through the geometry shader. It takes in only what it hands on, so each distance
+    * the fragment shader reads has to be among its inputs, for points, lines, triangles and strips. */
+   static const struct { const char *name; unsigned n; } layered[] = {
+      { "layer_one_vertex", 1 }, { "layer_mixed_vertex", 2 }, { "layer_vertex", 6 } };
+   for (unsigned c = 0; c < sizeof(layered) / sizeof(layered[0]); c++) {
+      struct mfrp_pipeline_desc e = d;
+      e.vs_name = layered[c].name;
+      p = mfrp_pipeline_create(&e, err, sizeof(err));
+      for (unsigned prim = MF_GS_PRIM_POINTS; prim <= MF_GS_PRIM_TRIANGLE_STRIP; prim++) {
+         struct rp_key vk = { .points = prim == MF_GS_PRIM_POINTS, .layer_prim = 1 + prim };
+         v = p ? rp_get_variant(p, &vk, err, sizeof(err)) : NULL;
+         const struct v3d_gs_prog_data *gs = v ? (const void *)v->rp.gs.prog_data : NULL;
+         unsigned found = 0;
+         for (unsigned i = 0; i < layered[c].n; i++) {
+            const uint8_t want = v3d_slot_from_slot_and_component(VARYING_SLOT_CLIP_DIST0 + i / 4, i % 4).slot_and_component;
+            for (unsigned k = 0; gs && k < gs->num_inputs; k++)
+               found += gs->input_slots[k].slot_and_component == want;
+         }
+         if (found != layered[c].n) {
+            fprintf(stderr, "%s, primitive %u: %u of %u distances in the geometry shader %s\n", layered[c].name, prim,
+                    found, layered[c].n, err);
+            return 1;
+         }
+      }
+      mfrp_pipeline_destroy(p);
+   }
+   puts("PASS distances of a layered draw go through its geometry shader");
    d.vs_name = "packed_vertex";
    d.fs_name = "depth_fragment";
    d.depth_format = 252;

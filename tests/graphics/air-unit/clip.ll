@@ -56,6 +56,49 @@ define <{ <4 x float>, [8 x float] }> @zero_vertex(<4 x float> %p, <2 x i16> %ma
   ret <{ <4 x float>, [8 x float] }> %out
 }
 
+; Distances and the layer: the geometry shader the driver adds has to hand all of them on.
+define <{ <4 x float>, [6 x float], i32 }> @layer_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %word = extractelement <2 x i16> %mask, i32 0
+  %layer = zext i16 %word to i32
+  %x = extractelement <4 x float> %p, i32 0
+  %y = extractelement <4 x float> %p, i32 1
+  %z = extractelement <4 x float> %p, i32 2
+  %xy = fadd float %x, %y
+  %xz = fadd float %x, %z
+  %yz = fadd float %y, %z
+  %a = insertvalue [6 x float] poison, float %x, 0
+  %b = insertvalue [6 x float] %a, float %y, 1
+  %c = insertvalue [6 x float] %b, float %z, 2
+  %d = insertvalue [6 x float] %c, float %xy, 3
+  %e = insertvalue [6 x float] %d, float %xz, 4
+  %f = insertvalue [6 x float] %e, float %yz, 5
+  %pos = insertvalue <{ <4 x float>, [6 x float], i32 }> poison, <4 x float> %p, 0
+  %cut = insertvalue <{ <4 x float>, [6 x float], i32 }> %pos, [6 x float] %f, 1
+  %out = insertvalue <{ <4 x float>, [6 x float], i32 }> %cut, i32 %layer, 2
+  ret <{ <4 x float>, [6 x float], i32 }> %out
+}
+
+define <{ <4 x float>, [2 x float], i32 }> @layer_mixed_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %word = extractelement <2 x i16> %mask, i32 0
+  %layer = zext i16 %word to i32
+  %x = extractelement <4 x float> %p, i32 0
+  %a = insertvalue [2 x float] [float poison, float 1.0], float %x, 0
+  %pos = insertvalue <{ <4 x float>, [2 x float], i32 }> poison, <4 x float> %p, 0
+  %cut = insertvalue <{ <4 x float>, [2 x float], i32 }> %pos, [2 x float] %a, 1
+  %out = insertvalue <{ <4 x float>, [2 x float], i32 }> %cut, i32 %layer, 2
+  ret <{ <4 x float>, [2 x float], i32 }> %out
+}
+
+define <{ <4 x float>, float, i32 }> @layer_one_vertex(<4 x float> %p, <2 x i16> %mask) {
+  %word = extractelement <2 x i16> %mask, i32 0
+  %layer = zext i16 %word to i32
+  %x = extractelement <4 x float> %p, i32 0
+  %pos = insertvalue <{ <4 x float>, float, i32 }> poison, <4 x float> %p, 0
+  %cut = insertvalue <{ <4 x float>, float, i32 }> %pos, float %x, 1
+  %out = insertvalue <{ <4 x float>, float, i32 }> %cut, i32 %layer, 2
+  ret <{ <4 x float>, float, i32 }> %out
+}
+
 define <4 x float> @clip_fragment() {
   ret <4 x float> <float 1.0, float 0.0, float 0.0, float 1.0>
 }
@@ -83,7 +126,7 @@ define <4 x float> @facing_fragment(i8 %facing) {
   ret <4 x float> %c1
 }
 
-!air.vertex = !{!0, !11, !22, !25, !28, !31}
+!air.vertex = !{!0, !11, !22, !25, !28, !31, !34, !37, !39}
 !0 = !{ptr @clip_vertex, !1, !4}
 !1 = !{!2, !3}
 !2 = !{!"air.position", !"air.arg_type_name", !"float4"}
@@ -119,3 +162,10 @@ define <4 x float> @facing_fragment(i8 %facing) {
 !31 = !{ptr @zero_vertex, !32, !4}
 !32 = !{!2, !33}
 !33 = !{!"air.clip_distance", !"air.clip_distance_array_size", i32 8, !"air.arg_type_name", !"float"}
+!34 = !{ptr @layer_vertex, !35, !4}
+!35 = !{!2, !3, !36}
+!36 = !{!"air.render_target_array_index", !"air.arg_type_name", !"uint"}
+!37 = !{ptr @layer_one_vertex, !38, !4}
+!38 = !{!2, !24, !36}
+!39 = !{ptr @layer_mixed_vertex, !40, !4}
+!40 = !{!2, !27, !36}

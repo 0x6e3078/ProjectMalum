@@ -3,6 +3,8 @@
 // four samples and with layers, and draws before and after that have none.
 //   clip_distances [whole]    last line: CLIP PASS (exit 0), CLIP FAIL (1), CLIP NOT RUN (2)
 // Every distance is a plane, so the program knows for each pixel whether it has to be there. Pixels on an edge don't count.
+// GPUs may differ in the last pixel of a line, so the lines are first drawn without distances, and the cut ones are
+// compared with that picture.
 // "whole" expects nothing to be cut, a control that must fail. Every case passes on Apple's M1.
 // clang -O2 -fobjc-arc -framework Metal -framework Foundation clip_distances.m -o clip_distances
 #import <Foundation/Foundation.h>
@@ -24,6 +26,7 @@ static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static int bad;
 static bool drawn_by_gpu = true, whole;
+static bool unclipped[SIZE][SIZE]; // the lines as this GPU draws them without distances
 
 static NSString *const head =
     @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -222,7 +225,7 @@ static void check(id<MTLLibrary> library, const Case *c) {
         [copy endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        int wrong = 0, kept = 0, cut = 0, drawn = 0;
+        int wrong = 0, kept = 0, cut = 0, drawn = 0, ends = 0;
         for (int l = 0; l < layers; l++)
             for (int y = 0; y < SIZE; y++)
                 for (int x = 0; x < SIZE; x++) {
@@ -243,6 +246,15 @@ static void check(id<MTLLibrary> library, const Case *c) {
                         const int b = expected(c, x / cell * cell + cell / 2, y / cell * cell + cell / 2, l);
                         if (a == b) want = a;
                     }
+                    if (c->way == LINES && !c->distances) { // the last pixel of a line is only reported
+                        unclipped[y][x] = there;
+                        if (x == SIZE - 1) {
+                            ends += !there;
+                            continue;
+                        }
+                    } else if (c->way == LINES && want > 0) {
+                        want = unclipped[y][x];
+                    }
                     if (want < 0) continue;
                     kept += want, cut += !want;
                     wrong += there != (want == 1);
@@ -255,6 +267,8 @@ static void check(id<MTLLibrary> library, const Case *c) {
         printf("%s", ok ? "ok " : "BAD");
         if (drawn_by_gpu) printf(" %d kept, %d cut, %d wrong", kept, cut, wrong);
         if (c->counted && drawn_by_gpu) printf(", %llu counted of %d", (unsigned long long)samples, drawn);
+        if (c->way == LINES && !c->distances && drawn_by_gpu)
+            printf(", %d of %d end pixels missing", ends, SIZE);
         printf("%s%s\n", cb.error ? " " : "", cb.error ? cb.error.localizedDescription.UTF8String : "");
         bad += !ok;
     }
@@ -295,6 +309,14 @@ int main(int argc, char **argv) {
                                  @"o.p = corner(i, 0, 1, a.slope); o.c[0] = away(a, 0, o.p, n); o.c[1] = "
                                   "away(a, 1, o.p, n); o.l = n;",
                                  @"uint l [[render_target_array_index]];", @"1")];
+        [source appendString:vertexSource(@"layer_half_fixed", @"float c [[clip_distance]] [2];",
+                                          @"o.p = corner(i, 0, 1, a.slope); o.c[0] = away(a, 0, o.p, n); "
+                                           "o.c[1] = 1; o.l = n;",
+                                          @"uint l [[render_target_array_index]];", @"1")];
+        [source appendString:vertexSource(
+                                 @"layer_scalar", @"float c [[clip_distance]];",
+                                 @"o.p = corner(i, 0, 1, a.slope); o.c = away(a, 0, o.p, n); o.l = n;",
+                                 @"uint l [[render_target_array_index]];", @"1")];
         // other ways to fill the array
         [source appendString:vertexSource(@"fixed", @"float c [[clip_distance]] [2];",
                                           @"o.c[0] = 1; o.c[1] = 0.5;", @"", @"1")];
@@ -325,6 +347,10 @@ int main(int argc, char **argv) {
                                           @"float c [[clip_distance, function_constant(on)]];",
                                           @"if (on) o.c = away(a, 0, o.p, n);", @"", @"1")];
         // 96 lines, one in the middle of each row of pixels; 64 points
+        [source appendString:vertexSource(@"line_none", @"",
+                                          @"o.p = float4(i & 1 ? 1 : -1, 1 - (float(i >> 1) + 0.5) / 48, "
+                                           "0.25, 1);",
+                                          @"", @"1")];
         [source appendString:vertexSource(
                                  @"line", @"float c [[clip_distance]] [2];",
                                  @"o.p = float4(i & 1 ? 1 : -1, 1 - (float(i >> 1) + 0.5) / 48, 0.25, 1); "
@@ -476,6 +502,23 @@ int main(int argc, char **argv) {
              .distances = 2,
              .instances = 2,
              .layers = true},
+            {.name = "2 layers, one a constant",
+             .vertex = "layer_half_fixed",
+             .fragment = "white",
+             .distances = 1,
+             .instances = 2,
+             .layers = true},
+            {.name = "2 layers, one, not an array",
+             .vertex = "layer_scalar",
+             .fragment = "white",
+             .distances = 1,
+             .instances = 2,
+             .layers = true},
+            {.name = "lines, no distance",
+             .vertex = "line_none",
+             .fragment = "white",
+             .instances = 1,
+             .way = LINES},
             {.name = "lines",
              .vertex = "line",
              .fragment = "white",

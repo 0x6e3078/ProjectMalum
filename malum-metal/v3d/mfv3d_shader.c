@@ -1779,6 +1779,7 @@ static nir_shader *layer_gs_build(struct mf_device *dev, nir_shader *vs, uint8_t
         iv->data.location = v->data.location;
         iv->data.location_frac = v->data.location_frac;
         iv->data.interpolation = v->data.interpolation;
+        iv->data.compact = v->data.compact; /* clip distances: four to a slot */
         if (v->data.location == (int)layer_slot) {
             in_layer = iv;
             continue;
@@ -1787,6 +1788,7 @@ static nir_shader *layer_gs_build(struct mf_device *dev, nir_shader *vs, uint8_t
         ov->data.location = v->data.location;
         ov->data.location_frac = v->data.location_frac;
         ov->data.interpolation = v->data.interpolation;
+        ov->data.compact = v->data.compact;
         in[n] = iv;
         out[n++] = ov;
     }
@@ -1815,6 +1817,7 @@ static nir_shader *layer_gs_build(struct mf_device *dev, nir_shader *vs, uint8_t
     nir_end_primitive(&b, 0);
     /* v3dv preprocess_nir + lower_gs_io */
     gs->info.separate_shader = true;
+    NIR_PASS(_, gs, nir_split_var_copies); /* the array of clip distances, one by one */
     NIR_PASS(_, gs, nir_lower_var_copies);
     NIR_PASS(_, gs, nir_lower_io_array_vars_to_elements_no_indirects, false);
     nir_assign_io_var_locations(gs, nir_var_shader_in);
