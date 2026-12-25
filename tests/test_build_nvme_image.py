@@ -51,7 +51,7 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertTrue(base["com.apple.lskdd"])
         other = {"com.apple.ftpd": True, "org.example.kept": False}
         for before in (None, {}, other, {**other, "com.apple.lskdd": True}, {**other, "com.apple.lskdd": False}):
-            with self.subTest(before=before), mock.patch("os.chown"):
+            with self.subTest(before=before), mock.patch("os.lchown"):
                 path.unlink(missing_ok=True)
                 if before is not None:
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,7 @@ class TestProvisionDataHost(unittest.TestCase):
                     self.assertEqual(self.disabled(), {**(before or {}), **base})
 
     def test_ntp_server_configures_timed_and_netsetup(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, "malum", "America/Chicago", "time.apple.com")
         self.assertEqual(
             self.disabled(),
@@ -82,7 +82,7 @@ class TestProvisionDataHost(unittest.TestCase):
         )
 
     def test_software_update_only_installs_security_data(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None)
         path = self.data / "Library/Preferences/com.apple.SoftwareUpdate.plist"
         prefs = plistlib.loads(path.read_bytes())
@@ -92,14 +92,14 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertNotIn("AutomaticCheckEnabled", prefs)  # turning the check off would stop the data updates
 
     def test_no_ntp_omits_timed_override_and_ntp_commands(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None)
         self.assertNotIn("com.apple.timed", self.disabled())
         netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
         self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c", "/usr/sbin/networksetup -detectnewhardware"])
 
     def test_display_keep_job_is_installed(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             built = self.data / "built"
             built.write_bytes(b"program")
             bni.provision_data(self.data, None, None, "malum", "America/Chicago", None, display_keep=built)
@@ -109,7 +109,7 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertEqual((program.read_bytes(), program.stat().st_mode & 0o777), (b"program", 0o755))
 
     def test_graphics_keeps_window_server_and_sshd_without_root_key(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None, enable_sshd=True, graphics=True)
         disabled = self.disabled()
         self.assertNotIn("com.apple.WindowServer", disabled)
@@ -122,12 +122,12 @@ class TestProvisionDataHost(unittest.TestCase):
 
     def test_coreauth_is_opt_in(self) -> None:
         user = self.data / "private/var/db/com.apple.xpc.launchd/disabled.501.plist"
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None)
         self.assertTrue(set(bni.COREAUTH_DAEMONS).isdisjoint(self.disabled()))
         self.assertTrue(set(bni.COREAUTH_AGENTS).isdisjoint(plistlib.loads(user.read_bytes())))
         self.assertFalse(bni.build_parser().parse_args([]).disable_coreauth)
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None, disable_coreauth=True)
         self.assertEqual({k: self.disabled()[k] for k in bni.COREAUTH_DAEMONS},
                          {"com.apple.CoreAuthentication.daemon": True})

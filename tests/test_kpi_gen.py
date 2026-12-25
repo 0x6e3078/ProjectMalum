@@ -301,6 +301,41 @@ class TestSlotResolutionHelpers(unittest.TestCase):
             gen_vma2_kpi.find_slot_cross_checked(base_vt, dup_sub_vt, syms, "base_fn", "sub_fn")
 
 
+class TestSymbols(unittest.TestCase):
+    """load_symbols() on a kernelcache made here: a fileset of two kexts."""
+    NAMES = b"\0_shared\0_first\0_debug\0_undefined\0"
+
+    def image(self, symbols: list, at: int, strings: int) -> bytes:
+        """A Mach-O image at byte `at`: symbols is [(name, type, address)]."""
+        head = struct.pack("<4s7I", gen_vma2_kpi.MH_MAGIC_64, 0x100000c, 0, 11, 2, 32, 0, 0)
+        head += struct.pack("<2I", 0x1b, 8)
+        head += struct.pack("<6I", gen_vma2_kpi.LC_SYMTAB, 24, at + 64, len(symbols), strings, len(self.NAMES))
+        return head + b"".join(struct.pack("<IBBHQ", self.NAMES.index(name + b"\0"), kind, 1, 0, address)
+                               for name, kind, address in symbols)
+
+    def load(self, raw: bytes):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "kc")
+            path.write_bytes(raw)
+            return gen_vma2_kpi.load_symbols(path)
+
+    def test_every_kext_counts_and_the_last_one_wins(self) -> None:
+        entry = b"".join(struct.pack("<2I2QII8s", gen_vma2_kpi.LC_FILESET_ENTRY, 40, 0, at, 32, 0, b"a kext")
+                         for at in (512, 1024))
+        raw = struct.pack("<4s7I", gen_vma2_kpi.MH_MAGIC_64, 0x100000c, 0, 12, 2, len(entry), 0, 0) + entry
+        raw = raw.ljust(512, b"\0") + self.image([(b"_shared", 0x0e, 0x30), (b"_first", 0x0f, 0x20),
+                                                  (b"_debug", 0x24, 0x20), (b"_undefined", 0x01, 0)], 512, 2048)
+        raw = raw.ljust(1024, b"\0") + self.image([(b"_shared", 0x0e, 0x10)], 1024, 2048)
+        syms, addr2sym = self.load(raw.ljust(2048, b"\0") + self.NAMES)
+        self.assertEqual(syms, {"_shared": 0x10, "_first": 0x20})
+        self.assertEqual(addr2sym, {0x30: ["_shared"], 0x20: ["_first"], 0x10: ["_shared"]})
+
+    def test_refuses_a_file_without_symbols(self) -> None:
+        for raw in (b"not a kernelcache" * 10, self.image([], 0, 64) + self.NAMES):
+            with self.assertRaises(RuntimeError):
+                self.load(raw)
+
+
 class TestSysctlHvVmmPresent(unittest.TestCase):
     def test_resolves_from_symbol_table_first(self) -> None:
         va = 0xFFFFFE000A58961C

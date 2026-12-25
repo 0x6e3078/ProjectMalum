@@ -15,6 +15,7 @@ import os
 import struct
 import time
 import uuid
+import zlib
 
 import apfs_tree as tree
 from apfs_files import FORK, IFDIR, IFLNK, IFMT, IFREG, XF_NAME, XF_SPARSE, XF_STREAM, File, Stream
@@ -47,6 +48,8 @@ def write_all(fd: int, data: bytes, offset: int) -> None:
     view = memoryview(data)
     while view:
         written = os.pwrite(fd, view, offset)
+        if not written:
+            raise OSError("nothing could be written")
         view, offset = view[written:], offset + written
 
 
@@ -192,6 +195,7 @@ class ContainerWriter:
         self.next_oid = max(next_oid, 1024)
         self.now = time.time_ns()
         self.volumes: list = []  # [(object id, block of its superblock)]
+        self.written: dict = {}  # {block: CRC-32}, for read_back()
         self.crypto = struct.pack("<HHIIIHH", 5, 0, 0, 6, 0x1A441324, 1, 0)  # unencrypted: key class 6, version 1
         self.spaceman, self.reaper, self.pool_queue, self.main_queue = (self.new_oid() for _ in range(4))
         self.chunks = -(-blocks // CHUNK)
@@ -214,6 +218,22 @@ class ContainerWriter:
         if block < 0 or len(data) % BLOCK or block + len(data) // BLOCK > self.block_count:
             raise ApfsError(f"a write to block {block} that doesn't fit the container")
         write_all(self.fd, data, self.offset + block * BLOCK)
+        for i in range(0, len(data), BLOCK):
+            self.written[block + i // BLOCK] = zlib.crc32(data[i:i + BLOCK])
+
+    def read_back(self) -> int:
+        """Compare every block that was written with what the drive has now; returns how many there were."""
+        waiting = sorted(self.written)
+        while waiting:
+            count = 1
+            while count < min(1024, len(waiting)) and waiting[count] == waiting[0] + count:
+                count += 1
+            data = os.pread(self.fd, count * BLOCK, self.offset + waiting[0] * BLOCK)
+            for i in range(count):
+                if zlib.crc32(data[i * BLOCK:(i + 1) * BLOCK]) != self.written[waiting[i]]:
+                    raise ApfsError(f"block {waiting[i]} reads back differently")
+            waiting = waiting[count:]
+        return len(self.written)
 
     def write_object(self, block: int, oid: int, kind: int, body: bytes) -> None:
         head = struct.pack("<8xQQII", oid, self.xid, kind, 0)

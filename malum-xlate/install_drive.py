@@ -39,6 +39,7 @@ DISKUTIL = "/usr/sbin/diskutil"
 SYSTEM_VOLUMES = Path("/System/Volumes")
 # Cards sold as 32 GB hold less than 32,000,000,000 bytes: 31,914,983,424 is common, 30,908,350,464 exists.
 # 28 GiB takes them all, and a base image made with --size 28g fits every drive that is accepted.
+AUTOMOUNTS = ("/media/", "/run/media/")  # where a Linux desktop mounts drives that are plugged in
 MIN_BYTES = 28 << 30
 SECTOR = 512
 MIB = 1 << 20
@@ -303,6 +304,15 @@ def _mounts(dev: dict) -> list:
     return found
 
 
+def release(name: str) -> None:
+    """Unmount what a desktop mounted by itself when the drive was plugged in."""
+    for place in _mounts(lsblk_device(name) or {}):
+        if place.startswith(AUTOMOUNTS):
+            r = subprocess.run(["umount", place], capture_output=True, text=True)
+            if r.returncode:
+                raise refused(f"{place} is in use ({r.stderr.strip()}). Close what uses it and try again")
+
+
 def _holders(dev: dict) -> list:
     """Children that aren't plain partitions: LVM, dm-crypt, RAID members and the like."""
     found = []
@@ -331,7 +341,7 @@ def eligible_linux(dev: dict, protected: set, images_only: bool = False, read=No
         return "not a whole disk"
     if name in protected:
         return PROTECTED
-    mounts = _mounts(dev)
+    mounts = [m for m in _mounts(dev) if not m.startswith(AUTOMOUNTS)]
     if mounts:
         return f"mounted at {', '.join(sorted(mounts)[:3])}; unmount it first"
     holders = _holders(dev)
@@ -602,6 +612,38 @@ def _stop(_number: int, _frame) -> None:
     raise DriveError("malum-install has ended, so writing the drive stopped too", events.INTERRUPTED)
 
 
+def invoking_user() -> tuple:
+    """(uid, gid) of the person behind sudo."""
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if os.geteuid() != 0 or not uid or not gid or int(uid) == 0:
+        raise DriveError("run through sudo from your own account", events.PREFLIGHT)
+    return int(uid), int(gid)
+
+
+def drop_privileges(uid: int, gid: int) -> None:
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+    if os.geteuid() == 0:
+        raise DriveError("could not drop root privileges")
+
+
+@contextlib.contextmanager
+def opened(name: str, size: int, print_id: str, protect: list):
+    """Linux: the drive's file descriptor, for linux_build.py. This process isn't root any more afterwards."""
+    uid, gid = invoking_user()
+    drive = find(name, size, print_id, protect)
+    _check_node(drive.name)
+    release(drive.name)
+    fd = os.open(device_path(drive.name), os.O_RDWR | os.O_EXCL)  # refuses a disk that is mounted or claimed
+    try:
+        find(name, size, print_id, protect)
+        drop_privileges(uid, gid)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def write_main(argv: list) -> int:
     signal.signal(signal.SIGTERM, _stop)
     ap = argparse.ArgumentParser(prog="install_drive.py write")
@@ -620,9 +662,7 @@ def write_main(argv: list) -> int:
     rep = events.set_reporter(events.Reporter(args.json))
     if args.test_disk_images:
         os.environ[TEST_IMAGES_ENV] = "1"
-    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
-    if os.geteuid() != 0 or not uid or not gid or int(uid) == 0:
-        raise DriveError("run through sudo from your own account", events.PREFLIGHT)
+    uid, gid = invoking_user()
     if args.image.stat().st_size != args.size:
         raise DriveError(f"{args.image} is {args.image.stat().st_size} bytes; the disk is {args.size}", events.BUILD)
     protect = [args.image, *args.protect]
@@ -635,17 +675,14 @@ def write_main(argv: list) -> int:
                              "Quit apps using it and try again", events.REFUSED)
     else:
         _check_node(drive.name)
+        release(drive.name)
     find(args.disk, args.size, args.fingerprint, protect)
     # O_EXCL: Linux refuses a disk that is mounted or claimed. macOS lets a second writer in all the same; the locks
     # on the cache (install_media.Lock) are what keeps one away.
     fd = os.open(device_path(drive.name), os.O_RDWR | os.O_EXCL)
     try:
         find(args.disk, args.size, args.fingerprint, protect)
-        os.setgroups([])
-        os.setgid(int(gid))
-        os.setuid(int(uid))
-        if os.geteuid() == 0:
-            raise DriveError("could not drop root privileges")
+        drop_privileges(uid, gid)
         rep.info("write", f"Writing {sum(e - s for s, e in ranges) / 1e9:.1f} GB to {drive.label}")
         written = transfer(args.image, fd, ranges, verify=not args.skip_verify)
     finally:

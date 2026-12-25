@@ -102,7 +102,9 @@ class TestUsage(Contract):
     def test_usage_errors_exit_2_and_name_the_flag(self) -> None:
         cases = [
             (["--bogus", "--json"], "unrecognized"),
-            (["--out", "a.img", "--json"], "--base-image"),
+            (["--out", "a.img", "--metal-bundle", "x", "--json"], "needs a Mac"),
+            (["--disk", "sdb", "--skip-verify", "--json"], "straight to the drive"),
+            (["--out", "a.img", "--size", "31m", "--json"], "--size must be at least"),
             (["--out", "a", "--disk", "sdb", "--json"], "pick one target"),
             (self.base_args("--out", "x.img", "--account", "cam"), "--account"),
             (self.base_args("--out", "x.img", "--size", "10m"), "--size must be at least"),
@@ -353,6 +355,7 @@ class TestComposeRuns(Contract):
             b.handle_stops()
             print("[NVME-IMG] ready", flush=True)
             try:
+                print("[NVME-IMG] ready", flush=True)
                 time.sleep(30)
             finally:
                 time.sleep(0.5)
@@ -446,13 +449,13 @@ class TestDriveSafety(Contract):
                                              "--armstub=~/stub.bin", "--radio-firmware", "/mnt/r"])
         ran = []
 
-        def popen(cmd, **kw):
+        def run(cmd, rep, step):
             ran.append(cmd)
-            return mock.Mock(**{"wait.return_value": events.WRITE})
+            return events.WRITE
 
         rep = mock.Mock(json=False, pretty=False)
         drive = drv.Drive("sdb", 1, "m", "USB", (), "f")
-        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "Popen", popen), \
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi, "relay", run), \
                 self.assertRaises(mi.InstallError):
             (self.cache / "work").mkdir(parents=True)
             mi.write_drive(args, rep, drive, self.base)
@@ -481,6 +484,7 @@ class TestDriveSafety(Contract):
         self.assertLess(time.monotonic() - began, 3)
 
     def test_refused_drives_exit_10_with_the_reason(self) -> None:
+        self.tree["blockdevices"][4]["children"][0]["mountpoints"] = ["/srv/backup"]
         for disk, reason in (("sda", "not on a USB or SD bus"), ("sdc", "mounted at"), ("nvme1n1", "internal NVMe"),
                              ("sdz", "not connected"), ("nvme0n1", "mounted at /")):
             with self.subTest(disk=disk):
@@ -529,7 +533,7 @@ class TestDriveSafety(Contract):
     def test_list_drives_json(self) -> None:
         code, ev, _ = run_cli(["list-drives", "--json", "--cache", str(self.cache)])
         result = self.check_stream(ev, code)
-        self.assertEqual([d["name"] for d in result["data"]["drives"]], ["sdb", "sdd", "mmcblk0"])  # sdd (16 GB) passes the lowered minimum
+        self.assertEqual([d["name"] for d in result["data"]["drives"]], ["sdb", "sdc", "sdd", "mmcblk0"])  # sdd (16 GB) passes the lowered minimum
         reasons = {r["name"]: r["reason"] for r in result["data"]["refused"]}
         self.assertIn("internal NVMe", reasons["nvme1n1"])
         code, ev, _ = run_cli(["--list-drives", "--json", "--cache", str(self.cache)])  # the older flag
@@ -545,13 +549,12 @@ class TestDoctorAndClean(Contract):
         can_build = result["data"]["capabilities"]["build"]
         for name in ("host", "python", "tools", "sudo", "space", "network", "cache", "boot", "drives"):
             self.assertIn(name, checks)
-        self.assertEqual("base" in checks, not can_build)  # only a machine that can't build needs a base
+        self.assertTrue(can_build)  # Linux makes images too, so no machine that is supported needs a base
+        self.assertNotIn("base", checks)
         self.assertEqual(checks["boot"]["status"], "fail")
         self.assertEqual(checks["network"]["status"], "skip")
         self.assertEqual(code, events.PREFLIGHT)
-        self.assertEqual(result["data"]["capabilities"]["build"], mi.platform.system() == "Darwin" and
-                         mi.platform.machine() == "arm64")
-        self.assertEqual([d["name"] for d in result["data"]["drives"]], ["sdb", "sdd", "mmcblk0"])  # sdd (16 GB) passes the lowered minimum
+        self.assertEqual([d["name"] for d in result["data"]["drives"]], ["sdb", "sdc", "sdd", "mmcblk0"])  # sdd (16 GB) passes the lowered minimum
 
     def test_doctor_with_a_base_image(self) -> None:
         code, ev, _ = run_cli(["doctor", "--json", "--offline", "--cache", str(self.cache), "--base-image",

@@ -419,7 +419,7 @@
   ▄████████████████▄    It took 7 min.
   ██▀████████████▀██
   █████▀██████▀█████    1  Write it to a drive of 32 GB or more:
-  ████▀█▀████▀█▀████       malum-install --base-image, here or on Linux.
+  ████▀█▀████▀█▀████       malum-install --base-image, on a Mac or Linux.
   ██████▀████▀██████    2  Connect the drive to the Raspberry Pi 5 and
   ▀█▀████████████▀█▀       plug in its 27 W power supply.
    ▀██████████▀▀██▀     3  Wait until the white text ends and macOS appears.

@@ -29,11 +29,10 @@ class TestLinuxRules(unittest.TestCase):
 
     def test_only_usb_and_sd_cards_are_offered(self) -> None:
         names, refused = self.listing(fx.mixed_tree())
-        self.assertEqual(names, ["sdb", "mmcblk0"])
+        self.assertEqual(names, ["sdb", "sdc", "mmcblk0"])  # sdc: the desktop mounted it when it was plugged in
         self.assertIn("mounted at /, /boot", refused["nvme0n1"])
         self.assertTrue(refused["nvme1n1"].startswith("internal NVMe disk"))
         self.assertEqual(refused["sda"], "not on a USB or SD bus (sata)")
-        self.assertEqual(refused["sdc"], "mounted at /media/cam/STICK; unmount it first")
         self.assertEqual(refused["sdd"], "smaller than 32 GB")
         self.assertIn("in use (crypt)", refused["sde"])
         self.assertEqual(refused["sdf"], "no medium")
@@ -42,6 +41,14 @@ class TestLinuxRules(unittest.TestCase):
         self.assertEqual(refused["mmcblk1"], "built-in MMC storage, not an SD card")
         self.assertEqual(refused["loop0"], "loop device, not a drive")
         self.assertNotIn("sr0", refused)  # optical drives aren't listed at all
+
+    def test_a_drive_that_someone_mounted_is_refused(self) -> None:
+        for place in ("/mnt/stick", "/srv/backup", "/run/live/medium", "/opt/media/x", "[SWAP]"):
+            tree = fx.mixed_tree()
+            tree["blockdevices"][4]["children"].append(fx.part("sdc2", [place]))  # sdc1 is one of the desktop's
+            names, refused = self.listing(tree)
+            self.assertNotIn("sdc", names)
+            self.assertEqual(refused["sdc"], f"mounted at {place}; unmount it first")
 
     def test_cards_sold_as_32_gb_are_offered(self) -> None:
         for size, offered in ((31_914_983_424, True), (30_908_350_464, True), (drv.MIN_BYTES, True),

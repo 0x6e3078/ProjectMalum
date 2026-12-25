@@ -269,9 +269,13 @@ class TreePath:
         file = self.file()
         file.uid, file.gid = uid, gid
 
-    def chown_all(self, uid: int, gid: int) -> None:
-        waiting = [self.file()]
+    def rglob(self, pattern: str) -> list:
+        if pattern != "*":
+            raise NotImplementedError(pattern)
+        found, waiting = [], [self]
         while waiting:
-            file = waiting.pop()
-            file.uid, file.gid = uid, gid
-            waiting += [child for child, _ in (file.children or {}).values()]
+            path = waiting.pop()
+            below = [path / name[:-1].decode() for name in path.file().children or {}]
+            found += below
+            waiting += below
+        return found

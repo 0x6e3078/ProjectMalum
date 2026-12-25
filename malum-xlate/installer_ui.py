@@ -31,6 +31,7 @@ import install_drive
 import install_events as events
 import install_media as media
 import installer_mascot as mascot
+import ipsw_stream
 import macos_account
 import metal_plugin
 from installer_mascot import GREEN, RED, Paint
@@ -135,6 +136,14 @@ def reduced_motion() -> bool:
     return r.stdout.strip() == b"1"
 
 
+def on_pi(model: Path = Path("/proc/device-tree/model")) -> bool:
+    """True if this computer is a Raspberry Pi itself, so that it may have to stop before its new drive can start."""
+    try:
+        return model.read_bytes().startswith(b"Raspberry Pi")
+    except OSError:
+        return False
+
+
 def desktop(env=None) -> bool:
     """True if this runs in the session of the Mac's desktop, so that a notification reaches the person."""
     env = os.environ if env is None else env
@@ -198,10 +207,14 @@ class Step:
         return self.parts[self.label] <= start and now - since > 10
 
 
+WRITES = ("write", "macos", "volumes")  # steps that change the drive
 SAME_STEP = {"dtbs": "boot", "radio": "boot", "write.table": "write", "eject": "verify", "receipt": "verify"}
 # One true sentence about each step, shown while it runs.
 FACTS = {
     "ipsw": "This is the macOS that Apple ships for its own Macs, straight from Apple.",
+    "parts": "These parts tell Malum how this macOS starts. They come straight from Apple.",
+    "macos": "Every piece from Apple is unpacked, written and then checked, with no detour over another disk.",
+    "volumes": "This puts macOS and your settings together, as on a Mac's own disk.",
     "metal": "With it, macOS draws its windows on the Pi's graphics chip.",
     "kernel": "Malum translates the kernel for the Pi's processor and adds the Pi's drivers.",
     "images": "macOS comes encrypted. Apple's own tool unpacks it here, on this Mac.",
@@ -215,6 +228,9 @@ FACTS = {
 }
 TROUBLE = {
     "ipsw": ("macOS couldn't be downloaded", "The download continues where it stopped."),
+    "parts": ("The first parts of macOS couldn't be downloaded", "Check the internet connection first."),
+    "macos": ("macOS couldn't be written", "The same command goes on where it stopped."),
+    "volumes": ("The volumes couldn't be made", "macOS itself is written, so only this step starts again."),
     "metal": ("The graphics driver couldn't be downloaded", "Check the internet connection first."),
     "kernel": ("The kernel couldn't be built", "Finished downloads are kept."),
     "images": ("macOS couldn't be unpacked", "Finished downloads are kept."),
@@ -237,7 +253,7 @@ def make_steps(args, p, mode: str) -> list:
         steps.append(Step(key, title, expect, total, cost))
 
     if p.reuse:
-        add("build" if mode == "build" else "compose", "Use the image from last time", 1, 0, "ready")
+        add({"build": "build", "direct": "macos"}.get(mode, "compose"), "Use the image from last time", 1, 0, "ready")
     elif mode == "build":
         ipsw = Path(args.ipsw).expanduser() if args.ipsw else media.ipsw_path(args.cache)
         part = ipsw.with_name(ipsw.name + ".part")
@@ -261,16 +277,30 @@ def make_steps(args, p, mode: str) -> list:
             add("images", "Unpack macOS", 120, IMAGES_DATA, "2 to 5 min")
         add("boot", "Prepare the start files", 5, 0, "seconds")
         add("build", "Build the disk image", 100, IMAGE_DATA, "2 to 5 min")
+    elif mode == "direct":
+        add("parts", "Get the start parts of macOS", 10, 0, "seconds")
+        if p.fetch_plugin:
+            add("metal", "Get Malum's graphics driver", 5, metal_plugin.BYTES, "seconds")
+        if args.build_kernel:
+            add("kernel", "Build the kernel for the Pi", 90, 0, "1 to 3 min")
+        add("boot", "Prepare the start files", 5, 0, "seconds")
+        seconds = 0 if args.ipsw else ipsw_stream.TOTAL * 8 / 1e8
+        # Everything is counted twice: written, then read back.
+        add("macos", f"Put macOS {media.VERSION} on the drive" if p.drive else f"Get macOS {media.VERSION} from Apple",
+            max(seconds, 300) + 300, 2 * IMAGES_DATA,
+            "10 to 30 min" if args.ipsw else f"{round(seconds / 60) + 5} min at 100 Mbit/s")
+        steps[-1].shown = 0 if args.ipsw else ipsw_stream.TOTAL
+        add("volumes", "Make the volumes", 180, 0, "2 to 5 min")
     else:
         add("base", "Check the base image", 60, 0, "1 to 5 min")
         if not args.boot_from_base:
             add("boot", "Prepare the start files", 5, 0, "seconds")
         add("compose", "Fit the image to the drive" if p.drive else "Make the image", 120, 0, "2 to 5 min")
-    if p.drive:
+    if p.drive and mode != "direct":
         add("write", "Write the drive", 240, IMAGE_DATA, "2 to 15 min")
         if not args.skip_verify:
             add("verify", "Read it back and compare", 240, IMAGE_DATA, "2 to 15 min")
-    elif mode == "build" and (not p.reuse or compose.unhashed(p.reuse)):
+    elif not p.drive and mode in ("build", "direct") and (not p.reuse or compose.unhashed(p.reuse)):
         add("hash", "Take the image's checksum", 45, p.size, "about 1 min")
     return steps
 
@@ -475,10 +505,11 @@ class Screen(events.Reporter):
         self.watching(lambda: run_doctor(quiet))
         found = {c["name"]: c for c in quiet.data.get("checks", [])}
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
-                if sys.platform == "darwin" else "The tools for writing drives are installed",
+                if sys.platform == "darwin" else "The tools it needs are installed",
                 "space": "There's enough free space", "network": "The download servers answer"}
-        bad = {"host": "This needs a Mac with Apple silicon, or Linux with an image that a Mac built",
-               "tools": "Some tools are missing. Run  xcode-select --install  and start again",
+        bad = {"host": "This needs a Mac with Apple silicon, or Linux",
+               "tools": "Some tools are missing. Run  xcode-select --install  and start again"
+               if sys.platform == "darwin" else "Some tools are missing. Install them and start again",
                "space": "There isn't enough free space", "network": "The internet connection doesn't work yet"}
         for name, text in good.items():
             check = found.get(name)
@@ -527,7 +558,9 @@ class Screen(events.Reporter):
                           "can take a few seconds until it shows up.")
             else:
                 self.para("Connect the SD card for the Pi now, 32 GB or more, in the Mac's own slot or in a USB reader. "
-                          "Then press Return.")
+                          "Then press Return." if sys.platform == "darwin" else
+                          "Connect the SD card for the Pi now, 32 GB or more, in a USB reader or in this computer's own "
+                          "slot. It can't be the one this computer runs from. Then press Return.")
             if refusals:
                 self.put()
                 self.para(f"Not offered: {'; '.join(f'{n} ({self.WHY_NOT.get(why, why)})' for n, why in refusals[:4])}"
@@ -595,14 +628,6 @@ class Screen(events.Reporter):
         """./malum-install without options: fills in the same options that the command line has."""
         a, self.guided = self.args, True
         self.welcome()
-        if install_drive.host() != "darwin":
-            self.above = None
-            self.put()
-            self.para("On Linux, Malum starts from an image that a Mac built. See docs/INSTALL.md, Quick start.")
-            self.put()
-            while not a.base_image:
-                a.base_image = self.ask("Path of the image")
-            a.boot_from_base = True
         self.check_computer(run_doctor)
         self.put()
         self.ask("Press Return to choose the drive")
@@ -646,7 +671,8 @@ class Screen(events.Reporter):
         self.put(f"      {'All of it':<45}   {whole}" if wide else f"      All of it: {whole}")
         self.put()
         facts = []
-        if any(s.key == "ipsw" and s.title.startswith("Download") for s in self.steps):
+        if any(s.key == "ipsw" and s.title.startswith("Download") or s.key == "macos" and getattr(s, "shown", 0)
+               for s in self.steps):
             facts.append(f"macOS comes straight from Apple ({media.IPSW_URL.split('/')[2]}).")
         if args.account:
             facts.append(f"Computer: {args.hostname or 'default name'}. Account: {args.account}"
@@ -655,10 +681,13 @@ class Screen(events.Reporter):
         if not p.drive:
             facts.append(f"The result is a file: {short_path(p.image)}. No drive is touched.")
         asks = next((i for i, s in enumerate(self.steps, 1) if s.key == "write" or
-                     (s.key == "build" and not p.reuse)), None)
+                     (s.key == "build" or s.key == "macos" and p.drive) and not p.reuse), None)
         if mode == "build":  # so it's a Mac
             facts.append("Leave the Mac plugged in and its lid open." + (
                 f" It asks for your Mac password once, before step {asks}, and waits until you're there." if asks else ""))
+        elif mode == "direct" and not p.reuse:
+            facts.append("Leave this computer on and connected, and a laptop's lid open." + (
+                f" It asks for your password on it once, before step {asks}, and waits until you're there." if asks else ""))
         elif asks:
             facts.append(f"Before step {asks} you're asked for your password on this computer.")
         for fact in facts:
@@ -975,6 +1004,8 @@ class Screen(events.Reporter):
         with self.lock:
             self.begin()
             self.log.start(step, message)
+            if self.drive and step in ("macos", "volumes"):
+                self.disk = "writing"
             self.move_to(step)
             if self.live:
                 self.draw()
@@ -985,7 +1016,7 @@ class Screen(events.Reporter):
             found = next((s for s in self.steps if s.key == step), None)
             if found:
                 self.finish(found)
-            if step == "write":
+            if step == "write" or step == "volumes" and self.drive:
                 self.disk = "checked" if data.get("verified", True) else "unchecked"
                 for s in self.steps:
                     self.finish(s)
@@ -1040,8 +1071,8 @@ class Screen(events.Reporter):
         with self.lock:
             self.begin()
             self.log.progress(step, done, total, label, rate)
-            if step in ("write", "write.table", "verify"):
-                self.disk = "writing" if step == "write" else "unchecked"
+            if self.drive and step in ("write.table", "verify", *WRITES):
+                self.disk = "writing" if step in WRITES else "unchecked"
             s = self.move_to(step)
             if not s:
                 return
@@ -1071,7 +1102,7 @@ class Screen(events.Reporter):
         try:
             if status == "progress":
                 self.progress(step, event["done"], event["total"], message)
-            elif status in ("info", "warning"):
+            elif status in ("start", "done", "info", "warning"):
                 getattr(self, status)(step, message)
             else:
                 self.log.say(message)
@@ -1163,7 +1194,7 @@ class Screen(events.Reporter):
                      "   the desktop appears. Don't switch it off before."]
         else:
             right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
-                     "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, here or on Linux.",
+                     "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, on a Mac or Linux.",
                      "2  Connect the drive to the Raspberry Pi 5 and", "   plug in its 27 W power supply.",
                      "3  Wait until the white text ends and macOS appears.",
                      "   The first start can take up to 20 minutes."]
@@ -1174,6 +1205,8 @@ class Screen(events.Reporter):
             self.para(f"Log: {short_path(self.log_path)}")
         self.para(f"Stuck? {HOME}/blob/main/docs/INSTALL.md#first-boot")
         if self.drive:
+            if on_pi():
+                self.para("If this is the Pi for it: shut it down and unplug it before you change the card.")
             self.para("Going back: shut down and put the old card in. The Pi itself isn't changed.")
         self.para("Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md")
         kept = self.downloads()

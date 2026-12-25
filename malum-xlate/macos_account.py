@@ -79,6 +79,21 @@ def kcpassword(secret: str) -> bytes:
     return bytes(byte ^ KCPASSWORD_KEY[i % len(KCPASSWORD_KEY)] for i, byte in enumerate(padded))
 
 
+def set_owner(path, uid: int, gid: int) -> None:
+    """path is a real one, or an apfs_files.TreePath of a volume that is still being made."""
+    if isinstance(path, Path):
+        os.lchown(path, uid, gid)
+    else:
+        path.chown(uid, gid)
+
+
+def _copy_home(template, home) -> None:
+    if isinstance(home, Path):
+        shutil.copytree(template, home, symlinks=True)
+    else:
+        home.add(template.file().copy())
+
+
 def write_private(path: Path, data: bytes) -> None:
     """Create a 0600 file; refuse to replace an existing one."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -97,7 +112,7 @@ def load_record(path: Path) -> dict:
 def _root_file(path: Path, data: bytes, mode: int, owner: tuple[int, int] = (0, 0)) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
-    os.chown(path, *owner)
+    set_owner(path, *owner)
     path.chmod(mode)
 
 
@@ -167,7 +182,7 @@ def install(data: Path, system: Path, account: Path, kcpassword_file: Path | Non
     if template is None:
         raise ValueError("no User Template/Non_localized in Data or System")
     home = data / "Users" / name
-    shutil.copytree(template, home, symlinks=True)
+    _copy_home(template, home)
     if ssh_key:
         ssh = home / ".ssh"
         ssh.mkdir(mode=0o700, exist_ok=True)
@@ -181,7 +196,7 @@ def install(data: Path, system: Path, account: Path, kcpassword_file: Path | Non
     setup.write_bytes(plistlib.dumps(setup_assistant_prefs(system), fmt=plistlib.FMT_BINARY))
     setup.chmod(0o600)
     for path in [home, *home.rglob("*")]:
-        os.lchown(path, UID, GID)
+        set_owner(path, UID, GID)
     home.chmod(0o750)
     _root_file(data / WALLPAPER_INDEX, wallpaper, 0o644)
     _root_file(data / "private/var/db/.AppleSetupDone", b"", 0o644)

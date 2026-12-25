@@ -33,6 +33,7 @@ import test_install_cli as cli  # noqa: E402
 import install_compose as compose  # noqa: E402
 import install_drive as drv  # noqa: E402
 import install_events as events  # noqa: E402
+import install_linux  # noqa: E402
 import install_media as media  # noqa: E402
 import installer_mascot as mascot  # noqa: E402
 import installer_ui as ui  # noqa: E402
@@ -504,6 +505,19 @@ class TestScreens(Folder):
         self.assertEqual(asked.call_count, 4)
         self.assertIn("Those two were different. Please try again.", run.take())
 
+    def test_on_the_pi_itself_it_says_to_stop_first(self) -> None:
+        model = self.dir / "model"
+        self.assertFalse(ui.on_pi(model))
+        for name, want in ((b"Raspberry Pi 5 Model B Rev 1.0\0", True), (b"Some other board\0", False)):
+            model.write_bytes(name)
+            self.assertEqual(ui.on_pi(model), want)
+        for here in (True, False):
+            run = self.run_of()
+            run.to("verify")
+            with mock.patch.object(ui, "on_pi", return_value=here):
+                run.screen.result(events.OK, "Done.")
+            self.assertEqual("shut it down and unplug it before you change the card" in " ".join(run.take().split()), here)
+
     def test_a_mistyped_confirmation_says_so(self) -> None:
         run = self.run_of()
         run.args.interactive = True
@@ -842,6 +856,19 @@ tell("eject", "info", "sdb is written and synced.")
 """
 
 
+DIRECT_WRITER = WRITER.split("image, result", 1)[0] + """
+spec, result = json.load(open(a[a.index("--result") - 1])), a[a.index("--result") + 1]
+tell("macos", "start", "Getting macOS from Apple and writing it")
+for i in range(6):
+    tell("macos", "progress", "Downloading OS", done=i * 20000000, total=100000000)
+    time.sleep(0.4)
+tell("macos", "done", "macOS is written")
+tell("volumes", "start", "Making the volumes")
+tell("volumes", "done", "The volumes are written and read back")
+json.dump(dict(spec["receipt"], layout=dict(root_partuuid="X")), open(result, "w"))
+"""
+
+
 class TestTerminal(cli.Contract):
     def setUp(self) -> None:
         super().setUp()
@@ -929,17 +956,52 @@ class TestTerminal(cli.Contract):
         self.assertIn("ZeroDivisionError", self.log())
         self.cursor_is_back(text)
 
+    def guided(self, answers: list, interrupt: str | None = None) -> tuple:
+        """./malum-install alone on Linux; the downloads, the kernel and linux_build.py are made up."""
+        (self.dir / "writer.py").write_text(DIRECT_WRITER)
+
+        def kernel(args, rep, p, ipsw, out) -> None:
+            p.kernel = {"sha256": "k" * 64, "boot_args": args.boot_args}
+
+        with contextlib.ExitStack() as stack:
+            for p in (mock.patch.dict(os.environ, {"HOME": str(self.dir)}),
+                      mock.patch.object(mi, "DEFAULT_CACHE", self.cache),
+                      mock.patch.object(media, "reachable", lambda url: None),
+                      mock.patch.object(media, "fetch_plugin", lambda folder: self.dir),
+                      mock.patch.object(mi, "make_kernel", kernel),
+                      mock.patch.object(mi, "stage", lambda args, rep, p, work: {"format": 1}),
+                      mock.patch.object(install_linux, "missing_tools", lambda drive=True: []),
+                      mock.patch.object(install_linux.platform, "system", lambda: "Linux"),
+                      mock.patch.object(install_linux, "fetch_parts", lambda args, rep: self.dir / "parts"),
+                      mock.patch.object(install_linux, "SPACE_CACHE", 1)):
+                stack.enter_context(p)
+            return in_terminal(lambda: mi.main([]), answers, interrupt=interrupt)
+
+    ANSWERS = [("Press Return", "\n"), ("Drive number", "9\n"), ("Drive number", "1\n"),
+               ("Name of the computer", "\n"), ("Account name", "cam\n"), ("see it)", "correct horse\n"),
+               ("same again", "correct horse\n"), ("Sign in by itself", "n\n"),
+               ("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")]
+
     def test_guided(self) -> None:
-        with mock.patch.object(mi, "DEFAULT_CACHE", self.cache), \
-                mock.patch.object(media, "reachable", lambda url: None):
-            code, text, left = in_terminal(lambda: mi.main([]), [
-                ("Path of the image", str(self.base) + "\n"), ("Press Return", "\n"), ("Drive number", "9\n"),
-                ("Drive number", "1\n"),
-                ("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")])
+        code, text, left = self.guided(self.ANSWERS)
         self.assertEqual((code, left), (0, []), text)
-        for part in ("Welcome to Malum", "This computer is supported", "The plan", "Your drive is ready"):
-            self.assertIn(part, text)
-        self.assertIn("--boot-from-base", self.log().split("without questions:")[1].splitlines()[0])
+        plain = ui.SGR.sub("", text)
+        for part in ("Welcome to Malum", "This computer is supported", "The tools it needs are installed", "The plan",
+                     "Put macOS 27.2.1 on the drive", "Make the volumes", "Your drive is ready"):
+            self.assertIn(part, plain)
+        said = " ".join(plain.split())
+        self.assertRegex(said, r"asks for your password on it once, before step \d+, and waits")
+        self.assertNotRegex(said, "[Tt]his Mac|the Mac|Mac password|System Settings")
+        self.assertNotIn("correct horse", text + self.log())
+        self.assertIn("--disk sdb --hostname malum --account cam", self.log().split("without questions:")[1])
+
+    def test_guided_and_stopped(self) -> None:
+        code, text, _ = self.guided(self.ANSWERS, interrupt=" MB of 100 MB")
+        self.assertEqual(code, events.INTERRUPTED, text)
+        said = " ".join(ui.SGR.sub("", text).split())
+        self.assertIn("is erased and not finished", said)
+        self.assertIn("--disk sdb", said[said.index("not finished"):])
+        self.cursor_is_back(text)
 
     def test_the_welcome_draws_itself(self) -> None:
         def welcome() -> int:

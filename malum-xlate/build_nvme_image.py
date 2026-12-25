@@ -416,7 +416,7 @@ def group_system_data(grow: Path, system: str) -> bool:
 def root_file(path: Path, content: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
-    os.chown(path, 0, 0)
+    macos_account.set_owner(path, 0, 0)
     path.chmod(mode)
 
 
@@ -457,7 +457,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
     if ssh_key:
         ssh_dir = data / "private/var/root/.ssh"
         ssh_dir.mkdir(parents=True, exist_ok=True)
-        os.chown(ssh_dir, 0, 0)
+        macos_account.set_owner(ssh_dir, 0, 0)
         ssh_dir.chmod(0o700)
         root_file(ssh_dir / "authorized_keys", f"{ssh_key}\n".encode(), 0o600)
     root_file(disabled_path, plistlib.dumps(disabled))
@@ -478,7 +478,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
         # macOS forgets the Underscan slider without it (docs/OVERSCAN.md); the same files as malum-display-keep.sh
         keep_dir = data / "Library/Application Support/Malum"
         keep_dir.mkdir(parents=True, exist_ok=True)
-        os.chown(keep_dir, 0, 0)
+        macos_account.set_owner(keep_dir, 0, 0)
         keep_dir.chmod(0o755)
         root_file(keep_dir / "malum-display-keep", display_keep.read_bytes(), 0o755)
         root_file(data / "Library/LaunchDaemons/local.malum.display-keep.plist",

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import os
+
+BUILT = "build/lzfse/liblzfse.so"
 
 
 class LzfseDecoder:
     def __init__(self) -> None:
         # Read here and not at import, so the order of imports and of setting the variable does not matter.
-        self._lib = ctypes.CDLL(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
+        path = os.environ.get("MALUM_LZFSE_SO") or (BUILT if os.path.exists(BUILT) else ctypes.util.find_library("lzfse"))
+        if not path:
+            raise RuntimeError("liblzfse not found: install liblzfse1 (Debian) or set MALUM_LZFSE_SO")
+        self._lib = ctypes.CDLL(path)
         self._lib.lzfse_decode_scratch_size.restype = ctypes.c_size_t
         self._lib.lzfse_decode_buffer.argtypes = [
             ctypes.c_void_p,

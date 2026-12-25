@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""install.sh, the one line for a Mac: with made-up system commands, so it runs anywhere and changes nothing."""
+"""install.sh, the one line for a Mac or for Linux: with made-up system commands, so it runs anywhere and changes nothing."""
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +22,7 @@ import test_installer_ui as terminal  # noqa: E402
 
 SCRIPT = HERE.parent / "install.sh"
 VERSION = "v9.8.7"
-# What the real Mac commands answer; each call is written down first.
+# What the real commands answer; each call is written down first.
 FAKES = {
     "uname": 'case "$1" in -s) echo ${FAKE_OS:-Darwin};; -m) echo ${FAKE_CPU:-arm64};; esac',
     "sysctl": "echo ${FAKE_ARM:-1}",
@@ -33,8 +33,11 @@ FAKES = {
     "sleep": 'n=$(grep -c "^sleep" "$FAKE_LOG"); [ "$n" -lt 3 ] || cp -R "$FAKE_TOOLS.later/usr" "$FAKE_TOOLS/"',
     "curl": 'while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done; head -c ${FAKE_CUT:-100000000} "$FAKE_ARCHIVE" > "$out"; '
             "exit ${FAKE_CURL:-0}",
-    "sudo": "exit 1",
+    "sudo": '[ -n "${FAKE_SUDO:-}" ] || exit 1; exec "$@"',
+    "apt-get": "exit ${FAKE_APT:-0}",
 }
+# Stands for install_linux.py, which prints the packages that are missing.
+CHECK = "import os, sys\nprint(os.environ.get('FAKE_MISSING', ''))\nsys.exit(int(os.environ.get('FAKE_CHECK', 0)))\n"
 PROGRAM = """\
 #!/bin/sh
 echo "malum-install [$*]"
@@ -64,9 +67,10 @@ class TestInstallSh(unittest.TestCase):
             (bin_ / "shasum").chmod(0o755)
         self.archive = self.dir / release_source.name(VERSION)
         with tarfile.open(self.archive, "w:gz") as tar:
-            entry = tarfile.TarInfo(f"malum-{VERSION}/malum-install")
-            entry.size, entry.mode = len(PROGRAM), 0o755
-            tar.addfile(entry, io.BytesIO(PROGRAM.encode()))
+            for name, text in (("malum-install", PROGRAM), ("malum-xlate/install_linux.py", CHECK)):
+                entry = tarfile.TarInfo(f"malum-{VERSION}/{name}")
+                entry.size, entry.mode = len(text), 0o755
+                tar.addfile(entry, io.BytesIO(text.encode()))
         self.script = self.dir / "install.sh"
         shutil.copy(SCRIPT, self.script)
         self.sha = release_source.pin(VERSION, self.archive, self.script)
@@ -132,7 +136,8 @@ class TestInstallSh(unittest.TestCase):
             self.nothing_happened()
 
     def test_refuses_with_a_plain_sentence(self) -> None:
-        for env, words in (({"FAKE_OS": "Linux"}, "isn't a Mac"), ({"FAKE_ARM": "0"}, "Intel processor"),
+        for env, words in (({"FAKE_OS": "FreeBSD"}, "runs FreeBSD"), ({"FAKE_ARM": "0"}, "Intel processor"),
+                           ({"FAKE_OS": "Linux", "FAKE_UID": "0"}, "without sudo"),
                            ({"FAKE_UID": "0"}, "without sudo"), ({"FAKE_FREE": "50000000"}, "this Mac has 51 GB"),
                            ({"FAKE_XCRUN": "69"}, "accept its licence"), ({"MALUM_DIR": "here"}, "full path"),
                            ({"MALUM_VERSION": "v1.0.0"}, "needs its checksum")):
@@ -141,6 +146,36 @@ class TestInstallSh(unittest.TestCase):
             self.assertIn(words, text)
             self.assertNotIn("line ", text)
             self.nothing_happened()
+
+    def test_linux(self) -> None:
+        for cpu in ("aarch64", "x86_64"):
+            self.log.write_text("")
+            code, text = self.run_it("--dry-run", FAKE_OS="Linux", FAKE_CPU=cpu, FAKE_FREE="3000000")  # 3 GB will do
+            self.assertEqual(code, 0, text)
+            self.assertIn("malum-install [--dry-run]", text)
+            self.assertNotRegex(self.log.read_text(), "(?m)^(sudo|apt-get|xcode-select|xcrun|sysctl)")
+
+    def test_linux_gets_the_missing_packages(self) -> None:
+        env = {"FAKE_OS": "Linux", "FAKE_MISSING": "clang liblzfse1", "FAKE_SUDO": "1"}
+        code, text = self.run_it(**env)
+        self.assertEqual(code, 0, text)
+        self.assertIn("needs these packages from your Linux: clang liblzfse1", text)
+        self.assertIn("malum-install []", text)
+        self.assertIn("\napt-get install -y -q clang liblzfse1\n", self.log.read_text())
+        for more, words in (({"FAKE_APT": "100"}, "Raspberry Pi OS from October 2025"), ({"FAKE_SUDO": ""}, "The line that failed"),
+                            ({"FAKE_CHECK": "1"}, "check of this computer failed")):
+            code, text = self.run_it(**{**env, **more})
+            self.assertEqual(code, 3, text)
+            self.assertIn(words, text)
+            self.assertNotIn("malum-install [", text)
+
+    @unittest.skipIf(shutil.which("apt-get"), "there is an apt-get here")
+    def test_linux_without_apt(self) -> None:
+        (self.dir / "bin/apt-get").unlink()
+        code, text = self.run_it(FAKE_OS="Linux", FAKE_MISSING="clang")
+        self.assertEqual(code, 3, text)
+        self.assertIn("Debian calls them: clang", text)
+        self.assertNotIn("sudo", self.log.read_text())
 
     def test_before_the_release(self) -> None:
         text = release_source.PINS.sub(lambda m: f"{m.group(1)}{VERSION}\n{m.group(3)}", self.script.read_text())

@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
-import hmac
 import json
 import os
 import struct
@@ -23,7 +21,8 @@ import zlib
 from pathlib import Path
 from typing import Dict, Tuple
 
-from lzfse_decoder import LzfseDecoder
+import aea
+from aea import hkdf_expand, hkdf_extract
 
 # cryptography is imported where it is used, so malum_install.py can reuse the HPKE key schedule
 # and the WKMS parser on a stock macOS Python (it does ECDH and AES with the system tools).
@@ -59,36 +58,8 @@ TARGETS = {
 
 
 # ---------------------------------------------------------------------------
-# HKDF-SHA256 & RFC 9180 HPKE (DHKEM(P-256, HKDF-SHA256), AES-256-GCM)
+# RFC 9180 HPKE (DHKEM(P-256, HKDF-SHA256), AES-256-GCM)
 # ---------------------------------------------------------------------------
-def hkdf_extract(salt: bytes, ikm: bytes) -> bytes:
-    return hmac.new(salt if salt else bytes(32), ikm, hashlib.sha256).digest()
-
-
-def hkdf_expand(prk: bytes, info: bytes, length: int) -> bytes:
-    out = bytearray()
-    prev = b""
-    counter = 1
-    while len(out) < length:
-        prev = hmac.new(prk, prev + info + bytes([counter]), hashlib.sha256).digest()
-        out.extend(prev)
-        counter += 1
-    return bytes(out[:length])
-
-
-def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:
-    return hkdf_expand(hkdf_extract(salt, ikm), info, length)
-
-
-def aea_hmac(key: bytes, data: bytes, salt: bytes = b"") -> bytes:
-    mac = hmac.new(key, digestmod=hashlib.sha256)
-    if salt:
-        mac.update(salt)
-    mac.update(data)
-    mac.update(struct.pack("<Q", len(salt)))
-    return mac.digest()
-
-
 def wkms_fields(auth_data: bytes) -> Tuple[str, bytes, bytes]:
     """(FCS key URL, HPKE encapsulated key, wrapped key) from AEA auth_data."""
     pos = 0
@@ -153,133 +124,32 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# AEA Profile 1 Streaming Decryptor (HMAC-verified)
+# AEA Profile 1 decryption (HMAC-verified, see aea.py)
 # ---------------------------------------------------------------------------
 def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     if dst_path.exists() and dst_path.stat().st_size > 0:
         print(f"[AEA-CACHED] {dst_path.name} ({dst_path.stat().st_size / (1024*1024):.1f} MiB)", flush=True)
         return
 
-    archive_size = src_path.stat().st_size
-    lzfse = LzfseDecoder()
-    t0 = time.monotonic()
-
+    t0 = last_report = time.monotonic()
     with src_path.open("rb") as f:
-        hdr = f.read(12)
-        magic, prof_scrypt, auth_len = struct.unpack("<4sII", hdr)
-        if magic != b"AEA1":
-            raise ValueError(f"{src_path}: bad AEA magic {magic!r}")
-        profile = prof_scrypt & 0xFFFFFF
-        if profile != 1:
-            raise ValueError(f"{src_path}: unsupported AEA profile {profile} (expected 1)")
-
-        auth_data = f.read(auth_len)
-        sym_key = unwrap_wkms_fcs_key(auth_data)
-        main_salt = f.read(32)
-
-        main_key = hkdf_sha256(sym_key, main_salt, b"AEA_AMK" + struct.pack("<I", prof_scrypt), 32)
-        rhk = hkdf_sha256(main_key, b"", b"AEA_RHEK", 80)
-        rh_mac_key, rh_aes_key, rh_iv = rhk[:32], rhk[32:64], rhk[64:80]
-
-        root_hmac = f.read(32)
-        root_enc = f.read(48)
-        cluster_mac = f.read(32)
-
-        # Verify root header HMAC
-        mac_ctx = hmac.new(rh_mac_key, digestmod=hashlib.sha256)
-        mac_ctx.update(cluster_mac)
-        mac_ctx.update(auth_data)
-        mac_ctx.update(root_enc)
-        mac_ctx.update(struct.pack("<Q", 32 + auth_len))
-        if not hmac.compare_digest(mac_ctx.digest(), root_hmac):
-            raise RuntimeError(f"{src_path}: AEA root header HMAC verification failed")
-
-        rh_plain = Cipher(algorithms.AES(rh_aes_key), modes.CTR(rh_iv)).decryptor().update(root_enc)
-        file_size, enc_size, seg_size, segs_per_cluster, comp_id, csum_id = struct.unpack_from(
-            "<QQIIBB", rh_plain, 0
-        )
-        if enc_size != archive_size:
-            raise RuntimeError(f"{src_path}: encrypted size mismatch ({enc_size} != {archive_size})")
-
-        csum_bytes = {0: 0, 1: 8, 2: 32}[csum_id]
-        entry_size = 8 + csum_bytes
-        headers_size = entry_size * segs_per_cluster
-        comp_char = chr(comp_id)
-        print(
-            f"[AEA-DECRYPT] {src_path.name} -> {dst_path.name} | "
-            f"raw={file_size/(1024*1024):.1f} MiB seg={seg_size//1024}K spc={segs_per_cluster} comp='{comp_char}'",
-            flush=True,
-        )
-
+        head = f.read(1 << 20)
+        archive = aea.Archive(head, unwrap_wkms_fcs_key(aea.auth_data(head)), src_path.stat().st_size)
+        print(f"[AEA-DECRYPT] {src_path.name} -> {dst_path.name} | raw={archive.size/(1024*1024):.1f} MiB", flush=True)
+        f.seek(archive.start.archive_offset)
         tmp_dst = dst_path.with_suffix(dst_path.suffix + ".part")
-        written = 0
-        cluster_idx = 0
-        last_report = time.monotonic()
-
         with tmp_dst.open("wb") as out_f:
-            while written < file_size:
-                ck = hkdf_sha256(main_key, b"", b"AEA_CK" + struct.pack("<I", cluster_idx), 32)
-                chek = hkdf_sha256(ck, b"", b"AEA_CHEK", 80)
-                ch_mac_key, ch_aes_key, ch_iv = chek[:32], chek[32:64], chek[64:80]
-
-                raw_hdrs = f.read(headers_size)
-                macs = f.read(32 + 32 * segs_per_cluster)
-                if not hmac.compare_digest(aea_hmac(ch_mac_key, raw_hdrs, macs), cluster_mac):
-                    raise RuntimeError(f"Cluster {cluster_idx} HMAC mismatch")
-                cluster_mac = macs[:32]
-                hdrs = Cipher(algorithms.AES(ch_aes_key), modes.CTR(ch_iv)).decryptor().update(raw_hdrs)
-                ck_prk = hkdf_extract(b"", ck)
-
-                for seg_idx in range(segs_per_cluster):
-                    if written >= file_size:
-                        break
-                    e_off = seg_idx * entry_size
-                    decomp_sz, comp_sz = struct.unpack_from("<II", hdrs, e_off)
-                    if decomp_sz == 0:
-                        continue
-                    seg_mac = macs[32 + 32 * seg_idx : 32 + 32 * (seg_idx + 1)]
-                    sk = hkdf_expand(ck_prk, b"AEA_SK" + struct.pack("<I", seg_idx), 80)
-                    s_mac_key, s_aes_key, s_iv = sk[:32], sk[32:64], sk[64:80]
-
-                    seg_enc = f.read(comp_sz)
-                    if not hmac.compare_digest(aea_hmac(s_mac_key, seg_enc), seg_mac):
-                        raise RuntimeError(f"Cluster {cluster_idx} seg {seg_idx} HMAC mismatch")
-
-                    seg_dec = Cipher(algorithms.AES(s_aes_key), modes.CTR(s_iv)).decryptor().update(seg_enc)
-                    if comp_sz == decomp_sz or comp_char == "-":
-                        plain = seg_dec
-                    elif comp_char == "e":
-                        plain = lzfse.decode(seg_dec, decomp_sz)
-                    elif comp_char == "z":
-                        plain = zlib.decompress(seg_dec)
-                    else:
-                        raise RuntimeError(f"Unsupported AEA compression '{comp_char}'")
-
-                    if csum_id == 2:
-                        expected_sha = hdrs[e_off + 8 : e_off + 40]
-                        if hashlib.sha256(plain).digest() != expected_sha:
-                            raise RuntimeError(f"Cluster {cluster_idx} seg {seg_idx} SHA-256 mismatch")
-
-                    out_f.write(plain)
-                    written += len(plain)
-
-                cluster_idx += 1
+            for offset, data, _ in archive.clusters(f.read):
+                out_f.write(data)
                 now = time.monotonic()
                 if now - last_report >= 5.0:
-                    pct = 100.0 * written / file_size
-                    rate = (written / (1024 * 1024)) / max(0.001, now - t0)
-                    print(f"  [AEA] {dst_path.name}: {pct:5.1f}% ({written/(1024*1024):.0f} MiB, {rate:.1f} MiB/s)", flush=True)
+                    print(f"  [AEA] {dst_path.name}: {100.0 * offset / archive.size:5.1f}% "
+                          f"({offset/(1024*1024):.0f} MiB)", flush=True)
                     last_report = now
-
         tmp_dst.replace(dst_path)
-        dt = time.monotonic() - t0
-        print(
-            f"[AEA-DONE] {dst_path.name}: {written/(1024*1024):.1f} MiB in {dt:.1f}s "
-            f"({(written/(1024*1024))/max(0.001, dt):.1f} MiB/s)",
-            flush=True,
-        )
+        dt = max(0.001, time.monotonic() - t0)
+        print(f"[AEA-DONE] {dst_path.name}: {archive.size/(1024*1024):.1f} MiB in {dt:.1f}s "
+              f"({archive.size/(1024*1024)/dt:.1f} MiB/s)", flush=True)
 
 
 # ---------------------------------------------------------------------------

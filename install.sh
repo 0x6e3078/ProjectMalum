@@ -1,16 +1,18 @@
 #!/bin/bash
-# Malum's installer: macOS on a Raspberry Pi 5, made on a Mac with Apple silicon.
+# Malum's installer: macOS on a Raspberry Pi 5, made on a Mac with Apple silicon or on Linux, the Pi's own included.
 #
 #   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 #
 # Options for malum-install go behind "bash -s --":   ... | bash -s -- --dry-run
 #
 # What it does:
-#   1. checks that this Mac can do it
-#   2. starts Apple's installer for the command line tools, if they're missing, and waits for it
+#   1. checks that this computer can do it
+#   2. on a Mac, starts Apple's installer for the command line tools, if they're missing, and waits for it
 #   3. downloads one Malum release (about 10 MB) into ~/Malum and checks its SHA-256
-#   4. starts malum-install from it, which asks its questions and shows its plan before it does anything
-# It never uses sudo itself. malum-install does, for building the disk image and for writing the drive, and says so.
+#   4. on Linux, installs the packages that are missing with apt, after saying which
+#   5. starts malum-install from it, which asks its questions and shows its plan before it does anything
+# On a Mac it never uses sudo itself, on Linux only for those packages. malum-install does, for building the disk image
+# on a Mac and for writing the drive, and says so.
 #
 # Everything it makes is in ~/Malum. To remove it all:   rm -rf ~/Malum
 # Another place: MALUM_DIR=/path before "bash". Another release: MALUM_VERSION and its MALUM_SHA256.
@@ -30,7 +32,13 @@ main() {
     local source=$dir/$version
     [ -z "${MALUM_SHA256:-}" ] && [ "$version" = "$pinned" ] || sha256=${MALUM_SHA256:-}
 
-    check_mac "$#"
+    local system
+    system=$(uname -s)
+    case $system in
+        Darwin) check_mac "$#" ;;
+        Linux) check_linux ;;
+        *) stop "Malum is made on a Mac with Apple silicon or on Linux, and this computer runs $system." ;;
+    esac
     if [ -z "$sha256" ]; then
         [ "$version" = "$pinned" ] && stop "Malum $version isn't released yet. Please come back a little later."
         stop "Malum $version needs its checksum too: MALUM_SHA256, from the notes of that release."
@@ -43,13 +51,14 @@ main() {
         stop "$dir is already there, and it isn't from this installer. Rename it, or pick another place:" \
             "curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | MALUM_DIR=~/malum-files bash"
     fi
-    command_line_tools
+    [ "$system" = Linux ] || command_line_tools
 
     mkdir -p "$dir/cache" || stop "$dir can't be created."
     : > "$dir/.malum"
     if [ "$(cat "$source/.malum-sha256" 2>/dev/null)" != "$sha256" ]; then
         fetch "$url" "$sha256" "$dir" "$source"
     fi
+    [ "$system" != Linux ] || linux_packages "$source"
     # The downloads outlive a release: the next one finds them here too.
     mkdir -p "$source/build"
     [ -e "$source/build/install" ] || ln -s "$dir/cache" "$source/build/install"
@@ -69,10 +78,6 @@ stop() {
 }
 
 check_mac() {
-    if [ "$(uname -s)" != Darwin ]; then
-        stop "Malum is made on a Mac with Apple silicon, and this computer isn't a Mac." \
-            "With an image that a Mac built, Linux can write the drive: https://github.com/Cam396/ProjectMalum/blob/main/docs/INSTALL.md"
-    fi
     if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
         stop "This Mac has an Intel processor. Malum needs one with Apple silicon (M1 or newer) to build macOS for the Pi."
     fi
@@ -91,6 +96,30 @@ check_mac() {
             "Make some room, or use another disk that's formatted as APFS: MALUM_DIR=/Volumes/NAME/Malum before \"bash\"."
     elif [ "$free" -lt 1 ]; then
         stop "There's no free space left on this Mac."
+    fi
+}
+
+check_linux() {
+    if [ "$(id -u)" = 0 ]; then
+        stop "Please run this as yourself, without sudo. It asks for your password when it needs it."
+    fi
+    command -v python3 >/dev/null || stop "Malum needs python3. Install it and run the same line again."
+}
+
+linux_packages() {
+    local missing
+    missing=$(python3 "$1/malum-xlate/install_linux.py") || stop "Malum's own check of this computer failed, see above."
+    [ -n "$missing" ] || return 0
+    if ! command -v apt-get >/dev/null; then
+        stop "Malum needs some tools that are missing here. Install them and run the same line again." \
+            "Debian calls them: $missing"
+    fi
+    say "Malum needs these packages from your Linux: $missing"
+    say "They're installed with apt now, which may ask for your password."
+    # shellcheck disable=SC2086 # one word per package
+    if ! { sudo apt-get update -q && sudo apt-get install -y -q $missing; } < /dev/null >&2; then
+        stop "The packages couldn't be installed. Malum needs Debian 13, Raspberry Pi OS from October 2025, or newer." \
+            "The line that failed: sudo apt-get install $missing"
     fi
 }
 
@@ -133,7 +162,7 @@ fetch() {
     if ! curl -fL --progress-bar --retry 3 --connect-timeout 20 -o "$new/archive" "$url"; then
         stop "The download didn't work. Check the internet connection and run the same line again."
     fi
-    got=$(shasum -a 256 "$new/archive" | cut -d ' ' -f 1)
+    got=$({ sha256sum "$new/archive" 2>/dev/null || shasum -a 256 "$new/archive"; } | cut -d ' ' -f 1)
     if [ "$got" != "$sha256" ]; then
         stop "The download isn't the file that belongs to this release, so it was deleted. Please run the same line again." \
             "If that happens twice, tell us: https://github.com/Cam396/ProjectMalum/issues" "expected $sha256" "got      $got"
@@ -150,7 +179,7 @@ fetch() {
 # Runs malum-install with the keyboard: this script's own input is the pipe from curl.
 start() {
     local code=0 terminal='' native=''
-    if [ "$(uname -m)" != arm64 ]; then
+    if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
         native="arch -arm64"  # started from a Terminal that runs under Rosetta
     fi
     if (: < /dev/tty) 2>/dev/null; then
