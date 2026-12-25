@@ -89,8 +89,6 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - The desktop can stop for up to about two and a half seconds and then carry on, mostly the first time something opens.
   Versions before v0.3.0 could stop for up to half a minute.
 - Metal shaders that read the vertex or instance number, but not their first vertex input, can draw the wrong picture.
-- Metal shaders that use atomic compare-exchange get the wrong result back: a loop that repeats it may never finish, a
-  lock doesn't hold, and shaders that use it on `atomic<float>` don't compile.
 - Metal shaders that read memory in a loop can get wrong values after it when their threads leave the loop at
   different times. We don't know of an app where this shows.
 - Programs that count visible pixels (occlusion queries, used by some games and WebGL 2 pages) can cause wrong drawing
@@ -98,8 +96,6 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
   while adding occlusion queries to Pectin, and our code has the same fault. We haven't seen it happen on Malum.
 - An app can hang or crash if the code it runs at the end of a GPU job needs a lock or queue that the app is still
   holding while it starts that job. We haven't seen this in an app yet.
-- Boards with less than 8 GB of memory aren't supported yet and probably won't start. A 16 GB board should work, but
-  macOS uses only about 7 GB of it. We've only tested 8 GB.
 - Metal's bicubic texture filter is drawn as linear.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are

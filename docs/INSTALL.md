@@ -182,7 +182,7 @@ On Linux:
 
 Both:
 
-- A Raspberry Pi 5 with 8 GB of memory. [Other sizes](STATUS.md#known-problems)
+- A Raspberry Pi 5 with 8 GB of memory. [Other sizes](STATUS.md#raspberry-pi-hardware)
 - For a drive install, a drive sold as 32 GB or more, with 512-byte sectors. Such cards often hold a little less;
   the exact limit is 28 GiB (30.1 GB).
 
