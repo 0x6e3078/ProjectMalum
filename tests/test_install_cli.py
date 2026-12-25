@@ -447,19 +447,39 @@ class TestDriveSafety(Contract):
                                              "--armstub=~/stub.bin", "--radio-firmware", "/mnt/r"])
         ran = []
 
-        def run(cmd, **kw):
+        def popen(cmd, **kw):
             ran.append(cmd)
-            return mock.Mock(returncode=events.WRITE)
+            return mock.Mock(**{"wait.return_value": events.WRITE})
 
         rep = mock.Mock(json=False, pretty=False)
         drive = drv.Drive("sdb", 1, "m", "USB", (), "f")
-        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "run", run), \
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "Popen", popen), \
                 self.assertRaises(mi.InstallError):
             (self.cache / "work").mkdir(parents=True)
             mi.write_drive(args, rep, drive, self.base)
         protected = [ran[0][i + 1] for i, a in enumerate(ran[0]) if a == "--protect"]
         self.assertEqual(protected, [str(self.cache), str(self.dir / "a.ipsw"), "/mnt/my usb/base.img",
                                      "/mnt/b/base.json", "/mnt/k/kernel.img", str(self.dir / "stub.bin"), "/mnt/r"])
+
+    def test_a_stop_does_not_wait_for_the_writer(self) -> None:
+        """The writer ends when the installer has ended, so waiting for it would mean that the drive is written on.
+        And it is root's: the installer can't kill it."""
+        args = mi.build_parser().parse_args(["--disk", "sdb", "--cache", str(self.cache), "--plain"])
+        (self.cache / "work").mkdir(parents=True)
+
+        def stop(*_) -> None:
+            raise SystemExit(143)
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, stop))
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
+        began = time.monotonic()
+        with mock.patch.object(mi, "helper", lambda *a: ["sh", "-c", "exec sleep 4"]), \
+                mock.patch.object(mi, "protect_paths", lambda args: []), \
+                mock.patch.object(mi.subprocess.Popen, "send_signal", side_effect=PermissionError), \
+                self.assertRaises(SystemExit):
+            mi.write_drive(args, mock.Mock(json=False, pretty=False), drv.Drive("sdb", 1, "m", "USB", (), "f"), self.base)
+        self.assertLess(time.monotonic() - began, 3)
 
     def test_refused_drives_exit_10_with_the_reason(self) -> None:
         for disk, reason in (("sda", "not on a USB or SD bus"), ("sdc", "mounted at"), ("nvme1n1", "internal NVMe"),

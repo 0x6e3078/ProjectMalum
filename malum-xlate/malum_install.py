@@ -12,6 +12,7 @@ used with permission.
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import copy
 import errno
@@ -23,11 +24,12 @@ import os
 import platform
 import plistlib
 import re
+import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 import zlib
@@ -652,8 +654,9 @@ def pick_drive(args, protect: list):
     return drive
 
 
-def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "[NVME-IMG]") -> int:
-    """Run a helper with its output in log; lines that start with tag become events."""
+def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "[NVME-IMG]", stopped=None) -> int:
+    """Run a helper with its output in log; lines that start with tag become events. After Ctrl-C stopped() comes
+    before the wait for the helper."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as lf:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -666,6 +669,8 @@ def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "
                 elif verbose and not rep.json:
                     sys.stderr.write(line)
         except KeyboardInterrupt:  # the helper got it too, and still has to detach its disk images
+            if stopped:
+                stopped()
             rep.stopping()
             with contextlib.suppress(subprocess.TimeoutExpired, ValueError, KeyboardInterrupt):
                 lf.write(proc.communicate(timeout=60)[0] or "")
@@ -716,7 +721,12 @@ def write_drive(args, rep, drive, image: Path) -> dict:
             raise
         code = proc.wait()
     else:
-        code = subprocess.run(cmd).returncode
+        proc = subprocess.Popen(cmd)  # not run(): that waits for the helper, which waits for this to end
+        try:
+            code = proc.wait()
+        except KeyboardInterrupt:  # the helper got it too, and still has to clear the partition table
+            proc.wait()
+            raise
     if code:
         known = code in events.KINDS and code not in (events.OK, events.ERROR)
         install_drive.check_access(drive.name, code if known else events.WRITE)
@@ -1017,7 +1027,7 @@ def install(args, rep) -> int:
     return events.OK
 
 
-PRIVATE = re.compile(r"private\.[a-z0-9_]{8}")  # mkdtemp's names; the same since v0.3.0
+PRIVATE = re.compile(r"private\.[a-z0-9_]{8}")  # the same since v0.3.0
 PRIVATE_FILES = ("account.plist", "kcpassword")
 
 
@@ -1064,9 +1074,16 @@ def build_flow(args, rep, p: Plan) -> tuple:
             if stale.exists():
                 rep.info("build", f"Removing the unfinished {stale}")
                 remove_image(stale)
-        private = Path(tempfile.mkdtemp(prefix="private.", dir=work)) if args.account else None
+        private = work / f"private.{secrets.token_hex(4)}" if args.account else None
+
+        def tidy() -> None:
+            if private:
+                shutil.rmtree(private, ignore_errors=True)
+
+        atexit.register(tidy)  # a second signal can interrupt the first try
         try:
             if private:
+                os.mkdir(private, 0o700)
                 macos_account.write_private(private / "account.plist",
                                             plistlib.dumps(macos_account.record(args.account, secret)))
                 if args.auto_login:
@@ -1115,18 +1132,19 @@ def build_flow(args, rep, p: Plan) -> tuple:
                                "Mac password")
             rep.before_sudo("Building the image needs administrator rights on this Mac: it attaches and formats a disk "
                             "image. Your own drives aren't touched.")
-            code = run_logged(cmd, log, rep, "build", args.verbose)
+            code = run_logged(cmd, log, rep, "build", args.verbose, stopped=tidy)
             if code:
                 raise InstallError(f"the image build failed (exit {code}). Last lines of {log}:\n{tail(log)}",
                                    events.BUILD, "fix the cause in the log, then run the same command; finished "
                                    "downloads are reused")
             partial.replace(image)
         except KeyboardInterrupt:
+            tidy()
             partial.unlink(missing_ok=True)
             raise
         finally:
-            if private:
-                shutil.rmtree(private, ignore_errors=True)
+            tidy()
+            atexit.unregister(tidy)
         receipt = json.loads((work / "receipt.json").read_text())
         rep.done("build", f"Built {image}, root PARTUUID={receipt['layout']['root_partuuid']}")
         finish_manifest(rep, image, receipt, p)
@@ -1507,7 +1525,21 @@ def run(args, rep=None) -> int:
     return install(args, rep)
 
 
+def handle_stops() -> None:
+    """A closed window and kill end the installer like an error, so that it tidies up. Only the first one counts:
+    closing a window can send two, and the second one would interrupt that."""
+    def stop(number: int, _frame) -> None:
+        for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(n, lambda *_: None)  # not SIG_IGN, which helpers would inherit
+        sys.exit(128 + number)
+
+    signal.signal(signal.SIGTERM, stop)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # nohup says to go on
+        signal.signal(signal.SIGHUP, stop)
+
+
 def main(argv: list | None = None) -> int:
+    handle_stops()
     argv = sys.argv[1:] if argv is None else argv
     rep = events.set_reporter(events.Reporter("--json" in argv))
     try:

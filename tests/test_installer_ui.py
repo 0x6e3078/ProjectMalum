@@ -1023,7 +1023,7 @@ class TestSameImage(cli.Contract):
         password.write_text("correct horse\n")
         record = self.dir / "record.json"
 
-        def logged(cmd, log, rep, step, verbose, tag="") -> int:
+        def logged(cmd, log, rep, step, verbose, tag="", stopped=None) -> int:
             work = self.cache / "work"
             image = Path(cmd[cmd.index("--out") + 1])
             boot = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((work / "boot").iterdir())}

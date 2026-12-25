@@ -18,7 +18,6 @@ import re
 import select
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import textwrap
@@ -711,9 +710,7 @@ class Screen(events.Reporter):
             os.dup2(log.fileno(), 1)
             os.dup2(log.fileno(), 2)
             self.keys(False)
-            atexit.register(self.leave)
-            for number in (signal.SIGTERM, signal.SIGHUP):
-                signal.signal(number, lambda which, _: sys.exit(128 + which))  # exits through leave
+            atexit.register(self.leave)  # also after a signal: malum_install.handle_stops
         # The questions and the plan move up out of the window; they can still be scrolled to.
         self.stream.write("\n" * self.size_of()[1] + "\x1b[H\x1b[?25l")
         self.ticker = threading.Thread(target=self.tick_tock, daemon=True)
