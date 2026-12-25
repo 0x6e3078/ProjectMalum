@@ -136,6 +136,17 @@ def reduced_motion() -> bool:
     return r.stdout.strip() == b"1"
 
 
+def desktop(env=None) -> bool:
+    """True if this runs in the session of the Mac's desktop, so that a notification reaches the person."""
+    env = os.environ if env is None else env
+    if sys.platform != "darwin" or "SSH_CONNECTION" in env or "SSH_TTY" in env:
+        return False
+    try:
+        return subprocess.run(["/bin/launchctl", "managername"], capture_output=True, timeout=5).stdout.strip() == b"Aqua"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def wanted(args, env=None) -> bool:
     """The screens are for a person at a terminal. Everything else gets the plain text."""
     env = os.environ if env is None else env
@@ -323,6 +334,21 @@ class Screen(events.Reporter):
         lines += [""] * (len(logo) - len(lines))
         return ["  " + (logo[i] if i < len(logo) else " " * mascot.WIDE) + "    " + line
                 for i, line in enumerate(lines)]
+
+    def call(self, text: str) -> None:
+        """For somebody who does something else meanwhile: the terminal's bell and a notification of macOS. If macOS
+        doesn't show it, the bell is all there is. The text is seen by everybody in the room, so it names nobody."""
+        try:
+            if not self.stream.isatty():
+                return
+            self.stream.write("\a")
+            self.stream.flush()
+            if desktop():
+                subprocess.Popen(["/usr/bin/osascript", "-e", f'display notification "{text}" with title "Malum"'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        except (OSError, ValueError):
+            pass
 
     def rows(self, pairs: list) -> None:
         """Labelled paragraphs: What happened, Your drive, Next."""
@@ -1080,8 +1106,9 @@ class Screen(events.Reporter):
         with self.lock:  # the ticker waits for it, so nothing is drawn meanwhile
             if self.ticker:
                 self.erase()
-                self.stream.write("\x1b[?25h\a")
+                self.stream.write("\x1b[?25h")
                 self.keys(True)
+            self.call("The installer is waiting for your password.")
             self.para(why)
             self.stream.flush()
             out = self.stream.fileno() if self.saved else None
@@ -1106,6 +1133,9 @@ class Screen(events.Reporter):
     def result(self, code: int, message: str, hint: str | None = None, **data) -> None:
         self.log.result(code, message, hint)
         self.leave()
+        if self.began is not None and code != events.INTERRUPTED:  # before that, and at Ctrl-C, the person is there
+            self.call("The installer stopped with an error." if code != events.OK else
+                      f"Your {'drive' if self.drive else 'image'} is ready.")
         if code == events.OK:
             self.finished(message, data)
         elif code == events.INTERRUPTED:

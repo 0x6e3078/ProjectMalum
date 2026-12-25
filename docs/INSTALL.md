@@ -41,7 +41,8 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
   window; its icon in the Dock is a white arrow on blue.
 - With a card or a USB drive connected, macOS asks whether Terminal may access files on a removable volume. That's Malum
   looking at the drive, so click Allow. If you clicked "Don't Allow", see [When something fails](#when-something-fails).
-- Your Mac password is asked for once, right before the disk image is built. The question waits for you.
+- Your Mac password is asked for once, right before the disk image is built. The question waits for you. The Terminal
+  bell and a notification call you when it's time, and again at the end or after an error.
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
   If an install was stopped while it built the image, use `sudo rm -rf ~/Malum`.

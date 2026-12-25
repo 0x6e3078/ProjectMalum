@@ -823,6 +823,7 @@ class TestTerminal(cli.Contract):
         for p in (mock.patch.object(mi, "sudo_prefix", lambda args: [sys.executable, str(self.dir / "writer.py")]),
                   mock.patch.object(ui.Screen, "before_sudo", lambda self, why: None),
                   mock.patch.object(ui, "voiceover", lambda: False),
+                  mock.patch.object(ui, "desktop", lambda: False),
                   mock.patch.object(ui, "reduced_motion", lambda: False)):
             p.start()
             self.addCleanup(p.stop)
@@ -970,7 +971,7 @@ class TestSameImage(cli.Contract):
                     mock.patch.object(mi.time, "gmtime", lambda *a: time.struct_time((2026, 12, 24, 0, 0, 0, 3, 358, 0))), \
                     mock.patch.object(compose.fat32.time, "time", lambda: 1.8e9), \
                     mock.patch.object(ui.Screen, "before_sudo", lambda self, why: None), \
-                    mock.patch.object(ui, "voiceover", lambda: False):
+                    mock.patch.object(ui, "voiceover", lambda: False), mock.patch.object(ui, "desktop", lambda: False):
                 return mi.main(argv)
         return in_terminal(run, answers)
 
@@ -1041,6 +1042,65 @@ class TestSameImage(cli.Contract):
             got[name] = (json.loads(record.read_text()), json.loads(compose.manifest_path(out).read_text()))
             mi.remove_image(out)
         self.assertEqual(got["plain"], got["screens"])
+
+
+class TestCalls(Folder):
+    """The bell and the notification: waiting for the password, an error, the end."""
+
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    def calls(self, run: Run, action, desktop: bool = True, popen=None) -> tuple:
+        """(bells, texts of the notifications)"""
+        run.screen.stream = run.out = self.Tty()
+        with mock.patch.object(ui, "desktop", return_value=desktop), \
+                mock.patch.object(ui.subprocess, "Popen", side_effect=popen) as started:
+            action()
+        for call in started.call_args_list:
+            self.assertEqual(call.args[0][:2], ["/usr/bin/osascript", "-e"])
+        return run.out.getvalue().count("\a"), [re.fullmatch(r'display notification "([\w .]+)" with title "Malum"',
+                                                             c.args[0][2]).group(1) for c in started.call_args_list]
+
+    def test_when(self) -> None:
+        def ended(code: int, step: str | None = "write", **kw) -> tuple:
+            run = self.run_of(**kw)
+            if step:
+                run.to(step)
+            return self.calls(run, lambda: run.screen.result(code, "x"))
+        self.assertEqual(ended(events.OK), (1, ["Your drive is ready."]))
+        self.assertEqual(ended(events.OK, "hash", drive=None), (1, ["Your image is ready."]))
+        self.assertEqual(ended(events.WRITE), (1, ["The installer stopped with an error."]))
+        self.assertEqual(ended(events.INTERRUPTED), (0, []))  # the person pressed Ctrl-C
+        self.assertEqual(ended(events.PREFLIGHT, None), (0, []))  # still at the questions
+
+    def test_waiting_for_the_password(self) -> None:
+        for needed in (True, False):
+            run = self.run_of()
+            with mock.patch.object(ui.subprocess, "run", side_effect=lambda argv, **_: SimpleNamespace(
+                    returncode=int(needed and argv[1] == "-n"))):
+                got = self.calls(run, lambda: run.screen.before_sudo("Why"))
+                run.screen.stop.set()
+            self.assertEqual(got, (1, ["The installer is waiting for your password."]) if needed else (0, []))
+
+    def test_only_the_bell_or_nothing(self) -> None:
+        run = self.run_of()
+        self.assertEqual(self.calls(run, lambda: run.screen.call("Hello."), desktop=False), (1, []))
+        self.assertEqual(self.calls(run, lambda: run.screen.call("Hello."), popen=OSError("no osascript"))[0], 1)
+        run = self.run_of()  # not a terminal
+        with mock.patch.object(ui.subprocess, "Popen", side_effect=AssertionError("called")):
+            run.screen.call("Hello.")
+        self.assertEqual(run.take(), "")
+
+    def test_desktop(self) -> None:
+        for platform, env, answer, want in (("darwin", {}, b"Aqua\n", True), ("darwin", {}, b"Background\n", False),
+                                            ("darwin", {"SSH_CONNECTION": "x"}, b"Aqua\n", False),
+                                            ("linux", {}, b"Aqua\n", False)):
+            with mock.patch.object(ui.sys, "platform", platform), \
+                    mock.patch.object(ui.subprocess, "run", return_value=SimpleNamespace(stdout=answer)):
+                self.assertEqual(ui.desktop(env), want)
+        with mock.patch.object(ui.sys, "platform", "darwin"), mock.patch.object(ui.subprocess, "run", side_effect=OSError):
+            self.assertFalse(ui.desktop({}))
 
 
 class TestSudo(Folder):
