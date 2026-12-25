@@ -924,7 +924,7 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *dra
         if (draw->textures[t].surface) note_bo(&nb, draw->textures[t].surface->bo);
     for (uint32_t i = 0; i < p->num_vattrs; i++) {
         const uint8_t vbslot = draw->attr_vb[i];
-        note_bo(&nb, (vbslot >= 1 && vbslot <= 4) ? draw->extra_vbs[vbslot - 1].bo : draw->vb.bo);
+        note_bo(&nb, (vbslot >= 1 && vbslot < MF_MAX_VBS) ? draw->extra_vbs[vbslot - 1].bo : draw->vb.bo);
     }
     note_bo(&nb, draw->vb.bo);
     note_bo(&nb, draw->index_bo);
@@ -1490,7 +1490,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     for (uint32_t i = 0; i < p->num_vattrs; i++) {
         const uint8_t vbslot = draw->attr_vb[i];
         const struct mf_vertex_buffer *vb =
-            (vbslot >= 1 && vbslot <= 4) ? &draw->extra_vbs[vbslot - 1] : &draw->vb;
+            (vbslot >= 1 && vbslot < MF_MAX_VBS) ? &draw->extra_vbs[vbslot - 1] : &draw->vb;
         if (vb->bo) mf_job_add_bo(job, vb->bo);
         mf_cl_emit_struct(ind, GL_SHADER_STATE_ATTRIBUTE_RECORD, attr) {
             attr.address = mf_addr(vb->bo, vb->offset + draw->attr_offsets[i]);

@@ -686,19 +686,22 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         /* Metal restarts line and triangle strips at index 0xFFFF / 0xFFFFFFFF */
         d.primitive_restart = dr->primitive == 2 || dr->primitive == 4;
     }
-    /* vertex attributes: Metal buffer slot -> vertex buffer slot (main + 4 extra) */
+    /* vertex attributes: Metal buffer slot -> vertex buffer slot (main + extra) */
     {
-        int slot_buf[5] = {-1, -1, -1, -1, -1};
+        int slot_buf[MF_MAX_VBS];
+        for (int k = 0; k < MF_MAX_VBS; k++)
+            slot_buf[k] = -1;
         for (unsigned i = 0; i < p->nattrs; i++) {
             const unsigned bi = p->attr_buf[i];
             int s = -1;
-            for (int k = 0; k < 5; k++)
+            for (int k = 0; k < MF_MAX_VBS; k++)
                 if (slot_buf[k] == (int)bi || slot_buf[k] < 0) {
                     s = k;
                     break;
                 }
             if (s < 0) {
-                snprintf(err, err_size, "%s: attributes from more than 5 vertex buffers", p->name);
+                snprintf(err, err_size, "%s: attributes from more than %d vertex buffers", p->name,
+                         MF_MAX_VBS);
                 goto out_free;
             }
             const struct mfcs_buffer *bb = &st->vs.buffers[bi];

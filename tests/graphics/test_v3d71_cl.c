@@ -99,15 +99,15 @@ make_vs_psiz(struct mf_device *dev, bool layer)
    return s;
 }
 
-/* VS with four float2 attributes that reads only those in 'read'. The position is the first of them, plus the
+/* VS with count float2 attributes that reads only those in 'read'. The position is the first of them, plus the
  * built-ins asked for; the others go into the varying. */
 static nir_shader *
-make_vs_reads(struct mf_device *dev, unsigned read, bool vid, bool iid)
+make_vs_reads(struct mf_device *dev, unsigned count, unsigned read, bool vid, bool iid)
 {
    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, mf_nir_options(dev), "reads_vs");
    nir_def *pos = nir_imm_vec2(&b, 0.25f, 0.25f), *sum = nir_imm_vec2(&b, 0.5f, 0.5f);
    bool first = true;
-   for (unsigned i = 0; i < 4; i++) {
+   for (unsigned i = 0; i < count; i++) {
       nir_variable *in = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec_type(2), "in");
       in->data.location = VERT_ATTRIB_GENERIC0 + i;
       if (!(read & (1u << i)))
@@ -731,7 +731,7 @@ main(int argc, char **argv)
          const unsigned read = c & 15;
          const bool vid = c & 16, iid = c & 32;
          struct mf_render_pipeline hp;
-         CHECK(mf_pipeline_compile(&dev, make_vs_reads(&dev, read, vid, iid), make_fs(&dev), 4, four, false, false, &hp,
+         CHECK(mf_pipeline_compile(&dev, make_vs_reads(&dev, 4, read, vid, iid), make_fs(&dev), 4, four, false, false, &hp,
                                    NULL), "job H %u compile", c);
          const struct v3d_vs_prog_data *bin = (const void *)hp.cs.prog_data, *render = (const void *)hp.vs.prog_data;
          struct mf_job jh;
@@ -778,6 +778,40 @@ main(int argc, char **argv)
       }
       fclose(ha);
       printf("job H: 64 shaders with attributes they don't read\n");
+   }
+   /* ---------------- job I: every attribute from a vertex buffer slot of its own ---------------- */
+   {
+      uint8_t two[16];
+      memset(two, 2, sizeof(two));
+      struct mf_render_pipeline ip;
+      CHECK(mf_pipeline_compile(&dev, make_vs_reads(&dev, MF_MAX_VBS, 0xffff, false, false), make_fs(&dev),
+                                MF_MAX_VBS, two, false, false, &ip, NULL), "job I compile");
+      struct mf_job ji;
+      CHECK(mf_job_begin(&dev, &ji, &fb, MF_LOAD_CLEAR, clear), "job I begin");
+      struct mf_draw di = d;
+      di.pipeline = &ip;
+      di.vertex_count = 3;
+      for (unsigned i = 0; i < MF_MAX_VBS; i++) {
+         struct mf_vertex_buffer *vb = i ? &di.extra_vbs[i - 1] : &di.vb;
+         vb->bo = d.vb.bo;
+         vb->offset = d.vb.offset + 4 * i;
+         vb->stride = 8 + 4 * (i % 2);
+         di.attr_vb[i] = (uint8_t)i;
+         di.attr_offsets[i] = 0;
+      }
+      CHECK(mf_job_draw(&ji, &di), "job I draw");
+      struct mf_submit_cl si;
+      CHECK(mf_job_end(&ji, &si), "job I end");
+      fprintf(vlog, "== job I (%u vertex buffers) ==\n", MF_MAX_VBS);
+      const uint32_t ei = mf_validate_submit(&dev, &si, ji.bos, ji.bo_count, &st, vlog);
+      CHECK(ei == 0, "job I: %u validation errors (see validate.txt)", ei);
+      CHECK(attr_records.count == MF_MAX_VBS, "job I: %u attribute records", attr_records.count);
+      for (unsigned i = 0; i < MF_MAX_VBS; i++)
+         CHECK(attr_records.address[i] == attr_records.address[0] + 4 * i && attr_records.stride[i] == 8 + 4 * (i % 2),
+               "job I: attribute %u at %x, stride %u", i, attr_records.address[i], attr_records.stride[i]);
+      printf("job I: %u attributes from %u vertex buffers\n", attr_records.count, MF_MAX_VBS);
+      mf_job_destroy(&ji);
+      mf_pipeline_destroy(&dev, &ip);
    }
    fclose(vlog);
    FILE *cb = open_out(outdir, "quad.clif");

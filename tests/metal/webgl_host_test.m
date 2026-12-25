@@ -1030,6 +1030,35 @@ static void marks_and_winding(void) {
     GL(void, DrawArrays, U, int, int)(4, 0, 3);
     GL(void, Finish, void)();
 }
+/* ANGLE gives every attribute a Metal buffer index of its own, also when they share one buffer: particle systems
+ * have 7 attributes (the WebGL Aquarium's bubbles), and WebGL promises 16 */
+static void many_attributes(void) {
+    static const int counts[] = {5, 6, 7, 16};
+    float data[4 * 16 * 2] = {0}; /* two floats each: WebGL allows a stride of 255 */
+    U b;
+    GL(void, GenBuffers, int, U *)(1, &b);
+    GL(void, BindBuffer, U, U)(0x8892, b);
+    GL(void, BufferData, U, long, const void *, U)(0x8892, sizeof data, data, 0x88E4);
+    for (size_t c = 0; c < sizeof(counts) / sizeof(*counts); ++c) {
+        const int n = counts[c];
+        NSMutableString *in = [NSMutableString string], *sum = [NSMutableString stringWithString:@"a0"];
+        for (int i = 0; i < n; ++i) {
+            [in appendFormat:@"layout(location = %d) in vec2 a%d; ", i, i];
+            if (i) [sum appendFormat:@" + a%d", i];
+        }
+        program([NSString stringWithFormat:@"#version 300 es\n%@void main() { gl_Position = vec4(%@, 0., 1.); }", in, sum].UTF8String,
+                "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.); }");
+        for (int i = 0; i < n; ++i) {
+            GL(void, EnableVertexAttribArray, U)((U)i);
+            GL(void, VertexAttribPointer, U, int, U, uint8_t, int, const void *)
+            ((U)i, 2, 0x1406, 0, n * 8, (const void *)(intptr_t)(i * 8));
+        }
+        clear();
+        GL(void, DrawArrays, U, int, int)(5, 0, 4);
+        read_back();
+        STEP();
+    }
+}
 static void timer_query(void) {
     U q;
     uint64_t ns = 0;
@@ -1211,7 +1240,7 @@ static void scene(const char *name, int version, void (*draw)(void), bool gap) {
 }
 static char **gArgv;
 static int gChild = -1;
-enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 6 };
+enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 7 };
 static BOOL run_angle(void) {
     gl_ = dlopen("/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/"
                  "Versions/A/Frameworks/libANGLE-shared.dylib",
@@ -1251,6 +1280,8 @@ static BOOL run_angle(void) {
         scene("formats that are only sampled", 2, sampled_formats, false);
     else if (gChild == FORMATS + 4)
         scene("blending of 32-bit float targets", 2, float_blending, false);
+    else if (gChild == FORMATS + 5)
+        scene("up to 16 vertex attributes", 2, many_attributes, false);
     else {
         gFormat = &kFormats[FORMATS - 1];
         gStencilToo = true;

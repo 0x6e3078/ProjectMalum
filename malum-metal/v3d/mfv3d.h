@@ -60,6 +60,8 @@ struct mf_bo {
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
  * kernel interface can follow the Linux uAPI one-to-one. */
 #define MF_MAX_JOB_BOS 64
+/* One per attribute: ANGLE gives each WebGL attribute a Metal buffer index of its own */
+#define MF_MAX_VBS 16
 /* a range of GPU addresses */
 struct mf_touch {
     uint32_t va, bytes;
@@ -773,10 +775,10 @@ struct mf_draw {
     uint32_t instance_count; /* 0 or 1 -> single instance; > 1 -> instanced */
     uint32_t first_instance;
     /* optional multi-VB / typed attributes / instanced divisors (0 = vb[0], FLOAT, divisor 0) */
-    struct mf_vertex_buffer extra_vbs[4]; /* vb slots 1..4 */
-    uint8_t attr_vb[16];                  /* 0 = draw->vb, 1..4 = extra_vbs[slot-1] */
-    uint8_t attr_type[16];                /* enum mf_attr_type (0 = FLOAT) */
-    uint32_t attr_divisor[16];            /* 0 = per-vertex, >0 = per-instance divisor */
+    struct mf_vertex_buffer extra_vbs[MF_MAX_VBS - 1]; /* vb slots 1..MF_MAX_VBS - 1 */
+    uint8_t attr_vb[16];                               /* 0 = draw->vb, else extra_vbs[slot-1] */
+    uint8_t attr_type[16];                             /* enum mf_attr_type (0 = FLOAT) */
+    uint32_t attr_divisor[16];                         /* 0 = per-vertex, >0 = per-instance divisor */
     /* --- general passes ---
     * rt: per target blend / write mask (job->nrt entries; NULL = legacy RT0 state)
     * ubos: NIR UBO index n -> buffer (replaces ubo_bo[] when ubo_count > 0)
