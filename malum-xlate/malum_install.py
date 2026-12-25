@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import errno
 import getpass
 import gzip
 import hashlib
@@ -1011,6 +1012,34 @@ def install(args, rep) -> int:
     return events.OK
 
 
+PRIVATE = re.compile(r"private\.[a-z0-9_]{8}")  # mkdtemp's names; the same since v0.3.0
+PRIVATE_FILES = ("account.plist", "kcpassword")
+
+
+def remove_left_private(rep, work: Path) -> None:
+    """Delete the account files that runs left behind when they were killed or lost their power.
+
+    Only while the cache is locked: otherwise a folder can belong to a run that is still going. It takes the two files a
+    run puts there and then the empty folder, never a whole tree, so nothing goes through a link or a mount."""
+    for left in sorted(work.iterdir()):
+        if not PRIVATE.fullmatch(left.name) or left.is_symlink() or not left.is_dir():
+            continue
+        try:
+            try:
+                left.rmdir()  # first, because it refuses a mount before anything in there is touched
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+                for name in PRIVATE_FILES:
+                    (left / name).unlink(missing_ok=True)
+                left.rmdir()
+        except OSError as error:
+            rep.warning("build", f"Couldn't remove {left} from an earlier run ({error.strerror}). It may hold the "
+                                 "password you chose for the Pi, so please delete it yourself")
+        else:
+            rep.info("build", f"Removed the account files an earlier run left in {left}")
+
+
 def build_flow(args, rep, p: Plan) -> tuple:
     work = args.cache / "work"
     image = p.image
@@ -1024,6 +1053,7 @@ def build_flow(args, rep, p: Plan) -> tuple:
     secret = read_password(args) if args.account else None
     with media.Lock(args.cache):
         work.mkdir(parents=True, exist_ok=True)
+        remove_left_private(rep, work)
         partial = image.with_name(image.name + ".malum-partial")
         for stale in (partial, *(([image]) if p.drive else [])):
             if stale.exists():

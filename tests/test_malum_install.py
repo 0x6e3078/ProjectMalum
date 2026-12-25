@@ -2,13 +2,16 @@
 """Tests for malum-xlate/malum_install.py checks that run without a Mac."""
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import io
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
@@ -258,6 +261,104 @@ class TestAccountQuestion(unittest.TestCase):
         source = Path(mi.__file__).read_text(encoding="utf-8")
         body = source[source.index("def prepare("):]
         self.assertLess(body.index("ask_account(args, rep)"), body.index("p.inputs = inputs_for("))
+
+
+
+class TestLeftPrivateFolders(unittest.TestCase):
+    """What a killed run or a power cut left of the account goes when the next run starts, and nothing else."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.cache, self.work = self.dir / "cache", self.dir / "cache/work"
+        self.work.mkdir(parents=True)
+        self.rep = mock.Mock()
+
+    def folder(self, path: Path) -> Path:
+        path.mkdir()
+        for name in ("account.plist", "kcpassword"):
+            (path / name).write_text("made up")
+        return path
+
+    def starts(self) -> None:
+        """A run without an account, up to the first thing it needs from Apple."""
+        args = SimpleNamespace(cache=self.cache, account=None, ipsw="x.ipsw", rebuild=False)
+        plan = SimpleNamespace(reuse=None, image=self.dir / "x.img", drive=None)
+        with mock.patch.object(mi.media, "check_ipsw", side_effect=mi.media.MediaError("far enough")), \
+                self.assertRaisesRegex(mi.media.MediaError, "far enough"):
+            mi.build_flow(args, self.rep, plan)
+
+    def told(self) -> str:
+        return " ".join(call.args[1] for call in self.rep.warning.call_args_list)
+
+    def test_they_go_and_everything_else_stays(self) -> None:
+        old = [self.folder(self.work / name) for name in ("private.jt__z2kq", "private.0a1b2c3d")]
+        (self.work / "private.half_one").mkdir()  # killed before the second file, or the first
+        others = [self.folder(self.work / name) for name in ("private", "private.short", "private.longer_name",
+                                                             "private.UPPERCAS", "kernel")]
+        others += [self.folder(self.cache / "private.abcdefgh"), self.work / "x.resume", self.work / "private.a_file__"]
+        for file in others[-2:]:
+            file.write_text("{}")
+        self.starts()
+        for path in (*old, self.work / "private.half_one"):
+            self.assertFalse(path.exists(), path)
+        for path in others:
+            self.assertTrue(path.exists(), path)
+        self.assertEqual((others[0] / "kcpassword").read_text(), "made up")
+        self.assertEqual(self.told(), "")
+
+    def test_the_folder_of_a_run_that_is_still_going_stays(self) -> None:
+        running = self.folder(self.work / "private.abcdefgh")
+        with mi.media.Lock(self.cache):
+            args = SimpleNamespace(cache=self.cache, account=None, ipsw="x.ipsw", rebuild=False)
+            plan = SimpleNamespace(reuse=None, image=self.dir / "x.img", drive=None)
+            with self.assertRaisesRegex(mi.media.MediaError, "another malum-install"):
+                mi.build_flow(args, self.rep, plan)
+            self.assertEqual(len(list(running.iterdir())), 2)
+        self.starts()
+        self.assertFalse(running.exists())
+
+    def test_links_are_not_followed(self) -> None:
+        target = self.folder(self.dir / "elsewhere")
+        (self.work / "private.abcdefgh").symlink_to(target)
+        left = self.work / "private.bcdefghi"
+        left.mkdir()
+        (left / "account.plist").symlink_to(target / "account.plist")
+        self.starts()
+        self.assertTrue((self.work / "private.abcdefgh").is_symlink())
+        self.assertFalse(left.exists())
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["account.plist", "kcpassword"])
+        self.assertEqual(self.told(), "")
+
+    def test_what_cant_be_removed_is_named_and_the_run_goes_on(self) -> None:
+        with_more, mounted = (self.folder(self.work / name) for name in ("private.abcdefgh", "private.bcdefghi"))
+        (with_more / "not ours").write_text("keep")
+        last = self.folder(self.work / "private.zzzzzzzz")
+        real = Path.rmdir
+
+        def rmdir(path: Path) -> None:  # what the system says to a mount point, whatever is in there
+            if path == mounted:
+                raise OSError(errno.EBUSY, "Resource busy")
+            real(path)
+
+        with mock.patch.object(Path, "rmdir", rmdir):
+            self.starts()
+        self.assertEqual([p.name for p in with_more.iterdir()], ["not ours"])
+        self.assertEqual(len(list(mounted.iterdir())), 2)
+        for path in (with_more, mounted):
+            self.assertIn(str(path), self.told())
+        self.assertFalse(last.exists())
+        self.assertNotIn("made up", self.told())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can delete everything")
+    def test_files_without_permission(self) -> None:
+        locked = self.folder(self.work / "private.abcdefgh")
+        locked.chmod(0o500)
+        self.addCleanup(lambda: locked.chmod(0o700))
+        self.starts()
+        self.assertEqual(len(list(locked.iterdir())), 2)
+        self.assertIn(f"Couldn't remove {locked}", self.told())
 
 
 if __name__ == "__main__":
