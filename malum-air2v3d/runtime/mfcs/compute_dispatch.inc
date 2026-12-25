@@ -291,6 +291,13 @@ static void decode_inline_sampler(uint64_t bits, struct sampler_key *k) {
     k->normalized = !((bits >> 15) & 1);
     k->border = (bits >> 56) & 3;
     k->addr_r = addr[(bits >> 6) & 7];
+    /* The compiler writes clamp_to_border as clamp_to_zero with a colour (measured: 1 opaque black, 2 opaque
+    * white), and transparent black is the same as clamp_to_zero. */
+    if (k->border) {
+        if (k->addr_s == MFCS_ADDR_CLAMP_ZERO) k->addr_s = MFCS_ADDR_CLAMP_BORDER;
+        if (k->addr_t == MFCS_ADDR_CLAMP_ZERO) k->addr_t = MFCS_ADDR_CLAMP_BORDER;
+        if (k->addr_r == MFCS_ADDR_CLAMP_ZERO) k->addr_r = MFCS_ADDR_CLAMP_BORDER;
+    }
     /* compare_func (bits 16-19, measured with this Mac's Metal compiler: 1 less, 2 less_equal,
     * 3 greater, 4 greater_equal, 5 equal, 6 not_equal, 7 always, 8 never = the default) as
     * MTLCompareFunction (0 never, 1 less, 2 equal, 3 less_equal, 4 greater, 5 not_equal,

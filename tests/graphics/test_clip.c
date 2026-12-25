@@ -259,5 +259,25 @@ int main(void)
    d.fs_size = 16;
    if (mfrp_pipeline_create(&d, err, sizeof(err))) return 1;
    puts("PASS vertex-only pipelines, and fragment sizes without a function refused");
+
+   /* Samplers written in a shader, as Metal's compiler on the M1 packs them. */
+   static const struct { const char *name; uint64_t bits; uint8_t address, border, linear; } samplers[] = {
+      { "clamp_to_edge", 34901797601017929, MFCS_ADDR_CLAMP_EDGE, 0, 0 },
+      { "clamp_to_zero", 34901797601017856, MFCS_ADDR_CLAMP_ZERO, 0, 0 },
+      { "opaque_black", 106959391638945792, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_BLACK, 0 },
+      { "opaque_black, linear", 106959391638948352, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_BLACK, 1 },
+      { "opaque_white", 179016985676873728, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_WHITE, 0 },
+      { "opaque_white, linear", 179016985676876288, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_WHITE, 1 } };
+   for (unsigned i = 0; i < sizeof(samplers) / sizeof(samplers[0]); i++) {
+      struct sampler_key k = {0};
+      decode_inline_sampler(samplers[i].bits, &k);
+      if (k.addr_s != samplers[i].address || k.addr_t != k.addr_s || k.addr_r != k.addr_s ||
+          k.border != samplers[i].border || k.min_linear != samplers[i].linear || k.mag_linear != k.min_linear) {
+         fprintf(stderr, "sampler %s: address %u %u %u, border %u\n", samplers[i].name, k.addr_s, k.addr_t, k.addr_r,
+                 k.border);
+         return 1;
+      }
+   }
+   puts("PASS border colours of samplers written in a shader");
    return 0;
 }
