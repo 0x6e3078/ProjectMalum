@@ -701,6 +701,22 @@ static bool rp_samples_instr(nir_builder *b, nir_intrinsic_instr *in, void *arg)
     return true;
 }
 
+#define MFRP_MAX_VALUES 64u /* V3D_MAX_FS_INPUTS and V3D_MAX_GS_INPUTS */
+
+/* The 32-bit values a fragment shader takes in, as the V3D compiler counts them. */
+static unsigned rp_count_inputs(nir_shader *fs) {
+    unsigned n = 0;
+    nir_foreach_shader_in_variable(v, fs) {
+        const struct glsl_type *type = glsl_without_array(v->type);
+        if (v->data.location == VARYING_SLOT_POS || v->data.location == VARYING_SLOT_PNTC ||
+            v->data.location == VARYING_SLOT_PRIMITIVE_ID)
+            continue; /* not from the vertex function */
+        n += glsl_count_vec4_slots(v->type, false, false) *
+             (glsl_type_is_struct(type) ? 4 : glsl_get_vector_elements(type));
+    }
+    return n;
+}
+
 static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_desc *d, char *err,
                          size_t err_size) {
     __atomic_fetch_add(&g_rp_ntranslations, 1, __ATOMIC_RELAXED);
@@ -757,6 +773,20 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     if (p->vs.info.stage != MESA_SHADER_VERTEX || p->fs.info.stage != MESA_SHADER_FRAGMENT) {
         snprintf(err, err_size, "%s / %s are not a vertex and a fragment function", d->vs_name,
                  rp_fs_name(d));
+        return false;
+    }
+    /* The fragment shader takes the clip distances in as well. With layers all of them go through the geometry
+    * shader, which also needs the position, the layer and the point size. A layer that the fragment function reads
+    * is the same one. */
+    unsigned values = rp_count_inputs(p->fs.tmpl) + p->vs.tmpl->info.clip_distance_array_size;
+    if (p->vs.info.writes_layer) {
+        values += 5;
+        if (nir_find_variable_with_location(p->vs.tmpl, nir_var_shader_out, VARYING_SLOT_PSIZ)) values++;
+        if (nir_find_variable_with_location(p->fs.tmpl, nir_var_shader_in, VARYING_SLOT_LAYER)) values--;
+    }
+    if (values > MFRP_MAX_VALUES) {
+        snprintf(err, err_size, "%s hands %u values on to %s, the GPU has room for %u", d->vs_name, values,
+                 rp_fs_name(d), MFRP_MAX_VALUES);
         return false;
     }
     for (unsigned i = 0; i < 8; i++) {

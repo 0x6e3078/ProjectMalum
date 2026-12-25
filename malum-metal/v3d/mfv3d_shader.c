@@ -8,6 +8,7 @@
  *   fragment shader
  * The NIR preparation mirrors v3dv_pipeline.c (preprocess_nir, lower_fs_io,
  * lower_vs_io). */
+#include "mfv3d_layer.h"
 #include "mfv3d.h"
 
 #include <stdlib.h>
@@ -1798,15 +1799,14 @@ static nir_shader *layer_gs_build(struct mf_device *dev, nir_shader *vs, uint8_t
     nir_def *layer =
         in_layer ? nir_load_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, in_layer), 0))
                  : nir_imm_int(&b, 0);
-    if (layer->bit_size != 32) layer = nir_u2u32(&b, layer);
     if (in_layer && prim == MF_GS_PRIM_TRIANGLE_STRIP) {
         /* an odd triangle of a strip comes in as (i + 1, i, i + 2): vertex i is input 1 (the
        * primitive ID counts the strip's triangles, from 0 for each instance) */
         nir_def *l1 = nir_load_deref(&b, nir_build_deref_array_imm(&b, nir_build_deref_var(&b, in_layer), 1));
-        if (l1->bit_size != 32) l1 = nir_u2u32(&b, l1);
         nir_def *odd = nir_i2b(&b, nir_iand_imm(&b, nir_load_primitive_id(&b), 1));
         layer = nir_bcsel(&b, odd, l1, layer);
     }
+    layer = mf_layer_number(&b, layer);
     for (unsigned vi = 0; vi < nv; vi++) {
         for (unsigned i = 0; i < n; i++)
             nir_copy_deref(&b, nir_build_deref_var(&b, out[i]),

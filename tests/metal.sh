@@ -31,6 +31,7 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Found
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/surface_seed_test.m" libwebglhost.dylib -o surface_seed_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/buffer_owner_test.m" libwebglhost.dylib -o buffer_owner_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/pi/clip_distances.m" libwebglhost.dylib -o clip_distances
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/pi/stage_values.m" libwebglhost.dylib -o stage_values
 mkdir -p owner; cp libwebglhost.dylib owner/; cp buffer_owner_test owner/WindowServer
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/queue_order_test.m" libwebglhost.dylib -o queue_order_test
 # Cache maintenance, on a stand-in whose CPU cache the GPU does not see
@@ -116,6 +117,7 @@ run buffer_owner ./buffer_owner_test "$B"
 run buffer_owner_ws ./owner/WindowServer "$B"
 run queue_order ./queue_order_test "$B"
 run clip_distances bash -c './clip_distances "$1" && echo PASSED' clip "$B"
+run stage_values bash -c './stage_values "$1" && echo PASSED' values "$B"
 run reflection ./reflection_host_test "$B" "$ROOT"/malum-air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal
 run stencil_access ./stencil_access_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
