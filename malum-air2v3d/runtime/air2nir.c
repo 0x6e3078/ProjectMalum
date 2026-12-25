@@ -710,11 +710,11 @@ static int fc_predicate(struct ctx *c, LLVMValueRef *ops, unsigned *n, unsigned 
     LLVMValueRef pops[4];
     LLVMValueRef pred = md_ops(ops[at + 1], pops, 4) >= 1 ? pops[0] : NULL;
     LLVMValueRef pv = pred && LLVMIsAGlobalVariable(pred) ? LLVMGetInitializer(pred) : NULL;
-    if (!pv || !LLVMIsAConstantInt(pv)) {
+    if (!pv || (!LLVMIsAConstantInt(pv) && !LLVMIsAConstantFP(pv))) {
         fail(c, "function-constant predicate did not fold");
         return -1;
     }
-    if (!LLVMConstIntGetZExtValue(pv)) return 0;
+    if (LLVMIsNull(pv)) return 0;
     memmove(&ops[at], &ops[at + 2], (*n - at - 2) * sizeof(ops[0]));
     *n -= 2;
     return 1;
@@ -5659,7 +5659,8 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
         }
     }
 
-    /* air.normalize_function_constant_predicate.iN(x) -> zext(x != 0) */
+    /* air.normalize_function_constant_predicate.T(x) -> (T)(x != 0). For a float or half Apple's GPUs look at
+     * the bits: -0, NaN and denormals are true. */
     LLVMBuilderRef bld = LLVMCreateBuilderInContext(LLVMGetModuleContext(c->mod));
     for (LLVMValueRef f = LLVMGetFirstFunction(c->mod); f; f = LLVMGetNextFunction(f)) {
         size_t len;
@@ -5674,8 +5675,15 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
         for (unsigned i = 0; i < nc; i++) {
             LLVMPositionBuilderBefore(bld, calls[i]);
             LLVMValueRef x = LLVMGetOperand(calls[i], 0);
+            const LLVMTypeRef t = LLVMTypeOf(x);
+            const LLVMTypeKind k = LLVMGetTypeKind(t);
+            const bool is_float = k == LLVMFloatTypeKind || k == LLVMHalfTypeKind;
+            if (is_float) {
+                const unsigned bits = k == LLVMHalfTypeKind ? 16 : 32;
+                x = LLVMBuildBitCast(bld, x, LLVMIntTypeInContext(LLVMGetModuleContext(c->mod), bits), "");
+            }
             LLVMValueRef ne = LLVMBuildICmp(bld, LLVMIntNE, x, LLVMConstNull(LLVMTypeOf(x)), "");
-            LLVMValueRef z = LLVMBuildZExt(bld, ne, LLVMTypeOf(calls[i]), "");
+            LLVMValueRef z = is_float ? LLVMBuildUIToFP(bld, ne, t, "") : LLVMBuildZExt(bld, ne, t, "");
             LLVMReplaceAllUsesWith(calls[i], z);
             LLVMInstructionEraseFromParent(calls[i]);
         }

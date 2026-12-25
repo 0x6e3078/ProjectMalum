@@ -368,6 +368,37 @@ static void check_varyings(const void *bc, size_t bc_size) {
     }
 }
 
+/* A float or half function constant and whether it switches on an argument [[function_constant(x)]], read back
+ * from an Apple M1's GPU (macOS 27.4). Only +0 switches it off: -0, NaN and a denormal are on. */
+static const struct {
+    uint32_t f;
+    uint16_t h;
+    bool f_on, h_on;
+} predicates[] = {
+    {0x00000000, 0x0000, false, false}, {0x80000000, 0x8000, true, true},  {0x3fc00000, 0x3e00, true, true},
+    {0x7fc00000, 0x7e00, true, true},   {0x000116c2, 0x0000, true, false}, {0xbf800000, 0xbc00, true, true},
+};
+
+static void check_predicates(const void *bc, size_t bc_size) {
+    for (unsigned k = 0; k < sizeof(predicates) / sizeof(predicates[0]); k++) {
+        static struct mf_air_constants fc;
+        mf_air_constant_set(&fc, 0, &predicates[k].f, 4);
+        mf_air_constant_set(&fc, 1, &predicates[k].h, 2);
+        struct mf_air_varyings v = {0};
+        struct mf_air_info info;
+        char err[256];
+        nir_shader *s = mf_air_to_nir(NULL, bc, bc_size, "fc_float", &fc, &v, &info, err, sizeof(err));
+        const uint32_t want = 1u | (uint32_t)predicates[k].f_on << 1 | (uint32_t)predicates[k].h_on << 2;
+        if (!s)
+            fprintf(stderr, "FAIL fc_float 0x%08x 0x%04x: %s\n", predicates[k].f, predicates[k].h, err);
+        else if (info.buffer_mask != want)
+            fprintf(stderr, "FAIL fc_float 0x%08x 0x%04x: buffers 0x%x, want 0x%x\n", predicates[k].f,
+                    predicates[k].h, info.buffer_mask, want);
+        failures += !s || info.buffer_mask != want;
+        ralloc_free(s);
+    }
+}
+
 static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
@@ -406,6 +437,8 @@ int main(int argc, char **argv) {
     check_odd_vectors(bc, size);
     size = read_module(argv[1], "varyings", bc, sizeof(bc));
     check_varyings(bc, size);
+    size = read_module(argv[1], "fc_float", bc, sizeof(bc));
+    check_predicates(bc, size);
 
     glsl_type_singleton_decref();
     if (failures)
