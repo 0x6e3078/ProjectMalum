@@ -347,11 +347,10 @@ class TestComposeRuns(Contract):
         """Ctrl-C reaches the image builder too. The installer waits until it has detached its disk images."""
         helper = self.dir / "helper.py"
         helper.write_text(textwrap.dedent(f"""\
-            import os, signal, sys, time
+            import sys, time
             sys.path.insert(0, {str(Path(mi.__file__).parent)!r})
             import build_nvme_image as b
-            for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                signal.signal(n, b.stop_once)
+            b.handle_stops()
             print("[NVME-IMG] ready", flush=True)
             try:
                 time.sleep(30)

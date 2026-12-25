@@ -66,26 +66,25 @@ for target, name, new in (
 sys.exit(mi.main(sys.argv[1:]))
 """
 
-# Like build_nvme_image.py: it needs a moment to tidy up, and then notes whether the folder was still there.
+# With build_nvme_image.py's signals: it needs a moment to tidy up, and then notes whether the folder was still there.
 HELPER = """
-import json, os, signal, sys, time
+import json, os, sys, time
 from pathlib import Path
+sys.path.insert(0, os.environ["XLATE"])
+import build_nvme_image
 private, image, receipt, here = map(Path, sys.argv[1:])
-
-def stop(number, _):
-    time.sleep(0.5)
-    (here / "at the end").write_text(str(private.exists()))
-    sys.exit(128 + number)
-
-for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-    if signal.getsignal(n) != signal.SIG_IGN:
-        signal.signal(n, stop)
+build_nvme_image.handle_stops()
 assert {p.name for p in private.iterdir()} == {"account.plist", "kcpassword"}
 print("[NVME-IMG] works", flush=True)
 (here / "ready").touch()
 end = time.monotonic() + 30
-while not (here / "go").exists() and time.monotonic() < end:
-    time.sleep(0.05)
+try:
+    while not (here / "go").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+except SystemExit:
+    time.sleep(0.5)
+    (here / "at the end").write_text(str(private.exists()))
+    raise
 image.write_bytes(b"image")
 receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "layout": {"root_partuuid": "X"}}))
 """

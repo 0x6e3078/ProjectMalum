@@ -106,6 +106,13 @@ def stop_once(number: int, _frame) -> None:
     sys.exit(128 + number)
 
 
+def handle_stops() -> None:
+    signal.signal(signal.SIGINT, stop_once)
+    signal.signal(signal.SIGTERM, stop_once)  # the installer is gone (install_helper.py)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # nohup says to go on
+        signal.signal(signal.SIGHUP, stop_once)
+
+
 def run(*cmd: str) -> str:
     try:
         print("+", " ".join(cmd), flush=True)
@@ -482,8 +489,7 @@ def main() -> None:
     args = ap.parse_args()
     if sys.platform != "darwin" or os.geteuid() != 0:
         sys.exit("run on macOS with sudo")
-    for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(n, stop_once)
+    handle_stops()
     ssh_key = read_public_key(args.root_ssh_key) if args.root_ssh_key else None
     user_key = read_public_key(args.user_ssh_key) if args.user_ssh_key else None
     if (args.kcpassword or user_key) and not args.account:
