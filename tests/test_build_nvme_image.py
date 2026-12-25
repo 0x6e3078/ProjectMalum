@@ -2,6 +2,9 @@
 """Tests for build_nvme_image.provision_data (the headless Data-volume setup)."""
 from __future__ import annotations
 
+import contextlib
+import errno
+import io
 import ipaddress
 import os
 import plistlib
@@ -336,6 +339,103 @@ class TestProvisionData(unittest.TestCase):
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual([f.name for f in (self.data / "Library/LaunchDaemons").iterdir()],
                          ["local.malum.netsetup.plist"])
+
+
+class TestBusyPartition(unittest.TestCase):
+    """macOS can hold a partition for a moment after an unmount that it has reported as done."""
+
+    def opened(self, *results, ours: bool = True, stop: BaseException | None = None) -> tuple:
+        """(what open_partition returned or raised, how often it opened, how long it slept). results: one per try, and
+        the last one again and again."""
+        opens, clock = [], [0.0]
+
+        def opening(path: str, flags: int) -> int:
+            opens.append((path, flags))
+            result = results[min(len(opens), len(results)) - 1]
+            if isinstance(result, int):
+                return result
+            raise result
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        images = [{"image-path": "/other.img", "system-entities": [{"dev-entry": "/dev/disk4"}]},
+                  {"image-path": "/new.img" if ours else "/else.img",
+                   "system-entities": [{"dev-entry": "/dev/disk14"}, {"dev-entry": "/dev/disk14s2"}]}]
+        with mock.patch.object(bni.os, "open", opening), mock.patch.object(bni.os, "close") as closed, \
+                mock.patch.object(bni.time, "sleep", sleep), \
+                mock.patch.object(bni.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(bni, "plist", return_value={"images": images}, side_effect=stop) as info, \
+                mock.patch.object(bni.os.path, "samefile", lambda a, b: str(a) == str(b)), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            try:
+                got = bni.open_partition("/dev/disk14s2", Path("/new.img"), "/dev/disk14")
+            except (OSError, SystemExit) as error:
+                got = error
+        self.assertEqual(set(opens), {("/dev/rdisk14s2", os.O_RDWR)})
+        self.info, self.closed = info.call_count, [c.args for c in closed.call_args_list]
+        self.told = said.getvalue().count("[NVME-IMG]")  # what the installer shows; the rest is only in its log
+        return got, len(opens), round(clock[0], 1)
+
+    BUSY = OSError(errno.EBUSY, "Resource busy")
+
+    def test_free_at_once(self) -> None:
+        self.assertEqual(self.opened(7), (7, 1, 0))
+        self.assertEqual(self.info, 0)  # nothing more than before
+
+    def test_busy_twice(self) -> None:
+        self.assertEqual(self.opened(self.BUSY, self.BUSY, 7), (7, 3, 0.2))
+        self.assertEqual((self.info, self.closed, self.told), (1, [], 0))
+
+    def test_busy_for_good(self) -> None:
+        got, _, slept = self.opened(self.BUSY)
+        self.assertIsInstance(got, SystemExit)
+        self.assertRegex(got.code, "disk14s2 busy for 20 seconds. Nothing was written")
+        self.assertAlmostEqual(slept, bni.BUSY_SECONDS, delta=0.11)
+        self.assertEqual(self.told, 1)
+
+    def test_another_error_stops_at_once(self) -> None:
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+        self.assertEqual(self.opened(denied), (denied, 1, 0))
+        self.assertEqual(self.opened(self.BUSY, denied), (denied, 2, 0.1))
+
+    def test_another_image_got_the_number(self) -> None:
+        got, _, _ = self.opened(self.BUSY, 7, ours=False)
+        self.assertIsInstance(got, SystemExit)
+        self.assertIn("no longer the new image", got.code)
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_a_stop_during_the_check_closes_the_partition(self) -> None:
+        """Or the image couldn't be detached on the way out."""
+        stop = SystemExit(143)
+        self.assertEqual(self.opened(self.BUSY, 7, stop=stop)[0], stop)
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_a_check_that_fails_writes_nothing(self) -> None:
+        got, _, _ = self.opened(self.BUSY, 7, stop=FileNotFoundError(errno.ENOENT, "gone"))
+        self.assertIsInstance(got, SystemExit)
+        self.assertRegex(got.code, "couldn't check that /dev/disk14 is still the new image .*Nothing was written")
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_the_image_is_compared_as_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            new, other = Path(tmp, "private", "new.img"), Path(tmp, "private", "other.img")
+            new.parent.mkdir()
+            new.touch()
+            other.touch()
+            Path(tmp, "tmp").symlink_to(new.parent)  # /tmp and /private/tmp
+            Path(tmp, "link.img").symlink_to(new)
+            os.link(new, Path(tmp, "second.img"))  # like /System/Volumes/Data: no link that realpath could follow
+            for reported, wanted in ((new, True), (Path(tmp, "tmp/new.img"), True), (Path(tmp, "link.img"), True),
+                                     (Path(tmp, "second.img"), True), (other, False)):
+                images = [{"image-path": "ram://1"}, {"image-path": str(Path(tmp, "gone")),
+                                                      "system-entities": [{"dev-entry": "/dev/disk3"}]},
+                          {"image-path": str(reported), "system-entities": [{"dev-entry": "/dev/disk4"}]}]
+                with mock.patch.object(bni, "plist", return_value={"images": images}):
+                    self.assertIs(bni.attached(new, "/dev/disk4"), wanted, reported)
+                    self.assertIs(bni.attached(new, "/dev/disk5"), False)
+                    with self.assertRaises(FileNotFoundError):
+                        bni.attached(new, "/dev/disk3")
 
 
 if __name__ == "__main__":

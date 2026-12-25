@@ -12,6 +12,7 @@ APFS partition (root=PARTUUID=), and the image boots directly. malum_install.py 
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import ipaddress
 import json
@@ -21,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -38,6 +40,7 @@ ISC_BYTES = 2 << 30
 ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART's role: apfs_xart.assign_xart
 XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
+BUSY_SECONDS = 20
 APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
@@ -144,6 +147,52 @@ def apfs_partition(disk: str) -> str:
 
 def raw(dev: str) -> str:
     return dev.replace("/dev/disk", "/dev/rdisk")
+
+
+def attached(image: Path, disk: str) -> bool:
+    """Whether disk is the attached image file, and not something that got its number since. Not by the path: a file
+    has more than one on macOS (/private/tmp, /System/Volumes/Data/Users), and realpath doesn't know all of them."""
+    for i in plist("hdiutil", "info", "-plist")["images"]:
+        if any(e.get("dev-entry") == disk for e in i.get("system-entities", [])):
+            return os.path.samefile(i["image-path"], image)
+    return False
+
+
+def open_partition(target: str, image: Path, disk: str) -> int:
+    """target, a partition of the attached image, for raw writing. macOS holds it for a moment longer than it says
+    after an unmount, mostly less than 0.1 s. Only that is worth waiting for, and nothing has been written then."""
+    began, waited, told = time.monotonic(), False, False
+    while True:
+        try:
+            fd = os.open(raw(target), os.O_RDWR)
+            break
+        except OSError as error:
+            if error.errno != errno.EBUSY:
+                raise
+        busy = time.monotonic() - began
+        if busy >= BUSY_SECONDS:
+            sys.exit(f"macOS kept the new image's partition {target} busy for {BUSY_SECONDS} seconds. Nothing was "
+                     "written to it. Run the same command again")
+        if busy >= 2 and not told:
+            print(f"[NVME-IMG] macOS still holds the new image's partition; trying again for {BUSY_SECONDS} seconds",
+                  flush=True)
+            told = True
+        waited = True
+        time.sleep(0.1)
+    try:
+        if waited:  # it is open now, so it can't change any more
+            print(f"{target} was busy for {time.monotonic() - began:.1f} s", flush=True)
+            try:
+                same = attached(image, disk)
+            except Exception as error:  # noqa: BLE001 - whatever the reason, not knowing is not enough to write
+                sys.exit(f"couldn't check that {disk} is still the new image ({error}). Nothing was written to it. "
+                         "Run the same command again")
+            if not same:
+                sys.exit(f"{disk} is no longer the new image. Nothing was written to it. Run the same command again")
+    except BaseException:  # a signal too: an open partition would keep the image attached
+        os.close(fd)
+        raise
+    return fd
 
 
 def container_for_store(store: str) -> dict:
@@ -487,7 +536,11 @@ def main() -> None:
         if plist("diskutil", "info", "-plist", target)["TotalSize"] < src_bytes:
             sys.exit(f"partition {target} is smaller than the OS container ({src_bytes} B)")
         run("diskutil", "unmountDisk", "force", disk)
-        subprocess.run(["dd", f"if={raw(src)}", f"of={raw(target)}", "bs=4m", "status=progress"], check=True)
+        fd = open_partition(target, args.out, disk)
+        try:
+            subprocess.run(["dd", f"if={raw(src)}", "bs=4m", "status=progress"], stdout=fd, check=True)
+        finally:
+            os.close(fd)
     finally:
         if disk:
             run("hdiutil", "detach", disk)
