@@ -2,6 +2,8 @@
 ; expected: every texel ends as (2 * old + 1) + old, component by component.
 ;
 ; SPDX-License-Identifier: MIT
+; Eight lines (six AIR declarations, two fence calls) are the same as in
+; aco/test/textures.ll of geerlingguy/windfall, which is under the MIT license.
 ;
 ;     kernel void fence_twice(texture2d<uint, access::read_write> t [[texture(0)]],
 ;                             uint2 gid [[thread_position_in_grid]]) {
