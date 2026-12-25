@@ -433,7 +433,11 @@ def confirm_erase(drive, args, rep) -> None:
     if not args.interactive:
         raise usage(f"erasing {drive.name} needs confirmation", f"--confirm-erase {drive.name}")
     answer = rep.read(f"Type {phrase} to continue, or press Return to cancel: ").strip()
-    if answer != phrase:
+    if answer:
+        if answer != phrase:
+            raise InstallError(f"cancelled, because that wasn't exactly {phrase}, with the capital letters. Nothing was "
+                               "changed", events.REFUSED)
+    else:
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
 
 

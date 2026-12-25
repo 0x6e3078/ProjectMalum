@@ -984,10 +984,12 @@ class Screen(events.Reporter):
             self.log.warning(step, message)
             if self.live and self.ticker:
                 self.erase()
-            for line in self.wrap("Note: " + message):
+            for line in self.wrap("Note: " + message + ("" if message.endswith((".", "!", "?")) else ".")):
                 self.put(line)
             if self.live and self.ticker:
                 self.draw()
+            else:
+                self.put()
 
     def failed(self, step: str, message: str) -> None:
         self.log.info(step, message)
@@ -1181,14 +1183,28 @@ class Screen(events.Reporter):
                 "checked": f"{name} is written and checked."}[self.disk]
 
     def again(self) -> str:
-        return f"Run  {self.command()}" if self.guided and (self.args.disk or self.args.out) else \
-            "Run the same command again."
+        if not self.answered():
+            return "Run the same command again."
+        return "The line below starts it again with the same answers." + (
+            " Only the password is asked for again." if self.args.account else "")
+
+    def answered(self) -> bool:
+        """The answers of the guided run are all there, so they can be given back as one command."""
+        return self.guided and bool(self.args.disk or self.args.out)
+
+    def again_line(self) -> None:
+        """In one piece, however long it is: a command that was broken into lines can't be copied."""
+        if self.answered():
+            self.put(f"  {self.command()}")
+            self.put()
 
     def stopped(self) -> None:
         self.put()
         self.heading("Stopped")
         self.rows([("Your drive", self.drive_state(True))] +
                   ([("Next", f"Finished parts are kept. {self.again()}")] if self.began is not None else []))
+        if self.began is not None:
+            self.again_line()
 
     def problem(self, code: int, message: str, hint: str | None) -> None:
         step = self.current if self.began is not None else None
@@ -1203,7 +1219,9 @@ class Screen(events.Reporter):
             advice = advice[:1].upper() + advice[1:] + ("" if command else ".")
             first, self.trouble = message.split(". ", 1)[1], None
         elif message.startswith("cancelled"):
-            title, first, advice = "Cancelled", "You didn't confirm, so nothing was changed.", self.again()
+            title, advice = "Cancelled", self.again()
+            first = "You didn't confirm, so nothing was changed." if message.startswith("cancelled.") else \
+                "That" + message.split(" that", 1)[1]
         elif code == events.ERROR:
             title, advice = "The installer has a bug", f"Please report it with the log: {HELP}"
         elif step:
@@ -1237,6 +1255,8 @@ class Screen(events.Reporter):
             if row[0] == "Next" and command:  # in one piece, so that it can be copied
                 self.put(f"  {command}")
                 self.put()
+            if row[1] and self.again() in row[1]:
+                self.again_line()
 
 
 class Quiet(events.Reporter):

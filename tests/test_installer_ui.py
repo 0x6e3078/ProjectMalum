@@ -474,6 +474,39 @@ class TestScreens(Folder):
         run.screen.plan(run.args, run.plan, "compose")
         self.assertNotIn("password", run.take())
 
+    def test_the_command_to_go_on_is_in_one_piece(self) -> None:
+        """With the answers of the guided run."""
+        for code, message, step in ((events.MEDIA, "it broke", "ipsw"), (events.INTERRUPTED, "interrupted", "ipsw"),
+                                    (events.REFUSED, "cancelled. Nothing was changed", None),
+                                    (events.WRITE, drv.NOT_LET + "Terminal open disk4. Most likely. The system says: x", "write")):
+            for guided in (True, False):
+                run = self.run_of()
+                run.screen.guided = guided
+                if step:
+                    run.to(step)
+                run.take()
+                with mock.patch.dict(os.environ, {"__CFBundleIdentifier": "com.apple.Terminal"}, clear=True):
+                    run.screen.result(code, message)
+                text = run.take()
+                self.assertEqual(text.count(f"\n  {run.screen.command()}\n"), int(guided), (message, guided))
+                self.assertEqual("Run the same command again." in " ".join(words(text).split()), not guided)
+        args = mi.build_parser().parse_args(ui.shlex.split(run.screen.command())[1:])
+        self.assertEqual((args.disk, args.account, args.hostname), ("disk4", "cam", "malum"))
+
+    def test_a_mistyped_confirmation_says_so(self) -> None:
+        run = self.run_of()
+        run.args.interactive = True
+        for typed, want in (("erase disk4", "That wasn't exactly ERASE disk4, with the capital letters. Nothing was changed."),
+                            ("", "You didn't confirm, so nothing was changed.")):
+            with mock.patch.object(run.screen, "read", return_value=typed), self.assertRaises(events.InstallError) as error:
+                mi.confirm_erase(DRIVE, run.args, run.screen)
+            self.assertEqual(error.exception.code, events.REFUSED)
+            self.assertRegex(words(run.take()), r"may not\n  start from it\.\n\n  \u250f")
+            run.screen.result(error.exception.code, str(error.exception))
+            text = " ".join(re.sub(f"[{BLOCKS}]", "", words(run.take())).split())
+            self.assertIn(want, text)
+            self.assertIn("Cancelled", text)
+
     def test_a_download_that_broke_off_in_words(self) -> None:
         url = "https://updates.cdn-apple.com/2026/x.ipsw"
         for error, want in (
