@@ -337,6 +337,35 @@ static void check_fence(const char *kernel, uint32_t scale, uint32_t add, unsign
    mfcs_pipeline_destroy(p);
 }
 
+/* the levels of a texture the kernel only writes, for one level and for all four of an 8 x 8 texture */
+static void check_written_levels(void)
+{
+   for (unsigned levels = 1; levels < 5; levels += 3) {
+      struct mfcs_pipeline *p = pipeline("texture_fence.bc", "written_levels");
+      if (!p) return;
+      struct mf_bo *texture = mf_bo_create(&g_dev, 4096, "texture");
+      const uint32_t *texel = texture->map, groups[3] = { 1, 1, 1 }, tg[3] = { 8, 8, 1 };
+      struct mfcs_bindings b = { .textures[0] = { .handle = texture->handle, .va = texture->offset, .width = 8,
+                                                  .height = 8, .pitch = 32, .pixel_format = 53 /* R32Uint */,
+                                                  .levels = levels, .level_offset = { 0, 256, 320, 336 },
+                                                  .level_pitch = { 32, 16, 8, 4 } } };
+      char err[512] = "";
+      if (!mfcs_dispatch(p, &b, groups, tg, NULL, err, sizeof(err))) {
+         fail("written_levels", err);
+         return;
+      }
+      run_threads(groups, (struct mf_bo *[3]){ NULL }, texture);
+      for (uint32_t i = 0; i < 64; ++i) {
+         if (texel[i] == levels * 100 + 8) continue;
+         snprintf(err, sizeof(err), "texel %u is %u, want %u", i, texel[i], levels * 100 + 8);
+         fail("written_levels", err);
+         break;
+      }
+      mf_bo_destroy(&g_dev, texture);
+      mfcs_pipeline_destroy(p);
+   }
+}
+
 static bool count_mix(nir_builder *b, nir_alu_instr *alu, void *n)
 {
    (void)b;
@@ -486,6 +515,7 @@ int main(void)
          check_grid(kernels[k], dispatches[d].threads, dispatches[d].amount, dispatches[d].group);
    check_fence("fence_twice", 3, 1, 4);
    check_fence("fence_loop", 3 * 5 * 7 * 9, 0, 8);
+   check_written_levels();
    check_mix("mix_float", 0x1p-23f);
    check_mix("mix_half", 0x1p-10f);
    check_neighbours("index_byte", 1, false, 5);
@@ -497,6 +527,6 @@ int main(void)
    ralloc_free(lowered);
    if (failed) return 1;
    puts("PASS kernel values: grid and threadgroup sizes and thread indices of even and uneven dispatches; "
-        "reads after a texture fence; mix(); loads at i - 1, i and i + 1");
+        "reads after a texture fence; levels of a written texture; mix(); loads at i - 1, i and i + 1");
    return 0;
 }

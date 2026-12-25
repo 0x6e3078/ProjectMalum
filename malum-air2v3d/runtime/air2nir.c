@@ -4571,7 +4571,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     else if (starts(name, "air.fast_clamp.") || starts(name, "air.clamp."))
         d = nir_fmin(b, nir_fmax(b, a[0], a[1]), a[2]);
     else if (starts(name, "air.mix."))
-        d = nir_flrp(b, a[0], a[1], a[2]);
+        /* x + (y - x) * a, as Metal has it: with a = 0 an infinite x gives NaN. The other form is as good
+         * where that need not be kept, and V3D does it in fewer steps. */
+        d = b->fp_math_ctrl ? nir_fadd(b, a[0], nir_fmul(b, nir_fsub(b, a[1], a[0]), a[2]))
+                            : nir_flrp(b, a[0], a[1], a[2]);
     else if (starts(name, "air.fast_rsqrt."))
         d = nir_frsq(b, a[0]);
     else if (starts(name, "air.fast_fabs."))
@@ -4722,8 +4725,38 @@ static nir_def *ptr_address(nir_builder *b, const struct aval *p) {
     return p->nn ? nir_bcsel(b, p->nn, p->offset, nir_imm_int(b, 0)) : p->offset;
 }
 
+/* Metal's safe math mode puts no fast-math flags on arithmetic and on calls of math functions; its fast and relaxed
+ * modes always leave some (keep_inf_nan_semantics takes two of them away). Without flags NIR has to keep NaNs,
+ * infinities, signed zeros and the order of operations, or it takes x * 0 and x - x for 0 whatever x is.
+ * Conversions and reads have no flags in any mode, and nothing to keep. */
+static uint32_t fp_math(LLVMValueRef inst) {
+    switch (LLVMGetInstructionOpcode(inst)) {
+    case LLVMFAdd:
+    case LLVMFSub:
+    case LLVMFMul:
+    case LLVMFDiv:
+    case LLVMFRem:
+    case LLVMFNeg:
+    case LLVMFCmp:
+        break;
+    case LLVMCall: {
+        static const char *const none[] = {"air.convert.", "air.sample_", "air.gather_", "air.read_"};
+        size_t n = 0;
+        const char *name = LLVMGetValueName2(LLVMGetCalledValue(inst), &n);
+        for (unsigned i = 0; i < sizeof(none) / sizeof(none[0]); i++)
+            if (n > strlen(none[i]) && !memcmp(name, none[i], strlen(none[i]))) return nir_fp_fast_math;
+        if (!LLVMCanValueUseFastMathFlags(inst)) return nir_fp_fast_math;
+        break;
+    }
+    default:
+        return nir_fp_fast_math;
+    }
+    return LLVMGetFastMathFlags(inst) ? nir_fp_fast_math : nir_fp_no_fast_math;
+}
+
 static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
     nir_builder *b = &c->b;
+    b->fp_math_ctrl = fp_math(inst);
     const LLVMOpcode op = LLVMGetInstructionOpcode(inst);
     c->info->instructions++;
 #define OPD(i) getd(c, LLVMGetOperand(inst, i))

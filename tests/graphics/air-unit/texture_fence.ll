@@ -79,13 +79,33 @@ end:
   ret void
 }
 
-!air.kernel = !{!3, !8}
+; The number of levels and the size of a texture that is only written, which has no view to ask.
+; expected: every texel is 100 * levels + width.
+;     kernel void written_levels(texture2d<uint, access::write> t [[texture(0)]], uint2 gid [[thread_position_in_grid]]) {
+;         t.write(t.get_num_mip_levels() * 100 + t.get_width(), gid); }
+declare i32 @air.get_num_mip_levels_texture_2d(ptr addrspace(1))
+declare i32 @air.get_width_texture_2d(ptr addrspace(1), i32)
+define void @written_levels(ptr addrspace(1) %t, <2 x i32> %gid) {
+  %levels = call i32 @air.get_num_mip_levels_texture_2d(ptr addrspace(1) %t)
+  %width = call i32 @air.get_width_texture_2d(ptr addrspace(1) %t, i32 0)
+  %hundreds = mul i32 %levels, 100
+  %n = add i32 %hundreds, %width
+  %n1 = insertelement <4 x i32> poison, i32 %n, i64 0
+  %n4 = shufflevector <4 x i32> %n1, <4 x i32> poison, <4 x i32> zeroinitializer
+  call void @air.write_texture_2d.u.v4i32(ptr addrspace(1) %t, <2 x i32> %gid, <4 x i32> %n4, i32 0, i32 2)
+  ret void
+}
+
+!air.kernel = !{!3, !8, !12}
 !air.version = !{!1}
 !air.language_version = !{!2}
 !1 = !{i32 2, i32 5, i32 0}
 !2 = !{!"Metal", i32 3, i32 0, i32 0}
 !3 = !{ptr @fence_twice, !4, !5}
 !4 = !{}
+!12 = !{ptr @written_levels, !4, !13}
+!13 = !{!14, !7}
+!14 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<uint, write>", !"air.arg_name", !"t"}
 !5 = !{!6, !7}
 !6 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_name", !"texture2d<uint, read_write>", !"air.arg_name", !"t"}
 !7 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}

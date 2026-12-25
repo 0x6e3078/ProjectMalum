@@ -2,8 +2,8 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc and fc_float.bc, assembled from the .ll of the same name
- *   in tests/graphics/air-unit.
+ *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc, fc_float.bc, safe_math.bc and
+ *   short_layout.bc, assembled from the .ll of the same name in tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
@@ -730,6 +730,76 @@ static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t
     return size;
 }
 
+/* safe_math.ll: what IEEE 754 says, and Apple's GPU in its safe math mode (measured on an M1 with macOS 27) */
+static void check_safe_math(const void *bc, size_t bc_size) {
+    static const char *const ops[12] = {"x * 0", "x - x",    "x / x",        "(x + y) - y",
+                                        "x + 0", "0 - x",    "fma(x, 0, y)", "mix(x, y, 0)",
+                                        "x < y", "!(x < y)", "x != x",       "x * 2 - x"};
+    static const uint32_t inputs[][2] = {
+        {0x7fc00000, 0x3f800000}, {0x3f800000, 0x7fc00000}, {0x7fc00000, 0x7fc00000}, /* NaN and 1 */
+        {0x7f800000, 0x3f800000}, {0xff800000, 0x3f800000}, {0x7f800000, 0x7f800000}, /* infinities */
+        {0x80000000, 0x3f800000}, {0x00000000, 0x80000000}, {0x80000000, 0x00000000}, /* zeros */
+        {0xc0000000, 0x40400000}, {0x3dcccccd, 0x4cbebc20}}; /* -2 and 3, 0.1 and 1e8 */
+    for (unsigned k = 0; k < sizeof(inputs) / sizeof(inputs[0]); k++) {
+        volatile float in[2], zero = 0, two = 2, t;
+        float out[12] = {0}, fast[2] = {1, 1};
+        memcpy((void *)in, inputs[k], sizeof(in));
+        if (!evaluate(bc, bc_size, "safe_math", (const uint8_t *)inputs[k], 8, (uint8_t *)out, sizeof(out)) ||
+            !evaluate(bc, bc_size, "fast_math", (const uint8_t *)inputs[k], 8, (uint8_t *)fast,
+                      sizeof(fast))) {
+            failures++;
+            return;
+        }
+        float want[12];
+        const float x = in[0], y = in[1];
+        want[0] = x * zero;
+        want[1] = x - in[0];
+        want[2] = x / in[0];
+        t = x + y;
+        want[3] = t - y;
+        want[4] = x + zero;
+        want[5] = zero - x;
+        t = x * zero; /* exact, so this is the fused result too */
+        want[6] = t + y;
+        t = y - x;
+        t = t * zero;
+        want[7] = x + t;
+        want[8] = x < y;
+        want[9] = !(x < y);
+        want[10] = (inputs[k][0] & 0x7fffffff) > 0x7f800000;
+        t = x * two;
+        want[11] = t - x;
+        for (unsigned i = 0; i < 12; i++) {
+            uint32_t g, w;
+            memcpy(&g, &out[i], 4);
+            memcpy(&w, &want[i], 4);
+            const bool nans = (g & 0x7fffffff) > 0x7f800000 && (w & 0x7fffffff) > 0x7f800000;
+            if (g == w || nans) continue;
+            fprintf(stderr, "FAIL safe math, x %g, y %g: %s = %g, want %g\n", x, y, ops[i], out[i], want[i]);
+            failures++;
+        }
+        if (fast[0] != 0 || fast[1] != 0) {
+            fprintf(stderr, "FAIL fast math, x %g: x * 0 = %g and x - x = %g are not taken for 0\n", x,
+                    fast[0], fast[1]);
+            failures++;
+        }
+    }
+}
+
+/* short_layout.ll: the offsets a C compiler gives */
+static void check_short_layout(const void *bc, size_t bc_size) {
+    uint32_t in[13], out[3] = {0};
+    const uint32_t want[3] = {104, 106, 111}; /* a[3], b and tail[1][1] are words 4, 6 and 11 */
+    for (unsigned i = 0; i < 13; i++)
+        in[i] = 100 + i;
+    if (!evaluate(bc, bc_size, "short_layout", (const uint8_t *)in, sizeof(in), (uint8_t *)out,
+                  sizeof(out)) ||
+        memcmp(out, want, sizeof(want))) {
+        fprintf(stderr, "FAIL short layout: words %u %u %u, want 104 106 111\n", out[0], out[1], out[2]);
+        failures++;
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: %s AIRDIR\n", argv[0]);
@@ -769,6 +839,10 @@ int main(int argc, char **argv) {
     check_varyings(bc, size);
     size = read_module(argv[1], "fc_float", bc, sizeof(bc));
     check_predicates(bc, size);
+    size = read_module(argv[1], "safe_math", bc, sizeof(bc));
+    check_safe_math(bc, size);
+    size = read_module(argv[1], "short_layout", bc, sizeof(bc));
+    check_short_layout(bc, size);
 
     glsl_type_singleton_decref();
     if (failures)
