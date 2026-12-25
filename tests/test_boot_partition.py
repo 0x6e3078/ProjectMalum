@@ -79,6 +79,20 @@ class TestBootPartition(unittest.TestCase):
         self.assertEqual(receipt["boot_files"], hashes)
         self.assertEqual(set(got), {*hashes, bni.RECEIPT_NAME})
 
+    def test_receipt_on_boot_names_nobody(self) -> None:
+        mine = {"account": "firstname", "hostname": "firstnames-pi", "timezone": "Europe/Berlin", "ip": "10.1.2.3/24"}
+        kept = {"auto_login": False, "ssh_user_key": True}
+        receipt = {"options": {**mine, **kept}, "base": {"options": {**mine, **kept}, "sha256": "0"}}
+        bni.fill_boot(self.image, self.boot, self.root["guid"], receipt)
+        with self.image.open("rb") as f:
+            text = fat32.read_files(f, self.efi["first_lba"] * 512)[bni.RECEIPT_NAME].decode()
+        for word in mine.values():
+            self.assertNotIn(word, text)
+        self.assertEqual((json.loads(text)["options"], json.loads(text)["base"]), (kept, {"options": kept, "sha256": "0"}))
+        self.assertEqual(receipt["options"], {**mine, **kept})  # the one in the cache still has it
+        for none in ({"format": 1}, {"base": None}, {"base": {"options": None}}):
+            self.assertEqual(json.loads(bni.boot_receipt(none)), none)
+
     def test_short_names_are_unique(self) -> None:
         self.fill()
         with self.partition().open("rb") as f:

@@ -388,7 +388,7 @@ def public_key(path: Path) -> str:
         raise usage(f"can't read {path}: {error}") from None
     if "\n" in key or not key.startswith(("ssh-", "ecdsa-", "sk-")):
         raise usage(f"{path} is not a single OpenSSH public key")
-    return key
+    return " ".join(key.split()[:2])  # the comment isn't used: build_nvme_image.read_public_key
 
 
 def choose_target(args, drives: list) -> None:

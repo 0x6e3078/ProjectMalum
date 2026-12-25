@@ -515,13 +515,8 @@ class Screen(events.Reporter):
                 a.hostname = name
             else:
                 self.para("Please use letters, digits and hyphens only.")
-        user = getpass.getuser().lower()
-        try:
-            macos_account.check_name(user)
-        except ValueError:
-            user = "malum"
         while not a.account:
-            name = self.ask("Account name, the one you sign in with", user)
+            name = self.ask("Account name, the one you sign in with", "malum")
             try:
                 macos_account.check_name(name)
                 a.account = name

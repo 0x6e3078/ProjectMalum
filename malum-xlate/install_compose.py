@@ -385,7 +385,7 @@ def boot_partition_files(boot_files: dict, root_guid: str, receipt: dict | None)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
     if receipt is not None:
         receipt["boot_files"] = hashes
-        files[builder.RECEIPT_NAME] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+        files[builder.RECEIPT_NAME] = builder.boot_receipt(receipt)
     return files
 
 

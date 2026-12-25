@@ -225,6 +225,19 @@ def boot_command(template: str, root: str) -> str:
     return template.strip().replace("{root_uuid}", str(uuid.UUID(root)).upper()) + "\n"
 
 
+PERSONAL = ("account", "hostname", "timezone", "ip")
+
+
+def boot_receipt(receipt: dict) -> bytes:
+    """The receipt as it goes on BOOT, which every computer can read and which goes along with an image: without names,
+    time zone and address. The whole one stays in the cache."""
+    public = json.loads(json.dumps(receipt))
+    for part in (public, public.get("base") or {}):
+        for key in PERSONAL:
+            (part.get("options") or {}).pop(key, None)
+    return (json.dumps(public, indent=2, sort_keys=True) + "\n").encode()
+
+
 def fill_boot(image: Path, boot_dir: Path, root_guid: str, receipt: dict | None) -> dict:
     """Write the boot files as FAT32 into the image's EFI partition; returns their SHA-256s.
 
@@ -242,7 +255,7 @@ def fill_boot(image: Path, boot_dir: Path, root_guid: str, receipt: dict | None)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     if receipt is not None:
         receipt["boot_files"] = hashes
-        files[RECEIPT_NAME] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+        files[RECEIPT_NAME] = boot_receipt(receipt)
     with image.open("r+b") as f:
         efi = [p for p in gpt.partitions(f) if p["type"] == EFI_TYPE]
         if len(efi) != 1:
@@ -371,10 +384,11 @@ def copy_cryptex(dmg: Path, dest: Path) -> None:
 
 
 def read_public_key(path: Path) -> str:
+    """The key without its comment, which is usually the name of a person and of their computer."""
     key = path.read_text().strip()
     if "\n" in key or not key.startswith(("ssh-", "ecdsa-", "sk-")):
         sys.exit(f"{path} is not a single OpenSSH public key")
-    return key
+    return " ".join(key.split()[:2])
 
 
 def build_parser() -> argparse.ArgumentParser:

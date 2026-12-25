@@ -277,6 +277,12 @@ class TestProvisionData(unittest.TestCase):
     def disabled(self, name: str = "disabled.plist") -> dict:
         return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd" / name).read_bytes())
 
+    def test_the_comment_of_a_key_stays_at_home(self) -> None:
+        path = self.data / "key.pub"
+        for comment in ("", " firstname@Firstnames-MacBook-Air.local", " My work key"):
+            path.write_text(f"ssh-ed25519 AAAAC3Nz{comment}\n")
+            self.assertEqual(bni.read_public_key(path), "ssh-ed25519 AAAAC3Nz")
+
     def test_ssh_and_static_ip(self) -> None:
         bni.provision_data(self.data, KEY, ipaddress.IPv4Interface("10.0.2.250/24"), "malum", "America/Chicago")
         self.assertEqual(self.disabled(), {"com.apple.WindowServer": True, "com.apple.DumpPanic": True,

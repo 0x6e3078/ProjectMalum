@@ -45,6 +45,8 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
   If an install was stopped while it built the image, use `sudo rm -rf ~/Malum`.
+- Don't pass on an image or a drive with your account in it. It holds your password as a hash that can be guessed at, your
+  public SSH key and Apple's macOS.
 
 Or use a checkout, which builds from what you have there:
 
@@ -452,7 +454,7 @@ shutdown by several seconds. On the Pi, `sudo ./scripts/malum-serial-shell.sh` f
 
 BOOT is a FAT32 partition. Mount it on a Mac or Linux machine to replace the kernel or edit
 `config.txt`. Keep `root=PARTUUID=...` in `cmdline.txt` unchanged. `malum-install.json` records the
-hashes of the files as they were written.
+hashes of the files as they were written. It doesn't hold your account name, computer name, time zone or IP address.
 
 ## NVRAM
 
