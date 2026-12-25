@@ -95,6 +95,8 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
   pictures can look a little softer.
 - Lines that end exactly at the right edge of the picture miss their last pixel. Other lines aren't measured yet.
 - Metal's `fmod` can be slightly off when the first number is more than 4096 times the second.
+- A WebGL page that uses a new depth buffer without clearing it first can draw the wrong picture. We measured this on a
+  Pi with a test page; v0.3.3 has the same code.
 - Textures can't be wider or taller than 7,680 pixels. Safari tells web pages that 16,384 works, so a page that asks for
   more than 7,680 gets an "out of memory" error. v0.3.3 has the same limit in its code; we only measured v0.3.4.
 - Shaders that read 16-bit or signed 8-bit whole numbers from vertex data as floats can get wrong values. We found this
