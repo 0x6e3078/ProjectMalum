@@ -162,7 +162,5 @@ bool addon_view(addon_scanout &out) noexcept;
 ScanoutResult addon_target(uintptr_t owner, addon_scanout &out) noexcept;
 /* Shows the buffer that addon_target() handed out last, and no other. */
 ScanoutResult addon_flip(uintptr_t owner, uint32_t index) noexcept;
-/* The EDID of the monitor on the add-on's card: see addon_slot.h. */
-void addon_monitor(const uint8_t *edid) noexcept;
 
 } // namespace malum::display

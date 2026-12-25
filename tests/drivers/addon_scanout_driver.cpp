@@ -5,26 +5,10 @@
 #include "display_bcm2712.hpp"
 #include "display_scanout.hpp"
 #include "display_scanout_ring.hpp"
-#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
-
-// One add-on build runs on Pectin and on Malum: these are the places in Pectin's addon_slot.h (e84cba85).
-static_assert(sizeof(ADDON_SLOT_MAGIC) == 17u && sizeof(addon_slot) == 32u && offsetof(addon_slot, entry) == 20u);
-static_assert(offsetof(addon_scanout, phys) == 0u && offsetof(addon_scanout, width) == 8u &&
-              offsetof(addon_scanout, height) == 12u && offsetof(addon_scanout, pitch) == 16u &&
-              offsetof(addon_scanout, flip) == 20u && offsetof(addon_scanout, cursor) == 24u &&
-              offsetof(addon_scanout, cursor_x) == 32u && offsetof(addon_scanout, cursor_y) == 36u &&
-              offsetof(addon_scanout, cursor_w) == 40u && offsetof(addon_scanout, cursor_h) == 44u &&
-              offsetof(addon_scanout, cursor_pitch) == 48u && offsetof(addon_scanout, swap) == 56u &&
-              sizeof(addon_scanout) == 64u);
-static_assert(offsetof(addon_host, bytes) == 0u && offsetof(addon_host, name) == 8u &&
-              offsetof(addon_host, kext_lock) == 16u && offsetof(addon_host, scanout_view) == 24u &&
-              offsetof(addon_host, scanout_target) == 32u && offsetof(addon_host, scanout_flip) == 40u &&
-              offsetof(addon_host, scanout_release) == 48u && offsetof(addon_host, monitor) == 56u &&
-              sizeof(addon_host) == 64u);
 
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \

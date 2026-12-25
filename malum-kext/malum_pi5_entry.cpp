@@ -132,10 +132,6 @@ static void addon_release(uintptr_t owner) {
     malum::display::scanout_release(owner);
 }
 
-static void addon_monitor(const uint8_t *edid) {
-    malum::display::addon_monitor(edid);
-}
-
 static const addon_host kAddonHost = {
     .bytes = sizeof(addon_host),
     .reserved = 0,
@@ -145,7 +141,6 @@ static const addon_host kAddonHost = {
     .scanout_target = addon_target,
     .scanout_flip = addon_flip,
     .scanout_release = addon_release,
-    .monitor = addon_monitor,
 };
 
 static void start_addon() noexcept {

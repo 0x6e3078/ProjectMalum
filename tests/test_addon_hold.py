@@ -12,8 +12,7 @@ KEXT = ROOT / "malum-kext"
 FUNCTIONS = ("addon_watching", "tell_hotplug", "resend_hotplug_locked", "send_hotplug", "set_display_blank",
              "offscreen_desktop", "hvs_frame_count", "scanout_busy_locked", "scanout_arm_locked", "scanout_extra",
              "scanout_setup", "scanout_acquire_for_display", "scanout_flip_for_display", "addon_view", "addon_target",
-             "hp_set_connection", "hold_for_addon", "follow_addon", "hp_connect", "addon_stands_in",
-             "poll_dual_connector", "addon_monitor")
+             "hp_set_connection", "hold_for_addon", "follow_addon", "hp_connect", "poll_dual_connector")
 
 
 def function(source: str, name: str) -> str:
@@ -28,18 +27,13 @@ def function(source: str, name: str) -> str:
 class TestAddonHold(unittest.TestCase):
     def test_monitor_comes_and_goes(self) -> None:
         source = (KEXT / "display_bcm2712.cpp").read_text(encoding="utf-8")
-        guards = [re.search(rf"^struct {name} \{{\n.*?^\}};\n", source, re.M | re.S)
-                  for name in ("ModeGuard", "DisplayWatchGuard")]
-        self.assertTrue(all(guards))
-        parts = [g.group(0) for g in guards] + [function(source, name) for name in FUNCTIONS]
-        # what the add-on gets, from its first wrapper to the end of the table
-        entry = (KEXT / "malum_pi5_entry.cpp").read_text(encoding="utf-8")
-        entry = entry[entry.index("static int addon_view("):entry.index("static void start_addon()")]
+        guard = re.search(r"^struct ModeGuard \{\n.*?^\};\n", source, re.M | re.S)
+        self.assertIsNotNone(guard)
+        parts = [guard.group(0)] + [function(source, name) for name in FUNCTIONS]
         with tempfile.TemporaryDirectory() as work:
             subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", work], check=True)
             host = "\n".join(parts).replace("dsb sy", "")  # an Arm instruction
             (Path(work) / "addon_hold.inc").write_text(host, encoding="utf-8")
-            (Path(work) / "addon_entry.inc").write_text(entry, encoding="utf-8")
             exe = Path(work) / "addon_hold"
             subprocess.run(["clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", KEXT, "-I", work,
                             ROOT / "tests/drivers/addon_hold_driver.cpp", "-o", exe], check=True)

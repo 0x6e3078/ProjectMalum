@@ -7,7 +7,6 @@
 #include "display_scanout.hpp"
 #include "display_scanout_ring.hpp"
 #include "vc_mailbox.hpp"
-#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -72,11 +71,7 @@ void kpi_IORegistryEntry_setPropBool(IOService *s, const char *, bool on) noexce
     s->connected = on;
 }
 template <class... A> void klog(const char *, A...) noexcept {}
-IOLock g_dual_lock_memory;
-IOLock *g_dual_lock = nullptr;
-bool g_display_starts = false; // now, and with it comes the lock
 void mem_copy(void *to, const void *from, size_t n) noexcept {
-    if (g_display_starts) g_dual_lock = &g_dual_lock_memory;
     std::memcpy(to, from, n);
 }
 void mem_zero(void *to, size_t n) noexcept {
@@ -190,7 +185,6 @@ uint64_t g_desktop_swap = 0ULL;
 constexpr uint64_t kAddonAwayUs = 30000000ULL;
 uint64_t g_addon_seen_us = 0ULL;
 bool g_addon_holds = false;
-const uint8_t *g_addon_edid = nullptr;
 bool g_dual = true;
 bool dual_displays_published() noexcept {
     return g_dual;
@@ -227,7 +221,6 @@ IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *, IOReturn, uin
 
 // The monitor and the mode setting
 bool g_monitor = false, g_edid_ok = true, g_mode_ok = true;
-uint32_t g_monitor_w = 2560u, g_monitor_h = 1440u;
 bool g_firmware_blanks = false;
 constexpr uint32_t kTimingIdBase = 1u;
 uint32_t g_hp_port = 0u, g_hp_mode_list_gen = 0u, g_display_count = 1u;
@@ -243,7 +236,6 @@ bool hvs_output_running() noexcept {
 }
 bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &t) noexcept {
     CHECK(d.digital_out_state == 0u); // macOS has stopped to present
-    CHECK(!g_dual || g_dual_lock->held);
     CHECK(d.mode_lock->held);         // and chooses no other mode meanwhile
     if (!g_mode_ok) return false;
     d.offscreen = false;
@@ -303,17 +295,6 @@ void head(uint8_t *out) noexcept {
     std::memset(out, 7, 32);
     std::memcpy(out, kHeader, 8);
 }
-void first_timing(uint8_t *edid, uint32_t w, uint32_t h) noexcept {
-    const uint8_t t[8] = {0x56,
-                          0x5e,
-                          static_cast<uint8_t>(w),
-                          0xa0,
-                          static_cast<uint8_t>(w >> 4 & 0xf0u),
-                          static_cast<uint8_t>(h),
-                          0x29,
-                          static_cast<uint8_t>(h >> 4 & 0xf0u)};
-    std::memcpy(edid + 54, t, sizeof(t));
-}
 DdcProbe probe_ddc(uint32_t port, uint8_t out[32], uint32_t *) noexcept {
     if (!display::g_monitor || port) return DdcProbe::kNoAnswer;
     head(out);
@@ -322,19 +303,17 @@ DdcProbe probe_ddc(uint32_t port, uint8_t out[32], uint32_t *) noexcept {
 bool read_ddc_edid_on_port(uint32_t, uint8_t out[kEdidMaxBytes], uint32_t *len, uint32_t *) noexcept {
     std::memset(out, 0, kEdidMaxBytes);
     head(out);
-    first_timing(out, display::g_monitor_w, display::g_monitor_h);
     *len = 128u;
     return display::g_edid_ok;
 }
-bool parse_edid_full(const uint8_t *edid, uint32_t len, EdidMode &m) noexcept {
+bool parse_edid_full(const uint8_t *, uint32_t, EdidMode &m) noexcept {
     m = {};
-    if (len != 128u || !edid[54]) return false;
-    m.width = display::hotplug::edid_width(edid);
-    m.height = display::hotplug::edid_height(edid);
+    m.width = 2560u;
+    m.height = 1440u;
     m.refresh_mhz = 60000u;
     m.timing_count = 1u;
-    m.timings[0].width = static_cast<uint16_t>(m.width);
-    m.timings[0].height = static_cast<uint16_t>(m.height);
+    m.timings[0].width = 2560u;
+    m.timings[0].height = 1440u;
     m.timings[0].pclk_hz = 241500000u;
     m.timings[0].flags = kEdidFlagHasDtd;
     return true;
@@ -361,26 +340,7 @@ bool blank_screen_on_display(uint32_t, bool) noexcept {
 
 namespace malum::display {
 #include "addon_hold.inc"
-void scanout_release(uintptr_t) noexcept {}
-ScanoutResult addon_flip(uintptr_t, uint32_t) noexcept {
-    return ScanoutResult::kBadState;
-}
 } // namespace malum::display
-
-namespace malum {
-constexpr int32_t kIOReturnSuccess = 0, kIOReturnNotReady = 1, kIOReturnBusy = 2, kIOReturnError = 3;
-}
-void *kpi_OSKext_sKextLock = nullptr;
-namespace entry {
-#include "addon_entry.inc"
-}
-
-// An add-on is built apart from the kext, and Pectin's have to run here too.
-static_assert(offsetof(addon_host, bytes) == 0 && offsetof(addon_host, reserved) == 4);
-static_assert(offsetof(addon_host, name) == 8 && offsetof(addon_host, kext_lock) == 16);
-static_assert(offsetof(addon_host, scanout_view) == 24 && offsetof(addon_host, scanout_target) == 32);
-static_assert(offsetof(addon_host, scanout_flip) == 40 && offsetof(addon_host, scanout_release) == 48);
-static_assert(offsetof(addon_host, monitor) == 56 && sizeof(addon_host) == 64);
 
 using namespace malum::display;
 
@@ -405,11 +365,6 @@ void start(bool dual) noexcept {
     g_dual = dual;
     g_monitor = g_reads = g_addon_holds = g_queue_full = g_firmware_blanks = false;
     g_edid_ok = g_mode_ok = true;
-    g_monitor_w = 2560u;
-    g_monitor_h = 1440u;
-    g_dual_lock_memory = {};
-    g_dual_lock = &g_dual_lock_memory;
-    g_addon_edid = nullptr;
     g_addon_seen_us = 0ULL;
     g_messages = g_lists = 0u;
     g_heard = 99u;
@@ -452,14 +407,13 @@ void round() noexcept {
     const uint32_t interval = g_dual ? 1000u : g_mon.poll_interval_ms();
     g_now += interval * 1000ULL;
     addon_scanout out{};
-    if (g_reads) CHECK(entry::kAddonHost.scanout_view(&out));
-    kpi_IOLockLock(g_dual_lock);
+    if (g_reads) CHECK(addon_view(out));
     kpi_IOLockLock(g_notify_lock);
     resend_hotplug_locked();
     kpi_IOLockUnlock(g_notify_lock);
     if (g_dual) {
         poll_dual_connector(g_primary, g_mon, interval);
-        follow_addon(g_mon);
+        follow_addon(g_mon.state);
     } else {
         const ModeGuard guard(g_primary);
         uint8_t raw[32];
@@ -468,7 +422,7 @@ void round() noexcept {
         hotplug::EdidId id{};
         switch (g_mon.on_probe(there, seen, interval)) {
         case hotplug::Event::kNone:
-            follow_addon(g_mon);
+            follow_addon(g_mon.state);
             break;
         case hotplug::Event::kDisconnect:
             if (!hold_for_addon()) hp_set_connection(0u);
@@ -481,7 +435,6 @@ void round() noexcept {
             break;
         }
     }
-    kpi_IOLockUnlock(g_dual_lock);
     CHECK(!g_lock.held && !g_mode_lock.held && !g_notify_lock->held);
     CHECK(g_service.connected == (g_primary.digital_out_state != 0u));
 }
@@ -570,242 +523,6 @@ void failed_monitor(bool dual) noexcept {
     }
 }
 
-// The add-on hands over the EDID of the monitor on its card.
-void card(uint32_t w, uint32_t h, uint8_t serial) noexcept {
-    uint8_t edid[128]{};
-    malum::mbox::head(edid);
-    edid[12] = serial;
-    malum::mbox::first_timing(edid, w, h);
-    CHECK(entry::kAddonHost.bytes == sizeof(addon_host));
-    entry::kAddonHost.monitor(edid);
-    std::memset(edid, 0xee, sizeof(edid)); // it was copied
-}
-bool size(uint32_t w, uint32_t h) noexcept {
-    return g_primary.fb.width == w && g_primary.fb.height == h;
-}
-
-void card_monitor() noexcept {
-    start(true);
-    ask();
-    card(2560u, 1440u, 1u);
-    rounds(20);
-    CHECK(!on() && !g_messages && g_primary.offscreen); // nobody shows the desktop
-    g_reads = true;
-    rounds(3);
-    CHECK(on() && g_addon_holds && size(2560u, 1440u) && !g_primary.offscreen);
-    CHECK(g_messages == 3u && g_heard == 1u && g_connected_at_sleep == 0);
-    addon_scanout out{};
-    CHECK(addon_view(out) && out.width == 2560u && out.height == 1440u && out.pitch == g_primary.fb.stride);
-    CHECK(addon_target(kAddon, out) == ScanoutResult::kUnavailable);
-    rounds(50);
-    CHECK(g_messages == 3u);
-    // the user picks another mode, which is no reason to go back
-    g_primary.fb.width = 1920u;
-    g_primary.fb.height = 1080u;
-    rounds(20);
-    CHECK(size(1920u, 1080u) && g_messages == 3u);
-
-    // another monitor on the card, then none: the desktop keeps its size
-    card(1920u, 1200u, 2u);
-    rounds(3);
-    CHECK(on() && g_addon_holds && size(1920u, 1200u) && g_messages == 5u);
-    entry::kAddonHost.monitor(nullptr);
-    rounds(20);
-    CHECK(on() && g_addon_holds && size(1920u, 1200u) && g_messages == 5u);
-    // one of the same size changes nothing, a wider one does
-    card(1920u, 1200u, 3u);
-    rounds(20);
-    CHECK(on() && g_addon_holds && g_messages == 5u);
-    card(2560u, 1200u, 4u);
-    rounds(3);
-    CHECK(on() && g_addon_holds && size(2560u, 1200u) && g_messages == 7u);
-    card(1920u, 1200u, 5u);
-    rounds(3);
-    CHECK(size(1920u, 1200u) && g_messages == 9u);
-    // the Pi has a second port, which the add-on does not show
-    static IOLock lock;
-    static IOService service;
-    g_secondary.fb_lock = &lock;
-    g_secondary.mfb_instance = &service;
-    g_secondary.port = 1u;
-    g_secondary.secondary = g_secondary.fb_dram = true;
-    hotplug::Monitor second;
-    for (int i = 0; i < 5; ++i)
-        poll_dual_connector(g_secondary, second, 1000u);
-    CHECK(second.state == hotplug::State::kAbsent && g_messages == 9u);
-
-    // a monitor on the Pi takes over and leaves again
-    g_monitor = true;
-    rounds(3);
-    CHECK(on() && !g_addon_holds && size(2560u, 1440u) && g_messages == 11u && !g_mon.stand_in());
-    g_monitor = false;
-    round();
-    g_monitor = true; // it only missed a question
-    rounds(5);
-    CHECK(g_messages == 11u && size(2560u, 1440u));
-    g_monitor = false;
-    rounds(3);
-    CHECK(on() && g_addon_holds && size(1920u, 1200u) && g_messages == 13u);
-    // the same monitor moves from the card to the Pi, and brings the modes of its whole EDID
-    entry::kAddonHost.monitor(g_primary.edid_raw);
-    g_monitor = true;
-    rounds(3);
-    CHECK(on() && !g_addon_holds && !g_mon.stand_in());
-    g_monitor = false;
-    card(1920u, 1200u, 2u);
-    rounds(3);
-    CHECK(on() && g_addon_holds && size(1920u, 1200u));
-
-    // the add-on stops: macOS hears it once
-    const unsigned before = g_messages;
-    g_reads = false;
-    rounds(27);
-    CHECK(on());
-    rounds(8);
-    CHECK(!on() && !g_addon_holds && g_messages == before + 1u && g_heard == 0u);
-    g_reads = true;
-    round();
-    CHECK(on() && g_addon_holds && size(1920u, 1200u) && g_messages == before + 2u);
-}
-
-// A pulled cable, with a monitor of the same size on the card: nothing happens.
-void same_size() noexcept {
-    start(true);
-    ask();
-    g_reads = g_monitor = true;
-    card(2560u, 1440u, 1u);
-    rounds(3);
-    CHECK(on() && !g_addon_holds && g_messages == 3u);
-    const uint32_t gen = g_primary.fb_phys_gen;
-    g_monitor = false;
-    rounds(20);
-    CHECK(on() && g_addon_holds && g_messages == 3u && g_primary.fb_phys_gen == gen);
-}
-
-// An EDID that cannot be used: the desktop comes back as it was.
-void unusable_card() noexcept {
-    // no EDID at all
-    start(true);
-    ask();
-    g_reads = true;
-    uint8_t zero[128]{};
-    entry::kAddonHost.monitor(zero);
-    rounds(10);
-    CHECK(on() && g_addon_holds && size(1920u, 1080u) && g_messages == 1u && g_primary.offscreen);
-    // one without modes
-    malum::mbox::head(zero);
-    entry::kAddonHost.monitor(zero);
-    rounds(2);
-    CHECK(on() && g_messages == 3u); // at once
-    rounds(10);
-    CHECK(on() && g_addon_holds && size(1920u, 1080u) && g_messages == 3u && !g_primary.has_edid);
-    frame();
-    // a mode that cannot be set, before the first monitor and after one
-    for (const bool monitor : {false, true}) {
-        start(true);
-        ask();
-        g_reads = true;
-        g_monitor = monitor;
-        rounds(4);
-        g_monitor = false;
-        rounds(4);
-        CHECK(on() && g_addon_holds && g_primary.has_edid == monitor);
-        const auto was = g_primary.fb;
-        uint8_t edid[128];
-        std::memcpy(edid, g_primary.edid_raw, sizeof(edid));
-        const unsigned messages = g_messages;
-        g_mode_ok = false;
-        card(3840u, 2160u, 1u);
-        rounds(10);
-        CHECK(on() && g_addon_holds && size(was.width, was.height) && g_messages == messages + 2u);
-        CHECK(g_primary.has_edid == monitor && g_primary.edid_len == (monitor ? 128u : 0u));
-        CHECK(!monitor || (!std::memcmp(edid, g_primary.edid_raw, sizeof(edid)) &&
-                           g_primary.edid_mode.width == was.width));
-        if (!monitor) frame();
-        // the next one works
-        g_mode_ok = true;
-        card(1920u, 1200u, 2u);
-        rounds(3);
-        CHECK(on() && g_addon_holds && size(1920u, 1200u));
-    }
-}
-
-// A monitor on the Pi that cannot be driven, while there is one on the card.
-void failed_monitor_and_card() noexcept {
-    for (const bool other_size : {false, true}) {
-        start(true);
-        ask();
-        g_reads = true;
-        card(2560u, 1440u, 1u);
-        rounds(3);
-        CHECK(on() && size(2560u, 1440u));
-        g_monitor_w = 1920u;
-        g_monitor_h = 1200u;
-        g_mode_ok = false;
-        g_monitor = true;
-        rounds(4);
-        CHECK(!on() && !g_addon_holds && g_primary.edid_mode.width == 2560u);
-        // it leaves: the desktop is back, also if the card has another monitor by now that fails too
-        if (other_size) card(3840u, 2160u, 2u);
-        g_monitor = false;
-        rounds(6);
-        CHECK(on() && g_addon_holds && size(2560u, 1440u));
-        // or works
-        g_mode_ok = true;
-        card(3840u, 2160u, 3u);
-        rounds(3);
-        CHECK(on() && g_addon_holds && size(3840u, 2160u));
-        // The monitor works at a later try: in its own mode, not in the one of the card's.
-        g_mode_ok = false;
-        g_monitor = true;
-        rounds(12);
-        CHECK(!on());
-        g_mode_ok = true;
-        rounds(6);
-        CHECK(on() && !g_addon_holds && size(1920u, 1200u));
-    }
-}
-
-// The firmware drives a monitor that never gave an EDID: it keeps its picture. Without an output, as with
-// malum_hotplug=2 and an empty port, the card's size counts.
-void silent_monitor() noexcept {
-    for (const bool there : {true, false}) {
-        start(true);
-        ask();
-        g_reads = true;
-        g_primary.offscreen = !there;
-        g_primary.digital_out_state = 1u;
-        g_service.connected = true;
-        g_client.known.learned(1u);
-        g_mon.boot(true, false, {});
-        card(2560u, 1440u, 1u);
-        rounds(10);
-        CHECK(on() && g_addon_holds != there && size(there ? 1920u : 2560u, there ? 1080u : 1440u));
-    }
-}
-
-// The add-on starts before the display, which makes the lock.
-void early_card() noexcept {
-    start(true);
-    g_dual_lock = nullptr;
-    g_display_starts = true;
-    card(2560u, 1440u, 1u);
-    g_display_starts = false;
-    CHECK(g_addon_edid && !g_dual_lock->held);
-    card(2560u, 1440u, 1u);
-    CHECK(!g_dual_lock->held);
-}
-
-// With one connector (malum_dual_hdmi=0) the desktop keeps its size.
-void card_with_one_connector() noexcept {
-    start(false);
-    ask();
-    g_reads = true;
-    card(2560u, 1440u, 1u);
-    rounds(20);
-    CHECK(on() && g_addon_holds && size(1024u, 768u) && g_messages == 1u);
-}
-
 void missed_messages() noexcept {
     // armed after the change it did not see
     start(true);
@@ -856,13 +573,6 @@ int main() {
         empty_start(dual);
         failed_monitor(dual);
     }
-    card_monitor();
-    same_size();
-    unusable_card();
-    failed_monitor_and_card();
-    silent_monitor();
-    early_card();
-    card_with_one_connector();
     missed_messages();
     refused_power_off();
     std::puts("add-on hold: ok");

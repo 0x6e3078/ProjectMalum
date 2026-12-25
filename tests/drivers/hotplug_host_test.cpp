@@ -242,42 +242,6 @@ static void test_monitor_port_change() {
     CHECK("HDMI1 remains connected", probe(m, true, hdmi1) == Event::kNone);
 }
 
-/* The monitor on an add-on's card stands in for one on this port. */
-static void test_stand_in() {
-    uint8_t edid[128];
-    make_head(edid, 0x5b11, 7u);
-    // 2560x1440, as in bytes 54 to 71 of a monitor's EDID
-    static const uint8_t timing[] = {0x56, 0x5e, 0x00, 0xa0, 0xa0, 0xa0, 0x29, 0x50};
-    memcpy(edid + 54, timing, sizeof timing);
-    CHECK("width of the first timing", edid_width(edid) == 2560u);
-    CHECK("height of the first timing", edid_height(edid) == 1440u);
-
-    const EdidId card = edid_id_from(edid, kStandInPorts), here = edid_id_from(edid, 0u);
-    Monitor m;
-    m.boot(false, false, kNone);
-    CHECK("no monitor is no stand-in", !m.stand_in());
-    CHECK("stand-in seen once", probe(m, true, card) == Event::kNone);
-    CHECK("stand-in connects", probe(m, true, card) == Event::kConnect);
-    m.connected(card);
-    CHECK("the card's monitor stands in", m.stand_in());
-    CHECK("it stays", probe(m, true, card) == Event::kNone);
-    make_head(edid, 0x5b11, 8u);
-    const EdidId resized = edid_id_from(edid, kStandInPorts);
-    CHECK("another identity, seen once", probe(m, true, resized) == Event::kNone);
-    CHECK("another identity is another size", probe(m, true, resized) == Event::kChanged);
-    m.connected(card);
-    CHECK("the same monitor on the Pi's port, seen once", probe(m, true, here) == Event::kNone);
-    CHECK("the same monitor on the Pi's port is another one", probe(m, true, here) == Event::kChanged);
-    m.connected(here);
-    CHECK("a real monitor is no stand-in", !m.stand_in());
-    CHECK("one missed answer keeps the real one",
-          probe(m, true, card) == Event::kNone && probe(m, true, here) == Event::kNone && !m.stand_in());
-    m.connected(card);
-    for (unsigned i = 1; i < Monitor::kRemoveConfirm; ++i)
-        (void)probe(m, false);
-    CHECK("gone with the add-on", probe(m, false) == Event::kDisconnect && !m.stand_in());
-}
-
 /* Monitor answers but the firmware gives no framebuffer: retries every 5 s. */
 static void test_no_scanout_retry() {
     Monitor m;
@@ -424,7 +388,6 @@ int main() {
     test_firmware_display_without_ddc();
     test_monitor_swap();
     test_monitor_port_change();
-    test_stand_in();
     test_no_scanout_retry();
     test_boot_edid_but_no_fb();
     test_modes();

@@ -231,8 +231,7 @@ bool g_secondary_prepared = false;
 // From Pectin PR #48 (github.com/Cosmo/pectin/pull/48) by Jeff Geerling, MIT, as are hold_for_addon() and follow_addon().
 constexpr uint64_t kAddonAwayUs = 30000000ULL;
 uint64_t g_addon_seen_us = 0ULL;
-bool g_addon_holds = false;            // no monitor, but connected for macOS because of the add-on
-const uint8_t *g_addon_edid = nullptr; // first block, of the monitor on the add-on's card; under g_dual_lock
+bool g_addon_holds = false; // no monitor, but connected for macOS because of the add-on
 
 bool addon_watching() noexcept {
     const uint64_t seen = __atomic_load_n(&g_addon_seen_us, __ATOMIC_ACQUIRE);
@@ -4302,10 +4301,9 @@ bool hold_for_addon() noexcept {
 }
 
 // Connects a display without a monitor when an add-on starts showing it, until it stops.
-void follow_addon(const hotplug::Monitor &monitor) noexcept {
-    if (monitor.state == hotplug::State::kConnected)
-        __atomic_store_n(&g_addon_holds, monitor.stand_in(), __ATOMIC_RELEASE);
-    if (monitor.state != hotplug::State::kAbsent) return;
+void follow_addon(hotplug::State state) noexcept {
+    if (state == hotplug::State::kConnected) __atomic_store_n(&g_addon_holds, false, __ATOMIC_RELEASE);
+    if (state != hotplug::State::kAbsent) return;
     const bool watched = addon_watching();
     const bool connected = __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u;
     if (watched == g_addon_holds || (watched && connected)) return;
@@ -4597,25 +4595,11 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
     return true;
 }
 
-// With no monitor here, the one on the add-on's card stands in for it: this port runs at its size with nothing
-// plugged in. Not when the desktop has that size already, so that pulling a cable changes nothing.
-bool addon_stands_in(const DisplayState &d, const hotplug::Monitor &monitor) noexcept {
-    const uint8_t *e = g_addon_edid;
-    if (d.secondary || !e || !d.fb_dram || !addon_watching() || !hdmi_kms::is_supported()) return false;
-    // A monitor that has shown the picture since the start, but never gave an EDID, may well be there.
-    if (monitor.state == hotplug::State::kConnected && !monitor.ddc_seen && !d.offscreen) return false;
-    return monitor.stand_in() || hotplug::edid_width(e) != d.fb.width ||
-           hotplug::edid_height(e) != d.fb.height;
-}
-
 void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t interval) noexcept {
     uint8_t head[32];
     const bool present = mbox::probe_ddc(d.port, head) == mbox::DdcProbe::kEdid;
-    const bool stand_in = !present && addon_stands_in(d, monitor);
-    const uint32_t id_port = d.port + (stand_in ? hotplug::kStandInPorts : 0u);
-    const auto id = present || stand_in ? hotplug::edid_id_from(stand_in ? g_addon_edid : head, id_port)
-                                        : hotplug::EdidId{};
-    const auto event = monitor.on_probe(present || id.valid, id, interval);
+    const auto id = present ? hotplug::edid_id_from(head, d.port) : hotplug::EdidId{};
+    const auto event = monitor.on_probe(present, id, interval);
     if (event == hotplug::Event::kNone) return;
     ModeGuard mode_guard(d);
     auto *service = static_cast<IOService *>(d.mfb_instance);
@@ -4627,24 +4611,18 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", false);
         malum::hdmi_audio::invalidate_link(d.port);
         send_hotplug(d, 0u);
-        if (held) __atomic_store_n(&g_addon_holds, false, __ATOMIC_RELEASE);
         if (event == hotplug::Event::kDisconnect) return;
-        if (held) kpi_IOSleep(1000u);
+        if (held) {
+            __atomic_store_n(&g_addon_holds, false, __ATOMIC_RELEASE);
+            kpi_IOSleep(1000u);
+        }
     }
 
-    const auto failed = [&]() noexcept {
-        monitor.scanout_failed(id);
-        if (!stand_in) return;
-        g_addon_edid = nullptr; // follow_addon() connects the desktop again, at its old size
-        monitor.disconnected();
-    };
     uint8_t raw[mbox::kEdidMaxBytes];
     uint32_t len = 0u;
     mbox::EdidMode mode;
-    if (stand_in) mem_copy(raw, g_addon_edid, len = 128u);
-    if ((!stand_in && !mbox::read_ddc_edid_on_port(d.port, raw, &len)) ||
-        !mbox::parse_edid_full(raw, len, mode)) {
-        failed();
+    if (!mbox::read_ddc_edid_on_port(d.port, raw, &len) || !mbox::parse_edid_full(raw, len, mode)) {
+        monitor.scanout_failed(id);
         return;
     }
 
@@ -4658,9 +4636,6 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         const uint32_t old_w = d.fb.width;
         const uint32_t old_h = d.fb.height;
         const bool was_kms = d.kms_active;
-        uint8_t old_raw[mbox::kEdidMaxBytes];
-        const uint32_t old_len = d.has_edid ? d.edid_len : 0u;
-        mem_copy(old_raw, d.edid_raw, old_len);
         mem_copy(d.edid_raw, raw, len);
         mem_copy(&d.edid_mode, &mode, sizeof(mode));
         d.edid_len = len;
@@ -4695,14 +4670,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
             kms_ok = kms_apply_mode(d, fb_t);
         }
         if (!kms_ok) {
-            // The mode that is left is the old monitor's. With the new EDID kept, the next try would take the one
-            // for the other's, and the desktop that comes back for an add-on would have the wrong EDID.
-            if (g_addon_edid) {
-                mem_copy(d.edid_raw, old_raw, old_len);
-                d.edid_len = old_len;
-                d.has_edid = old_len && mbox::parse_edid_full(d.edid_raw, old_len, d.edid_mode);
-            }
-            failed();
+            monitor.scanout_failed(id);
             return;
         }
         if (!d.cursor_memory.valid() || !d.hvs_cursor_ready) {
@@ -4725,7 +4693,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
                                 plane.width == d.fb.width && plane.height == d.fb.height;
         kpi_IOLockUnlock(d.fb_lock);
         if (!has_buffer) {
-            failed();
+            monitor.scanout_failed(id);
             return;
         }
         mem_copy(d.edid_raw, raw, len);
@@ -4737,17 +4705,16 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
     __atomic_store_n(&d.digital_out_state, 1u, __ATOMIC_RELEASE);
     kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", true);
     audio_sink_ready(d.port, raw, len);
-    monitor.connected(hotplug::edid_id_from(raw, id_port));
+    monitor.connected(hotplug::edid_id_from(raw, d.port));
     send_hotplug(d, 1u);
 }
 
 struct DisplayWatchGuard {
-    IOLock *const lock = g_dual_lock; // an add-on may come here before the display has started
     DisplayWatchGuard() noexcept {
-        if (lock) kpi_IOLockLock(lock);
+        if (g_dual_lock) kpi_IOLockLock(g_dual_lock);
     }
     ~DisplayWatchGuard() {
-        if (lock) kpi_IOLockUnlock(lock);
+        if (g_dual_lock) kpi_IOLockUnlock(g_dual_lock);
     }
 };
 
@@ -4786,7 +4753,7 @@ void hp_thread(void *) noexcept {
             }
             poll_dual_connector(g_primary, per_port[g_primary.port], interval);
             poll_dual_connector(g_secondary, per_port[g_secondary.port], interval);
-            follow_addon(per_port[g_primary.port]);
+            follow_addon(per_port[g_primary.port].state);
             continue;
         }
         hotplug::EdidId seen{};
@@ -4802,7 +4769,7 @@ void hp_thread(void *) noexcept {
         }
         const hotplug::Event ev = g_mon.on_probe(answered, seen, interval);
         if (ev == hotplug::Event::kNone) {
-            follow_addon(g_mon);
+            follow_addon(g_mon.state);
             continue;
         }
         if (ev != hotplug::Event::kRetry || g_hp_quiet_logs < 6u) {
@@ -4855,13 +4822,6 @@ void hp_thread(void *) noexcept {
 }
 
 } // namespace
-
-void addon_monitor(const uint8_t *edid) noexcept {
-    static uint8_t copy[128];
-    DisplayWatchGuard guard;
-    if (edid) mem_copy(copy, edid, sizeof(copy));
-    g_addon_edid = edid ? copy : nullptr;
-}
 
 void start_hotplug_monitor(uint32_t mode_arg, bool edid_from_ddc, uint32_t ddc_port,
                            bool firmware_port_known) noexcept {
