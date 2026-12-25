@@ -27,8 +27,8 @@ On an Apple silicon Mac, paste this line into Terminal:
 curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 ```
 
-**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
-and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+**The installer is new.** Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts over the
+network. Nobody has started a Pi from a card the installer made yet, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
@@ -45,7 +45,9 @@ asks for the drive, a name and an account, shows the whole plan and starts only 
   bell and a notification call you when it's time, and again at the end or after an error.
 - The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
 - Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
-  If an install was stopped while it built the image, use `sudo rm -rf ~/Malum`.
+  If an install of v0.3.3 or older was stopped while it built the image, use `sudo rm -rf ~/Malum`.
+- If the installer was stopped by a power failure or a forced quit, delete `~/Malum` or build a new image: a folder
+  with your new account's password or its hash can be left there.
 - Don't pass on an image or a drive with your account in it. It holds your password as a hash that can be guessed at, your
   public SSH key and Apple's macOS.
 

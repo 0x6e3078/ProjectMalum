@@ -94,7 +94,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
 | Storage | macOS starts from an SD card. NVMe is in too: up to 63 commands at once, host memory buffer, and PCIe Gen 2, or Gen 3 with one line in `config.txt`. [Pectin](https://github.com/Cosmo/pectin) reads at over 500 MB/s with a similar driver. We don't have a drive to test Malum's with, so [tell us your number](https://github.com/Cam396/ProjectMalum/issues/new). |
-| Start over the network | macOS can come from another computer over Ethernet. One Pi 5 has reached the desktop that way, once. We're still testing it. |
+| Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
@@ -133,8 +133,8 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB download, plus the time to write the card.
 
-**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
-and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+**The installer is new.** Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts over the
+network. Nobody has started a Pi from a card the installer made yet, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.

@@ -44,7 +44,7 @@ first page. If the page stays blank, open it again. Google Maps draws the map, b
 | USB | Works | Keyboards, mice, hubs and drives. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
 | NVMe | Built in, not measured | Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
-| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet (`malum_netdisk=2`). One Pi 5 has reached the desktop that way, once. |
+| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet. That needs one extra setting, `malum_netdisk=2`. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts this way. Nobody has started a Pi from a card the installer made yet. |
 
 ### If Wi-Fi doesn't join after a start
 
@@ -72,7 +72,7 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 
 | Feature | Status | Notes |
 |---|---|---|
-| Boards with 4 or 16 GB of RAM | 16 GB: works on one board. 4 GB: untested | Malum finds the size at startup. [ZoidCTF](https://github.com/Cam396/ProjectMalum/pull/53) tried it on a 16 GB Pi 500+, where macOS shows 14.93 GB. Our own board has 8 GB, and this detection hasn't run on it yet. We know of no test on a 4 GB board. 1 GB and 2 GB boards aren't supported. |
+| Boards with 4 or 16 GB of RAM | 16 GB: works on one board. 4 GB: untested | Malum finds the size at startup. [ZoidCTF](https://github.com/Cam396/ProjectMalum/pull/53) tried it on a 16 GB Pi 500+, where macOS shows 14.93 GB. On our own 8 GB board it found the right size in five starts out of five. We know of no test on a 4 GB board. 1 GB and 2 GB boards aren't supported. |
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
@@ -89,14 +89,16 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - The desktop can stop for up to about two and a half seconds and then carry on, mostly the first time something opens.
   Versions before v0.3.0 could stop for up to half a minute.
 - Metal shaders that read the vertex or instance number, but not their first vertex input, can draw the wrong picture.
-- Metal shaders that read memory in a loop can get wrong values after it when their threads leave the loop at
-  different times. We don't know of an app where this shows.
-- Programs that count visible pixels (occlusion queries, used by some games and WebGL 2 pages) can cause wrong drawing
-  afterwards, also in other apps, even after the program has quit. Restarting the Pi clears it. Jeff Geerling found this
-  while adding occlusion queries to Pectin, and our code has the same fault. We haven't seen it happen on Malum.
 - An app can hang or crash if the code it runs at the end of a GPU job needs a lock or queue that the app is still
   holding while it starts that job. We haven't seen this in an app yet.
-- Metal's bicubic texture filter is drawn as linear.
+- Some apps ask for extra-smooth (bicubic) scaling of pictures. Malum uses normal smooth scaling there, so enlarged
+  pictures can look a little softer.
+- Lines that end exactly at the right edge of the picture miss their last pixel. Other lines aren't measured yet.
+- Metal's `fmod` can be slightly off when the first number is more than 4096 times the second.
+- Textures can't be wider or taller than 7,680 pixels. Safari tells web pages that 16,384 works, so a page that asks for
+  more than 7,680 gets an "out of memory" error. v0.3.3 has the same limit in its code; we only measured v0.3.4.
+- Shaders that read 16-bit or signed 8-bit whole numbers from vertex data as floats can get wrong values. We found this
+  by reading the code and haven't seen it happen yet.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
