@@ -313,8 +313,11 @@ def download_ipsw(cache: Path) -> Path:
         events.CURRENT.info(STEP, f"Downloading macOS {VERSION} ({BUILD}), {need / 1e9:.1f} GB to go. "
                             "Interrupting is safe; the next run resumes.")
         fetch(IPSW_URL, part, IPSW_BYTES, "Downloading the IPSW")
-    if part.stat().st_size != IPSW_BYTES or not verified(part, IPSW_DIGEST, "IPSW"):
-        raise MediaError(f"{part} does not match the pinned SHA-256. Delete it and run again")
+    if part.stat().st_size != IPSW_BYTES:
+        raise MediaError("the download of macOS ended too early. Run the same command to resume")
+    if not verified(part, IPSW_DIGEST, "IPSW"):
+        part.unlink()  # going on with it could never work
+        raise MediaError("the downloaded macOS was damaged, so it was removed. Run the same command to download it again")
     publish(part, final, IPSW_DIGEST)
     return final
 

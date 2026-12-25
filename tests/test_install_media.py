@@ -151,6 +151,18 @@ class TestIpswChecks(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaError, "not a partial download"):
             media.download_ipsw(self.cache)
 
+    def test_a_damaged_download_does_not_stay_in_the_way(self) -> None:
+        part = media.ipsw_path(self.cache).with_name(media.IPSW_NAME + ".part")
+        part.parent.mkdir(parents=True)
+        for size, kept in ((media.IPSW_BYTES - 1, True), (media.IPSW_BYTES, False)):
+            with part.open("wb") as f:
+                f.truncate(size)
+            with mock.patch.object(media, "fetch"), mock.patch.object(media, "verified", return_value=False), \
+                    mock.patch.object(media.shutil, "disk_usage", return_value=mock.Mock(free=10 ** 12)), \
+                    self.assertRaisesRegex(media.MediaError, "Run the same command"):
+                media.download_ipsw(self.cache)
+            self.assertEqual(part.exists(), kept)
+
     def test_manifest_must_match_the_pin(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:

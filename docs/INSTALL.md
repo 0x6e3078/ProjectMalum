@@ -433,8 +433,26 @@ Results carry this `data`:
 
 ## First boot
 
-Put the drive in the Pi and power it on. The Pi 5 firmware loads `kernel_2712.img` from BOOT. If
-more than one drive is connected, the
+Put the drive in the Pi, connect the monitor, a keyboard and a mouse, and then the power. White text runs over the
+screen, then the sign-in window or the desktop appears. The first start is the slow one, because macOS sets itself up.
+Give it 20 minutes and don't switch the Pi off before that. Later starts are quicker.
+
+If it doesn't get that far:
+
+- **Black from the start, no text at all:** the Pi isn't starting from the drive, or the monitor gets no picture. Unplug
+  the power, push the card in again, connect the monitor to the HDMI port next to the power socket and switch it on
+  first. Take out other cards, sticks and SSDs. The Pi's own start screen, with a raspberry on it, means that it found
+  nothing it can start from.
+- **The text stops, or the screen goes black after it:** wait until the 20 minutes are over. Then unplug the HDMI cable
+  and plug it in again, which has brought a picture back before. If that doesn't help, unplug the power and start once more.
+- **It still doesn't start:** write the drive again (the installer keeps its downloads), and if that's no better,
+  [tell us](https://github.com/Cam396/ProjectMalum/issues/new) what you see. A photo of the last text helps most.
+
+**Going back:** choose Shut Down in the Apple menu, take the drive out and put your old card in. Malum only lives on its
+drive and changes nothing on the Pi itself. To use the drive for something else, erase it with Disk Utility or
+Raspberry Pi Imager.
+
+The Pi 5 firmware loads `kernel_2712.img` from BOOT. If more than one drive is connected, the
 [boot order](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#BOOT_ORDER)
 in the bootloader configuration decides which one starts. The installer does not change it.
 
@@ -496,7 +514,8 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
   A locked card or a Mac that a company manages can give the same error.
 - `writing <disk> failed`: run the same command again. The composed or built image is reused.
-- A checksum mismatch on the IPSW, an image or the base: delete that file and its `.verified` file
+- `the downloaded macOS was damaged`: the installer has removed it, and the same command downloads it again.
+- A checksum mismatch on an IPSW you gave it, an image or the base: delete that file and its `.verified` file
   and run again, or copy the base again.
 - `sudo needs a password and there's no terminal`: run `sudo -v` first.
 

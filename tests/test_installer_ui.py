@@ -340,7 +340,9 @@ class TestScreens(Folder):
         run.to("verify")
         run.screen.done("write", "Wrote it", verified=True)
         run.take()
-        run.screen.result(0, "Done")
+        with mock.patch.multiple(ui.Screen, downloads=lambda self: 42.8e9,
+                                 cleaner=lambda self: "~/Malum/v0.3.4/malum-install --clean all"):
+            run.screen.result(0, "Done")
         keep("finished", run)
         for name, step, env in (("refused by macOS", None, {"__CFBundleIdentifier": "com.apple.Terminal"}),
                                 ("refused while writing", "write", {"__CFBundleIdentifier": "com.mitchellh.ghostty"}),
@@ -425,6 +427,90 @@ class TestScreens(Folder):
             self.assertIn(title, text)
             self.assertIn(detail, text)
             self.assertIn("No drive was touched", text)
+
+    def answers(self, run: Run, text: str):
+        """The answers of a person at the questions."""
+        return mock.patch.object(sys, "stdin", io.StringIO(text))
+
+    def test_choosing_a_drive(self) -> None:
+        run = self.run_of()
+        run.args.disk = None
+        small = [("disk0", "internal disk"), ("disk5", "smaller than 32 GB"), ("disk6", "read-only")]
+        with mock.patch.object(drv, "drives", side_effect=[([], small), ([], small), ([DRIVE], small), ([DRIVE], small)]), \
+                self.answers(run, "\n\ndisk5\ndisk4\n"):
+            run.screen.choose_drive([])
+        self.assertEqual(run.args.disk, "disk4")
+        text = " ".join(words(run.take()).split())
+        self.assertIn("disk0 (built into this computer); disk5 (too small, it has to be 32 GB or more); disk6 (read-only)",
+                      text)
+        self.assertEqual((text.count("Connect the SD card for the Pi now"), text.count("Still no drive to write to")), (1, 1))
+        self.assertEqual(text.count("That isn't one of the choices."), 1)
+        for reason in run.screen.WHY_NOT:  # the reasons are install_drive's
+            self.assertIn(f'"{reason}"', Path(drv.__file__).read_text())
+
+    def test_the_questions_suggest_nothing_personal(self) -> None:
+        home = self.dir / "home"
+        (home / ".ssh").mkdir(parents=True)
+        (home / ".ssh/id_ed25519.pub").write_text("ssh-ed25519 AAAA firstname@macbook\n")
+        run = self.run_of()
+        run.args.account = run.args.hostname = None
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USER": "firstname", "LOGNAME": "firstname"}), \
+                mock.patch.object(ui.getpass, "getpass", return_value="correct horse"), self.answers(run, "\n\n\ny\n"):
+            run.screen.ask_names()
+        self.assertEqual((run.args.hostname, run.args.account, run.args.auto_login), ("malum", "malum", False))
+        self.assertEqual(run.args.ssh_key, home / ".ssh/id_ed25519.pub")
+        self.assertNotIn("firstname", run.take())
+
+    def test_the_plan_says_when_the_password_is_needed(self) -> None:
+        run = self.run_of()
+        run.show()
+        names = [s.key for s in run.screen.steps]
+        self.assertIn(f"once, before step {names.index('build') + 1},", " ".join(words(run.take()).split()))
+        run = self.run_of(reuse=object())
+        run.show()
+        names = [s.key for s in run.screen.steps]
+        self.assertIn(f"once, before step {names.index('write') + 1},", " ".join(words(run.take()).split()))
+        run = self.run_of(drive=None)
+        run.screen.plan(run.args, run.plan, "compose")
+        self.assertNotIn("password", run.take())
+
+    def test_a_download_that_broke_off_in_words(self) -> None:
+        url = "https://updates.cdn-apple.com/2026/x.ipsw"
+        for error, want in (
+                (f"the download of {url} stopped, and there was no connection for 15 min (curl exit 6). Run the same "
+                 "command to resume", "There was no connection to updates.cdn-apple.com for 15 minutes"),
+                (f"the download of {url} stopped (curl exit 22, HTTP 403). Run the same command to resume",
+                 "The download from updates.cdn-apple.com stopped (curl exit 22, HTTP 403)")):
+            self.assertEqual(ui.in_words(error), want)
+        run = self.run_of()
+        run.to("ipsw")
+        run.take()
+        run.screen.result(events.MEDIA, f"the download of {url} stopped, and there was no connection for 15 min (curl exit "
+                          "6). Run the same command to resume")
+        text = " ".join(re.sub(f"[{BLOCKS}]", "", words(run.take())).split())
+        for part in ("There was no connection to updates.cdn-apple.com for 15 minutes.", "wasn't touched",
+                     "The download continues where it stopped."):
+            self.assertIn(part, text)
+
+    def test_the_end_says_how_to_delete_the_downloads(self) -> None:
+        for folder in ("ipsw", "images", "work"):
+            (self.dir / "cache" / folder).mkdir(parents=True)
+            (self.dir / "cache" / folder / "x").write_bytes(b"x" * 100000)
+        run = self.run_of()
+        run.to("verify")
+        blocks = (self.dir / "cache/ipsw/x").stat().st_blocks * 512
+        self.assertEqual(run.screen.downloads(), 2 * blocks)
+        run.screen.result(0, "Done")
+        self.assertNotIn("--clean", run.take())  # next to nothing is there
+        run = self.run_of()
+        run.to("verify")
+        run.take()
+        with mock.patch.object(run.screen, "downloads", return_value=43e9):
+            run.screen.result(0, "Done")
+        line = next(x.strip() for x in run.take().splitlines() if "--clean" in x)
+        args = mi.build_parser().parse_args(line.split()[1:])
+        self.assertEqual((args.command, args.clean, args.disk, args.out), ("install", "all", None, None))
+        self.assertEqual(args.cache, run.args.cache)
 
     def test_system_errors_in_words(self) -> None:
         self.assertIn("unplugged", ui.in_words("install_drive: [Errno 6] Device not configured: '/dev/rdisk4'"))
@@ -542,7 +628,7 @@ class TestScreens(Folder):
             text = run.take()
             self.assertEqual(text.count("The picture had a problem. The installation goes on without it."), 1, broken)
             self.assertIn("Read it back and compare", text)
-            self.assertIn("Checking the card. Don't remove it yet.", text)
+            self.assertIn("Checking the drive. Don't remove it yet.", text)
             self.assertEqual(text.count("Reading the drive back: "), 0 if broken[1] == "now" else 4, broken)
             self.assertIn("Traceback", log.getvalue())
             run.screen.done("write", "Wrote it", verified=True)
@@ -553,7 +639,7 @@ class TestScreens(Folder):
         run = self.run_of(speak=True)
         run.to("verify")
         text = " ".join(run.take().split())
-        self.assertIn("Written, 2 min. Checking the card next, don't remove it yet. Step", text)
+        self.assertIn("Written, 2 min. Checking the drive next, don't remove it yet. Step", text)
         self.assertEqual(text.count("don't remove it yet"), 1)
         run.screen.done("write", "Wrote it", verified=True)
         text += run.take()
@@ -928,7 +1014,7 @@ class TestSudo(Folder):
     def test_asks_only_when_needed(self) -> None:
         log = self.dir / "calls"
         sudo = self.dir / "sudo"
-        ask = "-v -p   Password for this computer: "
+        ask = "-v -p " + ui.SUDO_PROMPT
         for works, want in ((0, ["-n true"]), (1, ["-n true", ask]), (2, ["-n true", ask, ask])):  # 2: too late once
             log.write_text("")
             sudo.write_text(textwrap.dedent(f"""\

@@ -4,13 +4,13 @@
           ██▀▀          Welcome to Malum
     ▄▄███▄▄▄▄███▄▄
   ▄████████████████▄    This makes a drive for your Raspberry Pi 5
-  ██▀████████████▀██    that starts macOS.
+  ██▀████████████▀██    that starts macOS. You need the 8 GB model, the
+  █████▀██████▀█████    only one we've tested.
   █████▀██████▀█████
-  █████▀██████▀█████    A few questions first. Then you see the whole
-  ██████▀▀▀▀▀▀██████    plan, and nothing happens until you agree.
-  ▀█▀████████████▀█▀
-   ▀██████████▀▀██▀     Ctrl-C stops at any time.
-     ▀████▀▀████▀
+  ██████▀▀▀▀▀▀██████    A few questions first. Then you see the whole
+  ▀█▀████████████▀█▀    plan, and nothing happens until you agree.
+   ▀██████████▀▀██▀
+     ▀████▀▀████▀       Ctrl-C stops at any time.
       █ █   █ █
 
   1 of 3   This Mac
@@ -29,7 +29,7 @@
   1  Samsung T7 Shield, 500 GB, USB (disk4)
      On it now: EFI, Holiday photos
 
-  Not offered: disk0 (internal disk)
+  Not offered: disk0 (built into this computer)
 
   Return looks again. F makes an image file instead of writing a drive.
 
@@ -46,9 +46,12 @@
    6  Build the disk image                  18.1 GB   2 to 5 min
    7  Write the drive                       18.1 GB   2 to 15 min
    8  Read it back and compare              18.1 GB   2 to 15 min
+      All of it                                       about 45 min
 
   macOS comes straight from Apple (updates.cdn-apple.com).
   Computer: malum. Account: cam. SSH: off.
+  Leave the Mac plugged in and its lid open. It asks for your Mac password
+  once, before step 6, and waits until you're there.
 
   ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
   ┃  THIS DRIVE WILL BE ERASED                     ┃
@@ -76,10 +79,14 @@
       18.1 GB, 2 to 15 min
    8  Read it back and compare
       18.1 GB, 2 to 15 min
+      All of it: about 45 min
 
   macOS comes straight from Apple
   (updates.cdn-apple.com).
   Computer: malum. Account: cam. SSH: off.
+  Leave the Mac plugged in and its lid open. It asks
+  for your Mac password once, before step 6, and waits
+  until you're there.
 
   THIS DRIVE WILL BE ERASED.
   Samsung T7 Shield.
@@ -97,9 +104,12 @@
    6  Build the disk image                  18.1 GB   2 to 5 min
    7  Write the drive                       18.1 GB   2 to 15 min
    8  Read it back and compare              18.1 GB   2 to 15 min
+      All of it                                       about 45 min
 
   macOS comes straight from Apple (updates.cdn-apple.com).
   Computer: malum. Account: cam. SSH: off.
+  Leave the Mac plugged in and its lid open. It asks for your Mac password
+  once, before step 6, and waits until you're there.
 
   THIS DRIVE WILL BE ERASED.
   Samsung T7 Shield.
@@ -188,7 +198,7 @@
   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▔
 
   Reading the drive back: 6.0 GB of 18.0 GB, 75 MB/s
-  Checking the card. Don't remove it yet.
+  Checking the drive. Don't remove it yet.
 
   Everything that was written is read again and compared.
 
@@ -213,9 +223,13 @@
       18.1 GB, 2 to 15 min
    8  Read it back and compare
       18.1 GB, 2 to 15 min
+      All of it: about 45 min
 
   macOS comes straight from Apple (updates.cdn-apple.com).
   Computer: malum. Account: cam. SSH: off.
+  Leave the Mac plugged in and its lid open. It asks for
+  your Mac password once, before step 6, and waits until
+  you're there.
 
 
   Starting. Details go to
@@ -253,9 +267,12 @@
    6  Build the disk image                  18.1 GB   2 to 5 min
    7  Write the drive                       18.1 GB   2 to 15 min
    8  Read it back and compare              18.1 GB   2 to 15 min
+      All of it                                       about 45 min
 
   macOS comes straight from Apple (updates.cdn-apple.com).
   Computer: malum. Account: cam. SSH: off.
+  Leave the Mac plugged in and its lid open. It asks for your Mac password
+  once, before step 6, and waits until you're there.
 
 
   Starting. Details go to cache/logs/<time>-install.log
@@ -280,7 +297,7 @@
 
   Step 7 of 8: Write the drive.
   Writing the drive: 100 percent, 18.0 GB of 18.0 GB.
-  Written, 2 min. Checking the card next, don't remove it yet.
+  Written, 2 min. Checking the drive next, don't remove it yet.
 
   Step 8 of 8: Read it back and compare.
   Reading the drive back: 30 percent, 6.0 GB of 18.0 GB.
@@ -294,14 +311,15 @@
      monitor, a keyboard and a mouse.
   2  Plug in the 27 W power supply. With a weaker
      one the Pi runs slowly.
-  3  Wait. White text runs over the screen first, then
-     the desktop or the sign-in window appears.
-     The first start can take 10 minutes or more.
+  3  Wait, up to 20 minutes the first time. White text
+     runs over the screen, then the sign-in window or
+     the desktop appears. Don't switch it off before.
 
   Log: cache/logs/<time>-install.log
+  Stuck? github.com/Cam396/ProjectMalum/blob/main/docs/INSTALL.md#first-boot
+  Going back: shut down and put the old card in. The Pi itself isn't changed.
   Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
-  Malum lives at github.com/Cam396/ProjectMalum
-  Tell us how it went, good or bad, under Issues there.
+  Tell us how it went, good or bad: github.com/Cam396/ProjectMalum/issues
 
 ===== finished =====
 
@@ -314,15 +332,18 @@
   █████▀██████▀█████       monitor, a keyboard and a mouse.
   ████▀█▀████▀█▀████    2  Plug in the 27 W power supply. With a weaker
   ██████▀████▀██████       one the Pi runs slowly.
-  ▀█▀████████████▀█▀    3  Wait. White text runs over the screen first, then
-   ▀██████████▀▀██▀        the desktop or the sign-in window appears.
-     ▀████▀▀████▀          The first start can take 10 minutes or more.
+  ▀█▀████████████▀█▀    3  Wait, up to 20 minutes the first time. White text
+   ▀██████████▀▀██▀        runs over the screen, then the sign-in window or
+     ▀████▀▀████▀          the desktop appears. Don't switch it off before.
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
+  Stuck? github.com/Cam396/ProjectMalum/blob/main/docs/INSTALL.md#first-boot
+  Going back: shut down and put the old card in. The Pi itself isn't changed.
   Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
-  Malum lives at github.com/Cam396/ProjectMalum
-  Tell us how it went, good or bad, under Issues there.
+  The downloads take up 43 GB here. This deletes them:
+  ~/Malum/v0.3.4/malum-install --clean all
+  Tell us how it went, good or bad: github.com/Cam396/ProjectMalum/issues
 
 ===== refused by macOS =====
 
@@ -402,10 +423,10 @@
   ██████▀████▀██████    2  Connect the drive to the Raspberry Pi 5 and
   ▀█▀████████████▀█▀       plug in its 27 W power supply.
    ▀██████████▀▀██▀     3  Wait until the white text ends and macOS appears.
-     ▀████▀▀████▀          The first start can take 10 minutes or more.
+     ▀████▀▀████▀          The first start can take up to 20 minutes.
       █ █   █ █
 
   Log: cache/logs/<time>-install.log
+  Stuck? github.com/Cam396/ProjectMalum/blob/main/docs/INSTALL.md#first-boot
   Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md
-  Malum lives at github.com/Cam396/ProjectMalum
-  Tell us how it went, good or bad, under Issues there.
+  Tell us how it went, good or bad: github.com/Cam396/ProjectMalum/issues
