@@ -373,6 +373,8 @@ def read_password(args) -> str:
             return macos_account.check_password(lines[0] if lines else "")
         if not getattr(args, "interactive", sys.stdin.isatty()):
             raise usage("--account needs a password and there's no terminal to ask on", "--password-file PATH")
+        if isinstance(events.CURRENT, installer_ui.Screen):  # asks again after a slip
+            return events.CURRENT.ask_password(args.account)
         first = getpass.getpass(f"Password for {args.account}: ")
         if first != getpass.getpass("Repeat it: "):
             raise usage("the passwords did not match")

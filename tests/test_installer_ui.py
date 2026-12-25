@@ -493,6 +493,17 @@ class TestScreens(Folder):
         args = mi.build_parser().parse_args(ui.shlex.split(run.screen.command())[1:])
         self.assertEqual((args.disk, args.account, args.hostname), ("disk4", "cam", "malum"))
 
+    def test_a_mistyped_password_is_asked_for_again(self) -> None:
+        """Also with the command to go on, which asks for nothing else."""
+        run = self.run_of()
+        run.args.interactive, run.args.password, run.args.password_file = True, None, None
+        typed = ["correct horse", "correct hose", "correct horse", "correct horse"]
+        with mock.patch.object(ui.getpass, "getpass", side_effect=typed) as asked, \
+                mock.patch.object(events, "CURRENT", run.screen):
+            self.assertEqual(mi.read_password(run.args), "correct horse")
+        self.assertEqual(asked.call_count, 4)
+        self.assertIn("Those two were different. Please try again.", run.take())
+
     def test_a_mistyped_confirmation_says_so(self) -> None:
         run = self.run_of()
         run.args.interactive = True
