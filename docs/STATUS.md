@@ -99,8 +99,9 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
   Pi with a test page; v0.3.3 has the same code.
 - Textures can't be wider or taller than 7,680 pixels. Safari tells web pages that 16,384 works, so a page that asks for
   more than 7,680 gets an "out of memory" error. v0.3.3 has the same limit in its code; we only measured v0.3.4.
-- Shaders that read 16-bit or signed 8-bit whole numbers from vertex data as floats can get wrong values. We found this
-  by reading the code and haven't seen it happen yet.
+- Whole numbers with 8 or 16 bits in vertex data come out wrong when a shader reads them as decimals (unsigned 8-bit
+  numbers with two or more components are right). Vertex attributes with a single 8-bit or 16-bit whole number aren't
+  drawn at all. We measured both on a Pi with a test page in Safari; v0.3.3 has the same code.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
