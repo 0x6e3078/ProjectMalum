@@ -2,7 +2,8 @@
 ; its results one after another into buffer 1.
 ;  @bits_*: ctz(x), clz(x), popcount(x), each of x's own type. Metal: ctz(0) and clz(0) are the width.
 ;  @round_*: round(x), halves away from zero; a zero result is +0.0, also for a negative x.
-; Apple's GPU gives the values the test expects of both (measured on an M1 with macOS 27).
+;  @pow_*: x and y in, pow(x, y) and powr(x, y) out.
+; Apple's GPU gives the values the test expects of all (measured on an M1 with macOS 27).
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
 
@@ -167,7 +168,50 @@ declare float @air.round.f32(float)
 declare half @air.round.f16(half)
 declare <4 x half> @air.round.v4f16(<4 x half>)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10}
+define void @pow_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load float, ptr addrspace(2) %in, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load float, ptr addrspace(2) %py, align 4
+  %pow = call float @air.pow.f32(float %x, float %y)
+  store float %pow, ptr addrspace(1) %out, align 4
+  %powr = call float @air.powr.f32(float %x, float %y)
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store float %powr, ptr addrspace(1) %p1, align 4
+  ret void
+}
+
+define void @pow_fast_f32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load float, ptr addrspace(2) %in, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load float, ptr addrspace(2) %py, align 4
+  %pow = call float @air.fast_pow.f32(float %x, float %y)
+  store float %pow, ptr addrspace(1) %out, align 4
+  %powr = call float @air.fast_powr.f32(float %x, float %y)
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store float %powr, ptr addrspace(1) %p1, align 4
+  ret void
+}
+
+define void @pow_f16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load half, ptr addrspace(2) %in, align 2
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 2
+  %y = load half, ptr addrspace(2) %py, align 2
+  %pow = call half @air.pow.f16(half %x, half %y)
+  store half %pow, ptr addrspace(1) %out, align 2
+  %powr = call half @air.powr.f16(half %x, half %y)
+  %p1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 2
+  store half %powr, ptr addrspace(1) %p1, align 2
+  ret void
+}
+
+declare float @air.pow.f32(float, float)
+declare float @air.powr.f32(float, float)
+declare half @air.pow.f16(half, half)
+declare half @air.powr.f16(half, half)
+declare float @air.fast_pow.f32(float, float)
+declare float @air.fast_powr.f32(float, float)
+
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -183,3 +227,6 @@ declare <4 x half> @air.round.v4f16(<4 x half>)
 !12 = !{!13, !14}
 !13 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"in"}
 !14 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
+!15 = !{ptr @pow_f32, !11, !12}
+!16 = !{ptr @pow_fast_f32, !11, !12}
+!17 = !{ptr @pow_f16, !11, !12}

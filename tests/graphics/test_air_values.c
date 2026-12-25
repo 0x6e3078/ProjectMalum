@@ -2,16 +2,18 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc, odd_vectors.bc and varyings.bc, assembled from the .ll of the same name
+ *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc and fc_float.bc, assembled from the .ll of the same name
  *   in tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
  * what is left. tests/air.sh runs this on macOS, tests/test_air_values.py on Linux. */
+#include "util/half_float.h"
 #include "air2nir.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,7 @@
 /* Linux does not build the V3D winsys that provides this, and its pinned Mesa has no room for
  * all of v3d/nir_options.h: these are the fields that touch the operations below. */
 static const nir_shader_compiler_options options = {
+    .lower_fpow = true, /* as malum-metal/v3d/nir_options.h */
     .lower_bit_count = true,
     .lower_find_lsb = true,
     .lower_ufind_msb = true,
@@ -49,6 +52,20 @@ static void optimise(nir_shader *s) {
         NIR_PASS(progress, s, nir_opt_dead_cf);
         NIR_PASS(progress, s, nir_opt_remove_phis);
         NIR_PASS(progress, s, nir_opt_cse);
+        NIR_PASS(progress, s, nir_opt_dce);
+    } while (progress);
+}
+
+/* Compute with the constants as the GPU would with values it reads: nir_opt_algebraic would turn pow(x, 2)
+ * into x * x now. */
+static void fold(nir_shader *s) {
+    bool progress;
+    do {
+        progress = false;
+        NIR_PASS(progress, s, nir_opt_copy_prop);
+        NIR_PASS(progress, s, nir_opt_constant_folding);
+        NIR_PASS(progress, s, nir_opt_dead_cf);
+        NIR_PASS(progress, s, nir_opt_remove_phis);
         NIR_PASS(progress, s, nir_opt_dce);
     } while (progress);
 }
@@ -103,6 +120,7 @@ static bool evaluate(const void *bc, size_t bc_size, const char *name, const uin
     }
     optimise(s);
     set_input(s, in, in_size);
+    fold(s);
     optimise(s);
     const bool ok = get_output(s, out, out_size) == out_size;
     if (!ok) {
@@ -399,6 +417,65 @@ static void check_predicates(const void *bc, size_t bc_size) {
     }
 }
 
+/* pow(x, y) and powr(x, y), read back from an Apple M1's GPU (macOS 27.4, the same with fast and safe math up to
+ * rounding). powr is only defined for x >= 0. */
+static const struct {
+    float x, y, pow, powr;
+} powers[] = {
+    {3.0f, 0.75f, 2.2795069f, 2.2795069f},
+    {7.0f, 7.0f, 823543.0f, 823543.0f},
+    {-2.0f, 2.0f, 4.0f, NAN},
+    {-2.0f, 3.0f, -8.0f, NAN},
+    {-2.0f, 0.5f, NAN, NAN},
+    {-3.0f, 0.75f, NAN, NAN},
+    {-65536.0f, 1.0f, -65536.0f, NAN},
+    {5.0f, 0.0f, 1.0f, 1.0f},
+    {0.0f, 0.0f, 1.0f, NAN},
+    {NAN, 0.0f, 1.0f, NAN},
+    {0.0f, 2.0f, 0.0f, 0.0f},
+    {0.0f, -1.0f, INFINITY, INFINITY},
+    {INFINITY, -1.0f, 0.0f, 0.0f},
+};
+
+static bool close_to(float got, float want, float error) {
+    if (isnan(want) || isnan(got)) return isnan(want) && isnan(got);
+    return got == want || fabsf(got - want) <= error * fabsf(want);
+}
+
+static void check_pow(const void *bc, size_t bc_size, const char *name, bool half) {
+    for (unsigned k = 0; k < sizeof(powers) / sizeof(powers[0]); k++) {
+        const float x = powers[k].x, y = powers[k].y;
+        if (half && (fabsf(x) > 65504 || powers[k].pow == 823543.0f)) continue;
+        uint8_t in[8], out[8];
+        float got[2];
+        if (half) {
+            const uint16_t h[2] = {_mesa_float_to_half(x), _mesa_float_to_half(y)};
+            memcpy(in, h, 4);
+        } else {
+            memcpy(in, &x, 4);
+            memcpy(in + 4, &y, 4);
+        }
+        if (!evaluate(bc, bc_size, name, in, half ? 4 : 8, out, half ? 4 : 8)) {
+            failures++;
+            return;
+        }
+        if (half) {
+            uint16_t h[2];
+            memcpy(h, out, 4);
+            got[0] = _mesa_half_to_float(h[0]);
+            got[1] = _mesa_half_to_float(h[1]);
+        } else {
+            memcpy(got, out, 8);
+        }
+        const float error = half ? 2e-3f : 2e-6f;
+        if (!close_to(got[0], powers[k].pow, error) || !close_to(got[1], powers[k].powr, error)) {
+            fprintf(stderr, "FAIL %s(%g, %g): pow %g, powr %g, want %g, %g\n", name, x, y, got[0], got[1],
+                    powers[k].pow, powers[k].powr);
+            failures++;
+        }
+    }
+}
+
 static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
@@ -433,6 +510,9 @@ int main(int argc, char **argv) {
     check_round(bc, size, "round_f32", 4, 1, round32, n32);
     check_round(bc, size, "round_f16", 2, 1, round16, n16);
     check_round(bc, size, "round_v4f16", 2, 4, round16, n16);
+    check_pow(bc, size, "pow_f32", false);
+    check_pow(bc, size, "pow_fast_f32", false);
+    check_pow(bc, size, "pow_f16", true);
     size = read_module(argv[1], "odd_vectors", bc, sizeof(bc));
     check_odd_vectors(bc, size);
     size = read_module(argv[1], "varyings", bc, sizeof(bc));

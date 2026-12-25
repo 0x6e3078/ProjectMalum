@@ -3,6 +3,7 @@
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -4012,6 +4013,25 @@ static nir_def *bit_scan(nir_builder *b, nir_def *x, char op) {
     return nir_u2uN(b, r, bits);
 }
 
+/* Metal's pow(x, y). V3D computes nir_fpow as exp2(log2(x) * y), which is NaN for every x < 0 and for x = 0
+ * with y = 0. Apple's GPUs give pow(-2, 2) = 4, pow(-2, 3) = -8 and pow(x, 0) = 1, also with fast math; powr
+ * is NaN there too. */
+static nir_def *metal_pow(nir_builder *b, nir_def *x, nir_def *y) {
+    bool fraction = nir_src_is_const(nir_src_for_ssa(y));
+    for (unsigned i = 0; fraction && i < y->num_components; i++) {
+        const double v = nir_src_comp_as_float(nir_src_for_ssa(y), i);
+        fraction = v != trunc(v);
+    }
+    if (fraction) return nir_fpow(b, x, y); /* NaN is right for x < 0 */
+    nir_def *size = nir_fpow(b, nir_fabs(b, x), y);
+    nir_def *whole = nir_feq(b, nir_ftrunc(b, y), y);
+    nir_def *odd = nir_feq_imm(b, nir_ffract(b, nir_fmul_imm(b, y, 0.5)), 0.5);
+    nir_def *negative = nir_bcsel(b, odd, nir_fneg(b, size), size);
+    negative = nir_bcsel(b, whole, negative, nir_imm_floatN_t(b, NAN, x->bit_size));
+    nir_def *d = nir_bcsel(b, nir_flt_imm(b, x, 0.0), negative, size);
+    return nir_bcsel(b, nir_feq_imm(b, y, 0.0), nir_imm_floatN_t(b, 1.0, x->bit_size), d);
+}
+
 static void emit_call(struct ctx *c, LLVMValueRef inst) {
     nir_builder *b = &c->b;
     LLVMValueRef callee = LLVMGetCalledValue(inst);
@@ -4372,7 +4392,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fexp2(b, a[0]);
     else if (starts(name, "air.ldexp."))
         d = nir_ldexp(b, a[0], nir_i2i32(b, a[1]));
-    else if (starts(name, "air.pow.") || starts(name, "air.powr."))
+    else if (starts(name, "air.pow."))
+        d = metal_pow(b, a[0], a[1]);
+    else if (starts(name, "air.powr."))
         d = nir_fpow(b, a[0], a[1]);
     else if (starts(name, "air.exp."))
         d = nir_fexp2(b, nir_fmul_imm(b, a[0], 1.4426950408889634));
@@ -4525,7 +4547,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     else if (starts(name, "air.fast_fract."))
         d = nir_ffract(b, a[0]);
     else if (starts(name, "air.fast_pow."))
-        d = nir_fpow(b, a[0], a[1]);
+        d = metal_pow(b, a[0], a[1]);
     else if (starts(name, "air.sign."))
         d = nir_fsign(b, a[0]);
     else if (starts(name, "air.dfdx."))
