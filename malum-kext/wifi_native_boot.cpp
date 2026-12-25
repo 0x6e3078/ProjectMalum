@@ -315,21 +315,19 @@ void service_cipher_keys(NativeStation &station) noexcept {
         kpi_IOLockUnlock(endpoint.lock);
         if (!have) break;
 
-        if (item.cipher_type == 6u || item.cipher_type == 9u || item.cipher_type == kCipherSaePassword) {
+        if (item.cipher_type == 6u || is_password(item.cipher_type)) {
             kpi_IOLockLock(endpoint.lock);
             erase_secret(endpoint.cached_pmk, sizeof(endpoint.cached_pmk));
             if (item.key_len && item.key_len <= sizeof(endpoint.cached_pmk)) {
                 mem_copy(endpoint.cached_pmk, item.key_data, item.key_len);
                 endpoint.cached_pmk_len = item.key_len;
-                endpoint.cached_pmk_passphrase = (item.cipher_type == 9u);
             } else {
                 endpoint.cached_pmk_len = 0;
-                endpoint.cached_pmk_passphrase = false;
             }
-            endpoint.cached_sae_password = (item.cipher_type == kCipherSaePassword);
+            endpoint.cached_pmk_text = is_password(item.cipher_type);
             kpi_IOLockUnlock(endpoint.lock);
-            klog("[MALUM-WIFI-NATIVE] native PMK cached len=%u pass=%u\n", item.key_len,
-                 item.cipher_type == 9u);
+            klog("[MALUM-WIFI-NATIVE] native PMK cached len=%u pass=%u\n",
+                 logged_key_bytes(item.cipher_type, item.key_len), is_password(item.cipher_type));
         } else if (item.cipher_type == 0u) {
             (void)station.radio.clear_keys();
             erase_secret(station.pairwise_key.group, sizeof(station.pairwise_key.group));
@@ -393,19 +391,16 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
     if (!station.roam_pending) return;
     station.roam_pending = false;
     auto &endpoint = station.endpoint;
-    uint8_t pmk[32];
+    JoinSecret secret;
     uint8_t active_mac[6];
     uint8_t old_bssid[6];
-    bool have_pmk = false;
     kpi_IOLockLock(endpoint.lock);
-    if (endpoint.cached_pmk_len == sizeof(pmk) && !endpoint.cached_pmk_passphrase &&
-        !endpoint.cached_sae_password) {
-        mem_copy(pmk, endpoint.cached_pmk, sizeof(pmk));
-        have_pmk = true;
-    }
+    secret.set(endpoint.cached_pmk, endpoint.cached_pmk_len, endpoint.cached_pmk_text);
     mem_copy(active_mac, endpoint.radio_address, sizeof(active_mac));
     mem_copy(old_bssid, endpoint.active_bss.bssid, sizeof(old_bssid));
     kpi_IOLockUnlock(endpoint.lock);
+    if (!station.sae_link) (void)secret.make_wpa2_key(station.radio.ssid());
+    const bool have_pmk = secret.count == 32 && !secret.text;
 
     StationBss new_bss{};
     uint8_t rsn[kRsnIeMax];
@@ -419,8 +414,9 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
         // The roam removed the radio's keys.
         erase_secret(&station.pairwise_key, sizeof(station.pairwise_key));
         station.wpa2.reset();
-        const bool armed = station.wpa2.arm(pmk, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
-        erase_secret(pmk, sizeof(pmk));
+        const bool armed =
+            station.wpa2.arm(secret.bytes, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
+        erase_secret(&secret, sizeof(secret));
         if (armed) {
             kpi_IOLockLock(endpoint.lock);
             remember_access_point(endpoint, new_bss, {beacon, beacon_len}, {rsn, rsn_len});
@@ -431,7 +427,7 @@ void service_roam(NativeStation &station, ControlLink::Station &prev_state) noex
             return;
         }
     }
-    erase_secret(pmk, sizeof(pmk));
+    erase_secret(&secret, sizeof(secret));
     forget_handshake(station);
     (void)station.radio.disconnect();
     kpi_IOLockLock(endpoint.lock);
@@ -556,19 +552,14 @@ void service_mac_address(NativeStation &station) noexcept {
 void service_join(NativeStation &station, ControlLink::Station &prev_state) noexcept {
     auto &endpoint = station.endpoint;
     uint8_t request[kWclAssociateBytes];
-    uint8_t pmk[64];
-    unsigned pmk_len = 0;
-    bool pmk_pass = false, sae_password = false;
+    JoinSecret secret{};
     uint8_t old_bssid[6];
     bool was_up = false;
     kpi_IOLockLock(endpoint.lock);
     const bool pending = endpoint.join_pending;
     if (pending) {
         mem_copy(request, endpoint.join_request, sizeof(request));
-        pmk_len = endpoint.cached_pmk_len;
-        pmk_pass = endpoint.cached_pmk_passphrase;
-        sae_password = endpoint.cached_sae_password;
-        if (pmk_len) mem_copy(pmk, endpoint.cached_pmk, pmk_len);
+        secret.set(endpoint.cached_pmk, endpoint.cached_pmk_len, endpoint.cached_pmk_text);
         was_up = endpoint.associated || endpoint.connected;
         mem_copy(old_bssid, endpoint.active_bss.bssid, sizeof(old_bssid));
         endpoint.join_pending = false;
@@ -591,36 +582,36 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     StationBss selected{};
     uint8_t beacon[kWclBeaconBytesMax];
     size_t beacon_len = 0;
-    bool submitted =
-        begin_wcl_native_join(station.radio, {request, sizeof(request)}, pmk_len ? pmk : nullptr, pmk_len,
-                              pmk_pass || sae_password, selected, beacon, &beacon_len, &endpoint.channels);
+    WclJoinRequest parsed{};
+    const bool readable =
+        read_wcl_join_request({request, sizeof(request)}, parsed) == JoinRequestResult::Valid;
+    if (readable && parsed.authentication == PersonalAuthentication::Wpa2Psk && secret.text)
+        klog("[MALUM-WIFI-NATIVE] WPA2 key from a password (ok=%u)\n", secret.make_wpa2_key(parsed.ssid));
+    bool submitted = begin_wcl_native_join(station.radio, {request, sizeof(request)},
+                                           secret.count ? secret.bytes : nullptr, secret.count, secret.text,
+                                           selected, beacon, &beacon_len, &endpoint.channels);
     if (submitted) {
         uint8_t active_mac[6];
         kpi_IOLockLock(endpoint.lock);
         mem_copy(active_mac, endpoint.radio_address, sizeof(active_mac));
         kpi_IOLockUnlock(endpoint.lock);
         if (station.radio.sae()) {
-            const ByteView ssid{request + 0x20, load_le32(request + 0x1c)};
-            station.sae_link = sae_password && station.sae.arm({pmk, pmk_len}, ssid, active_mac, now_usec());
+            station.sae_link = secret.text && station.sae.arm({secret.bytes, secret.count}, parsed.ssid,
+                                                              active_mac, now_usec());
             submitted = station.sae_link;
             if (!submitted) {
                 klog("[MALUM-WIFI-NATIVE] WPA3 join without a password\n");
                 (void)station.radio.disconnect();
             }
         } else if (station.radio.fw_supplicant()) {
-            (void)station.wpa2.arm(pmk, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
+            (void)station.wpa2.arm(secret.bytes, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
                                    now_usec());
         }
     }
-    erase_secret(pmk, sizeof(pmk));
+    erase_secret(&secret, sizeof(secret));
     if (!submitted) {
-        WclJoinRequest parsed{};
         WclJoinCandidate cand{};
-        const uint8_t *fail_bssid =
-            (read_wcl_join_request({request, sizeof(request)}, parsed) == JoinRequestResult::Valid &&
-             parsed.candidate_at(0, cand))
-                ? cand.bssid
-                : kAnyBssid;
+        const uint8_t *fail_bssid = readable && parsed.candidate_at(0, cand) ? cand.bssid : kAnyBssid;
         kpi_IOLockLock(endpoint.lock);
         const bool replaced = endpoint.join_pending;
         kpi_IOLockUnlock(endpoint.lock);

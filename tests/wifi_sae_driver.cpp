@@ -67,6 +67,11 @@ int main() {
                                 : sae_password_hash(view(a[0]), view(a[3]), a[1].data(), a[2].data(), point);
             uint8_t out[64];
             std::cout << (ok && write_point(point, out) ? hex(out, 64) : "bad");
+        } else if (command == "wpa2key") { // password ssid
+            JoinSecret secret{};
+            secret.set(a[0].data(), static_cast<unsigned>(a[0].size()), true);
+            const bool ok = secret.make_wpa2_key(view(a[1]));
+            std::cout << ok << ' ' << secret.text << ' ' << hex(secret.bytes, secret.count);
         } else if (command == "cmac") {
             uint8_t out[16];
             Wpa2Supplicant::aes_cmac(a[0].data(), a[1].data(), a[1].size(), out);

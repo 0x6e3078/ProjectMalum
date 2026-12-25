@@ -186,6 +186,12 @@ void test_join_request() {
     store_le32(wire + 0x14, 0x1000);
     CHECK(read_wcl_join_request({wire, sizeof(wire)}, request) == JoinRequestResult::Valid);
     CHECK(request.authentication == PersonalAuthentication::Wpa3Sae);
+    store_le32(wire + 0x14, 0x1008); // Either would do: WPA2.
+    CHECK(read_wcl_join_request({wire, sizeof(wire)}, request) == JoinRequestResult::Valid);
+    CHECK(request.authentication == PersonalAuthentication::Wpa2Psk);
+    // Passwords are told from keys, and the log does not say how long they are.
+    CHECK(is_password(9) && is_password(10) && !is_password(6) && !is_password(5));
+    CHECK(logged_key_bytes(6, 32) == 32 && !logged_key_bytes(9, 12) && !logged_key_bytes(10, 12));
     store_le32(wire + 0x14, 0x2000);
     CHECK(read_wcl_join_request({wire, sizeof(wire)}, request) == JoinRequestResult::UnsupportedAuthentication);
     store_le32(wire + 0x14, 8);

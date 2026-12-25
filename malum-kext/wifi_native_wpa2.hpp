@@ -104,6 +104,18 @@ class Wpa2Supplicant {
     uint32_t nonce_counter_ = 0;
 };
 
+// What macOS hands over for a join: a finished key, or the text of a password.
+struct JoinSecret {
+    uint8_t bytes[64];
+    unsigned count;
+    bool text;
+
+    void set(const uint8_t *data, unsigned size, bool is_text) noexcept;
+    // WPA2 needs the key (IEEE 802.11-2020, J.4.1: PBKDF2 with HMAC-SHA-1, 4096 rounds). False, and nothing
+    // changes, for a text that cannot be a WPA2 password.
+    bool make_wpa2_key(ByteView ssid) noexcept;
+};
+
 struct PendingEapolReply {
     bool active;
     uint8_t frame[Wpa2Supplicant::kMaxReplyBytes];

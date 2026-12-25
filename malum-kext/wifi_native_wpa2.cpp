@@ -1,6 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_wpa2.hpp"
 #include "wifi_native_sae.hpp"
+#include "vma2_kpi.hpp"
 
 namespace malum::wifi_native::native {
 namespace {
@@ -184,6 +185,52 @@ void Wpa2Supplicant::hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t
     erase_secret(inner_hash, sizeof(inner_hash));
     erase_secret(&inner, sizeof(inner));
     erase_secret(&outer, sizeof(outer));
+}
+
+void JoinSecret::set(const uint8_t *data, unsigned size, bool is_text) noexcept {
+    count = size <= sizeof(bytes) ? size : 0;
+    text = is_text;
+    copy_b(bytes, data, count);
+}
+
+bool JoinSecret::make_wpa2_key(ByteView ssid) noexcept {
+    if (!text || count < 8 || count > 63 || !ssid.count || ssid.count > 32) return false;
+    // The password is the HMAC key of every round, so its two blocks are hashed only once.
+    Sha1State start[2]{}, inner, outer;
+    uint8_t pad[64], value[20], key[40];
+    for (unsigned side = 0; side < 2; ++side) {
+        for (unsigned i = 0; i < sizeof(pad); ++i)
+            pad[i] = static_cast<uint8_t>((i < count ? bytes[i] : 0) ^ (side ? 0x5cu : 0x36u));
+        start[side].update(pad, sizeof(pad));
+    }
+    zero_b(key, sizeof(key));
+    for (uint8_t block = 0; block < 2; ++block) {
+        for (unsigned round = 0; round < 4096; ++round) {
+            mem_copy(&inner, &start[0], sizeof(inner));
+            mem_copy(&outer, &start[1], sizeof(outer));
+            if (round) {
+                inner.update(value, sizeof(value));
+            } else {
+                const uint8_t number[4]{0, 0, 0, static_cast<uint8_t>(block + 1)};
+                inner.update(ssid.bytes, ssid.count);
+                inner.update(number, sizeof(number));
+            }
+            inner.finish(value);
+            outer.update(value, sizeof(value));
+            outer.finish(value);
+            for (unsigned i = 0; i < sizeof(value); ++i)
+                key[block * sizeof(value) + i] ^= value[i];
+        }
+    }
+    erase_secret(bytes, sizeof(bytes));
+    set(key, 32, false);
+    erase_secret(start, sizeof(start));
+    erase_secret(&inner, sizeof(inner));
+    erase_secret(&outer, sizeof(outer));
+    erase_secret(pad, sizeof(pad));
+    erase_secret(value, sizeof(value));
+    erase_secret(key, sizeof(key));
+    return true;
 }
 
 void Wpa2Supplicant::derive_ptk(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6],

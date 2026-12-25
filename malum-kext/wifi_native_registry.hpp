@@ -76,9 +76,8 @@ struct StationEndpoint {
     unsigned key_tail;
     uint8_t cached_pmk[64];
     unsigned cached_pmk_len;
-    bool cached_pmk_passphrase;
-    bool cached_sae_password; // cached_pmk holds a WPA3 password instead of a key.
-    bool wpa3;                // malum_wifi_wpa3
+    bool cached_pmk_text; // cached_pmk holds the text of a password instead of a key.
+    bool wpa3;            // malum_wifi_wpa3
     WclKernelTarget wcl;
     ::IOSkywalkPacketBufferPool *pool;
     ::IOSkywalkRxCompletionQueue *rx;

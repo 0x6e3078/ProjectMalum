@@ -84,6 +84,7 @@ class ControlLink {
     unsigned association_generation() const noexcept { return association_generation_; }
     bool fw_supplicant() const noexcept { return fw_supplicant_; }
     ByteView last_assoc_rsn() const noexcept { return {assoc_rsn_, assoc_rsn_len_}; }
+    ByteView ssid() const noexcept { return {station_ssid_, station_ssid_bytes_}; }
     uint32_t last_join_fail_step() const noexcept { return last_join_fail_step_; }
     uint16_t last_disconnect_reason() const noexcept { return last_disconnect_reason_; }
     bool last_disconnect_deauth() const noexcept { return last_disconnect_deauth_; }

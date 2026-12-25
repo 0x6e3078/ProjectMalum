@@ -16,6 +16,14 @@ inline constexpr uint32_t kWclAssociate = 442;
 inline constexpr size_t kWclAssociateBytes = 0x6fc;
 // apple80211_key's cipher type for the text of a WPA3 password. 26B131's own driver takes up to 64 bytes.
 inline constexpr uint32_t kCipherSaePassword = 10;
+// Text instead of a key: either protocol can be meant.
+constexpr bool is_password(uint32_t cipher) noexcept {
+    return cipher == 9 || cipher == kCipherSaePassword;
+}
+// People post their logs, so the length of a password stays out of them.
+constexpr uint32_t logged_key_bytes(uint32_t cipher, uint32_t bytes) noexcept {
+    return is_password(cipher) ? 0 : bytes;
+}
 
 enum class PersonalAuthentication { Open, Wpa2Psk, Wpa3Sae };
 enum class JoinRequestResult { Valid, Invalid, UnsupportedAuthentication };

@@ -609,8 +609,8 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     open_ = open;
     if (!open && !sae && pmk && pmk_len && (pmk_passphrase || pmk_len != 32)) {
         last_join_fail_step_ = 10;
-        klog("[MALUM-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n", pmk_len,
-             pmk_passphrase);
+        klog("[MALUM-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n",
+             pmk_passphrase ? 0 : pmk_len, pmk_passphrase);
         return false;
     }
     fw_supplicant_ = !open && pmk && pmk_len > 0;

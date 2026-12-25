@@ -128,7 +128,8 @@ hidden network. Channels with radar detection are only ever listened to.
 WPA3-Personal is written but off until it has been tried on a Pi: `malum_wifi_wpa3=1` turns it on. The kext does the
 password exchange (SAE, both ways of turning the password into a curve point), the firmware only carries its frames.
 Management frames are then protected. macOS decides whether a mixed WPA2/WPA3 network is joined with WPA2 or WPA3.
-Without the option WPA3-only networks are refused at once and mixed ones are joined with WPA2. A WPA3 connection does
+Without the option WPA3-only networks are refused at once and mixed ones are joined with WPA2. If macOS hands over
+the password itself for a WPA2 join, the driver makes the WPA2 key from it. A WPA3 connection does
 not roam by itself: when the access point changes, the network is joined again. Password identifiers are not supported.
 
 Not there yet: WPA-TKIP, 802.1X, and moving to a stronger access point of the same network without a new join.

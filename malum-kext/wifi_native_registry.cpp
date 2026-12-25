@@ -595,7 +595,7 @@ IOReturn set_cipher_key(void *, const uint8_t *data) noexcept {
     const uint16_t key_index = load_le16(data + 14);
     if (key_len > sizeof(PendingCipherKey::key_data)) return kIOReturnBadArgument;
     klog("[MALUM-WIFI-NATIVE] native setCIPHER_KEY cipher=%u len=%u idx=%u flags=0x%x ea=%04x\n", cipher_type,
-         key_len, key_index, key_flags, mac_tag(data + 92));
+         logged_key_bytes(cipher_type, key_len), key_index, key_flags, mac_tag(data + 92));
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
     IOReturn result = kIOReturnNotReady;
@@ -632,7 +632,7 @@ IOReturn queue_associate(void *, const void *data) noexcept {
     klog("[MALUM-WIFI-NATIVE] native WCL_ASSOCIATE parsed=%u auth=0x%x ssid_len=%u cands=%u ie_len=%u "
          "key_len=%u key_ciph=%u\n",
          static_cast<unsigned>(parsed), auth_val, load_le32(bytes + 0x1c), load_le32(bytes + 0x214),
-         load_le16(bytes + 0xd4), emb_len, emb_cipher);
+         load_le16(bytes + 0xd4), logged_key_bytes(emb_cipher, emb_len), emb_cipher);
     if (parsed == JoinRequestResult::Invalid) return kIOReturnBadArgument;
     if (parsed == JoinRequestResult::UnsupportedAuthentication) return kIOReturnUnsupported;
     auto &station = *registry.endpoint;
@@ -645,13 +645,12 @@ IOReturn queue_associate(void *, const void *data) noexcept {
     IOReturn result = kIOReturnNotReady;
     if (station.accepting && station.radio_up) {
         mem_copy(station.join_request, bytes, kWclAssociateBytes);
-        if ((emb_cipher == 6u || emb_cipher == 9u || emb_cipher == kCipherSaePassword) && emb_len > 0u &&
+        if ((emb_cipher == 6u || is_password(emb_cipher)) && emb_len > 0u &&
             emb_len <= sizeof(station.cached_pmk)) {
             erase_secret(station.cached_pmk, sizeof(station.cached_pmk));
             mem_copy(station.cached_pmk, bytes + 0x50, emb_len);
             station.cached_pmk_len = emb_len;
-            station.cached_pmk_passphrase = (emb_cipher == 9u);
-            station.cached_sae_password = (emb_cipher == kCipherSaePassword);
+            station.cached_pmk_text = is_password(emb_cipher);
         }
         station.join_pending = true;
         wake_worker(station);

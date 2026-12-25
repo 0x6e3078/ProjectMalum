@@ -1,6 +1,7 @@
 """WPA3-Personal against an access point written here from the standard, sharing no code with the driver.
 
-Fixed values: IEEE 802.11 annex J.10 (SAE, group 19), RFC 4493 (AES-CMAC), RFC 3394 (key wrap).
+Fixed values: IEEE 802.11 annex J.4 (WPA2 key from a password) and J.10 (SAE, group 19), RFC 4493 (AES-CMAC),
+RFC 3394 (key wrap).
 """
 
 from __future__ import annotations
@@ -395,6 +396,41 @@ class TestWifiSae(unittest.TestCase):
                 "8747a600eea3f9f22475df58ca1e5498",
             ],
         )
+
+    def test_published_hash_to_element(self) -> None:
+        # This example has other addresses and a password identifier, which is hashed right after the password.
+        own, peer = bytes.fromhex("00095b66ec1e"), bytes.fromhex("000b6bd90246")
+        self.assertEqual(
+            self.ask("hash", PASSWORD + b"psk4internet", own, peer, SSID),
+            [
+                "c93049b9e64000f848201649e999f2b5c22dea69b5632c9df4d633b8aa1f6c1e"
+                "73634e94b53d82e7383a8d258199d9dc1a5ee8269d060382ccbf33e614ff59a0"
+            ],
+        )
+
+    def test_wpa2_key_from_password(self) -> None:
+        for password, ssid, key in (
+            (b"password", b"IEEE", "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"),
+            (
+                b"ThisIsAPassword",
+                b"ThisIsASSID",
+                "0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af",
+            ),
+            (
+                b"a" * 32,
+                b"Z" * 32,
+                "becb93866bb8c3832cb777c2f559807c8c59afcb6eae734885001300a981cc62",
+            ),
+        ):
+            self.assertEqual(self.ask("wpa2key", password, ssid), ["1", "0", key])
+        for size in (8, 63):
+            password = os.urandom(size)
+            key = hashlib.pbkdf2_hmac("sha1", password, SSID, 4096, 32).hex()
+            self.assertEqual(self.ask("wpa2key", password, SSID), ["1", "0", key])
+        # WPA3 allows other lengths, WPA2 does not. The password stays what it was.
+        for size in (7, 64):
+            password = os.urandom(size)
+            self.assertEqual(self.ask("wpa2key", password, SSID), ["0", "1", password.hex()])
 
     def test_password_points(self) -> None:
         for i in range(12):
