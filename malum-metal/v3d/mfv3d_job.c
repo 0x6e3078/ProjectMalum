@@ -1345,6 +1345,7 @@ static void set_viewport_offset(struct mf_packet_struct(VIEWPORT_OFFSET) * vp, f
 }
 
 void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset) {
+    if (bo) job->counted = true;
     /* v3dvx_cmd_buffer.c: cmd_buffer_emit_occlusion_query() */
     mf_cl_emit(&job->bcl, OCCLUSION_QUERY_COUNTER, counter) {
         if (bo) counter.address = mf_addr(bo, offset);
@@ -2027,6 +2028,7 @@ static void emit_general_tile_list(struct mf_job *job, uint32_t layer) {
             set.instance_id = 0;
         }
         mf_cl_emit(cl, BRANCH_TO_IMPLICIT_TILE_LIST, branch);
+        if (job->counted) mf_cl_emit(cl, OCCLUSION_QUERY_COUNTER, counter);
     }
     bool has_store = emit_zs_stores(job, cl, layer);
     for (uint32_t i = 0; i < job->nrt; i++) {
@@ -2139,6 +2141,7 @@ static void emit_generic_tile_list(struct mf_job *job, bool covered, bool store0
             set.instance_id = 0;
         }
         mf_cl_emit(cl, BRANCH_TO_IMPLICIT_TILE_LIST, branch);
+        if (job->counted) mf_cl_emit(cl, OCCLUSION_QUERY_COUNTER, counter);
     }
 
     bool has_store = emit_zs_stores(job, cl, 0);

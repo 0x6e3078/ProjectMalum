@@ -580,6 +580,9 @@ struct mf_job {
     * every sample of every target and of depth/stencil; loads and stores move all samples
     * (struct mf_rt_target), a depth/stencil surface is 2x as wide and tall as the pass */
     bool msaa;
+    /* A draw counts samples: every tile then ends by switching the counter off. The renderer keeps the
+     * address after the job, and later jobs would write to it when the memory has another use. */
+    bool counted;
     /* layered pass: 'layers' layers rendered from per-layer tile lists (the binner sorts
     * primitives by their geometry shader's layer); each target's layer k at k * layer_stride,
     * depth/stencil's at k * zs[i].layer_stride. 0 or 1: one layer. */

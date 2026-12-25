@@ -1,6 +1,7 @@
 /* Occlusion counting without a GPU: the stand-in below walks each submitted binning list as the hardware
  * does and adds one bit per draw, in submission order, to the counter that is switched on at that draw. A
- * result then says which draws were counted for it. What the hardware counts is not tested here. */
+ * result then says which draws were counted for it. What the hardware counts is not tested here.
+ * Every tile of a job that counts must switch the counter off after its draws, and only of such a job. */
 #include "mfcs.c"
 #include "mfv3d_offline.h"
 #include "broadcom/cle/v3d_decoder.h"
@@ -43,9 +44,41 @@ static uint8_t *memory(const struct mf_submit_cl *s, uint32_t address, bool list
     return NULL;
 }
 
+/* How often a tile of the job sets the counter to 0 after its draws; other counter packets there are wrong. */
+static unsigned tile_offs(const struct mf_submit_cl *s) {
+    unsigned offs = 0, lists = 0;
+    for (uint32_t at = s->rcl_start; at < s->rcl_end;) {
+        const uint8_t *p = memory(s, at, false);
+        struct v3d_group *packet = p ? v3d_spec_find_instruction(spec, p) : NULL;
+        CHECK(packet);
+        at += v3d_group_get_length(packet);
+        if (*p != V3D71_START_ADDRESS_OF_GENERIC_TILE_LIST_opcode) continue;
+        uint32_t list;
+        memcpy(&list, p + 1, sizeof(list));
+        lists++;
+        for (bool drawn = false;;) {
+            const uint8_t *q = memory(s, list, false);
+            struct v3d_group *item = q ? v3d_spec_find_instruction(spec, q) : NULL;
+            CHECK(item);
+            list += v3d_group_get_length(item);
+            if (*q == V3D71_RETURN_FROM_SUB_LIST_opcode) break;
+            if (*q == V3D71_BRANCH_TO_IMPLICIT_TILE_LIST_opcode) drawn = true;
+            if (*q == V3D71_OCCLUSION_QUERY_COUNTER_opcode) {
+                uint32_t address;
+                memcpy(&address, q + 1, sizeof(address));
+                CHECK(drawn && !address);
+                offs++;
+            }
+        }
+    }
+    CHECK(lists && offs % lists == 0);
+    return offs / lists;
+}
+
 static bool submit(void *ctx, const struct mf_submit_cl *s) {
     if (refuse) return false;
     uint32_t counter = 0;
+    bool counts = false;
     jobs++;
     for (uint32_t at = s->bcl_start; at < s->bcl_end;) {
         const uint8_t *p = memory(s, at, false);
@@ -54,6 +87,7 @@ static bool submit(void *ctx, const struct mf_submit_cl *s) {
         at += v3d_group_get_length(packet);
         if (*p == V3D71_OCCLUSION_QUERY_COUNTER_opcode) {
             memcpy(&counter, p + 1, sizeof(counter));
+            counts |= counter != 0;
             packets++;
             /* 4-byte counters, 16 to a group, every group on 1024 bytes, synchronised after the job */
             if (counter && (counter % 4 || counter % 1024 >= 64 || !memory(s, counter, true))) misplaced++;
@@ -67,6 +101,7 @@ static bool submit(void *ctx, const struct mf_submit_cl *s) {
             draws++;
         }
     }
+    CHECK(tile_offs(s) == counts);
     return mf_offline_ops.submit_cl(ctx, s);
 }
 
