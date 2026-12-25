@@ -471,6 +471,11 @@ def sudo_prefix(args) -> list:
     return [SUDO, "--"] if getattr(args, "interactive", True) else [SUDO, "-n", "--"]
 
 
+def helper(args, script: str) -> list:
+    """The start of a command that runs one of our scripts as root, but no longer than this process."""
+    return sudo_prefix(args) + [sys.executable, str(HERE / "install_helper.py"), str(args.cache), str(HERE / script)]
+
+
 def check_sudo(args) -> str | None:
     """None if sudo can run now without a prompt; else why not."""
     sudo = shutil.which("sudo") or (SUDO if Path(SUDO).exists() else None)
@@ -491,10 +496,10 @@ def require_sudo(args) -> None:
 
 
 def build_command(args, image: Path, size: str, boot: Path, work: Path, private: Path | None) -> list:
-    cmd = sudo_prefix(args) + [sys.executable, str(HERE / "build_nvme_image.py"),
-                               "--rootfs-dir", str(args.cache / "images"), "--out", str(image), "--size", size,
-                               "--tools-dir", str(work / "tools"), "--boot-dir", str(boot),
-                               "--receipt", str(work / "receipt.json"), "--require-group"]
+    cmd = helper(args, "build_nvme_image.py") + [
+        "--rootfs-dir", str(args.cache / "images"), "--out", str(image), "--size", size,
+        "--tools-dir", str(work / "tools"), "--boot-dir", str(boot),
+        "--receipt", str(work / "receipt.json"), "--require-group"]
     if args.account:
         cmd += ["--account", str(private / "account.plist")]
         if args.auto_login:
@@ -679,9 +684,9 @@ def write_drive(args, rep, drive, image: Path) -> dict:
     work = args.cache / "work"
     result = work / "write-result.json"
     result.unlink(missing_ok=True)
-    cmd = sudo_prefix(args) + [sys.executable, str(HERE / "install_drive.py"), "write", "--disk", drive.name,
-                               "--size", str(drive.size), "--fingerprint", drive.fingerprint, "--image", str(image),
-                               "--result", str(result)]
+    cmd = helper(args, "install_drive.py") + [
+        "write", "--disk", drive.name, "--size", str(drive.size), "--fingerprint", drive.fingerprint,
+        "--image", str(image), "--result", str(result)]
     for path in protect_paths(args):
         cmd += ["--protect", str(path)]
     if args.skip_verify:

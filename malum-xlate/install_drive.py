@@ -23,6 +23,7 @@ import json
 import os
 import plistlib
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -570,6 +571,7 @@ def transfer(image: Path, dst_fd: int, ranges: list, verify: bool = True) -> int
             if verify:
                 _copy(src.fileno(), dst_fd, ranges, "Verifying", True, "verify")
         except (DriveError, OSError):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # _stop() must not interrupt this
             with contextlib.suppress(OSError):  # a drive that failed the check must not look usable
                 _clear_tables(dst_fd, size)
                 _flush(dst_fd)
@@ -586,7 +588,14 @@ def _check_node(name: str) -> None:
         raise refused(f"/dev/{name} is not the device lsblk lists. Nothing was written")
 
 
+def _stop(_number: int, _frame) -> None:
+    """The installer is gone (install_helper.py). As an error, so that transfer() leaves no partition table."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise DriveError("malum-install has ended, so writing the drive stopped too", events.INTERRUPTED)
+
+
 def write_main(argv: list) -> int:
+    signal.signal(signal.SIGTERM, _stop)
     ap = argparse.ArgumentParser(prog="install_drive.py write")
     ap.add_argument("--disk", required=True)
     ap.add_argument("--size", type=int, required=True)
@@ -619,7 +628,8 @@ def write_main(argv: list) -> int:
     else:
         _check_node(drive.name)
     find(args.disk, args.size, args.fingerprint, protect)
-    # O_EXCL: macOS refuses a second writer; Linux refuses a disk that is mounted or claimed.
+    # O_EXCL: Linux refuses a disk that is mounted or claimed. macOS lets a second writer in all the same; the locks
+    # on the cache (install_media.Lock) are what keeps one away.
     fd = os.open(device_path(drive.name), os.O_RDWR | os.O_EXCL)
     try:
         find(args.disk, args.size, args.fingerprint, protect)

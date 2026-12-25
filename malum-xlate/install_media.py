@@ -134,11 +134,12 @@ def publish(part: Path, final: Path, digest: str) -> None:
 
 
 class Lock:
-    """One installer per cache directory."""
+    """One installer per cache directory, and none while a helper of an earlier one is still at work."""
 
     def __init__(self, cache: Path) -> None:
         cache.mkdir(parents=True, exist_ok=True)
         self.file = (cache / "lock").open("a")
+        self.helper = cache / "helper.lock"  # install_helper.py holds it; made here, so that it isn't root's
 
     def __enter__(self) -> "Lock":
         try:
@@ -146,6 +147,14 @@ class Lock:
         except BlockingIOError:
             raise MediaError(f"another malum-install is using {Path(self.file.name).parent}",
                              events.PREFLIGHT) from None
+        with self.helper.open("a") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.file.close()
+                raise MediaError("an earlier malum-install has ended, but its helper is still finishing. Nothing was "
+                                 "changed. Wait a minute, then run the same command again. If it still says this, "
+                                 "restart the computer first", events.PREFLIGHT) from None
         return self
 
     def __exit__(self, *exc) -> None:
