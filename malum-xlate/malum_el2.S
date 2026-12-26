@@ -2,6 +2,56 @@
 .section .text.boot, "ax"
 .global _start
 _start:
+#ifdef TARGET_RK3588
+#ifndef MALUM_BOOT_MPIDR
+#define MALUM_BOOT_MPIDR 0x000
+#endif
+    mrs x10, mpidr_el1
+    /* Extract full affinity (Aff3/2/1/0); reject anything outside Aff1 0..7 (Aff0/2/3 == 0) */
+    ldr x11, =0x000000ff00ffffff
+    and x12, x10, x11
+    bic x13, x12, #0x700
+    cbnz x13, el2_bad_mpidr
+    lsr x10, x12, #8
+    cmp x10, #8
+    b.hs el2_bad_mpidr
+
+    /* Per-CPU 16 KiB EL2 stack below 0x4007f000:
+     * slot 0..7 -> [0x4005f000 .. 0x4007f000) */
+    ldr x0, =0x4007f000
+    lsl x1, x10, #14
+    sub sp, x0, x1
+
+    /* Install EL2 vector table on EVERY CPU */
+    adr x0, el2_vectors
+    msr vbar_el2, x0
+    isb
+
+    ldr x11, =MALUM_BOOT_MPIDR
+    cmp x12, x11
+    b.eq 1f
+#if MALUM_BOOT_MPIDR != 0
+    /* Reset core cpu_l0 (0x000) pivots boot to MALUM_BOOT_MPIDR (e.g. A76 0x400) and powers off */
+    cbz x12, rk3588_boot_handoff
+#endif
+    /* Secondary CPU: enter C secondary wait loop */
+    mov x0, x10
+    bl el2_secondary_main
+0:  wfe
+    b 0b
+
+#if MALUM_BOOT_MPIDR != 0
+rk3588_boot_handoff:
+    bl el2_rk3588_handoff_to_boot_cpu
+el2_handoff_halt:
+    wfe
+    b el2_handoff_halt
+#endif
+
+el2_bad_mpidr:
+    wfe
+    b el2_bad_mpidr
+#else
     mrs x10, mpidr_el1
     and x10, x10, #0xff
 
@@ -22,6 +72,7 @@ _start:
     bl el2_secondary_main
 0:  wfe
     b 0b
+#endif
 
 1:
     /* Zero .bss explicitly on CPU0 before entering C */
@@ -147,8 +198,12 @@ el2_unhandled:
 
 .global el2_secondary_trampoline
 el2_secondary_trampoline:
-    /* Entered directly at EL2 from PSCI_CPU_ON (x0 = cpu_id) */
+    /* Entered directly at EL2 from PSCI_CPU_ON (x0 = cpu_id / slot) */
     mov x10, x0
+#ifdef TARGET_RK3588
+    cmp x10, #8
+    b.hs el2_bad_mpidr
+#endif
     ldr x1, =0x4007f000
     lsl x2, x10, #14
     sub sp, x1, x2
