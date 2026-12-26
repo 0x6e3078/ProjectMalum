@@ -150,6 +150,17 @@ int main() {
     // 8. Fallback Boot Keyboard & Boot Mouse report descriptors end with End Collection (0xC0)
     CHECK(kBootKeyboardReportDesc[sizeof(kBootKeyboardReportDesc) - 1u] == 0xC0u);
     CHECK(kBootMouseReportDesc[sizeof(kBootMouseReportDesc) - 1u] == 0xC0u);
+
+    // 9. OHCI HCCA->done_head Interrupt TD physical address decoder (8 slots x 4-TD ring)
+    const uint32_t base = 0x55300300u;
+    uint32_t slot = 99u, td_i = 99u;
+    CHECK(decode_intr_td_pa(base, base, 8u, 4u, slot, td_i) && slot == 0u && td_i == 0u);
+    CHECK(decode_intr_td_pa(base + (3u * 4u + 2u) * 16u, base, 8u, 4u, slot, td_i) && slot == 3u && td_i == 2u);
+    CHECK(decode_intr_td_pa(base + (7u * 4u + 3u) * 16u, base, 8u, 4u, slot, td_i) && slot == 7u && td_i == 3u);
+    // Reject out-of-range, unaligned, and control TD addresses
+    CHECK(!decode_intr_td_pa(base - 16u, base, 8u, 4u, slot, td_i));
+    CHECK(!decode_intr_td_pa(base + 32u * 16u, base, 8u, 4u, slot, td_i));
+    CHECK(!decode_intr_td_pa(base + 4u, base, 8u, 4u, slot, td_i));
     return 0;
 }
 """

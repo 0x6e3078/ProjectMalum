@@ -1,21 +1,20 @@
-/* Radxa ROCK 5B (RK3588) USB 2.0 OHCI Host Controller & Native IOHIDDevice Driver.
+/* Radxa ROCK 5B (RK3588) USB 2.0 OHCI Host Controller Driver.
  *
  * Apple's arm64e macOS 27.2.1 (vma2) kernelcache ships only xHCI host drivers (no AppleUSBEHCI
- * or AppleUSBOHCI). RK3588's two dedicated USB 2.0 Type-A ports are wired to Synopsys/generic
- * EHCI + companion OHCI controllers:
- *   - usb_host0: EHCI @ 0xFC800000, OHCI @ 0xFC840000, u2phy2 @ 0xFD5D8000 (vcc5v0_sys)
+ * or AppleUSBOHCI). RK3588's USB 2.0 host ports are wired to EHCI + companion OHCI controllers:
+ *   - usb_host0: EHCI @ 0xFC800000, OHCI @ 0xFC840000, u2phy2 @ 0xFD5D8000 (onboard 4-port hub)
  *   - usb_host1: EHCI @ 0xFC880000, OHCI @ 0xFC8C0000, u2phy3 @ 0xFD5DC000 (vcc5v0_host GPIO4_B0)
  *
- * Halting EHCI with CONFIGFLAG=0 routes all connected USB 1.x/2.0 devices (including HS hubs and
- * keyboards/mice negotiating Full-Speed) to the companion OHCI controllers. We enumerate direct
- * devices and 1-level USB hubs (such as Apple Wired Keyboards with integrated hubs), and publish
- * native macOS IOHIDDevice objects feeding stock Apple IOHIDEventDriver -> WindowServer.
+ * Halting EHCI with CONFIGFLAG=0 routes all ports to companion OHCI. Interrupt-IN completions
+ * are retired strictly via OHCI 1.0a §5.2.9 HCCA->done_head (WDH) into a 4-TD ring per HID
+ * endpoint so software never recycles a TD still on the controller's internal HcDoneHead list.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "hid_report_fixup.hpp"
+#include "rk3588_usb2_hid.hpp"
 #include "rk3588_usb2_ohci_proto.hpp"
 #include "usb_protocol.hpp"
 #include "vma2_kpi.hpp"
@@ -23,35 +22,35 @@
 namespace ravyn::rk3588_usb2 {
 namespace {
 
-constexpr uint32_t kMaxHidPerHc = 8u;
 constexpr uint32_t kMaxHubPorts = 8u;
-constexpr uint32_t kHidInstanceSz = 0x400u;
-constexpr uint32_t kHidStateOff = 0x380u;
 constexpr uint32_t kIOMapWriteThruCache = 0x200u;
 constexpr uint32_t kMaxPortResetTries = 5u;
 constexpr uint32_t kCtrlBufMax = 1024u;
-constexpr uint32_t kHidBufStride = 64u;
+constexpr uint32_t kMaxDoneBatch = 64u;
 
 /* Per-controller 64 KiB 32-bit DMA arena layout (Normal Non-Cacheable, < 4 GiB):
  *   0x0000..0x00FF : OhciHcca (256 B aligned)
  *   0x0100..0x010F : Control OhciEd
  *   0x0120..0x015F : 4 Control OhciTds (SETUP, DATA, STATUS, TAIL)
  *   0x0200..0x027F : 8 Interrupt OhciEds (pre-linked into HCCA IntTable, toggled via sKip)
- *   0x0300..0x03FF : 16 Interrupt OhciTds (2 per HID slot: ping-pong active/tail)
- *   0x0400..0x0407 : 8-byte USB SETUP packet buffer
- *   0x0440..0x083F : 1024-byte Control DATA buffer (stays within a single 4 KiB page)
- *   0x0C00..0x0DFF : 8 x 64-byte Interrupt-IN report buffers */
+ *   0x0300..0x04FF : 32 Interrupt OhciTds (8 slots x 4-TD ring)
+ *   0x0600..0x0607 : 8-byte USB SETUP packet buffer
+ *   0x0640..0x0A3F : 1024-byte Control DATA buffer (strictly inside page 0)
+ *   0x1000..0x17FF : 32 x 64-byte Interrupt-IN report buffers (8 slots x 4 buffers) */
 constexpr uint32_t kOffHcca = 0x0000u;
 constexpr uint32_t kOffCtrlEd = 0x0100u;
 constexpr uint32_t kOffCtrlTds = 0x0120u;
 constexpr uint32_t kOffIntrEds = 0x0200u;
 constexpr uint32_t kOffIntrTds = 0x0300u;
-constexpr uint32_t kOffSetupBuf = 0x0400u;
-constexpr uint32_t kOffCtrlData = 0x0440u;
-constexpr uint32_t kOffIntrBufs = 0x0C00u;
+constexpr uint32_t kOffSetupBuf = 0x0600u;
+constexpr uint32_t kOffCtrlData = 0x0640u;
+constexpr uint32_t kOffIntrBufs = 0x1000u;
 
+static_assert(kOffIntrTds + kMaxHidPerHc * kTdsPerHidSlot * sizeof(OhciTd) <= kOffSetupBuf,
+              "OHCI interrupt TD table overlaps setup buffer");
 static_assert(kOffCtrlData + kCtrlBufMax <= 0x1000u, "OHCI control DATA buffer must not cross 4 KiB page");
-static_assert(kOffIntrBufs + kMaxHidPerHc * kHidBufStride <= kOhciArenaBytesPerHc, "OHCI arena overflow");
+static_assert(kOffIntrBufs + kMaxHidPerHc * kTdsPerHidSlot * kHidBufStride <= kOhciArenaBytesPerHc,
+              "OHCI arena overflow");
 
 struct ControllerDesc {
     uint64_t ehci_phys;
@@ -66,37 +65,9 @@ constexpr ControllerDesc kDesc[kNumOhciControllers] = {
     {kEhci1Phys, kOhci1Phys, kU2Phy3GrfPhys, kSrstOtgPhyU2_1Bit, "usb_host1"},
 };
 
-struct HidSlot {
-    bool active;
-    uint8_t hc_idx;
-    uint8_t slot_idx;
-    uint8_t dev_addr;
-    uint8_t hub_port; /* 0 = root port device, 1..8 = downstream hub port */
-    uint8_t if_num;
-    uint8_t proto; /* 1=keyboard, 2=mouse, 0=generic HID */
-    uint8_t ep_addr;
-    uint8_t active_td; /* 0 or 1 ping-pong index */
-    bool low_speed;
-    bool got_report;
-    uint16_t vid;
-    uint16_t pid;
-    uint16_t dev_mps0;
-    uint16_t ep_mps;
-    uint16_t report_desc_len;
-    uint8_t err_logs;
-    uint8_t fail_count;
-    uint8_t out_report_id;
-    uint8_t out_len;
-    uint8_t out_report[8];
-    volatile bool out_pending;
-    IOBufferMemoryDescriptor *report_bmd;
-    uint8_t *report_kbuf;
-    void *iohid_obj;
-    uint8_t report_desc[512];
-};
-
 struct OhciController {
     bool online;
+    bool in_ctrl_xfer;
     uint8_t idx;
     uint8_t num_ports;
     uint8_t next_addr;
@@ -119,12 +90,6 @@ struct DriverState {
     IOMemoryDescriptor *dma_md;
     IOMemoryMap *dma_map;
     IOBufferMemoryDescriptor *dma_bmd;
-    IOService *usb_provider;
-    CustomMetaClass prov_meta;
-    CustomMetaClass hid_meta;
-    uint64_t *prov_vptr;
-    uint64_t *hid_vptr;
-    bool hid_class_ready;
 };
 
 DriverState *g_usb2 = nullptr;
@@ -134,179 +99,6 @@ uint64_t probe_kernel_pa(const void *va) noexcept {
     __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
     if (par & 1ULL) return 0ULL;
     return (par & 0x0000FFFFFFFFF000ULL) | (reinterpret_cast<uintptr_t>(va) & 0xFFFULL);
-}
-
-/* =========================================================================
- * Native macOS IOHIDDevice Subclass (`RavynRk3588USB2HIDDevice`)
- * ========================================================================= */
-const OSMetaClass *usb2_prov_getMetaClass(const void *) noexcept { return g_usb2->prov_meta.as_meta(); }
-const OSMetaClass *usb2_hid_getMetaClass(const void *) noexcept { return g_usb2->hid_meta.as_meta(); }
-OSObject *alloc_null(const OSMetaClass *) noexcept { return nullptr; }
-void dtor_noop(void *) noexcept {}
-
-inline HidSlot *hid_slot_of(const void *self) noexcept {
-    return *reinterpret_cast<HidSlot *const *>(static_cast<const uint8_t *>(self) + kHidStateOff);
-}
-
-OSObject *hid_newTransportString(const void *) noexcept { return kpi_OSString_withCString("USB"); }
-OSObject *hid_newManufacturerString(const void *) noexcept {
-    return kpi_OSString_withCString("Project Malum RK3588 USB2");
-}
-
-OSObject *hid_newProductString(const void *self) noexcept {
-    const HidSlot *h = hid_slot_of(self);
-    if (!h) return kpi_OSString_withCString("RK3588 USB2 HID");
-    if (h->proto == 1u) return kpi_OSString_withCString("RK3588 USB2 Keyboard");
-    if (h->proto == 2u) return kpi_OSString_withCString("RK3588 USB2 Mouse");
-    return kpi_OSString_withCString("RK3588 USB2 HID Device");
-}
-
-OSObject *hid_newVendorIDNumber(const void *self) noexcept {
-    const HidSlot *h = hid_slot_of(self);
-    return kpi_OSNumber_withNumber(h ? h->vid : 0x05ACu, 32u);
-}
-
-OSObject *hid_newProductIDNumber(const void *self) noexcept {
-    const HidSlot *h = hid_slot_of(self);
-    return kpi_OSNumber_withNumber(h ? h->pid : 0x024Fu, 32u);
-}
-
-OSObject *hid_newPrimaryUsagePageNumber(const void *) noexcept {
-    return kpi_OSNumber_withNumber(0x01u /* Generic Desktop */, 32u);
-}
-
-OSObject *hid_newPrimaryUsageNumber(const void *self) noexcept {
-    const HidSlot *h = hid_slot_of(self);
-    const uint64_t usage = (h && h->proto == 2u) ? 0x02u /* Mouse */ : 0x06u /* Keyboard */;
-    return kpi_OSNumber_withNumber(usage, 32u);
-}
-
-IOReturn hid_newReportDescriptor(const void *self, IOMemoryDescriptor **out_desc) noexcept {
-    const HidSlot *h = hid_slot_of(self);
-    if (!h || !out_desc || h->report_desc_len == 0u) return kIOReturnError;
-    IOBufferMemoryDescriptor *bmd =
-        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, h->report_desc_len, 1u);
-    if (!bmd) return kIOReturnNoMemory;
-    void *dst = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(bmd);
-    if (!dst) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
-        return kIOReturnNoMemory;
-    }
-    mem_copy(dst, h->report_desc, h->report_desc_len);
-    *out_desc = reinterpret_cast<IOMemoryDescriptor *>(bmd);
-    return kIOReturnSuccess;
-}
-
-IOReturn hid_setReport(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t options) noexcept {
-    HidSlot *h = hid_slot_of(self);
-    if (!h || !h->active || !report) return kIOReturnBadArgument;
-    if (type != 1u /* kIOHIDReportTypeOutput */) return kIOReturnUnsupported;
-    const IOByteCount len = kpi_IOMemoryDescriptor_getLength(report);
-    if (len == 0u || len > sizeof(h->out_report)) return kIOReturnBadArgument;
-    h->out_len = static_cast<uint8_t>(kpi_IOMemoryDescriptor_readBytes(report, 0u, h->out_report, len));
-    h->out_report_id = static_cast<uint8_t>(options & 0xFFu);
-    __asm__ volatile("dmb ish" ::: "memory");
-    h->out_pending = true;
-    return kIOReturnSuccess;
-}
-
-struct IOHIDCompletion {
-    void *target;
-    void (*action)(void *target, void *parameter, IOReturn status, uint32_t buffer_size_remaining);
-    void *parameter;
-};
-
-IOReturn hid_setReportAsync(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t options, uint32_t,
-                            IOHIDCompletion *completion) noexcept {
-    const IOReturn ret = hid_setReport(self, report, type, options);
-    if (completion && completion->action) {
-        completion->action(completion->target, completion->parameter, ret, 0u);
-    }
-    return ret;
-}
-
-bool ensure_hid_classes() noexcept {
-    if (g_usb2->hid_class_ready) return true;
-    IOService *resources = kpi_IOService_getResourceService();
-    if (!resources) return false;
-
-    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok1 = g_usb2->prov_meta.init("RavynRk3588USB2Host", &kpi_gMetaClass_IOService, 0x180u, alloc_null);
-    const bool ok2 = g_usb2->hid_meta.init("RavynRk3588USB2HIDDevice", &kpi_gMetaClass_IOHIDDevice,
-                                           kHidInstanceSz, alloc_null);
-    if (mod) kpi_OSMetaClass_postModLoad(mod);
-    if (!ok1 || !ok2) return false;
-
-    g_usb2->prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
-    g_usb2->hid_vptr = clone_vtable(kpi_vtable_IOHIDDevice, kpi::kVtableSlotsIOHIDDevice);
-    void *prov_mem = kpi_IOMallocData(0x180u);
-    if (!g_usb2->prov_vptr || !g_usb2->hid_vptr || !prov_mem) return false;
-
-    mem_zero(prov_mem, 0x180u);
-    set_vslot(g_usb2->prov_vptr, kpi::kSlotDtorD1, dtor_noop);
-    set_vslot(g_usb2->prov_vptr, kpi::kSlotDtorD0, dtor_noop);
-    set_vslot(g_usb2->prov_vptr, kpi::kSlotGetMetaClass, usb2_prov_getMetaClass);
-
-    auto *prov = static_cast<IOService *>(prov_mem);
-    kpi_IOService_ctor(prov, g_usb2->prov_meta.as_meta());
-    install_vptr(prov, g_usb2->prov_vptr);
-    kpi_OSMetaClass_instanceConstructed(g_usb2->prov_meta.as_meta());
-    if (!kpi_IOService_init(prov, nullptr)) return false;
-    kpi_IORegistryEntry_setName(prov, "RavynRk3588USB2Host", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynRk3588USB2Host");
-    if (!kpi_IOService_attach(prov, resources)) return false;
-    kpi_IOService_start(prov, resources);
-    kpi_IOService_registerService(prov, 0u);
-    g_usb2->usb_provider = prov;
-
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotDtorD1, dtor_noop);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotDtorD0, dtor_noop);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotGetMetaClass, usb2_hid_getMetaClass);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewTransportString, hid_newTransportString);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewManufacturerString, hid_newManufacturerString);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewProductString, hid_newProductString);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewVendorIDNumber, hid_newVendorIDNumber);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewProductIDNumber, hid_newProductIDNumber);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_newPrimaryUsageNumber);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_newPrimaryUsagePageNumber);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidNewReportDescriptor, hid_newReportDescriptor);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidSetReport, hid_setReport);
-    set_vslot(g_usb2->hid_vptr, kpi::kSlotHidSetReportAsync, hid_setReportAsync);
-
-    g_usb2->hid_class_ready = true;
-    return true;
-}
-
-bool publish_iohid_device(HidSlot &h) noexcept {
-    if (!ensure_hid_classes() || !g_usb2->usb_provider) return false;
-    void *obj = kpi_IOMallocData(kHidInstanceSz);
-    if (!obj) return false;
-    mem_zero(obj, kHidInstanceSz);
-    *reinterpret_cast<HidSlot **>(static_cast<uint8_t *>(obj) + kHidStateOff) = &h;
-
-    kpi_IOHIDDevice_ctor(obj, g_usb2->hid_meta.as_meta());
-    install_vptr(obj, g_usb2->hid_vptr);
-    kpi_OSMetaClass_instanceConstructed(g_usb2->hid_meta.as_meta());
-    if (!kpi_IOHIDDevice_init(obj, nullptr)) return false;
-
-    auto *svc = static_cast<IOService *>(obj);
-    kpi_IORegistryEntry_setName(svc, h.proto == 2u ? "RavynUSB2Mouse" : "RavynUSB2Keyboard", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynRk3588USB2HIDDevice");
-    kpi_IORegistryEntry_setPropStr(svc, "Transport", "USB");
-    kpi_IORegistryEntry_setPropU64(svc, "VendorID", h.vid, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "ProductID", h.pid, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "PrimaryUsagePage", 0x01u, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "PrimaryUsage", h.proto == 2u ? 0x02u : 0x06u, 32u);
-    kpi_IORegistryEntry_setPropStr(svc, "HIDDefaultBehavior", "");
-    if (!kpi_IOService_attach(svc, g_usb2->usb_provider)) return false;
-    if (!kpi_IOHIDDevice_start(obj, g_usb2->usb_provider)) return false;
-    kpi_IOService_registerService(svc, 0u);
-    h.iohid_obj = obj;
-    klog("[RK3588-USB2] OHCI%u addr=%u if#%u: published IOHIDDevice (%s vid=%#06x pid=%#06x mps=%u repDesc=%uB)\n",
-         h.hc_idx, h.dev_addr, h.if_num,
-         h.proto == 2u ? "Mouse" : (h.proto == 1u ? "Keyboard" : "HID"),
-         h.vid, h.pid, h.ep_mps, h.report_desc_len);
-    return true;
 }
 
 /* =========================================================================
@@ -332,7 +124,6 @@ void init_clocks_and_phys() noexcept {
         klog("[RK3588-USB2] warning: CRU @ %#llx map failed\n", static_cast<unsigned long long>(kCruPhys));
     }
 
-    /* Ensure vcc5v0_host (GPIO4_B0) is output-high without disturbing active USB 3.0 VBUS. */
     MmioRegion gpio4;
     if (gpio4.map(kGpio4Phys, 0x100u)) {
         const uint32_t ddr = gpio4.rd32(0x08u);
@@ -360,11 +151,6 @@ void init_clocks_and_phys() noexcept {
         const uint32_t c3_0 = grf.rd32(kU2PhyCon3);
         const uint32_t st_0 = grf.rd32(kU2PhyStatus);
 
-        /* Linux v6.14 rk3588_usb2phy_tuning() + rockchip_usb2phy_power_on() for USB2PHY_PORT_HOST:
-         * 1) Deassert SIDDQ (con2 bit 13 = 0), pulse PHY reset.
-         * 2) Suspend config (con3 [4:0] = 0x14, utmi_opmode=00 normal for host ports).
-         * 3) HS DC voltage +5.89% (con1 [11:8] = 0x9) and HS TX pre-emphasis 2x (con2 [4:3] = 2).
-         * 4) Enable 480 MHz PHY clock (con0 bit 0 = 0) and exit host suspend (con2 bit 2 = 0). */
         grf.wr32(kU2PhyCon2, hiword_update(0u, 1u << 13));
         if (have_pmu1) pulse_pmu1_phy_reset(pmu1cru, kDesc[i].pmu1_rst_bit);
 
@@ -428,7 +214,7 @@ bool alloc_dma_arenas() noexcept {
 }
 
 /* =========================================================================
- * OHCI 1.0a Arena Pointers, Init, Control Transfers, and Periodic HID EDs
+ * OHCI 1.0a Arena Pointers, Done Queue Drain, Init, and Control Transfers
  * ========================================================================= */
 inline OhciHcca *hc_hcca(OhciController &hc) noexcept {
     return reinterpret_cast<OhciHcca *>(hc.arena_va + kOffHcca);
@@ -448,29 +234,37 @@ inline OhciEd *hc_intr_ed(OhciController &hc, uint32_t slot) noexcept {
 inline uint32_t hc_intr_ed_pa(const OhciController &hc, uint32_t slot) noexcept {
     return hc.arena_pa + kOffIntrEds + slot * static_cast<uint32_t>(sizeof(OhciEd));
 }
-inline OhciTd *hc_intr_td(OhciController &hc, uint32_t slot, uint32_t which) noexcept {
-    return reinterpret_cast<OhciTd *>(hc.arena_va + kOffIntrTds + (slot * 2u + which) * sizeof(OhciTd));
+inline OhciTd *hc_intr_td(OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
+    return reinterpret_cast<OhciTd *>(hc.arena_va + kOffIntrTds +
+                                      (slot * kTdsPerHidSlot + td_i) * sizeof(OhciTd));
 }
-inline uint32_t hc_intr_td_pa(const OhciController &hc, uint32_t slot, uint32_t which) noexcept {
-    return hc.arena_pa + kOffIntrTds + (slot * 2u + which) * static_cast<uint32_t>(sizeof(OhciTd));
+inline uint32_t hc_intr_td_pa(const OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
+    return hc.arena_pa + kOffIntrTds +
+           (slot * kTdsPerHidSlot + td_i) * static_cast<uint32_t>(sizeof(OhciTd));
 }
-inline uint8_t *hc_intr_buf(OhciController &hc, uint32_t slot) noexcept {
-    return hc.arena_va + kOffIntrBufs + slot * kHidBufStride;
+inline uint8_t *hc_intr_buf(OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
+    return hc.arena_va + kOffIntrBufs + (slot * kTdsPerHidSlot + td_i) * kHidBufStride;
 }
-inline uint32_t hc_intr_buf_pa(const OhciController &hc, uint32_t slot) noexcept {
-    return hc.arena_pa + kOffIntrBufs + slot * kHidBufStride;
+inline uint32_t hc_intr_buf_pa(const OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
+    return hc.arena_pa + kOffIntrBufs + (slot * kTdsPerHidSlot + td_i) * kHidBufStride;
 }
+
+void drain_done_queue(OhciController &hc, bool &any_event) noexcept;
+bool ohci_control_xfer(OhciController &hc, uint8_t dev_addr, bool low_speed, uint16_t mps0, uint8_t bmReq,
+                       uint8_t bReq, uint16_t wVal, uint16_t wIdx, uint16_t wLen, uint8_t *data,
+                       uint32_t *out_got, uint32_t *out_cc = nullptr) noexcept;
 
 bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
     hc.idx = idx;
     hc.next_addr = 1u;
+    hc.hub_mps0 = 8u;
 
     /* 1. Route root port from EHCI to companion OHCI (CONFIGFLAG = 0). */
     if (hc.ehci.map(kDesc[idx].ehci_phys, 0x1000u)) {
         const uint32_t cap0 = hc.ehci.rd32(0x00u);
         const uint32_t caplen = cap0 & 0xFFu;
         if (caplen >= 0x10u && caplen <= 0x80u) {
-            uint32_t cmd = hc.ehci.rd32(caplen + kEhciOpUsbCmd);
+            const uint32_t cmd = hc.ehci.rd32(caplen + kEhciOpUsbCmd);
             hc.ehci.wr32(caplen + kEhciOpUsbCmd, cmd & ~1u);
             for (uint32_t t = 0u; t < 200u; ++t) {
                 if ((hc.ehci.rd32(caplen + kEhciOpUsbSts) & (1u << 12)) != 0u) break;
@@ -515,7 +309,7 @@ bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
         return false;
     }
 
-    /* 3. Pre-link all 8 static Interrupt EDs (all marked sKip=1) into HCCA every 4 ms (250 Hz). */
+    /* 3. Pre-link all 8 static Interrupt EDs (sKip=1) into HCCA every 8 ms (125 Hz, USB 1.1 LS/FS spec). */
     OhciHcca *hcca = hc_hcca(hc);
     mem_zero(hc.arena_va, kOhciArenaBytesPerHc);
     for (uint32_t s = 0u; s < kMaxHidPerHc; ++s) {
@@ -527,7 +321,7 @@ bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
     }
     const uint32_t intr_head_pa = hc_intr_ed_pa(hc, 0u);
     for (uint32_t i = 0u; i < 32u; ++i) {
-        hcca->int_table[i] = ((i & 3u) == 0u) ? intr_head_pa : 0u;
+        hcca->int_table[i] = ((i & 7u) == 0u) ? intr_head_pa : 0u;
     }
     __asm__ volatile("dsb sy" ::: "memory");
 
@@ -565,14 +359,18 @@ bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
 
 bool ohci_control_xfer(OhciController &hc, uint8_t dev_addr, bool low_speed, uint16_t mps0, uint8_t bmReq,
                        uint8_t bReq, uint16_t wVal, uint16_t wIdx, uint16_t wLen, uint8_t *data,
-                       uint32_t *out_got, uint32_t *out_cc = nullptr) noexcept {
+                       uint32_t *out_got, uint32_t *out_cc) noexcept {
     if (out_got) *out_got = 0u;
     if (out_cc) *out_cc = kOhciCcNotAccessed;
     if (wLen > kCtrlBufMax) return false;
     const bool is_in = (bmReq & 0x80u) != 0u;
     const uint16_t safe_mps = (mps0 >= 8u && mps0 <= 64u) ? mps0 : 8u;
 
-    /* Prepare 8-byte SETUP packet in 32-bit NC DMA arena. */
+    /* Drain any completed HID/previous control TDs before touching the control TD slots. */
+    bool dummy_evt = false;
+    hc.in_ctrl_xfer = true;
+    drain_done_queue(hc, dummy_evt);
+
     uint8_t *setup = hc.arena_va + kOffSetupBuf;
     setup[0] = bmReq;
     setup[1] = bReq;
@@ -592,7 +390,6 @@ bool ohci_control_xfer(OhciController &hc, uint8_t dev_addr, bool low_speed, uin
             mem_zero(dbuf, wLen);
     }
 
-    /* Build TD chain: TD0(SETUP) -> [TD1(DATA)] -> TD_status -> TD_tail(dummy). */
     uint32_t td_count = 0u;
     OhciTd *td_setup = hc_ctrl_td(hc, td_count++);
     OhciTd *td_data = (wLen > 0u) ? hc_ctrl_td(hc, td_count++) : nullptr;
@@ -632,7 +429,6 @@ bool ohci_control_xfer(OhciController &hc, uint8_t dev_addr, bool low_speed, uin
     ed->next_ed = 0u;
     __asm__ volatile("dsb sy" ::: "memory");
 
-    hc.ohci.wr32(kOhciIntStatus, kOhciIntWdh);
     hc.ohci.wr32(kOhciControlHeadEd, hc.arena_pa + kOffCtrlEd);
     hc.ohci.wr32(kOhciControlCurEd, 0u);
     hc.ohci.wr32(kOhciCmdStatus, kOhciCmdClf);
@@ -656,13 +452,14 @@ bool ohci_control_xfer(OhciController &hc, uint8_t dev_addr, bool low_speed, uin
             kpi_IOSleep(1u);
     }
 
-    /* Detach Control ED safely: set sKip, clear HeadED, wait 2 ms (1+ USB frame). */
+    /* Detach Control ED safely and wait 2 ms (1+ SOF) so all retired control TDs flush to HCCA->done_head. */
     ed->control |= (1u << 14);
     __asm__ volatile("dsb sy" ::: "memory");
     hc.ohci.wr32(kOhciControlHeadEd, 0u);
     hc.ohci.wr32(kOhciControlCurEd, 0u);
-    hc.ohci.wr32(kOhciIntStatus, kOhciIntWdh);
     kpi_IOSleep(2u);
+    drain_done_queue(hc, dummy_evt);
+    hc.in_ctrl_xfer = false;
 
     uint32_t cc = kOhciCcNoError;
     if (!done || halted) {
@@ -700,15 +497,7 @@ void disarm_hid_slot(OhciController &hc, HidSlot &h) noexcept {
 
     h.active = false;
     h.out_pending = false;
-    if (h.iohid_obj) {
-        kpi_IOService_terminate(static_cast<IOService *>(h.iohid_obj), 0u);
-        h.iohid_obj = nullptr;
-    }
-    if (h.report_bmd) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(h.report_bmd));
-        h.report_bmd = nullptr;
-        h.report_kbuf = nullptr;
-    }
+    terminate_iohid_device(h);
 }
 
 void arm_hid_slot_initial(OhciController &hc, HidSlot &h) noexcept {
@@ -719,14 +508,15 @@ void arm_hid_slot_initial(OhciController &hc, HidSlot &h) noexcept {
     kpi_IOSleep(2u);
 
     h.active_td = 0u;
+    h.tail_td = 1u;
     OhciTd *td0 = hc_intr_td(hc, s, 0u);
     OhciTd *td1 = hc_intr_td(hc, s, 1u);
-    mem_zero(hc_intr_buf(hc, s), kHidBufStride);
+    mem_zero(hc_intr_buf(hc, s, 0u), kHidBufStride);
 
-    const uint32_t buf_pa = hc_intr_buf_pa(hc, s);
+    const uint32_t buf0_pa = hc_intr_buf_pa(hc, s, 0u);
     td0->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true /* rounding */);
-    td0->cbp = buf_pa;
-    td0->be = buf_pa + h.ep_mps - 1u;
+    td0->cbp = buf0_pa;
+    td0->be = buf0_pa + h.ep_mps - 1u;
     td0->next_td = hc_intr_td_pa(hc, s, 1u);
 
     td1->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
@@ -734,105 +524,161 @@ void arm_hid_slot_initial(OhciController &hc, HidSlot &h) noexcept {
     td1->be = 0u;
     td1->next_td = 0u;
 
-    ed->head_p = hc_intr_td_pa(hc, s, 0u); /* C=0 (start DATA0), H=0 */
+    ed->head_p = hc_intr_td_pa(hc, s, 0u); /* C=0 (initial DATA0), H=0 */
     ed->tail_p = hc_intr_td_pa(hc, s, 1u);
     __asm__ volatile("dsb sy" ::: "memory");
     ed->control &= ~(1u << 14); /* clear sKip -> live in periodic schedule */
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-void poll_hid_slots(OhciController &hc, bool &any_event) noexcept {
-    const uint32_t ist = hc.ohci.rd32(kOhciIntStatus);
-    if ((ist & kOhciIntWdh) != 0u) hc.ohci.wr32(kOhciIntStatus, kOhciIntWdh);
+void handle_retired_hid_td(OhciController &hc, uint32_t s, uint32_t td_i, bool &any_event) noexcept {
+    HidSlot &h = hc.hid[s];
+    if (!h.active || td_i != h.active_td) return;
 
-    for (uint32_t s = 0u; s < kMaxHidPerHc; ++s) {
-        HidSlot &h = hc.hid[s];
-        if (!h.active) continue;
+    OhciEd *ed = hc_intr_ed(hc, s);
+    OhciTd *done_td = hc_intr_td(hc, s, td_i);
+    const uint32_t cc = (done_td->control >> 28) & 0xFu;
+    __asm__ volatile("dsb ld" ::: "memory");
+    const uint32_t hp = ed->head_p;
+    const bool halted = (hp & 1u) != 0u;
 
-        /* Deliver pending LED output reports (SET_REPORT on EP0). */
-        if (h.out_pending) {
-            h.out_pending = false;
-            __asm__ volatile("dmb ish" ::: "memory");
-            const uint16_t wval = static_cast<uint16_t>((2u << 8) | h.out_report_id);
-            (void)ohci_control_xfer(hc, h.dev_addr, h.low_speed, h.dev_mps0, 0x21u, 0x09u, wval, h.if_num,
-                                    h.out_len, h.out_report, nullptr);
+    if (!halted && (cc == kOhciCcNoError || cc == kOhciCcDataUnderrun)) {
+        h.fail_count = 0u;
+        ++h.report_count;
+        any_event = true;
+        if (!h.got_report || h.report_count == 100u || h.report_count == 1000u) {
+            h.got_report = true;
+            klog("[RK3588-USB2] OHCI%u addr=%u if#%u: HID reports=%u\n", hc.idx, h.dev_addr, h.if_num,
+                 h.report_count);
+        }
+        if (h.iohid_obj && h.report_bmd && h.report_kbuf) {
+            const uint32_t got = td_bytes_transferred(h.ep_mps, done_td->cbp, done_td->be);
+            mem_zero(h.report_kbuf, h.ep_mps);
+            if (got > 0u) mem_copy(h.report_kbuf, hc_intr_buf(hc, s, td_i), got <= h.ep_mps ? got : h.ep_mps);
+            (void)kpi_IOHIDDevice_handleReport(
+                h.iohid_obj, reinterpret_cast<IOMemoryDescriptor *>(h.report_bmd), 0u, 0u);
         }
 
-        OhciEd *ed = hc_intr_ed(hc, s);
-        __asm__ volatile("dsb ld" ::: "memory");
-        const uint32_t hp = ed->head_p;
-        const bool halted = (hp & 1u) != 0u;
-        const uint32_t cur_pa = hp & ~0xFu;
-        const uint32_t next_idx = h.active_td ^ 1u;
-        const uint32_t tail_pa = hc_intr_td_pa(hc, s, next_idx);
+        /* Advance 4-TD ring: ED.HeadP already points to h.tail_td (never td_i!).
+         * Arm h.tail_td with its own dedicated buffer and set new dummy tail to (tail_td + 1) & 3. */
+        const uint32_t next_active = h.tail_td;
+        const uint32_t next_tail = (next_active + 1u) & (kTdsPerHidSlot - 1u);
+        OhciTd *td_act = hc_intr_td(hc, s, next_active);
+        OhciTd *td_tail = hc_intr_td(hc, s, next_tail);
+        const uint32_t tail_pa = hc_intr_td_pa(hc, s, next_tail);
+        const uint32_t buf_pa = hc_intr_buf_pa(hc, s, next_active);
 
-        if (!halted && cur_pa != tail_pa) continue;
+        mem_zero(hc_intr_buf(hc, s, next_active), kHidBufStride);
+        td_tail->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
+        td_tail->cbp = 0u;
+        td_tail->be = 0u;
+        td_tail->next_td = 0u;
 
-        OhciTd *done_td = hc_intr_td(hc, s, h.active_td);
-        const uint32_t cc = (done_td->control >> 28) & 0xFu;
+        td_act->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
+        td_act->cbp = buf_pa;
+        td_act->be = buf_pa + h.ep_mps - 1u;
+        td_act->next_td = tail_pa;
+        __asm__ volatile("dsb sy" ::: "memory");
+        ed->tail_p = tail_pa;
+        __asm__ volatile("dsb sy" ::: "memory");
+        h.active_td = static_cast<uint8_t>(next_active);
+        h.tail_td = static_cast<uint8_t>(next_tail);
+        return;
+    }
 
-        if (!halted && (cc == kOhciCcNoError || cc == kOhciCcDataUnderrun)) {
-            h.fail_count = 0u;
-            any_event = true;
-            if (!h.got_report) {
-                h.got_report = true;
-                klog("[RK3588-USB2] OHCI%u addr=%u if#%u: first HID report!\n", hc.idx, h.dev_addr, h.if_num);
-            }
-            if (h.iohid_obj && h.report_bmd && h.report_kbuf) {
-                const uint32_t got = td_bytes_transferred(h.ep_mps, done_td->cbp, done_td->be);
-                mem_zero(h.report_kbuf, h.ep_mps);
-                if (got > 0u) mem_copy(h.report_kbuf, hc_intr_buf(hc, s), got <= h.ep_mps ? got : h.ep_mps);
-                (void)kpi_IOHIDDevice_handleReport(
-                    h.iohid_obj, reinterpret_cast<IOMemoryDescriptor *>(h.report_bmd), 0u, 0u);
-            }
-            /* Re-arm ping-pong: old tail (next_idx) becomes active, old active becomes new dummy tail. */
-            OhciTd *new_active = hc_intr_td(hc, s, next_idx);
-            OhciTd *new_tail = done_td;
-            const uint32_t new_tail_pa = hc_intr_td_pa(hc, s, h.active_td);
-            const uint32_t buf_pa = hc_intr_buf_pa(hc, s);
-            mem_zero(hc_intr_buf(hc, s), kHidBufStride);
+    ++h.fail_count;
+    if (h.err_logs < 6u) {
+        ++h.err_logs;
+        klog("[RK3588-USB2] OHCI%u addr=%u if#%u: intr err cc=%u halted=%u\n", hc.idx, h.dev_addr, h.if_num,
+             cc, halted ? 1u : 0u);
+    }
+    if (h.fail_count >= 16u) {
+        klog("[RK3588-USB2] OHCI%u addr=%u if#%u: too many intr errors; disarming\n", hc.idx, h.dev_addr,
+             h.if_num);
+        disarm_hid_slot(hc, h);
+        return;
+    }
 
-            new_tail->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
-            new_tail->cbp = 0u;
-            new_tail->be = 0u;
-            new_tail->next_td = 0u;
+    /* Re-arm on a strictly fresh TD pair (never reusing td_i), preserving ED toggle carry unless STALL. */
+    uint32_t toggle_carry = hp & 2u;
+    if (cc == kOhciCcStall && !hc.in_ctrl_xfer) {
+        (void)ohci_control_xfer(hc, h.dev_addr, h.low_speed, h.dev_mps0, 0x02u, 0x01u, 0u, h.ep_addr, 0u,
+                                nullptr, nullptr);
+        toggle_carry = 0u; /* CLEAR_FEATURE(ENDPOINT_HALT) resets device data toggle to DATA0 */
+    }
+    const uint32_t next_active = (td_i + 1u) & (kTdsPerHidSlot - 1u);
+    const uint32_t next_tail = (next_active + 1u) & (kTdsPerHidSlot - 1u);
+    OhciTd *td_act = hc_intr_td(hc, s, next_active);
+    OhciTd *td_tail = hc_intr_td(hc, s, next_tail);
+    const uint32_t act_pa = hc_intr_td_pa(hc, s, next_active);
+    const uint32_t tail_pa = hc_intr_td_pa(hc, s, next_tail);
+    const uint32_t buf_pa = hc_intr_buf_pa(hc, s, next_active);
 
-            new_active->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
-            new_active->cbp = buf_pa;
-            new_active->be = buf_pa + h.ep_mps - 1u;
-            new_active->next_td = new_tail_pa;
-            __asm__ volatile("dsb sy" ::: "memory");
-            ed->tail_p = new_tail_pa;
-            __asm__ volatile("dsb sy" ::: "memory");
-            h.active_td = static_cast<uint8_t>(next_idx);
-        } else {
-            ++h.fail_count;
-            if (h.err_logs < 6u) {
-                ++h.err_logs;
-                klog("[RK3588-USB2] OHCI%u addr=%u if#%u: intr err cc=%u halted=%u\n", hc.idx, h.dev_addr,
-                     h.if_num, cc, halted ? 1u : 0u);
-            }
-            if (cc == kOhciCcStall) {
-                (void)ohci_control_xfer(hc, h.dev_addr, h.low_speed, h.dev_mps0, 0x02u, 0x01u, 0u, h.ep_addr, 0u,
-                                        nullptr, nullptr);
-            }
-            if (h.fail_count < 16u) {
-                const uint32_t toggle_carry = hp & 2u;
-                OhciTd *td = hc_intr_td(hc, s, h.active_td);
-                const uint32_t buf_pa = hc_intr_buf_pa(hc, s);
-                td->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
-                td->cbp = buf_pa;
-                td->be = buf_pa + h.ep_mps - 1u;
-                td->next_td = tail_pa;
-                __asm__ volatile("dsb sy" ::: "memory");
-                ed->head_p = hc_intr_td_pa(hc, s, h.active_td) | toggle_carry;
-                ed->tail_p = tail_pa;
-                __asm__ volatile("dsb sy" ::: "memory");
-            } else {
-                klog("[RK3588-USB2] OHCI%u addr=%u if#%u: too many intr errors; disarming\n", hc.idx,
-                     h.dev_addr, h.if_num);
-                disarm_hid_slot(hc, h);
-            }
+    mem_zero(hc_intr_buf(hc, s, next_active), kHidBufStride);
+    td_tail->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
+    td_tail->cbp = 0u;
+    td_tail->be = 0u;
+    td_tail->next_td = 0u;
+
+    td_act->control = encode_td_control(kOhciTdPidIn, kOhciTdToggleCarry, true);
+    td_act->cbp = buf_pa;
+    td_act->be = buf_pa + h.ep_mps - 1u;
+    td_act->next_td = tail_pa;
+    __asm__ volatile("dsb sy" ::: "memory");
+    ed->head_p = act_pa | toggle_carry; /* clears H (bit 0) */
+    ed->tail_p = tail_pa;
+    __asm__ volatile("dsb sy" ::: "memory");
+    h.active_td = static_cast<uint8_t>(next_active);
+    h.tail_td = static_cast<uint8_t>(next_tail);
+}
+
+/* Drain OHCI 1.0a §5.2.9 HCCA->done_head in chronological FIFO order. */
+void drain_done_queue(OhciController &hc, bool &any_event) noexcept {
+    if ((hc.ohci.rd32(kOhciIntStatus) & kOhciIntWdh) == 0u) return;
+
+    OhciHcca *hcca = hc_hcca(hc);
+    __asm__ volatile("dsb ld" ::: "memory");
+    uint32_t cur = hcca->done_head & ~0xFu;
+    hcca->done_head = 0u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    hc.ohci.wr32(kOhciIntStatus, kOhciIntWdh);
+
+    uint32_t batch[kMaxDoneBatch];
+    uint32_t count = 0u;
+    while (cur != 0u && count < kMaxDoneBatch) {
+        if (cur < hc.arena_pa || cur + sizeof(OhciTd) > hc.arena_pa + kOhciArenaBytesPerHc ||
+            (cur & 0xFu) != 0u) {
+            break;
+        }
+        batch[count++] = cur;
+        const auto *td = reinterpret_cast<const OhciTd *>(hc.arena_va + (cur - hc.arena_pa));
+        cur = td->next_td & ~0xFu;
+    }
+
+    const uint32_t intr_base_pa = hc.arena_pa + kOffIntrTds;
+    for (uint32_t i = count; i > 0u; --i) {
+        const uint32_t td_pa = batch[i - 1u];
+        uint32_t slot = 0u, td_i = 0u;
+        if (decode_intr_td_pa(td_pa, intr_base_pa, kMaxHidPerHc, kTdsPerHidSlot, slot, td_i)) {
+            handle_retired_hid_td(hc, slot, td_i, any_event);
+        }
+    }
+}
+
+void service_hid_output_reports(OhciController &hc) noexcept {
+    for (uint32_t s = 0u; s < kMaxHidPerHc; ++s) {
+        HidSlot &h = hc.hid[s];
+        if (!h.active || !h.out_pending) continue;
+        h.out_pending = false;
+        __asm__ volatile("dmb ish" ::: "memory");
+        const uint16_t wval = static_cast<uint16_t>((2u << 8) | h.out_report_id);
+        uint32_t cc = 0u;
+        const bool ok = ohci_control_xfer(hc, h.dev_addr, h.low_speed, h.dev_mps0, 0x21u, 0x09u, wval,
+                                          h.if_num, h.out_len, h.out_report, nullptr, &cc);
+        if (!h.logged_set_report) {
+            h.logged_set_report = true;
+            klog("[RK3588-USB2] OHCI%u addr=%u if#%u: SET_REPORT len=%u -> %s (cc=%u)\n", hc.idx, h.dev_addr,
+                 h.if_num, h.out_len, ok ? "ok" : "err", cc);
         }
     }
 }
@@ -899,7 +745,6 @@ void enumerate_device(OhciController &hc, bool low_speed, uint8_t hub_port) noex
     bool has_hub_if = false;
     const uint32_t nhid = parse_hid_interfaces(cfg, got, ifs, kMaxHidPerHc, &has_hub_if);
 
-    /* 1-level Hub support (root port only, e.g., Apple Wired Keyboard built-in hub or USB hub). */
     if (hub_port == 0u && (dev_cls == usb::kClassHub || has_hub_if)) {
         uint8_t hdesc[9] = {};
         if (ohci_control_xfer(hc, addr, low_speed, mps0, 0xA0u, 6u, 0x2900u, 0u, 9u, hdesc, &got, &cc) &&
@@ -923,7 +768,6 @@ void enumerate_device(OhciController &hc, bool low_speed, uint8_t hub_port) noex
         return;
     }
 
-    /* Publish each HID Interrupt-IN interface as a native macOS IOHIDDevice. */
     for (uint32_t i = 0u; i < nhid; ++i) {
         HidSlot *h = nullptr;
         for (uint32_t s = 0u; s < kMaxHidPerHc; ++s) {
@@ -1055,7 +899,7 @@ void scan_ports(OhciController &hc) noexcept {
 
     if (conn && !hc.root_enumerated && hc.root_tries < kMaxPortResetTries) {
         hc.ohci.wr32(kOhciRhPortStatus0, kOhciPortCsc | kOhciPortPesc | kOhciPortPrsc);
-        kpi_IOSleep(100u); /* USB 2.0 T_ATTDB debounce */
+        kpi_IOSleep(100u);
 
         hc.ohci.wr32(kOhciRhPortStatus0, kOhciPortPrs);
         for (uint32_t t = 0u; t < 150u; ++t) {
@@ -1079,7 +923,6 @@ void scan_ports(OhciController &hc) noexcept {
         }
     }
 
-    /* Hotplug scan for downstream ports of an attached root hub. */
     if (hc.root_enumerated && hc.hub_addr != 0u) {
         for (uint8_t p = 1u; p <= hc.hub_nports; ++p) {
             uint8_t st[4] = {};
@@ -1103,7 +946,6 @@ void scan_ports(OhciController &hc) noexcept {
 }
 
 void usb2_worker_thread(void *) {
-    /* Wait briefly for IOKit resource service and USB 3.0 VBUS settling. */
     for (uint32_t w = 0u; w < 200u && !kpi_IOService_getResourceService(); ++w) {
         kpi_IOSleep(10u);
     }
@@ -1132,8 +974,9 @@ void usb2_worker_thread(void *) {
         for (uint32_t i = 0u; i < kNumOhciControllers; ++i) {
             OhciController &hc = g_usb2->hc[i];
             if (!hc.online) continue;
-            poll_hid_slots(hc, any_event);
-            if ((tick & 63u) == 0u) {
+            drain_done_queue(hc, any_event);
+            service_hid_output_reports(hc);
+            if ((tick & 127u) == 0u) {
                 scan_ports(hc);
             }
         }

@@ -212,6 +212,20 @@ constexpr uint32_t encode_periodic_start(uint32_t fi) noexcept {
     return (safe_fi * 9u) / 10u;
 }
 
+/* Decode a physical TD address retired on HCCA->done_head back to (slot, td_idx) within
+ * a contiguous [base_pa, base_pa + max_slots * tds_per_slot * 16) interrupt TD table. */
+constexpr bool decode_intr_td_pa(uint32_t td_pa, uint32_t base_pa, uint32_t max_slots, uint32_t tds_per_slot,
+                                 uint32_t &out_slot, uint32_t &out_td_idx) noexcept {
+    if (td_pa < base_pa || max_slots == 0u || tds_per_slot == 0u) return false;
+    const uint32_t off = td_pa - base_pa;
+    if ((off & 0xFu) != 0u) return false;
+    const uint32_t idx = off >> 4;
+    if (idx >= max_slots * tds_per_slot) return false;
+    out_slot = idx / tds_per_slot;
+    out_td_idx = idx % tds_per_slot;
+    return true;
+}
+
 /* Parsed HID Interrupt-IN interface extracted from a USB Configuration Descriptor. */
 struct ParsedHidInterface {
     uint8_t if_num;
