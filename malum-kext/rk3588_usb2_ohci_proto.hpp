@@ -185,9 +185,10 @@ constexpr uint32_t encode_ed_control(uint8_t dev_addr, uint8_t ep_num, bool low_
            (static_cast<uint32_t>(mps & 0x7FFu) << 16);
 }
 
-/* Pure OHCI General TD word 0 encoder (DI=7 no IRQ, CC=0xF NotAccessed). */
+/* Pure OHCI General TD word 0 encoder (DI=0 flush to HCCA->done_head at end of frame, CC=0xF NotAccessed).
+ * Note: OHCI 1.0a §4.3.1.2 suppresses HCCA->done_head writeback / WDH status when DI=7. */
 constexpr uint32_t encode_td_control(uint32_t pid, uint32_t toggle_mode, bool rounding) noexcept {
-    return (rounding ? (1u << 18) : 0u) | ((pid & 0x3u) << 19) | (7u << 21) | ((toggle_mode & 0x3u) << 24) |
+    return (rounding ? (1u << 18) : 0u) | ((pid & 0x3u) << 19) | (0u << 21) | ((toggle_mode & 0x3u) << 24) |
            (kOhciCcNotAccessed << 28);
 }
 

@@ -216,37 +216,31 @@ bool alloc_dma_arenas() noexcept {
 /* =========================================================================
  * OHCI 1.0a Arena Pointers, Done Queue Drain, Init, and Control Transfers
  * ========================================================================= */
-inline OhciHcca *hc_hcca(OhciController &hc) noexcept {
-    return reinterpret_cast<OhciHcca *>(hc.arena_va + kOffHcca);
-}
-inline OhciEd *hc_ctrl_ed(OhciController &hc) noexcept {
-    return reinterpret_cast<OhciEd *>(hc.arena_va + kOffCtrlEd);
-}
+inline OhciHcca *hc_hcca(OhciController &hc) noexcept { return reinterpret_cast<OhciHcca *>(hc.arena_va + kOffHcca); }
+inline OhciEd *hc_ctrl_ed(OhciController &hc) noexcept { return reinterpret_cast<OhciEd *>(hc.arena_va + kOffCtrlEd); }
 inline OhciTd *hc_ctrl_td(OhciController &hc, uint32_t i) noexcept {
     return reinterpret_cast<OhciTd *>(hc.arena_va + kOffCtrlTds + i * sizeof(OhciTd));
 }
 inline uint32_t hc_ctrl_td_pa(const OhciController &hc, uint32_t i) noexcept {
     return hc.arena_pa + kOffCtrlTds + i * static_cast<uint32_t>(sizeof(OhciTd));
 }
-inline OhciEd *hc_intr_ed(OhciController &hc, uint32_t slot) noexcept {
-    return reinterpret_cast<OhciEd *>(hc.arena_va + kOffIntrEds + slot * sizeof(OhciEd));
+inline OhciEd *hc_intr_ed(OhciController &hc, uint32_t s) noexcept {
+    return reinterpret_cast<OhciEd *>(hc.arena_va + kOffIntrEds + s * sizeof(OhciEd));
 }
-inline uint32_t hc_intr_ed_pa(const OhciController &hc, uint32_t slot) noexcept {
-    return hc.arena_pa + kOffIntrEds + slot * static_cast<uint32_t>(sizeof(OhciEd));
+inline uint32_t hc_intr_ed_pa(const OhciController &hc, uint32_t s) noexcept {
+    return hc.arena_pa + kOffIntrEds + s * static_cast<uint32_t>(sizeof(OhciEd));
 }
-inline OhciTd *hc_intr_td(OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
-    return reinterpret_cast<OhciTd *>(hc.arena_va + kOffIntrTds +
-                                      (slot * kTdsPerHidSlot + td_i) * sizeof(OhciTd));
+inline OhciTd *hc_intr_td(OhciController &hc, uint32_t s, uint32_t i) noexcept {
+    return reinterpret_cast<OhciTd *>(hc.arena_va + kOffIntrTds + (s * kTdsPerHidSlot + i) * sizeof(OhciTd));
 }
-inline uint32_t hc_intr_td_pa(const OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
-    return hc.arena_pa + kOffIntrTds +
-           (slot * kTdsPerHidSlot + td_i) * static_cast<uint32_t>(sizeof(OhciTd));
+inline uint32_t hc_intr_td_pa(const OhciController &hc, uint32_t s, uint32_t i) noexcept {
+    return hc.arena_pa + kOffIntrTds + (s * kTdsPerHidSlot + i) * static_cast<uint32_t>(sizeof(OhciTd));
 }
-inline uint8_t *hc_intr_buf(OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
-    return hc.arena_va + kOffIntrBufs + (slot * kTdsPerHidSlot + td_i) * kHidBufStride;
+inline uint8_t *hc_intr_buf(OhciController &hc, uint32_t s, uint32_t i) noexcept {
+    return hc.arena_va + kOffIntrBufs + (s * kTdsPerHidSlot + i) * kHidBufStride;
 }
-inline uint32_t hc_intr_buf_pa(const OhciController &hc, uint32_t slot, uint32_t td_i) noexcept {
-    return hc.arena_pa + kOffIntrBufs + (slot * kTdsPerHidSlot + td_i) * kHidBufStride;
+inline uint32_t hc_intr_buf_pa(const OhciController &hc, uint32_t s, uint32_t i) noexcept {
+    return hc.arena_pa + kOffIntrBufs + (s * kTdsPerHidSlot + i) * kHidBufStride;
 }
 
 void drain_done_queue(OhciController &hc, bool &any_event) noexcept;
@@ -325,7 +319,7 @@ bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
     }
     __asm__ volatile("dsb sy" ::: "memory");
 
-    /* 4. Program OHCI operational registers and power root hub port. */
+    /* Clear HcDoneHead / HcControlHeadED / HcBulkHeadED and enter USBOPERATIONAL. */
     hc.ohci.wr32(kOhciHcca, hc.arena_pa + kOffHcca);
     hc.ohci.wr32(kOhciControlHeadEd, 0u);
     hc.ohci.wr32(kOhciControlCurEd, 0u);
@@ -339,14 +333,9 @@ bool init_ohci_controller(OhciController &hc, uint8_t idx) noexcept {
 
     const uint32_t rha = hc.ohci.rd32(kOhciRhDescA);
     uint8_t ndp = static_cast<uint8_t>(rha & 0xFFu);
-    if (ndp == 0u) ndp = 1u;
-    if (ndp > 2u) ndp = 2u;
-    hc.num_ports = ndp;
-
+    hc.num_ports = (ndp == 0u) ? 1u : (ndp > 2u ? 2u : ndp);
     hc.ohci.wr32(kOhciRhStatus, kOhciRhLpsc);
-    for (uint32_t p = 0u; p < hc.num_ports; ++p) {
-        hc.ohci.wr32(kOhciRhPortStatus0 + p * 4u, kOhciPortPps);
-    }
+    for (uint32_t p = 0u; p < hc.num_ports; ++p) hc.ohci.wr32(kOhciRhPortStatus0 + p * 4u, kOhciPortPps);
     kpi_IOSleep(60u);
 
     const uint32_t p0 = hc.ohci.rd32(kOhciRhPortStatus0);

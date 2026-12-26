@@ -86,7 +86,7 @@ int main() {
     const uint32_t td_setup = encode_td_control(kOhciTdPidSetup, kOhciTdToggleData0, false);
     CHECK(((td_setup >> 18) & 1u) == 0u);
     CHECK(((td_setup >> 19) & 3u) == 0u);
-    CHECK(((td_setup >> 21) & 7u) == 7u);
+    CHECK(((td_setup >> 21) & 7u) == 0u);   // DI=0 so OHCI writes HCCA->done_head & sets WDH
     CHECK(((td_setup >> 24) & 3u) == 2u);
     CHECK(((td_setup >> 28) & 0xFu) == 0xFu);
 
