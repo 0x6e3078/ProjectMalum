@@ -152,6 +152,30 @@ Want to look before you run it? [Read the script](install.sh), or [clone the rep
 > [!TIP]
 > Everything crawls? Check the power supply. On a weak one, such as a PC's USB port, the Pi stays at 1.0 GHz.
 
+## Radxa ROCK 5B (RK3588) — Experimental bring-up
+
+Bare-metal macOS 27.2.1 (`26B131`) bring-up on the Radxa ROCK 5B (Rockchip RK3588) is developed on the `feat/rk3588-bringup` branch. It boots to the macOS GUI on real hardware, **but is not yet daily-usable**.
+
+### Hardware-verified on ROCK 5B
+
+- **Core platform**: Bare-metal 8-core boot (4× Cortex-A55 + 4× Cortex-A76), 12 GiB high-DRAM window (`--mem-gb 12`), GIC-600 interrupts, DW8250 UART console, and microSD (`dwmmc`) APFS root disk.
+- **Display**: 1080p at 60 Hz over HDMI0 (`VOP2` + `HDPTXPHY0` + `IOMobileFramebufferLegacy`).
+- **Networking**: Gigabit Ethernet (`RTL8125B` over PCIe) as `en0` at 1000 Mbps full-duplex.
+- **Thermal & fan**: PWM1 fan control driven by the RK3588 7-channel TSADC thermal sensors (hardware `tshut` protection at 120 °C).
+- **USB 3.0**: Synopsys DWC3 xHCI controllers (`usb_host1_xhci` / `usb_host2_xhci`) driven by Apple's `AppleUSBXHCIPCI` stack via a 64 MiB 32-bit Low-DRAM DMA pool (`malum_usb=apple`). Covers the blue USB 3.0 ports (bottom port: USB 2.0 + 3.0; top port: USB 3.0 only).
+- **USB 2.0 (HID)**: Dedicated RK3588 OHCI controllers (`usb_host0_ohci` with the onboard 4-port USB 2.0 hub and `usb_host1_ohci`) publishing native macOS `IOHIDDevice` instances for hot-plugged USB keyboards and mice on the black USB 2.0 Type-A ports.
+- **GPU (ARM Mali-G610 MP4, Valhall Gen 10 / CSF @ 594 MHz)**:
+  - CSF MCU firmware boot (`mali_csffw.bin`) and hardware-isolated per-client `AS1` LPAE MMU page tables.
+  - GPU-accelerated WindowServer 2D compositor (`mfws-mali`, 75–100% GPU pixel coverage in testing, ~0.8 ms average submit latency).
+  - Runtime `AIR -> NIR -> Valhall Gen 10` Metal compute compiler (`mfcs-mali`) handling Apple MPS/SkyLight compute kernels on silicon.
+
+### Current limitations (ROCK 5B)
+
+- **Not daily-usable yet**: After login, mouse cursor responsiveness is severely degraded and macOS Setup Assistant can relaunch on boot; both are open investigations.
+- **USB 2.0**: Currently supports HID devices (keyboards/mice, direct or behind a 1-level hub) over OHCI; USB 2.0 High-Speed (EHCI) and USB 2.0 mass storage are not implemented yet.
+- **GPU 3D**: Only 2D WindowServer compositing and Metal compute are accelerated on Mali-G610; general 3D render pipelines (`mfrp`) are not yet implemented for Valhall.
+- **Missing peripherals**: No audio, NVMe, Wi-Fi, or Bluetooth support on RK3588 yet.
+
 ## How it works
 
 macOS expects Apple hardware. The Pi has none of it, so three parts make up the difference:
