@@ -32,7 +32,8 @@ leaves out some icons and button backgrounds, YouTube's player controls for exam
 
 With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. On a
 very slow disk, WebKit can report a process as unresponsive or restart its graphics process once when Safari opens its
-first page. If the page stays blank, open it again. Google Maps draws the map, but not its controls.
+first page. If the page stays blank, open it again. Google Maps in Safari shows the map, but its controls (search
+categories, zoom, layers) don't always appear.
 
 ## Network and storage
 
@@ -97,11 +98,16 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - Metal's `fmod` can be slightly off when the first number is more than 4096 times the second.
 - A WebGL page that uses a new depth buffer without clearing it first can draw the wrong picture. We measured this on a
   Pi with a test page; v0.3.3 has the same code.
-- Textures can't be wider or taller than 7,680 pixels. Safari tells web pages that 16,384 works, so a page that asks for
-  more than 7,680 gets an "out of memory" error. v0.3.3 has the same limit in its code; we only measured v0.3.4.
+- Textures can't be wider or taller than 7,680 pixels, cube maps and antialiased buffers 4,096. Safari tells web pages
+  that 16,384 works. On a Pi, a page that asked for a texture above 7,680 got an "out of memory" error. In a test of the
+  driver on a Mac, without a Pi's GPU, going over either limit also ended all of the page's WebGL drawing. v0.3.3 has
+  the same limits in its code.
 - Whole numbers with 8 or 16 bits in vertex data come out wrong when a shader reads them as decimals (unsigned 8-bit
   numbers with two or more components are right). Vertex attributes with a single 8-bit or 16-bit whole number aren't
   drawn at all. We measured both on a Pi with a test page in Safari; v0.3.3 has the same code.
+- A WebGL drawing that takes its vertex data from more than five buffers doesn't appear, and what is drawn together with
+  it can be missing too. We measured this on a Pi with a test page that uses seven; v0.3.3 has the same limit in its
+  code.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.

@@ -84,7 +84,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Xcode | Write a SwiftUI app, press Run, and it runs. |
 | iPhone Simulator | Boots iOS 27.3 and runs apps. It takes its time, and many of its background services have to be off. |
 | Metal apps | SpriteKit and SceneKit draw. Other apps are hit and miss, and Weather still crashes. |
-| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Google Maps is missing its controls. |
+| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Google Maps' controls don't always appear. |
 | Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
 | Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
 | Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
