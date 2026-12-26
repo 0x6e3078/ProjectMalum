@@ -46,6 +46,7 @@ SOURCES = (
     ("rk3588_mali_vm.cpp", "-Oz"),
     ("rk3588_gpu_sw.cpp", "-Oz"),
     ("rk3588_fan.cpp", "-Oz"),
+    ("rk3588_usb2_ohci.cpp", "-O2"),
     ("rk3588_apple_usb.cpp", "-O2"),
     ("rk3588_apple_usb_dma.cpp", "-O2"),
 )

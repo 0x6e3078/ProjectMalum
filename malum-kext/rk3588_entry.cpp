@@ -84,19 +84,24 @@ namespace ravyn::rk3588_thermal {
 bool start_fan_controller() noexcept;
 }
 
+namespace ravyn::rk3588_usb2 {
+bool register_usb2() noexcept;
+}
+
 extern "C" int ravyn_rk3588_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
     static bool s_logged = false;
     if (!s_logged) {
         s_logged = true;
         ravyn::klog(
-            "[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> probing SDMMC + RTL8125B + HDMI0 + MALI + GPU(SW) + FAN\n");
+            "[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> probing SDMMC + RTL8125B + HDMI0 + MALI + GPU(SW) + FAN + USB2\n");
         (void)ravyn::rk3588_dwmmc::register_service();
         (void)ravyn::rk3588_rtl8125::register_ethernet();
         (void)ravyn::rk3588_hdmi::register_display();
         (void)ravyn::rk3588_mali::bring_up();
         (void)ravyn::rk3588_gpu_sw::register_service();
         (void)ravyn::rk3588_thermal::start_fan_controller();
+        (void)ravyn::rk3588_usb2::register_usb2();
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     ravyn::rk3588_dwmmc::root_device_resolved();
