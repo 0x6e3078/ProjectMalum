@@ -487,7 +487,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
         [self rvFail:err];
     } else if (!w || !h) {
         [self rvFail:"render pass without attachments or size"];
-    } else if (!mfcs_init(gDev.conn)) {
+    } else if (!mfrp_backend_available(gDev.conn)) {
         [self rvFail:"render pass: V3D back end unavailable"];
     } else {
         mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */

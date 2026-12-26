@@ -39,8 +39,16 @@ static const char *rp_wait_why(char *buf, size_t size) {
         buf[0] = 0;
     return buf;
 }
+#ifdef MALUM_MALI_COMPUTE
+#include "mfcs_mali_hooks.h"
+#endif
+
 static inline uint64_t rp_last_job_us(void) {
+#ifdef MALUM_MALI_COMPUTE
+    return mf_mali_last_job_us();
+#else
     return g_kio_used ? g_kio_used->last_job_us : 0u;
+#endif
 }
 /* mfrp_set_async: shadow copies join the kernel's in-order job queue, and a
  * pass only waits for earlier passes where the CPU or an unordered job needs
@@ -126,6 +134,9 @@ static void open_log_locked(void) {
 }
 
 int mfcs_init(uint32_t conn) {
+#ifdef MALUM_MALI_COMPUTE
+    return mfcs_mali_init(conn);
+#else
     pthread_mutex_lock(&g_lock);
     if (!g_inited) {
         g_inited = true;
@@ -139,6 +150,7 @@ int mfcs_init(uint32_t conn) {
     int ok = g_ok;
     pthread_mutex_unlock(&g_lock);
     return ok;
+#endif
 }
 
 static void shadow_cache_clear_locked(void);

@@ -896,6 +896,11 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
 
 struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, char *err, size_t err_size) {
     err[0] = 0;
+#ifdef MALUM_MALI_COMPUTE
+    (void)d;
+    snprintf(err, err_size, "V3D 3D render pipeline unavailable on Mali-G610 compute backend");
+    return NULL;
+#endif
     if (!g_ok) {
         snprintf(err, err_size, "GPU back end not initialised");
         return NULL;

@@ -107,7 +107,11 @@ static id rv_addon_desktop_device(mach_port_t port) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
+#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+    gDev.useHwBo = 0;
+#else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
+#endif
     self = [super init];
     if (!self) return nil;
     mach_port_t conn = gDev.conn;
@@ -191,6 +195,15 @@ static id rv_addon_desktop_device(mach_port_t port) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
+#ifdef MALUM_RK3588_MALI_METAL
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
+#elif defined(MALUM_RK3588_SW_METAL)
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"RK3588 Software"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"RK3588 Software Metal (Mali-G610 bring-up)"]; }
+#else
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
 - (NSString *)productName {
@@ -200,6 +213,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
              gDev.iprev);
     return [NSString stringWithUTF8String:name];
 }
+#endif
 /* Such an attachment can be cleared and tested but not loaded or stored here (rp_zs_attachment), and an
  * application that is told YES takes it for its depth buffers: ANGLE does for every WebGL context with
  * depth and stencil. Told NO it takes Depth32Float_Stencil8, which does all of it. WindowServer keeps
@@ -1270,7 +1284,7 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);
-    } else if (!mfcs_init(gDev.conn)) {
+    } else if (!mfrp_backend_available(gDev.conn)) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): V3D back end unavailable", d.vs_name,
                  d.fs_name);
     } else {

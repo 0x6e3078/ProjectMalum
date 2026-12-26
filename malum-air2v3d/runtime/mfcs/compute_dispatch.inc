@@ -168,7 +168,11 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
         .fetches = &v->fetches,
         .nunits = &v->nunits,
         .tex32 = &tex32,
+#ifdef MALUM_MALI_COMPUTE
+        .tmu_forbidden_mask = ~0u,
+#else
         .tmu_forbidden_mask = p->tex_write_mask | exact_mem | key->raster_reads,
+#endif
         .max_units = MF_CS_MAX_TEXTURES,
         .ib_w = key->ib_w,
         .ib_h = key->ib_h,

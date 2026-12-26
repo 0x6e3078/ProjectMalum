@@ -1228,6 +1228,32 @@ static int malum_present_timing_fd(void) {
     if (held) doPresent = NO;
     int directPresented = 0;
     MalumV3DTexture *gpuStage = nil;
+#ifdef MALUM_RK3588_MALI_METAL
+    if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
+        uint32_t srcVa = malum_tex_ensure_gpu_va(_presentTex);
+        if (srcVa && _presentTex->_boHandle) {
+            if (_cpuWrotePresent) {
+                mfws_flush();
+                uint64_t sh = _presentTex->_boHandle;
+                IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+            }
+            NSUInteger baseOff = _presentTex->_rvViewBaseOff;
+            if (_presentTex->_iosurface && _presentTex->_contents &&
+                IOSurfaceGetBaseAddress(_presentTex->_iosurface)) {
+                uintptr_t ioBase = (uintptr_t)IOSurfaceGetBaseAddress(_presentTex->_iosurface);
+                uintptr_t p0 = (uintptr_t)_presentTex->_contents;
+                if (p0 >= ioBase) baseOff = (NSUInteger)(p0 - ioBase);
+            }
+            if (mfws_mali_present(gDev.conn, _presentTex->_boHandle, (uint64_t)srcVa + baseOff,
+                                  (uint32_t)_presentTex->_width, (uint32_t)_presentTex->_height,
+                                  (uint32_t)_presentTex->_pitch, (uint32_t)_presentTex->_pixelFormat,
+                                  (uint64_t)scanVa, gDisplay.mode.width, gDisplay.mode.height,
+                                  gDisplay.mode.pitch, fitX, fitY, fitW, fitH)) {
+                directPresented = 1;
+            }
+        }
+    }
+#else
     if (doPresent && gDisplay.gpuVa && mfws_enabled() && (gDisplay.mode.pitch & 3u) == 0) {
         NSUInteger ppf = _presentTex->_pixelFormat;
         BOOL sameSize =
@@ -1280,6 +1306,7 @@ static int malum_present_timing_fd(void) {
             }
         }
     }
+#endif
     const double timingBeforeFinalFlush = timingFd >= 0 ? rv_host_seconds() : 0.0;
     /* the conversion may join the open job (onepass), so it comes before the flush */
     uint64_t overlapJob = 0;

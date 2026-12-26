@@ -380,7 +380,7 @@ static void rv_ws_fold_setup(void) {
 static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
     char err[360];
-    if (!mfcs_init(gDev.conn)) {
+    if (!mfrp_backend_available(gDev.conn)) {
         snprintf(w->why, sizeof(w->why), "V3D back end unavailable");
         pso->_rvAirState = -1;
     } else {
@@ -1219,7 +1219,7 @@ static void rv_ws_clear_targets(MalumV3DRenderCommandEncoder *e) {
     rv_app_tex(&mt, e->_colorTex, NULL);
     mfrp_desktop_barrier();
     mfws_flush();
-    if (!mfcs_init(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
+    if (!mfrp_backend_available(gDev.conn) || !rv_ws_air_pass_open(e, &mt, err, sizeof(err)))
         rv_ws_air_log("%u colour attachments not cleared: %s", e->_targets,
                       err[0] ? err : "V3D back end unavailable");
     memset(e->_loads, 1, sizeof(e->_loads)); /* once, also when it failed */
