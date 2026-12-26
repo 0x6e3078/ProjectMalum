@@ -520,14 +520,14 @@ void arm_hid_slot_initial(OhciController &hc, HidSlot &h) noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-void handle_retired_hid_td(OhciController &hc, uint32_t s, uint32_t td_i, bool &any_event) noexcept {
+void handle_retired_hid_td(OhciController &hc, uint32_t s, uint32_t td_i, bool &any_event, bool from_wdh) noexcept {
     HidSlot &h = hc.hid[s];
     if (!h.active || td_i != h.active_td) return;
 
     OhciEd *ed = hc_intr_ed(hc, s);
     OhciTd *done_td = hc_intr_td(hc, s, td_i);
-    const uint32_t cc = (done_td->control >> 28) & 0xFu;
     __asm__ volatile("dsb ld" ::: "memory");
+    const uint32_t cc = (done_td->control >> 28) & 0xFu;
     const uint32_t hp = ed->head_p;
     const bool halted = (hp & 1u) != 0u;
 
@@ -537,8 +537,8 @@ void handle_retired_hid_td(OhciController &hc, uint32_t s, uint32_t td_i, bool &
         any_event = true;
         if (!h.got_report || h.report_count == 100u || h.report_count == 1000u) {
             h.got_report = true;
-            klog("[RK3588-USB2] OHCI%u addr=%u if#%u: HID reports=%u\n", hc.idx, h.dev_addr, h.if_num,
-                 h.report_count);
+            klog("[RK3588-USB2] OHCI%u addr=%u if#%u: HID reports=%u (src=%s)\n", hc.idx, h.dev_addr, h.if_num,
+                 h.report_count, from_wdh ? "wdh" : "ed");
         }
         if (h.iohid_obj && h.report_bmd && h.report_kbuf) {
             const uint32_t got = td_bytes_transferred(h.ep_mps, done_td->cbp, done_td->be);
@@ -649,7 +649,22 @@ void drain_done_queue(OhciController &hc, bool &any_event) noexcept {
         const uint32_t td_pa = batch[i - 1u];
         uint32_t slot = 0u, td_i = 0u;
         if (decode_intr_td_pa(td_pa, intr_base_pa, kMaxHidPerHc, kTdsPerHidSlot, slot, td_i)) {
-            handle_retired_hid_td(hc, slot, td_i, any_event);
+            handle_retired_hid_td(hc, slot, td_i, any_event, true);
+        }
+    }
+}
+
+/* Fallback completion check via ED.HeadP (handles completions before SOF/WDH while the 4-TD ring
+ * keeps retired TDs untouched for 2+ frames so HcDoneHead never collides with active/tail TDs). */
+void poll_hid_eds(OhciController &hc, bool &any_event) noexcept {
+    for (uint32_t s = 0u; s < kMaxHidPerHc; ++s) {
+        HidSlot &h = hc.hid[s];
+        if (!h.active) continue;
+        OhciEd *ed = hc_intr_ed(hc, s);
+        __asm__ volatile("dsb ld" ::: "memory");
+        const uint32_t hp = ed->head_p;
+        if ((hp & 1u) != 0u || (hp & ~0xFu) == hc_intr_td_pa(hc, s, h.tail_td)) {
+            handle_retired_hid_td(hc, s, h.active_td, any_event, false);
         }
     }
 }
@@ -964,6 +979,7 @@ void usb2_worker_thread(void *) {
             OhciController &hc = g_usb2->hc[i];
             if (!hc.online) continue;
             drain_done_queue(hc, any_event);
+            poll_hid_eds(hc, any_event);
             service_hid_output_reports(hc);
             if ((tick & 127u) == 0u) {
                 scan_ports(hc);
