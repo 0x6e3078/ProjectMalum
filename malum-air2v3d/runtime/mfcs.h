@@ -55,6 +55,7 @@ struct mfcs_buffer {
     uint32_t size;     /* bytes from offset (0 = rest of the BO) */
     const void *bytes; /* setBytes: data copied into mfcs' own BO (handle ignored) */
     uint32_t bytes_len;
+    uint64_t bytes_gen; /* monotonic generation bumped by rvSetBytes for arena reuse */
     /* the attributeStride: of the binding: the vertex stride where the pipeline's layout
     * for this buffer is MTLBufferLayoutStrideDynamic. 0 where none was given
     * (MTLAttributeStrideStatic): Apple's GPU then reads every vertex at the same place */
@@ -379,6 +380,7 @@ struct mfrp_stage_bindings {
     struct mfcs_buffer buffers[MFCS_MAX_BUFFERS];
     struct mfcs_texture textures[MFCS_MAX_TEXTURES];
     struct mfcs_sampler samplers[MFCS_MAX_SAMPLERS];
+    uint64_t tex_gen; /* bumped on texture binding changes for MFCS_PARAM_UBO reuse */
 };
 
 struct mfrp_stencil_face {

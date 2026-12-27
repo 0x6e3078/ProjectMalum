@@ -3,23 +3,38 @@
 /* Buffers and textures of one stage into the draw's UBO table. 'copied': the textures its shader
  * only samples through their copies. */
 static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, const struct rp_stage *st,
-                         const struct mfrp_stage_bindings *b, unsigned buf_base, unsigned tex_base,
-                         uint32_t copied, struct mf_bo **ubos, uint32_t *offs, const char *what, char *err,
-                         size_t err_size) {
+                         const struct mfrp_stage_bindings *b, unsigned stage_idx, unsigned buf_base,
+                         unsigned tex_base, uint32_t copied, struct mf_bo **ubos, uint32_t *offs,
+                         const char *what, char *err, size_t err_size) {
     for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
         if (!(st->info.buffer_mask & (1u << i))) continue;
         const struct mfcs_buffer *bb = &b->buffers[i];
         if (bb->bytes && bb->bytes_len) {
-            struct mf_bo *bo;
-            uint32_t off;
-            void *dst = rp_alloc(ps, bb->bytes_len, &bo, &off);
-            if (!dst) {
-                snprintf(err, err_size, "%s: out of upload memory", p->name);
-                return 0;
+            if (bb->bytes_gen && stage_idx < 2 && ps->setbytes_cache[stage_idx][i].bo &&
+                ps->setbytes_cache[stage_idx][i].gen == bb->bytes_gen &&
+                ps->setbytes_cache[stage_idx][i].bytes == bb->bytes &&
+                ps->setbytes_cache[stage_idx][i].len == bb->bytes_len) {
+                ubos[buf_base + i] = ps->setbytes_cache[stage_idx][i].bo;
+                offs[buf_base + i] = ps->setbytes_cache[stage_idx][i].off;
+            } else {
+                struct mf_bo *bo;
+                uint32_t off;
+                void *dst = rp_alloc(ps, bb->bytes_len, &bo, &off);
+                if (!dst) {
+                    snprintf(err, err_size, "%s: out of upload memory", p->name);
+                    return 0;
+                }
+                memcpy(dst, bb->bytes, bb->bytes_len);
+                ubos[buf_base + i] = bo;
+                offs[buf_base + i] = off;
+                if (bb->bytes_gen && stage_idx < 2) {
+                    ps->setbytes_cache[stage_idx][i].bo = bo;
+                    ps->setbytes_cache[stage_idx][i].off = off;
+                    ps->setbytes_cache[stage_idx][i].gen = bb->bytes_gen;
+                    ps->setbytes_cache[stage_idx][i].bytes = bb->bytes;
+                    ps->setbytes_cache[stage_idx][i].len = bb->bytes_len;
+                }
             }
-            memcpy(dst, bb->bytes, bb->bytes_len);
-            ubos[buf_base + i] = bo;
-            offs[buf_base + i] = off;
         } else if (bb->handle) {
             ubos[buf_base + i] = rp_wrap_buffer(ps, bb, st->read_only);
             offs[buf_base + i] = bb->offset;
@@ -495,19 +510,34 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     memset(ubos, 0, sizeof(ubos));
     memset(offs, 0, sizeof(offs));
     {
-        struct mf_bo *tb;
-        uint32_t toff;
         /* the mip table up to the last slot the variant reads */
         const uint32_t nslots = v->mip_used ? 32u - (uint32_t)__builtin_clz(v->mip_used) : 0;
         const uint32_t pbytes = nslots ? RP_MIP_TABLE + nslots * RP_MIP_SLOT_BYTES : RP_PARAM_BYTES;
+        const uint32_t cur_bv = (uint32_t)dr->base_vertex;
+        const uint32_t cur_sb = stencil_bit > 0 ? (uint32_t)stencil_bit : 0u;
+        const bool can_reuse_param =
+            !ps->param_ubo_dirty && ps->last_param_ubo_bo &&
+            ps->last_param_bytes == pbytes &&
+            ps->last_param_base_vertex == cur_bv &&
+            ps->last_param_stencil_bit == cur_sb &&
+            ps->last_param_mip_used == v->mip_used &&
+            st->vs.tex_gen != 0 && st->fs.tex_gen != 0 &&
+            ps->last_param_vs_tex_gen == st->vs.tex_gen &&
+            ps->last_param_fs_tex_gen == st->fs.tex_gen;
+        if (can_reuse_param) {
+            ubos[MFCS_PARAM_UBO] = ps->last_param_ubo_bo;
+            offs[MFCS_PARAM_UBO] = ps->last_param_ubo_off;
+        } else {
+        struct mf_bo *tb;
+        uint32_t toff;
         uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff); /* zeroed */
         if (!pb) {
             snprintf(err, err_size, "%s: out of memory", p->name);
             goto out_free;
         }
         uint32_t *pw = (uint32_t *)pb;
-        pw[RP_PARAM_BASE_VERTEX / 4] = (uint32_t)dr->base_vertex;
-        pw[RP_PARAM_STENCIL_BIT / 4] = stencil_bit > 0 ? (uint32_t)stencil_bit : 0;
+        pw[RP_PARAM_BASE_VERTEX / 4] = cur_bv;
+        pw[RP_PARAM_STENCIL_BIT / 4] = cur_sb;
         for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
             const struct mfcs_texture *vt = &st->vs.textures[t], *ft = &st->fs.textures[t];
             pw[(PARAM_TEX + 16 * t) / 4 + 0] = vt->width;
@@ -540,6 +570,16 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         }
         ubos[MFCS_PARAM_UBO] = tb;
         offs[MFCS_PARAM_UBO] = toff;
+        ps->param_ubo_dirty = false;
+        ps->last_param_ubo_bo = tb;
+        ps->last_param_ubo_off = toff;
+        ps->last_param_bytes = pbytes;
+        ps->last_param_base_vertex = cur_bv;
+        ps->last_param_stencil_bit = cur_sb;
+        ps->last_param_mip_used = v->mip_used;
+        ps->last_param_vs_tex_gen = st->vs.tex_gen;
+        ps->last_param_fs_tex_gen = st->fs.tex_gen;
+        }
     }
     uint32_t copied = 0;
     for (uint32_t u = 0; u < v->nunits; u++) {
@@ -551,8 +591,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         if (f && tmu_format(f, &mf, sw, &is32) && !is32) copied |= 1u << t;
     }
     copied &= p->fs.tmu_tex_mask & ~key.raster_fragment_mask;
-    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
-        !rp_bind_stage(ps, p, &p->fs, &st->fs, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs, "fragment",
+    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
+        !rp_bind_stage(ps, p, &p->fs, &st->fs, 1, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs, "fragment",
                        err, err_size))
         goto out_free;
 
@@ -745,17 +785,22 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     * per transient aspect for storage across a split. The draw's
     * texture copies are counted before they are made: a split frees the
     * finished job's copies. */
+    uint32_t pre_split_new_bos = 0;
+    bool pre_split_new_bos_valid = false;
     {
         const uint32_t budget = MF_MAX_JOB_BOS - (ps->has_depth && !ps->zs[0].surf.bo) -
                                 (ps->has_stencil && !ps->zs[1].surf.bo) - (ps->count_entry != 0);
         if (ps->job.draw_count) {
+            pre_split_new_bos = mf_job_draw_new_bos(&ps->job, &d);
+            pre_split_new_bos_valid = true;
             const bool resources =
-                ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d) + rp_new_shadow_bos(ps, st, v) >
-                    budget ||
+                ps->job.bo_count + pre_split_new_bos + rp_new_shadow_bos(ps, st, v) > budget ||
                 ps->nshadow + v->nunits > RP_MAX_SHADOWS;
-            if ((resources || !mf_job_has_room(&ps->job, 8192, rp_indirect_room(ps))) &&
-                !rp_split(ps, resources ? MF_RP_RESOURCE : MF_RP_LIST, err, err_size))
-                goto out_free;
+            if (resources || !mf_job_has_room(&ps->job, 8192, rp_indirect_room(ps))) {
+                if (!rp_split(ps, resources ? MF_RP_RESOURCE : MF_RP_LIST, err, err_size))
+                    goto out_free;
+                pre_split_new_bos_valid = false;
+            }
         }
     }
     for (uint32_t u = 0; u < v->nunits; u++) {
@@ -800,10 +845,15 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         snprintf(err, err_size, "%s: draw too large for one GPU job", p->name);
         goto out_free;
     }
-    if (ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d) > MF_MAX_JOB_BOS) {
-        snprintf(err, err_size, "%s: one draw references %u buffers; a V3D job takes at most %u", p->name,
-                 ps->job.bo_count + mf_job_draw_new_bos(&ps->job, &d), MF_MAX_JOB_BOS);
-        goto out_free;
+    /* Skip the second O(N) BO scan when rp_split() did not fire and even the upper bound
+     * (pre_split_new_bos + v->nunits texture BOs) fits comfortably within MF_MAX_JOB_BOS. */
+    if (!pre_split_new_bos_valid || ps->job.bo_count + pre_split_new_bos + v->nunits > MF_MAX_JOB_BOS) {
+        const uint32_t nb = mf_job_draw_new_bos(&ps->job, &d);
+        if (ps->job.bo_count + nb > MF_MAX_JOB_BOS) {
+            snprintf(err, err_size, "%s: one draw references %u buffers; a V3D job takes at most %u", p->name,
+                     ps->job.bo_count + nb, MF_MAX_JOB_BOS);
+            goto out_free;
+        }
     }
     if (!rp_emit_count(ps)) {
         snprintf(err, err_size, "%s: out of memory for occlusion counters", p->name);

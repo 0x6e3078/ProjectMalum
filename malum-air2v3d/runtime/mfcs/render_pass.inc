@@ -30,6 +30,24 @@ struct mfrp_pass {
     bool has_depth, has_stencil;
     struct mf_bo *zero_bo; /* zeroed memory for declared-but-unbound buffers */
     uint32_t zero_off;
+    /* Steady-state MFCS_PARAM_UBO cache (invalidated on rp_split) */
+    bool param_ubo_dirty;
+    struct mf_bo *last_param_ubo_bo;
+    uint32_t last_param_ubo_off;
+    uint32_t last_param_bytes;
+    uint32_t last_param_base_vertex;
+    uint32_t last_param_stencil_bit;
+    uint32_t last_param_mip_used;
+    uint64_t last_param_vs_tex_gen;
+    uint64_t last_param_fs_tex_gen;
+    /* Per-stage setBytes arena upload cache (invalidated on rp_split) */
+    struct {
+        struct mf_bo *bo;
+        uint32_t off;
+        uint64_t gen;
+        const void *bytes;
+        uint32_t len;
+    } setbytes_cache[2][MFCS_MAX_BUFFERS];
     /* textures the TMU samples: UIF copies made by the TFU right before the job runs */
     struct rp_shadow {
         uint32_t handle, offset, pitch, width, height, mtl;

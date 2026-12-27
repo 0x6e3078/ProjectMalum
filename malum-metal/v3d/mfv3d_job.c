@@ -697,12 +697,59 @@ void mf_job_set_zs(struct mf_job *job, const struct mf_surface *zs, enum mf_form
     mf_job_set_zs_targets(job, targets, zs ? zs->format : zs_format, clear_depth, clear_stencil);
 }
 
+static bool mf_no_early_z(void) {
+    const char *e = getenv("MALUM_NO_EARLY_Z");
+    return e && e[0] && e[0] != '0';
+}
+
+static bool mf_no_tlb_db(void) {
+    const char *e = getenv("MALUM_NO_TLB_DB");
+    return e && e[0] && e[0] != '0';
+}
+
+static inline bool mf_f32_eq(float a, float b) {
+    return memcmp(&a, &b, sizeof(float)) == 0;
+}
+
+static inline uint32_t mf_pack_blend_key(uint8_t m_rgb, uint8_t s_rgb, uint8_t d_rgb,
+                                         uint8_t m_a, uint8_t s_a, uint8_t d_a) {
+    return ((uint32_t)(m_rgb & 0xfu)) | ((uint32_t)(s_rgb & 0x1fu) << 4) |
+           ((uint32_t)(d_rgb & 0x1fu) << 9) | ((uint32_t)(m_a & 0xfu) << 14) |
+           ((uint32_t)(s_a & 0x1fu) << 18) | ((uint32_t)(d_a & 0x1fu) << 23);
+}
+
+static void mf_job_update_ez_state(struct mf_job *job, const struct mf_draw *draw,
+                                   const struct v3d_fs_prog_data *fs) {
+    if (job->ez_state == MF_EZ_DISABLED || !draw->depth_enable) return;
+    uint8_t dir = MF_EZ_DISABLED;
+    if (draw->depth_func == MF_COMPARE_LESS || draw->depth_func == MF_COMPARE_LEQUAL)
+        dir = MF_EZ_LT_LE;
+    else if (draw->depth_func == MF_COMPARE_GREATER || draw->depth_func == MF_COMPARE_GEQUAL)
+        dir = MF_EZ_GT_GE;
+
+    const bool disables_ez = (dir == MF_EZ_DISABLED) ||
+                             (fs && (fs->writes_z || fs->disable_ez)) ||
+                             (draw->stencil_enable && draw->depth_write);
+    if (disables_ez) {
+        if (draw->depth_write) job->ez_state = MF_EZ_DISABLED;
+    } else if (job->ez_state == MF_EZ_UNDECIDED) {
+        job->ez_state = dir;
+        job->first_ez_state = dir;
+    } else if (job->ez_state != dir) {
+        job->ez_state = MF_EZ_DISABLED;
+    }
+}
+
 void mf_job_set_zs_targets(struct mf_job *job, const struct mf_zs_target targets[2],
                            enum mf_format depth_format, float clear_depth, uint8_t clear_stencil) {
     job->has_zs = true;
     job->zs_format = depth_format;
     job->clear_depth = clear_depth;
     job->clear_stencil = clear_stencil;
+    if (job->draw_count == 0) {
+        job->ez_state = mf_no_early_z() ? MF_EZ_DISABLED : MF_EZ_UNDECIDED;
+        job->first_ez_state = MF_EZ_UNDECIDED;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         job->zs[i] = targets[i];
         if (targets[i].surf.bo) mf_job_add_bo(job, targets[i].surf.bo);
@@ -753,13 +800,32 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     const uint32_t nrt = color1 ? 2u : 1u;
     const uint32_t max_bpp = is_f16 ? V3D_INTERNAL_BPP_64 : V3D_INTERNAL_BPP_32;
     const uint32_t total_bpp = (is_f16 ? 8u : 4u) + (color1 ? 4u : 0u);
-    if (tile_cfg)
-        v3d_choose_tile_size(dev->devinfo, tile_cfg[0], tile_cfg[1], tile_cfg[2], tile_cfg[3] != 0, false,
-                             &job->tile_w, &job->tile_h);
-    else
-        v3d_choose_tile_size(dev->devinfo, nrt, max_bpp, total_bpp, false, false, &job->tile_w, &job->tile_h);
+    const uint32_t rt_count = tile_cfg ? tile_cfg[0] : nrt;
+    const uint32_t rt_max_bpp = tile_cfg ? tile_cfg[1] : max_bpp;
+    const uint32_t rt_total_bpp = tile_cfg ? tile_cfg[2] : total_bpp;
+    const bool is_msaa = tile_cfg ? (tile_cfg[3] != 0) : false;
+    v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, is_msaa, false,
+                         &job->tile_w, &job->tile_h);
+    /* V3D 7.1 non-MSAA TLB double-buffering halves tile area (64x64 -> 64x32,
+     * 64x32 -> 32x32) to overlap Tile N store/load with Tile N+1 shading.
+     * Guard on !is_msaa, rt_count <= 2, and base tile area >= 64*32 so idx + 1
+     * never overflows Mesa's tile_sizes[] table or drops below 32x32 on MRT/128bpp. */
+    if (!is_msaa && !mf_no_tlb_db() && rt_count <= 2 &&
+        (uint64_t)job->tile_w * job->tile_h >= 64u * 32u) {
+        uint32_t db_w = 0, db_h = 0;
+        v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, false, true,
+                             &db_w, &db_h);
+        if (db_w >= 32 && db_h >= 32) {
+            job->double_buffer = true;
+            job->tile_w = db_w;
+            job->tile_h = db_h;
+        }
+    }
     job->draw_tiles_x = DIV_ROUND_UP_U(job->width, job->tile_w);
     job->draw_tiles_y = DIV_ROUND_UP_U(job->height, job->tile_h);
+    job->ez_state = (job->has_zs && !mf_no_early_z()) ? MF_EZ_UNDECIDED : MF_EZ_DISABLED;
+    job->first_ez_state = MF_EZ_UNDECIDED;
+    job->bcl_cache.valid = false;
 
     const uint32_t ra = dev->devinfo->cle_readahead;
     /* tile lists and tile state for every layer (v3dv_cmd_buffer.c job_allocate_tile_state) */
@@ -1617,53 +1683,91 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     }
     if (draw->vb.bo) mf_job_add_bo(job, draw->vb.bo);
 
-    /* Per-draw binning state (v3dvx_cmd_buffer.c / v3dx_emit.c subsets). */
+    /* Update per-job hardware Early-Z state before emitting draw binning state. */
+    mf_job_update_ez_state(job, draw, fsd);
+
+    /* Per-draw binning state (v3dvx_cmd_buffer.c / v3dx_emit.c subsets) with
+     * per-job dirty-state deduplication. */
     struct mf_cl *bcl = &job->bcl;
-    mf_cl_emit(bcl, CFG_BITS, cfg) {
-        /* culling is for triangles, but V3D drops points and lines too without this bit */
-        cfg.enable_forward_facing_primitive =
-            !draw->discard && (draw->cull_mode != MF_CULL_FRONT || draw->prim_type == MF_PRIM_POINTS ||
-                               draw->prim_type == MF_PRIM_LINES || draw->prim_type == MF_PRIM_LINE_STRIP);
-        cfg.enable_reverse_facing_primitive = !draw->discard && draw->cull_mode != MF_CULL_BACK;
-        /* V3D evaluates winding in bottom-left (+Y up) space while Metal/Vulkan use
-       * top-left (+Y down), so the bit is inverted (same as v3dvx_cmd_buffer.c). */
-        cfg.clockwise_primitives = draw->front_ccw;
-        cfg.direct3d_provoking_vertex = draw->provoking_first;
-        cfg.direct3d_wireframe_triangles_mode = draw->wireframe;
-        cfg.z_clipping_mode = V3D_Z_CLIP_MODE_ZERO_TO_ONE;
-        cfg.z_clamp_mode = draw->depth_clamp;
-        cfg.enable_depth_offset = draw->depth_bias_enable;
-        cfg.depth_test_function =
-            draw->depth_enable ? (enum V3D71_Compare_Function)draw->depth_func : V3D_COMPARE_FUNC_ALWAYS;
-        cfg.z_updates_enable = draw->depth_enable && draw->depth_write;
-        cfg.depth_bounds_test_enable = draw->depth_bounds_enable;
-        cfg.stencil_enable = draw->stencil_enable;
-        /* 4x passes rasterise at the sample positions; oversampling needs the perpendicular
-       * end-cap line rule (v3dvx_pipeline.c pack_cfg_bits: diamond-exit does not support it) */
-        cfg.rasterizer_oversample_mode = job->msaa ? 1 : 0;
-        if (job->msaa) cfg.line_rasterization = V3D_LINE_RASTERIZATION_PERP_END_CAPS;
-        cfg.blend_enable = p->blend_enable;
-        if (draw->rt) {
-            cfg.blend_enable = false;
-            for (uint32_t i = 0; i < job->nrt; i++)
-                cfg.blend_enable |= draw->rt[i].blend;
+    struct mf_bcl_state_cache *bc = &job->bcl_cache;
+    const bool bc_valid = bc->valid;
+
+    const bool cfg_fwd =
+        !draw->discard && (draw->cull_mode != MF_CULL_FRONT || draw->prim_type == MF_PRIM_POINTS ||
+                           draw->prim_type == MF_PRIM_LINES || draw->prim_type == MF_PRIM_LINE_STRIP);
+    const bool cfg_rev = !draw->discard && draw->cull_mode != MF_CULL_BACK;
+    const enum V3D71_Compare_Function cfg_dfunc =
+        draw->depth_enable ? (enum V3D71_Compare_Function)draw->depth_func : V3D_COMPARE_FUNC_ALWAYS;
+    const bool cfg_zupd = draw->depth_enable && draw->depth_write;
+    bool cfg_blend = p->blend_enable;
+    if (draw->rt) {
+        cfg_blend = false;
+        for (uint32_t i = 0; i < job->nrt; i++)
+            cfg_blend |= draw->rt[i].blend;
+    }
+    const uint32_t cfg_key =
+        ((uint32_t)cfg_fwd) | ((uint32_t)cfg_rev << 1) | ((uint32_t)draw->front_ccw << 2) |
+        ((uint32_t)draw->provoking_first << 3) | ((uint32_t)draw->wireframe << 4) |
+        ((uint32_t)draw->depth_clamp << 5) | ((uint32_t)draw->depth_bias_enable << 6) |
+        (((uint32_t)cfg_dfunc & 0x7u) << 7) | ((uint32_t)cfg_zupd << 10) |
+        ((uint32_t)draw->depth_bounds_enable << 11) | ((uint32_t)draw->stencil_enable << 12) |
+        ((uint32_t)job->msaa << 13) | ((uint32_t)cfg_blend << 14);
+    if (!bc_valid || bc->cfg_bits_key != cfg_key) {
+        mf_cl_emit(bcl, CFG_BITS, cfg) {
+            /* culling is for triangles, but V3D drops points and lines too without this bit */
+            cfg.enable_forward_facing_primitive = cfg_fwd;
+            cfg.enable_reverse_facing_primitive = cfg_rev;
+            /* V3D evaluates winding in bottom-left (+Y up) space while Metal/Vulkan use
+             * top-left (+Y down), so the bit is inverted (same as v3dvx_cmd_buffer.c). */
+            cfg.clockwise_primitives = draw->front_ccw;
+            cfg.direct3d_provoking_vertex = draw->provoking_first;
+            cfg.direct3d_wireframe_triangles_mode = draw->wireframe;
+            cfg.z_clipping_mode = V3D_Z_CLIP_MODE_ZERO_TO_ONE;
+            cfg.z_clamp_mode = draw->depth_clamp;
+            cfg.enable_depth_offset = draw->depth_bias_enable;
+            cfg.depth_test_function = cfg_dfunc;
+            cfg.z_updates_enable = cfg_zupd;
+            cfg.depth_bounds_test_enable = draw->depth_bounds_enable;
+            cfg.stencil_enable = draw->stencil_enable;
+            /* 4x passes rasterise at the sample positions; oversampling needs the perpendicular
+             * end-cap line rule (v3dvx_pipeline.c pack_cfg_bits: diamond-exit does not support it) */
+            cfg.rasterizer_oversample_mode = job->msaa ? 1 : 0;
+            if (job->msaa) cfg.line_rasterization = V3D_LINE_RASTERIZATION_PERP_END_CAPS;
+            cfg.blend_enable = cfg_blend;
         }
+        bc->cfg_bits_key = cfg_key;
     }
     if (draw->stencil_enable) {
-        const int passes = draw->stencil_two_sided ? 2 : 1;
-        for (int s = 0; s < passes; s++) {
-            const struct mf_stencil_face *sf = s == 0 ? &draw->stencil_front : &draw->stencil_back;
-            mf_cl_emit(bcl, STENCIL_CFG, st) {
-                st.front_config = !draw->stencil_two_sided || s == 0;
-                st.back_config = !draw->stencil_two_sided || s == 1;
-                st.stencil_test_function = (enum V3D71_Compare_Function)sf->func;
-                st.stencil_test_fail_op = (enum V3D71_Stencil_Op)sf->fail_op;
-                st.depth_test_fail_op = (enum V3D71_Stencil_Op)sf->depth_fail_op;
-                st.stencil_pass_op = (enum V3D71_Stencil_Op)sf->pass_op;
-                st.stencil_test_mask = sf->compare_mask;
-                st.stencil_write_mask = sf->write_mask;
-                st.stencil_ref_value = sf->ref;
+        uint8_t sf_raw[16] = {0}, sb_raw[16] = {0};
+        _Static_assert(sizeof(struct mf_stencil_face) <= sizeof(sf_raw), "stencil face fits cache");
+        memcpy(sf_raw, &draw->stencil_front, sizeof(struct mf_stencil_face));
+        if (draw->stencil_two_sided)
+            memcpy(sb_raw, &draw->stencil_back, sizeof(struct mf_stencil_face));
+        const bool stencil_same =
+            bc_valid && bc->stencil_valid && bc->stencil_two_sided == draw->stencil_two_sided &&
+            memcmp(bc->stencil_front_raw, sf_raw, sizeof(struct mf_stencil_face)) == 0 &&
+            (!draw->stencil_two_sided ||
+             memcmp(bc->stencil_back_raw, sb_raw, sizeof(struct mf_stencil_face)) == 0);
+        if (!stencil_same) {
+            const int passes = draw->stencil_two_sided ? 2 : 1;
+            for (int s = 0; s < passes; s++) {
+                const struct mf_stencil_face *sf = s == 0 ? &draw->stencil_front : &draw->stencil_back;
+                mf_cl_emit(bcl, STENCIL_CFG, st) {
+                    st.front_config = !draw->stencil_two_sided || s == 0;
+                    st.back_config = !draw->stencil_two_sided || s == 1;
+                    st.stencil_test_function = (enum V3D71_Compare_Function)sf->func;
+                    st.stencil_test_fail_op = (enum V3D71_Stencil_Op)sf->fail_op;
+                    st.depth_test_fail_op = (enum V3D71_Stencil_Op)sf->depth_fail_op;
+                    st.stencil_pass_op = (enum V3D71_Stencil_Op)sf->pass_op;
+                    st.stencil_test_mask = sf->compare_mask;
+                    st.stencil_write_mask = sf->write_mask;
+                    st.stencil_ref_value = sf->ref;
+                }
             }
+            bc->stencil_valid = true;
+            bc->stencil_two_sided = draw->stencil_two_sided;
+            memcpy(bc->stencil_front_raw, sf_raw, sizeof(struct mf_stencil_face));
+            memcpy(bc->stencil_back_raw, sb_raw, sizeof(struct mf_stencil_face));
         }
     }
     if (draw->rt) {
@@ -1673,87 +1777,146 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             disable |= (uint32_t)(~draw->rt[i].write_mask & 0xf) << (4 * i);
             if (draw->rt[i].blend) blend_mask |= 1u << i;
         }
-        mf_cl_emit(bcl, COLOR_WRITE_MASKS, mask) {
-            mask.mask = disable;
+        if (!bc_valid || bc->color_write_mask != disable) {
+            mf_cl_emit(bcl, COLOR_WRITE_MASKS, mask) {
+                mask.mask = disable;
+            }
+            bc->color_write_mask = disable;
         }
-        mf_cl_emit(bcl, BLEND_ENABLES, en) {
-            en.mask = blend_mask;
+        if (!bc_valid || bc->blend_enables != blend_mask) {
+            mf_cl_emit(bcl, BLEND_ENABLES, en) {
+                en.mask = blend_mask;
+            }
+            bc->blend_enables = blend_mask;
         }
         for (uint32_t i = 0; i < job->nrt; i++) {
             if (!draw->rt[i].blend) continue;
             const struct mf_draw_rt *r = &draw->rt[i];
-            mf_cl_emit(bcl, BLEND_CFG, b) {
-                b.render_target_mask = 1u << i;
-                b.color_blend_mode = r->mode_rgb;
-                b.color_blend_src_factor = r->src_rgb;
-                b.color_blend_dst_factor = r->dst_rgb;
-                b.alpha_blend_mode = r->mode_a;
-                b.alpha_blend_src_factor = r->src_a;
-                b.alpha_blend_dst_factor = r->dst_a;
+            const uint32_t bkey = mf_pack_blend_key(r->mode_rgb, r->src_rgb, r->dst_rgb,
+                                                    r->mode_a, r->src_a, r->dst_a) | (1u << 31);
+            if (!bc_valid || bc->blend_cfg[i] != bkey) {
+                mf_cl_emit(bcl, BLEND_CFG, b) {
+                    b.render_target_mask = 1u << i;
+                    b.color_blend_mode = r->mode_rgb;
+                    b.color_blend_src_factor = r->src_rgb;
+                    b.color_blend_dst_factor = r->dst_rgb;
+                    b.alpha_blend_mode = r->mode_a;
+                    b.alpha_blend_src_factor = r->src_a;
+                    b.alpha_blend_dst_factor = r->dst_a;
+                }
+                bc->blend_cfg[i] = bkey;
             }
         }
         if (blend_mask && draw->has_blend_color) {
-            mf_cl_emit(bcl, BLEND_CONSTANT_COLOR, color) {
-                color.red_f16 = f32_to_f16(draw->blend_color[0]);
-                color.green_f16 = f32_to_f16(draw->blend_color[1]);
-                color.blue_f16 = f32_to_f16(draw->blend_color[2]);
-                color.alpha_f16 = f32_to_f16(draw->blend_color[3]);
+            const uint16_t f16[4] = {
+                f32_to_f16(draw->blend_color[0]), f32_to_f16(draw->blend_color[1]),
+                f32_to_f16(draw->blend_color[2]), f32_to_f16(draw->blend_color[3]),
+            };
+            if (!bc_valid || !bc->blend_color_valid ||
+                memcmp(bc->blend_color_f16, f16, sizeof(f16)) != 0) {
+                mf_cl_emit(bcl, BLEND_CONSTANT_COLOR, color) {
+                    color.red_f16 = f16[0];
+                    color.green_f16 = f16[1];
+                    color.blue_f16 = f16[2];
+                    color.alpha_f16 = f16[3];
+                }
+                bc->blend_color_valid = true;
+                memcpy(bc->blend_color_f16, f16, sizeof(f16));
             }
         }
     } else {
-        mf_cl_emit(bcl, COLOR_WRITE_MASKS, mask) {
-            mask.mask = draw->write_disable & 0xf; /* bits disable writes */
-        }
-        mf_cl_emit(bcl, BLEND_ENABLES, en) {
-            en.mask = p->blend_enable ? 0x1 : 0x0;
-        }
-        if (p->blend_enable && draw->blend_custom) {
-            mf_cl_emit(bcl, BLEND_CFG, b) {
-                b.render_target_mask = 0x1;
-                b.color_blend_mode = draw->blend_mode_rgb;
-                b.color_blend_src_factor = draw->blend_src_rgb;
-                b.color_blend_dst_factor = draw->blend_dst_rgb;
-                b.alpha_blend_mode = draw->blend_mode_a;
-                b.alpha_blend_src_factor = draw->blend_src_a;
-                b.alpha_blend_dst_factor = draw->blend_dst_a;
+        const uint32_t disable = draw->write_disable & 0xf;
+        const uint32_t blend_mask = p->blend_enable ? 0x1u : 0x0u;
+        if (!bc_valid || bc->color_write_mask != disable) {
+            mf_cl_emit(bcl, COLOR_WRITE_MASKS, mask) {
+                mask.mask = disable; /* bits disable writes */
             }
-        } else if (p->blend_enable) {
-            /* premultiplied source-over, the WindowServer compositing default */
-            mf_cl_emit(bcl, BLEND_CFG, b) {
-                b.render_target_mask = 0x1;
-                b.color_blend_mode = V3D_BLEND_MODE_ADD;
-                b.color_blend_src_factor = V3D_BLEND_FACTOR_ONE;
-                b.color_blend_dst_factor = V3D_BLEND_FACTOR_INV_SRC_ALPHA;
-                b.alpha_blend_mode = V3D_BLEND_MODE_ADD;
-                b.alpha_blend_src_factor = V3D_BLEND_FACTOR_ONE;
-                b.alpha_blend_dst_factor = V3D_BLEND_FACTOR_INV_SRC_ALPHA;
+            bc->color_write_mask = disable;
+        }
+        if (!bc_valid || bc->blend_enables != blend_mask) {
+            mf_cl_emit(bcl, BLEND_ENABLES, en) {
+                en.mask = blend_mask;
+            }
+            bc->blend_enables = blend_mask;
+        }
+        if (p->blend_enable) {
+            const uint8_t m_rgb = draw->blend_custom ? draw->blend_mode_rgb : V3D_BLEND_MODE_ADD;
+            const uint8_t s_rgb = draw->blend_custom ? draw->blend_src_rgb : V3D_BLEND_FACTOR_ONE;
+            const uint8_t d_rgb = draw->blend_custom ? draw->blend_dst_rgb : V3D_BLEND_FACTOR_INV_SRC_ALPHA;
+            const uint8_t m_a = draw->blend_custom ? draw->blend_mode_a : V3D_BLEND_MODE_ADD;
+            const uint8_t s_a = draw->blend_custom ? draw->blend_src_a : V3D_BLEND_FACTOR_ONE;
+            const uint8_t d_a = draw->blend_custom ? draw->blend_dst_a : V3D_BLEND_FACTOR_INV_SRC_ALPHA;
+            const uint32_t bkey = mf_pack_blend_key(m_rgb, s_rgb, d_rgb, m_a, s_a, d_a) | (1u << 31);
+            if (!bc_valid || bc->blend_cfg[0] != bkey) {
+                mf_cl_emit(bcl, BLEND_CFG, b) {
+                    b.render_target_mask = 0x1;
+                    b.color_blend_mode = m_rgb;
+                    b.color_blend_src_factor = s_rgb;
+                    b.color_blend_dst_factor = d_rgb;
+                    b.alpha_blend_mode = m_a;
+                    b.alpha_blend_src_factor = s_a;
+                    b.alpha_blend_dst_factor = d_a;
+                }
+                bc->blend_cfg[0] = bkey;
             }
         }
     }
-    /* Sample coverage mask: the hardware does not reset it to "all samples",
-    * so without this packet every fragment is masked out (v3dvx_cmd_buffer.c
-    * cmd_buffer_emit_sample_state, v3dx_emit.c: mask 0xf when not MSAA). */
-    mf_cl_emit(bcl, SAMPLE_STATE, ss) {
-        ss.coverage = 1.0f;
-        ss.mask = 0xf;
+    /* Sample coverage mask: constant per job (coverage 1.0f, mask 0xf), so emit once. */
+    if (!bc_valid) {
+        mf_cl_emit(bcl, SAMPLE_STATE, ss) {
+            ss.coverage = 1.0f;
+            ss.mask = 0xf;
+        }
     }
     if (draw->depth_bounds_enable) {
-        mf_cl_emit(bcl, DEPTH_BOUNDS_TEST_LIMITS, b) {
-            b.lower_test_limit = draw->depth_bounds_min;
-            b.upper_test_limit = draw->depth_bounds_max;
+        if (!bc_valid || !bc->depth_bounds_valid ||
+            !mf_f32_eq(bc->depth_bounds_min, draw->depth_bounds_min) ||
+            !mf_f32_eq(bc->depth_bounds_max, draw->depth_bounds_max)) {
+            mf_cl_emit(bcl, DEPTH_BOUNDS_TEST_LIMITS, b) {
+                b.lower_test_limit = draw->depth_bounds_min;
+                b.upper_test_limit = draw->depth_bounds_max;
+            }
+            bc->depth_bounds_valid = true;
+            bc->depth_bounds_min = draw->depth_bounds_min;
+            bc->depth_bounds_max = draw->depth_bounds_max;
         }
     }
-    mf_cl_emit(bcl, DEPTH_OFFSET, d) {
-        d.depth_offset_factor = draw->depth_bias_enable ? draw->depth_bias_factor : 0.0f;
-        d.depth_offset_units = draw->depth_bias_enable ? draw->depth_bias_units : 0.0f;
-        d.limit = draw->depth_bias_enable ? draw->depth_bias_limit : 0.0f;
+    {
+        const float dof = draw->depth_bias_enable ? draw->depth_bias_factor : 0.0f;
+        const float dou = draw->depth_bias_enable ? draw->depth_bias_units : 0.0f;
+        const float dol = draw->depth_bias_enable ? draw->depth_bias_limit : 0.0f;
+        if (!bc_valid || !mf_f32_eq(bc->depth_offset_factor, dof) ||
+            !mf_f32_eq(bc->depth_offset_units, dou) || !mf_f32_eq(bc->depth_offset_limit, dol)) {
+            mf_cl_emit(bcl, DEPTH_OFFSET, d) {
+                d.depth_offset_factor = dof;
+                d.depth_offset_units = dou;
+                d.limit = dol;
+            }
+            bc->depth_offset_factor = dof;
+            bc->depth_offset_units = dou;
+            bc->depth_offset_limit = dol;
+        }
     }
-    if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->flat_shade_flags), fsd->flat_shade_flags, emit_flat_cb))
-        mf_cl_emit(bcl, ZERO_ALL_FLAT_SHADE_FLAGS, f);
-    if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->noperspective_flags), fsd->noperspective_flags, emit_nopersp_cb))
-        mf_cl_emit(bcl, ZERO_ALL_NON_PERSPECTIVE_FLAGS, f);
-    if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->centroid_flags), fsd->centroid_flags, emit_centroid_cb))
-        mf_cl_emit(bcl, ZERO_ALL_CENTROID_FLAGS, f);
+    {
+        _Static_assert(sizeof(fsd->flat_shade_flags) <= sizeof(bc->flat_flags), "flat flags fit cache");
+        _Static_assert(sizeof(fsd->noperspective_flags) <= sizeof(bc->nopersp_flags), "nopersp flags fit cache");
+        _Static_assert(sizeof(fsd->centroid_flags) <= sizeof(bc->centroid_flags), "centroid flags fit cache");
+        if (!bc_valid || memcmp(bc->flat_flags, fsd->flat_shade_flags, sizeof(fsd->flat_shade_flags)) != 0) {
+            if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->flat_shade_flags), fsd->flat_shade_flags, emit_flat_cb))
+                mf_cl_emit(bcl, ZERO_ALL_FLAT_SHADE_FLAGS, f);
+            memcpy(bc->flat_flags, fsd->flat_shade_flags, sizeof(fsd->flat_shade_flags));
+        }
+        if (!bc_valid || memcmp(bc->nopersp_flags, fsd->noperspective_flags, sizeof(fsd->noperspective_flags)) != 0) {
+            if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->noperspective_flags), fsd->noperspective_flags, emit_nopersp_cb))
+                mf_cl_emit(bcl, ZERO_ALL_NON_PERSPECTIVE_FLAGS, f);
+            memcpy(bc->nopersp_flags, fsd->noperspective_flags, sizeof(fsd->noperspective_flags));
+        }
+        if (!bc_valid || memcmp(bc->centroid_flags, fsd->centroid_flags, sizeof(fsd->centroid_flags)) != 0) {
+            if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->centroid_flags), fsd->centroid_flags, emit_centroid_cb))
+                mf_cl_emit(bcl, ZERO_ALL_CENTROID_FLAGS, f);
+            memcpy(bc->centroid_flags, fsd->centroid_flags, sizeof(fsd->centroid_flags));
+        }
+    }
 
     /* scissor = viewport clamped to the framebuffer, and to the draw's scissor */
     uint32_t x0 = draw->vp_x > 0 ? (uint32_t)draw->vp_x : 0;
@@ -1791,38 +1954,88 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
                                     .y1 = (uint16_t)y1,
                                     .tx = dc.vp_translate[0],
                                     .ty = dc.vp_translate[1]};
-    mf_cl_emit(bcl, CLIP_WINDOW, clip) {
-        clip.clip_window_left_pixel_coordinate = x0;
-        clip.clip_window_bottom_pixel_coordinate = y0;
-        clip.clip_window_width_in_pixels = x1 > x0 ? x1 - x0 : 0;
-        clip.clip_window_height_in_pixels = y1 > y0 ? y1 - y0 : 0;
+    /* CRITICAL: Only deduplicate CLIP_WINDOW when !job->bin_window so apply_bin_window()
+     * can rewrite every draw's clip packet offset cleanly. */
+    if (job->bin_window || !bc_valid || !bc->clip_valid ||
+        bc->clip_x0 != x0 || bc->clip_y0 != y0 || bc->clip_x1 != x1 || bc->clip_y1 != y1) {
+        mf_cl_emit(bcl, CLIP_WINDOW, clip) {
+            clip.clip_window_left_pixel_coordinate = x0;
+            clip.clip_window_bottom_pixel_coordinate = y0;
+            clip.clip_window_width_in_pixels = x1 > x0 ? x1 - x0 : 0;
+            clip.clip_window_height_in_pixels = y1 > y0 ? y1 - y0 : 0;
+        }
+        bc->clip_valid = true;
+        bc->clip_x0 = x0;
+        bc->clip_y0 = y0;
+        bc->clip_x1 = x1;
+        bc->clip_y1 = y1;
     }
-    mf_cl_emit(bcl, CLIPPER_XY_SCALING, clip) {
-        clip.viewport_half_width_in_1_64th_of_pixel = dc.vp_scale[0] * 64.0f;
-        clip.viewport_half_height_in_1_64th_of_pixel = dc.vp_scale[1] * 64.0f;
+    if (!bc_valid || !mf_f32_eq(bc->vp_sx, dc.vp_scale[0]) || !mf_f32_eq(bc->vp_sy, dc.vp_scale[1])) {
+        mf_cl_emit(bcl, CLIPPER_XY_SCALING, clip) {
+            clip.viewport_half_width_in_1_64th_of_pixel = dc.vp_scale[0] * 64.0f;
+            clip.viewport_half_height_in_1_64th_of_pixel = dc.vp_scale[1] * 64.0f;
+        }
+        bc->vp_sx = dc.vp_scale[0];
+        bc->vp_sy = dc.vp_scale[1];
     }
-    mf_cl_emit(bcl, CLIPPER_Z_SCALE_AND_OFFSET, clip) {
-        clip.viewport_z_offset_zc_to_zs = dc.vp_translate[2];
-        clip.viewport_z_scale_zc_to_zs = dc.vp_scale[2];
+    if (!bc_valid || !mf_f32_eq(bc->vp_tz, dc.vp_translate[2]) || !mf_f32_eq(bc->vp_sz, dc.vp_scale[2])) {
+        mf_cl_emit(bcl, CLIPPER_Z_SCALE_AND_OFFSET, clip) {
+            clip.viewport_z_offset_zc_to_zs = dc.vp_translate[2];
+            clip.viewport_z_scale_zc_to_zs = dc.vp_scale[2];
+        }
+        bc->vp_tz = dc.vp_translate[2];
+        bc->vp_sz = dc.vp_scale[2];
     }
-    mf_cl_emit(bcl, CLIPPER_Z_MIN_MAX_CLIPPING_PLANES, clip) {
-        clip.minimum_zw = fminf(zmin, zmax);
-        clip.maximum_zw = fmaxf(zmin, zmax);
+    {
+        const float z_lo = fminf(zmin, zmax);
+        const float z_hi = fmaxf(zmin, zmax);
+        if (!bc_valid || !mf_f32_eq(bc->zmin, z_lo) || !mf_f32_eq(bc->zmax, z_hi)) {
+            mf_cl_emit(bcl, CLIPPER_Z_MIN_MAX_CLIPPING_PLANES, clip) {
+                clip.minimum_zw = z_lo;
+                clip.maximum_zw = z_hi;
+            }
+            bc->zmin = z_lo;
+            bc->zmax = z_hi;
+        }
     }
     if (rec) rec->vp_at = mf_cl_offset(bcl);
-    mf_cl_emit(bcl, VIEWPORT_OFFSET, vp) {
-        set_viewport_offset(&vp, dc.vp_translate[0], dc.vp_translate[1]);
+    /* CRITICAL: Only deduplicate VIEWPORT_OFFSET when !job->bin_window. */
+    if (job->bin_window || !bc_valid || !bc->vp_offset_valid ||
+        !mf_f32_eq(bc->vp_tx, dc.vp_translate[0]) || !mf_f32_eq(bc->vp_ty, dc.vp_translate[1])) {
+        mf_cl_emit(bcl, VIEWPORT_OFFSET, vp) {
+            set_viewport_offset(&vp, dc.vp_translate[0], dc.vp_translate[1]);
+        }
+        bc->vp_offset_valid = true;
+        bc->vp_tx = dc.vp_translate[0];
+        bc->vp_ty = dc.vp_translate[1];
     }
-    mf_cl_emit(bcl, POINT_SIZE, ps) {
-        ps.point_size = draw->point_size > 0.0f ? draw->point_size : 1.0f;
+    {
+        const float pt_sz = draw->point_size > 0.0f ? draw->point_size : 1.0f;
+        if (!bc_valid || !mf_f32_eq(bc->point_size, pt_sz)) {
+            mf_cl_emit(bcl, POINT_SIZE, ps) {
+                ps.point_size = pt_sz;
+            }
+            bc->point_size = pt_sz;
+        }
     }
-    mf_cl_emit(bcl, LINE_WIDTH, lw) {
-        lw.line_width = draw->line_width > 0.0f ? draw->line_width : 1.0f;
+    {
+        const float ln_w = draw->line_width > 0.0f ? draw->line_width : 1.0f;
+        if (!bc_valid || !mf_f32_eq(bc->line_width, ln_w)) {
+            mf_cl_emit(bcl, LINE_WIDTH, lw) {
+                lw.line_width = ln_w;
+            }
+            bc->line_width = ln_w;
+        }
     }
-    mf_cl_emit(bcl, VCM_CACHE_SIZE, vcm) {
-        vcm.number_of_16_vertex_batches_for_binning = p->vpm_bin_Vc;
-        vcm.number_of_16_vertex_batches_for_rendering = p->vpm_Vc;
+    if (!bc_valid || bc->vpm_bin_Vc != p->vpm_bin_Vc || bc->vpm_Vc != p->vpm_Vc) {
+        mf_cl_emit(bcl, VCM_CACHE_SIZE, vcm) {
+            vcm.number_of_16_vertex_batches_for_binning = p->vpm_bin_Vc;
+            vcm.number_of_16_vertex_batches_for_rendering = p->vpm_Vc;
+        }
+        bc->vpm_bin_Vc = p->vpm_bin_Vc;
+        bc->vpm_Vc = p->vpm_Vc;
     }
+    bc->valid = true;
     if (p->has_gs) {
         mf_cl_emit(bcl, GL_SHADER_STATE_INCLUDING_GS, state) {
             state.address = rec_addr;
@@ -2260,6 +2473,7 @@ static bool rect_clip(const struct mf_job *job, const struct mf_rect *r, struct 
 void mf_job_new_part(struct mf_job *job) {
     mf_cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color);
     if (job->base_used) mf_cl_emit(&job->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+    job->bcl_cache.valid = false;
 }
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                   const struct mf_rect *full, uint32_t nfull) {
@@ -2374,7 +2588,8 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         a->bo->offset != b->bo->offset || a->offset != b->offset || a->format != b->format ||
         a->tiling != b->tiling || a->stride != b->stride || dst->width != src->width ||
         dst->height != src->height || src->win_x || src->win_y || dst->win_x || dst->win_y ||
-        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h)
+        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h ||
+        dst->double_buffer != src->double_buffer)
         return false;
     const uint32_t bytes = mf_cl_offset(&src->bcl) - src->draws_at;
     if (!src->draw_count) return true;
@@ -2436,6 +2651,18 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
             dst->cover_draws += src->draw_count - 1;
         }
     }
+    if (dst->ez_state == MF_EZ_DISABLED || src->ez_state == MF_EZ_DISABLED) {
+        dst->ez_state = MF_EZ_DISABLED;
+    } else if (src->ez_state != MF_EZ_UNDECIDED) {
+        if (dst->ez_state == MF_EZ_UNDECIDED) {
+            dst->ez_state = src->ez_state;
+            dst->first_ez_state =
+                src->first_ez_state != MF_EZ_UNDECIDED ? src->first_ez_state : src->ez_state;
+        } else if (dst->ez_state != src->ez_state) {
+            dst->ez_state = MF_EZ_DISABLED;
+        }
+    }
+    dst->bcl_cache.valid = false;
     dst->reads_position |= src->reads_position;
     dst->draw_count += src->draw_count;
     return true;
@@ -2621,9 +2848,16 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     * ZS_CLEAR_VALUES the last. */
     const bool zs_needs_load = job->zs[0].load || job->zs[1].load;
     const bool zs_needs_store = job->zs[0].store || job->zs[1].store;
+    const bool ez_ok = job->has_zs && !mf_no_early_z() &&
+                       job->ez_state != MF_EZ_DISABLED &&
+                       job->first_ez_state != MF_EZ_UNDECIDED;
     mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_COMMON, config) {
-        config.early_z_disable = true;
-        config.depth_buffer_disable = false;
+        config.early_z_disable = !ez_ok;
+        config.early_z_test_and_update_direction =
+            (job->first_ez_state == MF_EZ_GT_GE)
+                ? EARLY_Z_DIRECTION_GT_GE
+                : EARLY_Z_DIRECTION_LT_LE;
+        config.depth_buffer_disable = !job->has_zs && !job->counted;
         if (job->has_zs) {
             config.internal_depth_type = internal_depth_type(job->zs_format);
             config.early_depth_stencil_clear = !zs_needs_load && !zs_needs_store;
@@ -2635,7 +2869,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         config.number_of_render_targets =
             job->general ? (job->nrt ? job->nrt : 1) : (job->has_color1 ? 2 : 1);
         config.multisample_mode_4x = job->msaa;
-        config.double_buffer_in_non_ms_mode = false;
+        config.double_buffer_in_non_ms_mode = job->double_buffer;
         config.log2_tile_width = log2_tile_size(job->tile_w);
         config.log2_tile_height = log2_tile_size(job->tile_h);
     }

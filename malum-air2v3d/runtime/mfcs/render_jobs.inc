@@ -87,10 +87,18 @@ static void rp_retire_locked(void) {
                     if (c->bo[b].gpu_writes)
                         shadow_cache_invalidate_locked(c->bo[b].handle, rp_bo_surface(&c->bo[b]));
         }
-        for (uint32_t i = 0; i < ps->nrt; i++)
+        for (uint32_t i = 0; i < ps->nrt; i++) {
             if (ps->rts[i].surf.bo)
                 shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle,
                                                rp_target_sid(ps, ps->rts[i].surf.bo));
+            if (ps->rts[i].resolve.bo)
+                shadow_cache_invalidate_locked(ps->rts[i].resolve.bo->handle,
+                                               rp_target_sid(ps, ps->rts[i].resolve.bo));
+        }
+        for (unsigned i = 0; i < 2; ++i)
+            if (ps->zs[i].surf.bo)
+                shadow_cache_invalidate_locked(ps->zs[i].surf.bo->handle,
+                                               rp_target_sid(ps, ps->zs[i].surf.bo));
         __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
     }
     --in_flight_count;
@@ -922,13 +930,20 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
         rp_foreign_wait(NULL); /* runs as a v1 job */
     else if (sub->prefer_userspace_sync)
         rp_foreign_wait(sub);
-    const struct mf_bo *target = ps->job.rt[0].surf.bo;
+    const struct mf_bo *target =
+        ps->job.rt[0].resolve.bo ? ps->job.rt[0].resolve.bo : ps->job.rt[0].surf.bo;
     const bool tracked =
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
                              ps->output.handle == target->handle);
+    const char *sync_3d_env = getenv("MALUM_SYNC_3D");
+    const bool sync_3d = sync_3d_env && sync_3d_env[0] && sync_3d_env[0] != '0';
+    const bool is_3d_or_msaa = ps->zs_on || ps->samples > 1 || ps->rts[0].resolve.bo != NULL;
+    /* Stage 1 async 3D/MSAA: zs[0..1].surf.bo and rts[0].resolve.bo are already tracked
+     * in ps->wraps (with exclusive write synchronization in rp_wait_storage_locked) and
+     * retained until rp_retire_locked -> rp_pass_free_locked completes. */
     rp_mark_store(ps, true);
     if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 &&
-        !ps->zs_on && ps->samples == 1 && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
+        (!is_3d_or_msaa || !sync_3d) && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
@@ -1032,6 +1047,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     rp_release_shadows_locked(ps);
     logf_("mfrp: pass %ux%u split: job %u ran %u draws, %u BOs", ps->width, ps->height, ps->njobs, draws,
           bos);
+    ps->param_ubo_dirty = true;
+    ps->last_param_ubo_bo = NULL;
+    memset(ps->setbytes_cache, 0, sizeof(ps->setbytes_cache));
     mf_job_destroy(&ps->job);
     if (!rp_job_begin(ps)) {
         snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", ps->width, ps->height,

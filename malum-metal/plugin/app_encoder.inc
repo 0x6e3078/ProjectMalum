@@ -14,6 +14,7 @@
     struct mfrp_draw_state _st;
     uint8_t *_bytes[2][MFCS_MAX_BUFFERS];
     NSUInteger _bytesCap[2][MFCS_MAX_BUFFERS];
+    uint64_t _bytesGen;
     id *_keep;
     NSUInteger _nkeep, _capKeep;
     uint32_t _rtW, _rtH;
@@ -279,7 +280,7 @@ static const char *rv_app_attachment(struct mfrp_attachment *ma, id att, BOOL co
          * samples are stored for Store / StoreAndMultisampleResolve / Unknown (until
          * setColorStoreAction:atIndex: says) - not for a resolve only or don't care, four times
          * the memory traffic of the pixels */
-        ma->store = ms ? (store == 1 || store == 3 || store == 4 ? 1 : 0) : 1;
+        ma->store = ms ? (store == 1 || store == 3 || store == 4 ? 1 : 0) : (store != 0 ? 1 : 0);
         MTLClearColor cc = rv_msg_cc(att, @selector(clearColor));
         ma->clear[0] = cc.red;
         ma->clear[1] = cc.green;
@@ -378,6 +379,8 @@ MALUM_COMMAND_ERRORS("render command encoder")
      * (rv_app_note_draw, rv_mirror_upload_ranged). WindowServer has its own (mirrange). */
     _mir.ranged = !gIsWindowServer && !rv_off_word("apprange");
     _st.depth_compare = 7;
+    _st.vs.tex_gen = 1;
+    _st.fs.tex_gen = 1;
     for (int f = 0; f < 2; ++f) {
         struct mfrp_stencil_face *sf = f ? &_st.stencil_back : &_st.stencil_front;
         sf->compare = 7;
@@ -778,12 +781,14 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     memcpy(_bytes[s][idx], bytes, len);
     mb->bytes = _bytes[s][idx];
     mb->bytes_len = (uint32_t)len;
+    mb->bytes_gen = ++_bytesGen;
 }
 - (void)rvSetTexture:(id)t index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_TEXTURES) return;
     rv_cb_use(_cb, t);
     if (t) [self rvKeep:t];
     rv_app_shader_tex(&rv_stage(self, s)->textures[idx], t, &_mir);
+    rv_stage(self, s)->tex_gen++;
 }
 - (void)rvSetSampler:(id)so index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_SAMPLERS) return;
@@ -1531,11 +1536,17 @@ RV_TILE_SETTERS
     // moves when the pass is done (rv_render_barrier: before -commit returns,
     // any CPU access, blit, event or barrier).
     MalumV3DTexture *root = rv_tex_root(_colorTexs[0]);
+    MalumV3DTexture *resRoot = _resolveTexs[0] ? rv_tex_root(_resolveTexs[0]) : nil;
+    MalumV3DTexture *zsRoot0 = _zsTexs[0] ? rv_tex_root(_zsTexs[0]) : nil;
+    MalumV3DTexture *zsRoot1 = _zsTexs[1] ? rv_tex_root(_zsTexs[1]) : nil;
     const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
     const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
+    const BOOL resOK = !resRoot || (!resRoot->_parentBuf && (!resRoot->_iosurface || (async && !gIsWindowServer)));
+    const BOOL zsOK = (!zsRoot0 || !zsRoot0->_parentBuf) && (!zsRoot1 || !zsRoot1->_parentBuf);
+    const BOOL colorStores = _pd.color[0].store || (_resolveTexs[0] && _pd.color[0].resolve);
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
     /* (NULL: a resumed pass came with the ticket, and is waited for as well then) */
-    const BOOL later = mirOK && _cb && surfOK && !root->_parentBuf && !_resolveTexs[0] && _pd.color[0].store;
+    const BOOL later = mirOK && _cb && surfOK && !root->_parentBuf && resOK && zsOK && colorStores;
     mfrp_enqueue(p, later ? &_cb->_renderTicket : NULL);
     for (NSUInteger i = _mir.exactFrom; _mir.exact && i < _mir.n; ++i)
         mfrp_pass_note_range(p, _mir.b[i]->_mirHandle, _mir.rng[i].lo, _mir.rng[i].hi);
@@ -1554,7 +1565,8 @@ RV_TILE_SETTERS
     const double t1 = rv_host_seconds();
     /* the pass is still on the GPU (rp_submit_render queued it) */
     const BOOL queued = _cb && __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) != queuedBefore;
-    if (_cb && __atomic_load_n(&_cb->_renderTicket.kept, __ATOMIC_ACQUIRE))
+    /* Keep _colorTexs, _zsTexs, and _resolveTexs retained on _cb while the async pass is in flight. */
+    if (_cb && (queued || __atomic_load_n(&_cb->_renderTicket.kept, __ATOMIC_ACQUIRE)))
         rv_cb_keep_used(_cb, _keep, _nkeep);
     if (ok) {
         /* A read-only pass stored nothing, and host memory may already hold newer CPU writes
@@ -1600,8 +1612,15 @@ RV_TILE_SETTERS
                 if (MALUM_GRAPHICS_DIAGNOSTICS && _draws)
                     rv_dump_attachment(_colorTexs[i], _colorLvl[i], _colorImg[i], i);
             }
-            if (_resolveTexs[i] && _pd.color[i].resolve)
-                rv_tex_mark_gpu_wrote(_resolveTexs[i], gIsWindowServer ? 1 : 0);
+            if (_resolveTexs[i] && _pd.color[i].resolve) {
+                MalumV3DTexture *rr = rv_tex_root(_resolveTexs[i]);
+                if (queued && rr->_iosurface && !gIsWindowServer) {
+                    rv_tex_finish_gpu_draw_ex(_resolveTexs[i], 0, ++gMalumTexGen, 0);
+                    rv_cb_seed_later(_cb, rr);
+                } else {
+                    rv_tex_mark_gpu_wrote(_resolveTexs[i], gIsWindowServer ? 1 : 0);
+                }
+            }
         }
     }
     if (!ok) {
