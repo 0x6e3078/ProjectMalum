@@ -354,6 +354,33 @@ void configure_phy_full_speed() noexcept {
     klog("[RK3588-ETH] PHY auto-neg restarted (10/100/1000/2500Base-T advertised)\n");
 }
 
+bool csi_rw(uint32_t off, bool write, uint32_t &val) noexcept {
+    if (write) g_drv->mmio.wr32(kRegCsiData, val);
+    g_drv->mmio.wr32(kRegCsiAccess, (write ? kCsiFlag : 0u) | kCsiBytes | off);
+    for (uint32_t i = 0u; i < 100u; ++i) {
+        const uint32_t st = g_drv->mmio.rd32(kRegCsiAccess);
+        if (write ? ((st & kCsiFlag) == 0u) : ((st & kCsiFlag) != 0u)) {
+            if (!write) val = g_drv->mmio.rd32(kRegCsiData);
+            return true;
+        }
+        udelay(10u);
+    }
+    return false;
+}
+
+/* Disable PCIe Relaxed Ordering & No-Snoop so RX descriptor status cannot overtake frame tail writes. */
+void keep_writes_in_order() noexcept {
+    uint32_t before = 0u, after = 0u;
+    uint32_t next = 0u;
+    if (csi_rw(kPciDevCtl, false, before) &&
+        ((next = (before & 0xFFFFu) & ~(kPciDevCtlRelaxedOrder | kPciDevCtlNoSnoop)), csi_rw(kPciDevCtl, true, next)) &&
+        csi_rw(kPciDevCtl, false, after) && (after & (kPciDevCtlRelaxedOrder | kPciDevCtlNoSnoop)) == 0u) {
+        klog("[RK3588-ETH] PCIe writes ordered (DevCtl=0x%04x, was 0x%04x)\n", after & 0xFFFFu, before & 0xFFFFu);
+    } else {
+        klog("[RK3588-ETH] WARN: PCIe DevCtl RelaxedOrdering/NoSnoop clear failed (0x%04x)\n", after & 0xFFFFu);
+    }
+}
+
 bool reset_nic() noexcept {
     g_drv->mmio.wr32(kRegIntrMask8125, 0u);
     g_drv->mmio.wr32(kRegIntrStatus8125, 0xFFFFFFFFu);
@@ -429,17 +456,12 @@ bool init_rings() noexcept {
     g_drv->tx_ring = static_cast<RtlDesc *>(prep_uncached(g_drv->tx_ring_md, &g_drv->tx_ring_pa));
     g_drv->tx_lin_va = static_cast<uint8_t *>(prep_cached(g_drv->tx_lin_md, &g_drv->tx_lin_pa));
     if (!g_drv->rx_ring || !g_drv->tx_ring || !g_drv->tx_lin_va) return false;
-
     for (uint32_t i = 0u; i < kTxRingSize; ++i) {
-        g_drv->tx_ring[i].opts1 = (i == (kTxRingSize - 1u)) ? kDescRingEnd : 0u;
-        g_drv->tx_ring[i].opts2 = 0u;
-        g_drv->tx_ring[i].addr_lo = 0u;
-        g_drv->tx_ring[i].addr_hi = 0u;
+        g_drv->tx_ring[i] = {(i == (kTxRingSize - 1u)) ? kDescRingEnd : 0u, 0u, 0u, 0u};
         g_drv->tx_meta[i] = {nullptr, 0u, 0u, eth_tx::kTxLinNoSlot};
     }
     g_drv->tx_lin_pool = {};
     __asm__ volatile("dsb sy" ::: "memory");
-
     for (uint32_t i = 0u; i < kRxRingSize; ++i) {
         uint64_t pa = 0ULL;
         mbuf_t m = alloc_rx_mbuf(&pa);
@@ -453,9 +475,7 @@ bool init_rings() noexcept {
         g_drv->rx_mbufs[i] = m;
         arm_rx_desc(i, pa);
     }
-    g_drv->rx_tail = 0u;
-    g_drv->tx_head = 0u;
-    g_drv->tx_tail = 0u;
+    g_drv->rx_tail = g_drv->tx_head = g_drv->tx_tail = 0u;
     return true;
 }
 
@@ -519,11 +539,15 @@ uint32_t poll_rx_batch() noexcept {
     uint32_t processed = 0u;
 
     __asm__ volatile("dsb ld" ::: "memory");
+    if ((g_drv->rx_ring[g_drv->rx_tail].opts1 & kDescOwn) != 0u) return 0u;
+    /* MMIO read drains posted PCIe RX payload writes before CPU reads frame tail bytes. */
+    __asm__ volatile("dsb sy" ::: "memory");
+    (void)g_drv->mmio.rd32(kRegIntrStatus8125);
+    __asm__ volatile("dsb sy" ::: "memory");
     while (processed < kNapiBatchMax) {
         const uint32_t idx = g_drv->rx_tail;
         const uint32_t opts1 = g_drv->rx_ring[idx].opts1;
         if ((opts1 & kDescOwn) != 0u) break;
-        __asm__ volatile("dsb ld" ::: "memory");
 
         mbuf_t m = g_drv->rx_mbufs[idx];
         g_drv->rx_tail = (idx + 1u) & (kRxRingSize - 1u);
@@ -903,19 +927,16 @@ bool register_ethernet() noexcept {
     g_drv->mmio.wr32(kRegMac4, mac_hi);
     g_drv->mmio.wr32(kRegMar0, 0xFFFFFFFFu);
     g_drv->mmio.wr32(kRegMar4, 0xFFFFFFFFu);
-
     g_drv->mmio.wr32(kRegTxDescHi, static_cast<uint32_t>(g_drv->tx_ring_pa >> 32));
     g_drv->mmio.wr32(kRegTxDescLo, static_cast<uint32_t>(g_drv->tx_ring_pa & 0xFFFFFFFFULL));
     g_drv->mmio.wr32(kRegRxDescHi, static_cast<uint32_t>(g_drv->rx_ring_pa >> 32));
     g_drv->mmio.wr32(kRegRxDescLo, static_cast<uint32_t>(g_drv->rx_ring_pa & 0xFFFFFFFFULL));
-
     mmio_wr8(g_drv->mmio, kRegChipCmd, kCmdTxEnb | kCmdRxEnb);
     g_drv->mmio.wr32(kRegTxConfig, kTxConfigDefault);
     g_drv->mmio.wr32(kRegRxConfig, build_rx_config(false));
     mmio_wr8(g_drv->mmio, kRegCfg9346, kCfg9346Lock);
-
+    keep_writes_in_order();
     configure_phy_full_speed();
-
     g_drv->mtu = 1500u;
     (void)poll_phy_link(false);
 
@@ -937,13 +958,11 @@ bool register_ethernet() noexcept {
     init.ioctl = rtl_ioctl;
     init.broadcast_addr = kBroadcast;
     init.broadcast_len = 6u;
-
     errno_t err = kpi_ifnet_allocate(&init, &g_drv->ifp);
     if (err != 0 || !g_drv->ifp) {
         klog("[RK3588-ETH] ifnet_allocate(en0) failed: err=%d\n", err);
         return false;
     }
-
     kpi_ifnet_set_mtu(g_drv->ifp, g_drv->mtu);
     kpi_ifnet_set_addrlen(g_drv->ifp, 6u);
     kpi_ifnet_set_hdrlen(g_drv->ifp, kEthHdrLen);
@@ -951,25 +970,20 @@ bool register_ethernet() noexcept {
                            g_drv->link_up ? static_cast<uint64_t>(g_drv->speed_mbps) * 1000000ULL : 0ULL);
     kpi_ifnet_set_flags(g_drv->ifp, kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning, 0xFFFFu);
     kpi_ifnet_set_offload(g_drv->ifp, 0u);
-
     sockaddr_dl sdl{};
     sdl.sdl_len = sizeof(sockaddr_dl);
     sdl.sdl_family = kAfLink;
     sdl.sdl_type = kIftEther;
     sdl.sdl_alen = 6u;
     mem_copy(sdl.sdl_data, g_drv->mac, 6u);
-
     err = kpi_ifnet_attach(g_drv->ifp, &sdl);
     if (err != 0) {
         klog("[RK3588-ETH] ifnet_attach(en0) failed: err=%d\n", err);
         return false;
     }
     kpi_bpfattach(g_drv->ifp, kDltEn10mb, kEthHdrLen);
-
-    g_drv->running = true;
-    g_drv->online = true;
+    g_drv->running = g_drv->online = true;
     register_io_ethernet_registry(g_drv->mac, g_drv->link_up, g_drv->speed_mbps);
-
     g_drv->last_activity_us = now_usec();
     kpi_IOCreateThread(napi_worker_thread, nullptr);
 

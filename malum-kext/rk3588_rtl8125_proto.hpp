@@ -68,6 +68,13 @@ inline constexpr uint64_t kRtl8125MmioSize = 0x4000u; /* 16 KiB BAR2 register wi
 
 /* Realtek RTL8125B MMIO register offsets. */
 inline constexpr uint32_t kRegMac0 = 0x00u;
+inline constexpr uint32_t kRegCsiData = 0x64u;
+inline constexpr uint32_t kRegCsiAccess = 0x68u;
+inline constexpr uint32_t kCsiFlag = 1u << 31;
+inline constexpr uint32_t kCsiBytes = 0xF000u;
+inline constexpr uint32_t kPciDevCtl = 0x78u;
+inline constexpr uint32_t kPciDevCtlRelaxedOrder = 1u << 4;
+inline constexpr uint32_t kPciDevCtlNoSnoop = 1u << 11;
 inline constexpr uint32_t kRegMac4 = 0x04u;
 inline constexpr uint32_t kRegMar0 = 0x08u;
 inline constexpr uint32_t kRegMar4 = 0x0Cu;
