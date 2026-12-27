@@ -141,7 +141,7 @@ class TestKextLayout(unittest.TestCase):
         self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008d88000)
         self.assertEqual(m.KEXT_RX_MAX, 0x6f000)
         self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad1e000)
-        self.assertEqual(m.KEXT_RW_MAX, 0x6000)
+        self.assertEqual(m.KEXT_RW_MAX, 0x62f0)
 
         for va in (m.KEXT_RO_VA, m.KEXT_RX_VA, m.KEXT_RW_VA):
             self.assertEqual(va & 0xfff, 0)

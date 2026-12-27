@@ -19,18 +19,20 @@
 using namespace malum::wifi_native;
 using namespace malum::wifi_native::native;
 
-#define CHECK(condition) do { \
-    if (!(condition)) { \
-        std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
-        std::abort(); \
-    } \
-} while (false)
+#define CHECK(condition)                                                                                     \
+    do {                                                                                                     \
+        if (!(condition)) {                                                                                  \
+            std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                             \
+            std::abort();                                                                                    \
+        }                                                                                                    \
+    } while (false)
 
 namespace {
 
 using Bytes = std::vector<uint8_t>;
 constexpr uint8_t kAp[6]{2, 0x7a, 0xa4, 0x93, 0xcd, 0xe0};
-constexpr uint8_t kRsn[]{48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0};
+constexpr uint8_t kRsn[]{48,   20,   1, 0, 0, 0x0f, 0xac, 4,    1, 0, 0,
+                         0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2, 0, 0};
 
 constexpr uint8_t kRsnMixed[]{48, 24, 1, 0, 0,    0x0f, 0xac, 4, 1,    0,    0, 0x0f, 0xac,
                               4,  2,  0, 0, 0x0f, 0xac, 2,    0, 0x0f, 0xac, 8, 0x80, 0};
@@ -92,7 +94,8 @@ struct Firmware {
         std::memcpy(f.data() + 12, body.data(), body.size());
         const Due due{clock_ns + delay, f};
         auto at = queue.end();
-        while (at != queue.begin() && (at - 1)->at > due.at) --at;
+        while (at != queue.begin() && (at - 1)->at > due.at)
+            --at;
         queue.insert(at, due);
     }
 
@@ -101,7 +104,8 @@ struct Firmware {
         b[0] = 0x20;
         uint8_t *p = b.data() + 4;
         const auto be32 = [](uint8_t *q, uint32_t v) {
-            for (int i = 0; i < 4; ++i) q[i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+            for (int i = 0; i < 4; ++i)
+                q[i] = static_cast<uint8_t>(v >> (24 - 8 * i));
         };
         p[12] = 0x88, p[13] = 0x6c, p[14] = 0x80, p[15] = 0x01, p[20] = 0x10, p[21] = 0x18, p[23] = 1;
         uint8_t *m = p + 24;
@@ -184,7 +188,8 @@ struct Firmware {
     void escan(const uint8_t *r) {
         Escan s{load_le16(r + 4), load_le16(r + 6), r[51] == 0, {}, {}};
         const unsigned count = load_le16(r + 68), names = load_le16(r + 70);
-        for (unsigned i = 0; i < count; ++i) s.channels.push_back(load_le16(r + 72 + 2 * i));
+        for (unsigned i = 0; i < count; ++i)
+            s.channels.push_back(load_le16(r + 72 + 2 * i));
         if (names) {
             const uint8_t *n = r + 72 + ((2 * count + 3) & ~3u);
             s.ssid.assign(reinterpret_cast<const char *>(n + 4), load_le32(n));
@@ -296,25 +301,47 @@ bool traffic(void *context) {
 } // namespace
 
 extern "C" {
-void kpi_clock_get_uptime(uint64_t *out) { *out = clock_ns += 1000; }
-void kpi_absolutetime_to_nanoseconds(uint64_t in, uint64_t *out) { *out = in; }
-void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) { *out = in; }
-void kpi_IOSleep(unsigned ms) { clock_ns += ms * 1000000ull; }
-void *kpi_IOMallocData(size_t n) { return std::calloc(1, n); }
-void kpi_IOFreeData(void *p, size_t) { std::free(p); }
+void kpi_clock_get_uptime(uint64_t *out) {
+    *out = clock_ns += 1000;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t in, uint64_t *out) {
+    *out = in;
+}
+void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) {
+    *out = in;
+}
+void kpi_IOSleep(unsigned ms) {
+    clock_ns += ms * 1000000ull;
+}
+void *kpi_IOMallocData(size_t n) {
+    return std::calloc(1, n);
+}
+void kpi_IOFreeData(void *p, size_t) {
+    std::free(p);
+}
 void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 }
 
 namespace malum::wifi_native {
+unsigned g_read32_calls = 0;
+bool g_sim_halt = false;
 bool Backplane::read32(uint32_t address, uint32_t &value) noexcept {
+    ++g_read32_calls;
     clock_ns += 20000;
     static bool started = false;
     value = 0;
+    if (g_sim_halt) {
+        if ((address & 0xff) == 0x20) value = 1u << 7;
+        if ((address & 0xff) == 0x4c) value = 0x10u;
+        return true;
+    }
     if ((address & 0xff) == 0x20) value = !started ? 1u << 7 : chip.ready() ? 1u << 6 : 0;
     if ((address & 0xff) == 0x4c) value = 0x00040008, started = true;
     return true;
 }
-bool Backplane::write32(uint32_t, uint32_t) noexcept { return true; }
+bool Backplane::write32(uint32_t, uint32_t) noexcept {
+    return true;
+}
 bool Backplane::fifo(sdio::Direction direction, uint8_t *data, uint32_t size) noexcept {
     clock_ns += 40000;
     if (direction == sdio::Direction::Write) {
@@ -335,10 +362,25 @@ bool Backplane::fifo(sdio::Direction direction, uint8_t *data, uint32_t size) no
         data[i] = chip.taken < chip.current.size() ? chip.current[chip.taken] : 0;
     return true;
 }
+unsigned g_dat1_starts = 0, g_dat1_rearms = 0, g_deadline_renewals = 0;
 namespace sdio {
-bool Dat1Interrupt::start() noexcept { return true; }
-bool Dat1Interrupt::wait(uint64_t) noexcept { return true; }
-bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept { return true; }
+bool Dat1Interrupt::start() noexcept {
+    ++g_dat1_starts;
+    return true;
+}
+bool Dat1Interrupt::wait(uint64_t) noexcept {
+    clock_ns += 2000000;
+    ++count_;
+    return true;
+}
+bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept {
+    ++g_dat1_rearms;
+    return true;
+}
+void Bcm2712Host::begin_firmware_probe() noexcept {
+    ++g_deadline_renewals;
+}
+Dat1Interrupt::~Dat1Interrupt() {}
 void Bcm2712Host::shutdown() noexcept {}
 } // namespace sdio
 } // namespace malum::wifi_native
@@ -392,10 +434,10 @@ void test_joins(ControlLink &radio) {
     // A hidden network answers only when asked by name.
     chip.hidden = true;
     CHECK(join(radio, 0xe02a) && chip.escans.size() == 1);
-    // The network moved: listen everywhere, which misses a hidden one, then ask everywhere allowed.
-    CHECK(join(radio, 0x1006) && chip.escans.size() == 3);
-    CHECK(!chip.escans[1].active && chip.escans[1].channels.empty() && chip.escans[2].active);
-    CHECK(chip.escans[2].channels.size() == 20);
+    // The network moved: listen everywhere matches the hidden beacon by candidate BSSID (Pectin 7b9528af),
+    // without needing to broadcast extra active probe requests for the hidden SSID.
+    CHECK(join(radio, 0x1006) && chip.escans.size() == 2);
+    CHECK(!chip.escans[1].active && chip.escans[1].channels.empty());
     chip.hidden = false;
     CHECK(join(radio, 0x1006) && chip.escans.size() == 2);
 
@@ -850,7 +892,8 @@ void test_key_order(ControlLink &radio) {
     const auto answers = count("EAPOL");
     p = g1;
     step = service_pending_eapol(p, key, radio, 3000000);
-    CHECK(step.done && step.sent && step.installed && count("wsec_key") == 5 && count("EAPOL") == answers + 1);
+    CHECK(step.done && step.sent && step.installed && count("wsec_key") == 5 &&
+          count("EAPOL") == answers + 1);
     p = g1;
     p.gtk_index = 1;
     CHECK(service_pending_eapol(p, key, radio, 3100000).installed && count("wsec_key") == 6);
@@ -918,7 +961,53 @@ int main() {
     test_key_order(radio);
     test_roam(radio);
     test_wpa3(radio, sae);
+    // Ported from Pectin (github.com/Cosmo/pectin, d81d0360 / 092d0c15 / 7b9528af) by Cosmo; MIT license.
+    // 1. Multiple scans with a shared Dat1Interrupt never call start() again and renew the deadline each scan.
+    {
+        sdio::Dat1Interrupt shared_dat1(*reinterpret_cast<sdio::Bcm2712Host *>(memory));
+        radio.set_during_scan(nullptr, nullptr);
+        g_dat1_starts = 0;
+        g_dat1_rearms = 0;
+        const unsigned renewals_before = g_deadline_renewals;
+        CHECK(radio.passive_scan(&shared_dat1));
+        CHECK(radio.passive_scan(&shared_dat1));
+        CHECK(g_dat1_starts == 0);
+        CHECK(g_dat1_rearms >= 2);
+        CHECK(g_deadline_renewals >= renewals_before + 2);
+    }
+    // 2. hidden_ssid() accepts empty and all-zero SSIDs and rejects non-empty names.
+    {
+        const uint8_t zeros[4]{0, 0, 0, 0};
+        const uint8_t name[3]{0x50, 0x69, 0x35};
+        CHECK(hidden_ssid({}));
+        CHECK(hidden_ssid({zeros, sizeof(zeros)}));
+        CHECK(!hidden_ssid({name, sizeof(name)}));
+    }
+    // 3. Passive join finds a hidden network when macOS candidate rank identifies the BSSID.
+    {
+        chip.hidden = true;
+        uint8_t wire[kWclAssociateBytes];
+        join_wire(wire, chip.channel);
+        StationBss selected{};
+        const FirmwareScanChannels allowed = us_channels();
+        uint8_t beacon[kWclBeaconBytesMax]{};
+        size_t beacon_len = 0;
+        CHECK(begin_wcl_native_join(radio, {wire, sizeof(wire)}, nullptr, 0, false, selected, beacon,
+                                    &beacon_len, &allowed));
+        CHECK(std::memcmp(selected.bssid, chip.ap, 6) == 0);
+        CHECK(beacon_len > 0);
+        chip.hidden = false;
+    }
+    // 4. Firmware halt mailbox (0x10) latches halted_ so subsequent service() calls fail without bus reads.
+    {
+        g_sim_halt = true;
+        CHECK(!radio.service());
+        g_sim_halt = false;
+        const unsigned reads_after_halt = g_read32_calls;
+        CHECK(!radio.service());
+        CHECK(g_read32_calls == reads_after_halt);
+    }
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
               "replies, link reports, join retries, "
-              "key order, roaming, send queues, WPA3");
+              "key order, roaming, send queues, WPA3, shared DAT1, hidden passive join");
 }

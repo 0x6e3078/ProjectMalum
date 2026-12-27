@@ -69,6 +69,9 @@ class TestBluetoothHost(unittest.TestCase):
     def test_h4_events(self):
         self.run_case("h4_events")
 
+    def test_h4_idle(self):
+        self.run_case("h4_idle")
+
     def test_radio_boot_data(self):
         self.run_case("radio_boot_data")
 

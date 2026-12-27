@@ -22,7 +22,7 @@ using Identify = bool (*)(sdio::Bcm2712Host &, Backplane &, WlanCores &, bool) n
 enum class Telemetry : uint8_t { Rssi, Noise, Rate, RateWord, TxPower, Count };
 constexpr uint64_t kTelemetryUs = 200000; // Each value is refreshed once a second.
 constexpr unsigned kRxGroup = 32;         // Must stay below the receive queue's capacity.
-constexpr unsigned kTxPerPass = 32;
+constexpr unsigned kTxPerPass = 64;
 
 struct NativeStation {
     // Kept for restarts: the staged firmware stays mapped for the whole boot.
@@ -804,6 +804,8 @@ bool service_tx_ring(NativeStation &station) noexcept {
 
 // How long the worker rests between passes. `moved` means this pass read or sent at least one frame.
 bool rest(NativeStation &station, bool active, bool moved) noexcept {
+    // Ported from Pectin (github.com/Cosmo/pectin, e46f20bc) by FynnHicken; MIT license.
+    if (station.radio.has_rx_pending()) return true;
     if (moved && (station.fast & kFastBusy)) return true;
     const unsigned idle_ms = active ? 1u : (station.endpoint.radio_up ? 10u : 20u);
     auto *dat1 = station.endpoint.dat1; // Only this thread changes it.

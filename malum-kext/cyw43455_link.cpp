@@ -13,7 +13,7 @@ constexpr uint32_t kFrameIndication = 1u << 6;
 constexpr uint32_t kMailboxIndication = 1u << 7;
 constexpr uint32_t kHostInterrupts = 0xf0u | (1u << 29);
 constexpr uint32_t kSdpcmVersion = 4;
-constexpr unsigned kFramesPerPass = 32;
+constexpr unsigned kFramesPerPass = 64;
 
 uint64_t probe_usec() noexcept {
     return now_usec();
@@ -22,6 +22,9 @@ uint64_t probe_usec() noexcept {
 
 [[gnu::cold, clang::minsize]] bool ControlLink::poll(uint32_t &signals, uint32_t &mailbox) noexcept {
     mailbox = 0;
+    // Ported from Pectin (github.com/Cosmo/pectin, 0a64020a) by Cosmo; MIT license.
+    // The firmware reports a halt once. Any command can read the report, but only service() ends the link.
+    if (halted_) return false;
     if (!bus_.read32(core_ + kIntStatus, signals)) return false;
     const uint32_t ack = signals & (kHostInterrupts & ~(1u << 4)); // Flow-control state is read-only.
     if (ack && !bus_.write32(core_ + kIntStatus, ack)) return false;
@@ -31,6 +34,7 @@ uint64_t probe_usec() noexcept {
         (!bus_.read32(core_ + kToHostData, mailbox) || !bus_.write32(core_ + kToBackplaneMailbox, 2)))
         return false;
     if (!(mailbox & 0x10u)) return true;
+    halted_ = true;
     klog("[MALUM-WIFI-NATIVE] firmware halted (mailbox=%08x)\n", mailbox);
     return false;
 }
@@ -267,6 +271,9 @@ void ControlLink::receive_event(ByteView body) noexcept {
 bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *context,
                        ScanCompletion *completion, const EscanTarget *target) noexcept {
     constexpr uint32_t up = 2, unsupported = static_cast<uint32_t>(-23);
+    // Ported from Pectin (github.com/Cosmo/pectin, 092d0c15) by Cosmo; MIT license.
+    // One scan can take most of the transport time limit, and a worker pass can run several.
+    bus_.renew_deadline();
     uint8_t value[4]{};
     uint8_t events[16]{}; // Legacy event_msgs supports ESCAN_RESULT (69).
     if (completion) *completion = {};
@@ -281,10 +288,9 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
         !iovar(kSetIovar, "mpc", value, sizeof(value)))
         return false;
 
-    if (dat1 && !dat1->start()) {
-        klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 setup failed\n");
-        return false;
-    }
+    // Ported from Pectin (github.com/Cosmo/pectin, 821a4f36) by Cosmo; MIT license.
+    // The owner has started the interrupt. The first wait below needs it armed.
+    if (dat1 && !dat1->rearm_after_drain()) return false;
     scan_reports_ = scan_invalid_ = 0;
     ++scan_id_;
     uint8_t request[kEscanTargetedBytes];
@@ -408,7 +414,11 @@ void copy_personal_bss(const ScanBss &bss, ByteView rsn, StationBss &selected) n
 void select_personal_bss(void *context, const ScanBss &bss) noexcept {
     auto &selection = *static_cast<PersonalScan *>(context);
     auto &selected = selection.selected;
-    if (!matches_personal_network(bss, selection.ssid, selection.bssid)) return;
+    // Ported from Pectin (github.com/Cosmo/pectin, 7b9528af) by Cosmo; MIT license.
+    // The rank accepts only access points that macOS chose for this network, so they need no name in the beacon.
+    ScanBss named = bss;
+    if (selection.rank && hidden_ssid(bss.ssid)) named.ssid = selection.ssid;
+    if (!matches_personal_network(named, selection.ssid, selection.bssid)) return;
     const uint32_t rank = selection.rank ? selection.rank(selection.rank_context, bss) : 0;
     if (rank == UINT32_MAX ||
         (selection.found &&
@@ -417,7 +427,7 @@ void select_personal_bss(void *context, const ScanBss &bss) noexcept {
     const auto rsn = find_ie(bss.information_elements, 48);
     if (!selection.open && !rsn_personal(rsn, selection.sae)) return;
     copy_personal_bss(bss, selection.open ? ByteView{} : rsn, selected);
-    if (selection.on_selected) selection.on_selected(selection.selected_context, bss);
+    if (selection.on_selected) selection.on_selected(selection.selected_context, named);
     selection.selected_rank = rank;
     selection.found = true;
 }

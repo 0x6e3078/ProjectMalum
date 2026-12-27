@@ -16,6 +16,8 @@ class Backplane {
     bool write32(uint32_t address, uint32_t value) noexcept;
     bool transfer(sdio::Direction direction, uint32_t address, uint8_t *data, uint32_t size) noexcept;
     bool fifo(sdio::Direction direction, uint8_t *data, uint32_t size) noexcept;
+    // Ported from Pectin (github.com/Cosmo/pectin, 092d0c15) by Cosmo; MIT license.
+    void renew_deadline() noexcept { host_.begin_firmware_probe(); }
 
   private:
     bool select(uint32_t address) noexcept;

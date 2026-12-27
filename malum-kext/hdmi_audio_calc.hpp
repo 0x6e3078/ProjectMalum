@@ -828,6 +828,19 @@ inline constexpr bool parse_dma_route(firmware::Tree tree, uint32_t port, dma_ro
     return true;
 }
 
+/* Ported from Pectin (github.com/Cosmo/pectin, e10faa11 / 0871757e) by FynnHicken / Cosmo;
+ * MIT license.
+ * BCM2712 D0 silicon (HVS version 0x54) remaps HDMI0/HDMI1 MAI DREQs from C0's 10/17 to
+ * 12/13. The bootloader normally supplies the D0 values with overlays/bcm2712d0.dtbo. This
+ * covers a boot volume without that overlay. */
+inline constexpr uint32_t resolve_dreq(uint32_t port, uint32_t hvs_version, uint32_t fdt_dreq) noexcept {
+    if (hvs_version == 0x54u) {
+        if (port == 0u && fdt_dreq == 10u) return 12u;
+        if (port == 1u && fdt_dreq == 17u) return 13u;
+    }
+    return fdt_dreq;
+}
+
 /* ------------------------------------------------------------------ */
 /* Section 13.4 step 4: watchdog loop tracking (revision 5 rule).       */
 /* ------------------------------------------------------------------ */

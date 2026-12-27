@@ -1,5 +1,5 @@
 #pragma once
-/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9 / 93394501) by Cosmo; MIT license. */
 #include <stdint.h>
 
 namespace malum::bt {
@@ -9,6 +9,8 @@ namespace malum::bt {
 struct H4Data {
     uint16_t remaining;
     uint8_t header, low, type;
+
+    bool idle() const { return !remaining && !header; }
 
     bool consume(uint8_t b) {
         if (remaining) {
@@ -65,7 +67,8 @@ struct H4Commands {
     bool chipQuery(uint8_t b) { return completes(b) && opcode == 0xfc79; }
 
     // Between two packets, so the driver may put one of its own on the wire.
-    bool between() const { return !remaining && !header && !data.header && !data.remaining; }
+    bool between() const { return !remaining && !header && data.idle(); }
+    bool idle() const { return between(); }
 };
 
 struct ChipReports {
@@ -83,6 +86,9 @@ struct H4Receive {
     uint8_t packet[3 + 255];
     uint16_t used;
     uint8_t passthrough;
+
+    // The next byte starts a packet.
+    bool idle() const { return !used && !passthrough && data.idle(); }
 
     static bool whole(uint8_t event, unsigned length) {
         return event == 0x0e ||

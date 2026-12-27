@@ -595,6 +595,22 @@ void tx_update_state_locked(BtUartService *s) noexcept {
     }
 }
 
+/* Ported from Pectin (github.com/Cosmo/pectin, 93394501) by Cosmo; MIT license.
+ * Drop queued TX packets on flush, but finish any packet the chip has already seen the start of
+ * so it does not interpret the next command as the missing tail. */
+void tx_discard_locked(BtUartService *s) noexcept {
+    H4Commands wire = s->sent;
+    uint32_t n = 0u;
+    while (n < s->tx_count && !wire.idle()) {
+        (void)wire.completes(s->tx_buf[(s->tx_head + n) % kTxRingSize]);
+        ++n;
+    }
+    s->tx_count = n;
+    s->tx_tail = (s->tx_head + n) % kTxRingSize;
+    s->bt_cmd_len = 0u;
+    tx_update_state_locked(s);
+}
+
 /* BlueTool probe shim (ONLY active when /usr/sbin/BlueTool holds /dev/cu.BLTH).
  * Stock macOS BlueTool's updateFirmwareInSerialFlash() sends 0x0c03, 0xfc79, and 0x1001
  * and fails with rc=10 unless it recognizes an Apple chip ID; returning chip=0x5c / fw=0x86
@@ -1272,12 +1288,7 @@ IOReturn bt_execute_event(void *self, uint32_t event, uint32_t data) {
         break;
 
     case kPdETxqFlush:
-        s->sent = {};
-        s->tx_head = 0u;
-        s->tx_tail = 0u;
-        s->tx_count = 0u;
-        s->bt_cmd_len = 0u;
-        tx_update_state_locked(s);
+        tx_discard_locked(s);
         break;
 
     case kPdERxqFlush:
@@ -1443,11 +1454,19 @@ IOReturn bt_dequeue_event(void *self, uint32_t *event, uint32_t *data, bool slee
             return kIOReturnAborted;
         }
     }
+    /* Ported from Pectin (github.com/Cosmo/pectin, 122fbc97) by FynnHicken; MIT license. */
+    const bool was_rx_throttled = (kRxRingSize - s->rx_count) < 556u;
     *event = kPdEValidDataByte;
     *data = s->rx_buf[s->rx_head];
     s->rx_head = (s->rx_head + 1u) % kRxRingSize;
     --s->rx_count;
-    if (s->rx_count == 0u) s->port_state |= kPdSRxqEmpty;
+    if (s->rx_count == 0u) {
+        s->port_state |= kPdSRxqEmpty;
+        s->port_state &= ~(kPdSRxqFull | kPdSRxqHighWater);
+    } else if (s->rx_count < kRxRingSize) {
+        s->port_state &= ~kPdSRxqFull;
+    }
+    if ((was_rx_throttled && (kRxRingSize - s->rx_count) >= 556u) || s->port->rx.count()) wake_worker(s);
     kpi_IOLockUnlock(s->lock);
     return kIOReturnSuccess;
 }

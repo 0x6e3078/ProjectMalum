@@ -158,6 +158,14 @@ constexpr bool matches_personal_network(const ScanBss &bss, ByteView ssid, const
            same_bytes(bss.ssid.bytes, ssid.bytes, ssid.count) && matches_bssid(peer, bss.bssid);
 }
 
+// Ported from Pectin (github.com/Cosmo/pectin, 7b9528af) by Cosmo; MIT license.
+// A hidden network beacon has an empty name, or zeros in place of the name.
+constexpr bool hidden_ssid(ByteView ssid) noexcept {
+    for (size_t i = 0; i < ssid.count; ++i)
+        if (ssid.bytes[i]) return false;
+    return true;
+}
+
 constexpr bool validate_wpa2_roam(const ScanBss &bss, ByteView ssid, const uint8_t *indicated_peer,
                                   const uint8_t *firmware_peer) noexcept {
     return unicast_bssid(indicated_peer) && same_bytes(indicated_peer, firmware_peer, 6) &&

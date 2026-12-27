@@ -100,6 +100,8 @@ class ControlLink {
     void log_current_peer() noexcept;
     bool disconnect() noexcept;
     bool service() noexcept;
+    // Ported from Pectin (github.com/Cosmo/pectin, e46f20bc) by FynnHicken; MIT license.
+    bool has_rx_pending() const noexcept { return drain_; }
     // Frames taken from the chip so far. Unchanged across service() means there was nothing to read.
     unsigned frames_received() const noexcept { return frames_received_; }
     // Before prepare_station(): the malum_wifi_fast bits that are firmware settings.
@@ -194,6 +196,8 @@ class ControlLink {
     uint8_t credit_ = 4;
     uint16_t request_ = 0;
     bool drain_ = false;
+    // Ported from Pectin (github.com/Cosmo/pectin, 0a64020a) by Cosmo; MIT license.
+    bool halted_ = false;
     bool scan_pending_ = false;
     uint32_t scan_status_ = 0;
     unsigned scan_reports_ = 0;

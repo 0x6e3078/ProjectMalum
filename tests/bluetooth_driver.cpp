@@ -33,9 +33,8 @@ struct Link {
     }
     void read(const Bytes &packet) {
         for (auto b : packet) {
-            rx.receive(b, counts, [&](const uint8_t *p, unsigned n) {
-                output.insert(output.end(), p, p + n);
-            });
+            rx.receive(b, counts,
+                       [&](const uint8_t *p, unsigned n) { output.insert(output.end(), p, p + n); });
         }
     }
 };
@@ -68,9 +67,8 @@ static void test_h4_payloads() {
             Bytes packet{uint8_t(kind), 0x79, 0xfc, uint8_t(n)};
             if (kind != 3) packet.push_back(uint8_t(n >> 8));
             for (unsigned i = 0; i < n; ++i) {
-                packet.push_back(i < kQuery.size()
-                                     ? kQuery[i]
-                                     : kResponse[(i - kQuery.size()) % kResponse.size()]);
+                packet.push_back(i < kQuery.size() ? kQuery[i]
+                                                   : kResponse[(i - kQuery.size()) % kResponse.size()]);
             }
             l.read(packet);
             l.send(packet);
@@ -88,7 +86,8 @@ static void test_h4_events() {
         for (unsigned len = 0; len <= 255; ++len) {
             Link l;
             Bytes packet{4, uint8_t(code), uint8_t(len)};
-            for (unsigned i = 0; i < len; ++i) packet.push_back(kResponse[i % kResponse.size()]);
+            for (unsigned i = 0; i < len; ++i)
+                packet.push_back(kResponse[i % kResponse.size()]);
             l.read(packet);
             assert(l.output == packet && !l.counts.replies);
             l.output.clear();
@@ -165,6 +164,45 @@ static void test_radio_boot_data() {
     assert(std::memcmp(out, "2345678", 7) == 0);
 }
 
+static void test_h4_idle() {
+    // Ported from Pectin (github.com/Cosmo/pectin, 93394501) by Cosmo; MIT license.
+    H4Commands tx{};
+    assert(tx.idle());
+    // Start a 4-byte HCI Reset command (0x01 0x03 0x0c 0x00)
+    assert(!tx.completes(0x01u));
+    assert(!tx.idle());
+    assert(!tx.completes(0x03u));
+    assert(!tx.idle());
+    assert(!tx.completes(0x0cu));
+    assert(!tx.idle());
+    assert(tx.completes(0x00u));
+    assert(tx.idle());
+
+    // Simulate tx_discard_locked retaining only the tail of a half-sent packet
+    H4Commands half{};
+    assert(!half.completes(0x01u));
+    assert(!half.completes(0x79u));
+    assert(!half.idle());
+    const uint8_t queued[] = {0xfcu, 0x00u, 0x01u, 0x03u, 0x0cu, 0x00u};
+    H4Commands wire = half;
+    uint32_t keep = 0u;
+    while (keep < sizeof(queued) && !wire.idle()) {
+        (void)wire.completes(queued[keep]);
+        ++keep;
+    }
+    assert(keep == 2u); // finishes 0xfc79, drops the queued HCI Reset
+
+    // H4Receive::idle() tracks packet boundaries across event bytes
+    H4Receive rx{};
+    ChipReports rep{};
+    assert(rx.idle());
+    const uint8_t ev[] = {0x04u, 0x0eu, 0x04u, 0x01u, 0x03u, 0x0cu, 0x00u};
+    for (size_t i = 0; i < sizeof(ev); ++i) {
+        rx.receive(ev[i], rep, [](const uint8_t *, uint32_t) {});
+        assert(rx.idle() == (i + 1u == sizeof(ev)));
+    }
+}
+
 static void test_serial_constants() {
     assert(kPdEEoq == 0u);
     assert(kPdEActive == (kPdDataByte | (1u << 2)));
@@ -188,6 +226,8 @@ int main(int argc, char **argv) {
         test_h4_events();
     } else if (std::strcmp(c, "radio_boot_data") == 0) {
         test_radio_boot_data();
+    } else if (std::strcmp(c, "h4_idle") == 0) {
+        test_h4_idle();
     } else if (std::strcmp(c, "serial_constants") == 0) {
         test_serial_constants();
     } else {

@@ -402,7 +402,7 @@ calc::cb_geometry port_geometry(uint32_t p) noexcept {
     geom.ring_bytes = hw_ring_bytes();
     geom.cb_phys = g_hw->cb_phys;
     geom.fifo_phys = calc::mai_reg_addr(p, kMaiData);
-    geom.dreq = route.dreq;
+    geom.dreq = calc::resolve_dreq(p, g_hvs_version, route.dreq);
     geom.wait_resp = !route.no_wait_resp;
     geom.wide_source = route.wide_source;
     geom.wide_dest = route.wide_dest;
@@ -760,6 +760,10 @@ int32_t start_transport(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     /* The one-off control block depends on the time of the kick; the cyclic one can be ready before the last
      * look at the link. */
     const calc::cb_geometry geom = port_geometry(g_hw->port);
+    if (geom.dreq != g_hw->route[g_hw->port].dreq) {
+        klog("[MALUM-AUDIO] HDMI%u BCM2712 D0 silicon overriding C0 FDT DREQ %u -> %u\n", g_hw->port,
+             g_hw->route[g_hw->port].dreq, geom.dreq);
+    }
     calc::cb_words words_cb = {};
     (void)calc::build_cb(geom, words_cb); /* validated in hw_prepare */
     write_cb(0u, words_cb);

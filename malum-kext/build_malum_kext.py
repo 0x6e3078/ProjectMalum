@@ -8,7 +8,7 @@ com.apple.filesystems.udf is untouched), plus the padding after the last kext's 
   - RX2 (.text_far)     : 0xfffffe0008d40000 .. 0xfffffe0008d6f000 (188 KiB max), FAR_TEXT_SOURCES
   - add-on slot         : 0xfffffe0008d6f000 .. 0xfffffe0008d7f000 ( 64 KiB), empty as built, addon_slot.h
   - RX  (.text)         : 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
-  - RW  (.data + .bss)  : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
+  - RW  (.data + .bss)  : 0xfffffe000ad1e000 .. 0xfffffe000ad242f0 ( 24.73 KiB max)
   - RW2 (.bss_far)      : 0xfffffe000ae20340 .. 0xfffffe000ae24000 ( 15 KiB max), FAR_BSS_SOURCES
 
 RX and RW cannot grow in place: com.apple.filesystems.hfs.kext starts right after both. RO and RX2 share the
@@ -48,9 +48,12 @@ ADDON_SLOT_BYTES = 0x10000
 EL1_SHIM_VA = 0xfffffe0008d80000  # inject_el1_shim.py SHIM_VA / SHIM_REGION
 EL1_SHIM_MAX = 0x8000
 KEXT_RX_VA = 0xfffffe0008d88000
+# Ported from Pectin (github.com/Cosmo/pectin, 744616f6) by Cosmo; MIT license.
+# EL1_SHIM_MAX stays 0x8000 in Malum (shim + fast slots use ~31.6 KiB) and RX stays 0x6f000 to match
+# TRAP_KEXT_RX_MAX in malum-xlate; extend RW to the end of FairPlay dead __common (before 0xfffffe000ad242f0).
 KEXT_RX_MAX = 0x6f000
 KEXT_RW_VA = 0xfffffe000ad1e000
-KEXT_RW_MAX = 0x6000
+KEXT_RW_MAX = 0x62f0
 KEXT_RW2_VA = 0xfffffe000ae20340  # webdav's __DATA ends at ...338; the next cache line starts here
 KEXT_RW2_MAX = 0x3cc0
 HOST_KEXT = "com.apple.driver.FairPlayIOKit"

@@ -429,6 +429,11 @@ constexpr uint32_t kChunk = 4096;
     if (!scan) return true;
     host.begin_firmware_probe(); // Give the optional radio-off-at-exit test its own deadline.
     sdio::Dat1Interrupt dat1(host);
+    // Ported from Pectin (github.com/Cosmo/pectin, 821a4f36) by Cosmo; MIT license.
+    if (irq && !dat1.start()) {
+        klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 setup failed\n");
+        return false;
+    }
     if (control.passive_scan(irq ? &dat1 : nullptr)) return true;
     klog("[MALUM-WIFI-NATIVE] passive scan probe failed\n");
     return false;
