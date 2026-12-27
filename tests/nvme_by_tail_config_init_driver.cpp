@@ -648,10 +648,20 @@ void verify_baseline_bs_defect() {
 }
 #else
 
-void test_disabled_boot2_default() {
+void test_disabled_and_default() {
     for (bool poison : {true, false}) {
-        g_case = poison ? "disabled_absent_poison" : "disabled_absent_zero";
+        g_case = poison ? "default_poison" : "default_zero";
         CHECK(boot_with({}, poison));
+        CHECK(g_nvme != nullptr);
+        CHECK(g_nvme->tail_cfg.enabled());
+        CHECK(!g_nvme->tail_cfg.pace_enabled());
+        CHECK(g_nvme->tail_cfg.bg_chunk_bytes == 256u * 1024u);
+        CHECK(g_nvme->lowqd_spin.configured_us() == 1u);
+        CHECK(g_nvme->dc_ivac_mode == 2u);
+        CHECK(g_nvme->irq_wanted);
+
+        g_case = poison ? "disabled_poison" : "disabled_zero";
+        CHECK(boot_with({{"malum_nvme_bg_chunk_kb", 0u}}, poison));
         CHECK(g_nvme != nullptr);
         CHECK(!g_nvme->tail_cfg.enabled());
         CHECK(!g_nvme->tail_cfg.pace_enabled());
@@ -976,7 +986,7 @@ int main() {
     if (g_failures.load() != 0) return 1;
     std::printf("nvme_by_baseline_defect_reproduced: OK\n");
 #else
-    test_disabled_boot2_default();
+    test_disabled_and_default();
     test_pace0_and_pace80_and_arm3_defaults();
     test_explicit_overrides_and_invalid_options();
     test_fairness_all_three_arms();

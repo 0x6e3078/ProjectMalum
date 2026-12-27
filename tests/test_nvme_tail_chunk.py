@@ -17,9 +17,9 @@ def cut(source, start, end="\n}\n"):
 
 
 class TestNvmeTailChunk(unittest.TestCase):
-    def test_opt_in_default_off_in_source(self):
+    def test_default_chunk_in_source(self):
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
-        self.assertIn("uint32_t bg_chunk_kb = 0u;", nvme)
+        self.assertIn("uint32_t bg_chunk_kb = 256u;", nvme)
         self.assertIn('kpi_PE_parse_boot_argn("malum_nvme_bg_chunk_kb"', nvme)
         self.assertIn('"TailChunkBytes"', nvme)
         self.assertIn('"TailFgGraceUs"', nvme)

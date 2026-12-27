@@ -924,7 +924,7 @@ void test_h1f_facts_and_ioreg_binding() {
         CHECK(g_bool_props["MalumPostedDoorbell"] == true);
         CHECK(g_bool_props["MalumFastBarriers"] == true);
         CHECK(g_bool_props["MalumFast4kActive"] == true);
-        CHECK(g_u64_props["MalumDcIvacMode"] == 0u);
+        CHECK(g_u64_props["MalumDcIvacMode"] == 2u);
         CHECK(g_u64_props["MalumHmbActiveBytes"] == 4096ULL * 4096ULL);
         CHECK(g_u64_props["MalumUnmapMaxRanges"] == 64u);
 
@@ -934,7 +934,7 @@ void test_h1f_facts_and_ioreg_binding() {
         g_boot_args["malum_nvme_vptr_cache"] = 0u;
         g_boot_args["malum_nvme_fast_barriers"] = 0u;
         g_boot_args["malum_nvme_fast_4k"] = 0u;
-        g_boot_args["malum_nvme_dc_ivac"] = 2u;
+        g_boot_args["malum_nvme_dc_ivac"] = 1u;
         g_boot_args["malum_nvme_hmb_mb"] = 0u;
         g_boot_args["malum_nvme_unmap"] = 0u;
         CHECK(register_nvme());
@@ -943,7 +943,7 @@ void test_h1f_facts_and_ioreg_binding() {
         CHECK(g_bool_props["MalumPostedDoorbell"] == false);
         CHECK(g_bool_props["MalumFastBarriers"] == false);
         CHECK(g_bool_props["MalumFast4kActive"] == false);
-        CHECK(g_u64_props["MalumDcIvacMode"] == 2u);
+        CHECK(g_u64_props["MalumDcIvacMode"] == 1u);
         CHECK(g_u64_props["MalumHmbActiveBytes"] == 0u);
         CHECK(g_u64_props["MalumUnmapMaxRanges"] == 0u);
     }

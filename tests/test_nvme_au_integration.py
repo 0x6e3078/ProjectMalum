@@ -117,8 +117,8 @@ class TestNvmeAuIntegration(unittest.TestCase):
 
     def test_boot_args_default_off_and_kill_switches(self):
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
-        self.assertIn("uint32_t bg_chunk_kb = 0u;", nvme)
-        self.assertIn("uint32_t lowqd_spin_us = 0u;", nvme)
+        self.assertIn("uint32_t bg_chunk_kb = 256u;", nvme)
+        self.assertIn("uint32_t lowqd_spin_us = 1u;", nvme)
         self.assertIn("uint32_t zeromap = 1u;", nvme)
         self.assertIn('kpi_IORegistryEntry_setPropU64(prov, "LowQdSpinUs"', nvme)
         self.assertIn('kpi_IORegistryEntry_setPropU64(prov, "TailChunkBytes"', nvme)

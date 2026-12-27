@@ -216,7 +216,7 @@ struct NvmeDriver {
     bool posted_db_enabled;     /* malum_nvme_posted_db=1 (default ON) */
     bool fast_barriers_enabled; /* malum_nvme_fast_barriers=1 (default ON) */
     bool fast_4k_enabled;       /* malum_nvme_fast_4k=1 (default ON) */
-    uint8_t dc_ivac_mode;       /* malum_nvme_dc_ivac=0 (default), 1=post, 2=pre+post */
+    uint8_t dc_ivac_mode;       /* malum_nvme_dc_ivac=0, 1=post, 2=pre+post (default) */
     uint32_t mdts_cap_kb;       /* malum_nvme_mdts_kb (default 1024, 256..2048) */
     bool apst_keep_default;     /* malum_nvme_apst=0 disables APST (default), 1 keeps drive default */
     bool apst_disabled;         /* live state: true when FID 0x0C APSTE=0 succeeded */
@@ -2669,7 +2669,7 @@ bool register_nvme() noexcept {
         return false;
     }
 
-    int irq = 0;
+    int irq = 1;
     (void)kpi_PE_parse_boot_argn("malum_nvme_irq", &irq, sizeof(irq));
     const uint32_t cmd_reg = pcie::ep_rd32(rc, 0x04u);
     const uint32_t bar0_lo_raw = pcie::ep_rd32(rc, 0x10u);
@@ -2768,7 +2768,7 @@ bool register_nvme() noexcept {
     (void)kpi_PE_parse_boot_argn("malum_nvme_fast_4k", &fast_4k_arg, sizeof(fast_4k_arg));
     drv->fast_4k_enabled = fast_4k_arg != 0u;
 
-    uint32_t dc_ivac_arg = 0u;
+    uint32_t dc_ivac_arg = 2u;
     (void)kpi_PE_parse_boot_argn("malum_nvme_dc_ivac", &dc_ivac_arg, sizeof(dc_ivac_arg));
     drv->dc_ivac_mode = static_cast<uint8_t>(dc_ivac_arg > 2u ? 2u : dc_ivac_arg);
 
@@ -2786,7 +2786,7 @@ bool register_nvme() noexcept {
     (void)kpi_PE_parse_boot_argn("malum_nvme_unmap", &unmap_arg, sizeof(unmap_arg));
     drv->unmap_enabled = unmap_arg != 0u;
 
-    uint32_t lowqd_spin_us = 0u;
+    uint32_t lowqd_spin_us = 1u;
     (void)kpi_PE_parse_boot_argn("malum_nvme_lowqd_spin_us", &lowqd_spin_us, sizeof(lowqd_spin_us));
     drv->lowqd_spin.configure(lowqd_spin_us);
     if (drv->lowqd_spin.is_early_yield_only())
@@ -2799,7 +2799,7 @@ bool register_nvme() noexcept {
 
     drv->tail_cfg = tail::Config{};
     drv->tail_cfg.hw_slots = active_io_slots;
-    uint32_t bg_chunk_kb = 0u;
+    uint32_t bg_chunk_kb = 256u;
     (void)kpi_PE_parse_boot_argn("malum_nvme_bg_chunk_kb", &bg_chunk_kb, sizeof(bg_chunk_kb));
     drv->tail_cfg.bg_chunk_bytes =
         tail::sanitize_chunk_bytes(bg_chunk_kb, drv->info.sector_bytes, drv->info.max_transfer_bytes);

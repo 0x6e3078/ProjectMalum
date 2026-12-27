@@ -70,7 +70,7 @@ class TestNvmeLowQdSpin(unittest.TestCase):
 
     def test_opt_in_default_off_in_source(self):
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
-        self.assertIn('uint32_t lowqd_spin_us = 0u;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_lowqd_spin_us"', nvme)
+        self.assertIn('uint32_t lowqd_spin_us = 1u;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_lowqd_spin_us"', nvme)
 
 
 if __name__ == "__main__":

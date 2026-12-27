@@ -76,7 +76,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. Without it, `dtparam=pciex1_gen=<1..3>` in `config.txt` (firmware FDT `max-link-speed`) applies, and Gen 2 otherwise. If the firmware already trained the link (NVMe boot), we keep its speed. |
 | `malum_nvme` | `1` | `0` skips Stage 2b PCIe1/NVMe bring-up, for boards with no NVMe HAT. |
 | `malum_nvme_pollers` | `1` | How many NVMe I/O waiters poll the completion queue at once (1 to 63); the rest sleep until their command is done. One suits the Pi's 4 cores. Raise it where an XNU thread wakeup costs much more than a poll. |
-| `malum_nvme_irq` | `0` | `1` lets the NVMe waiter that polls the completion queue sleep until the drive's MSI-X interrupt, after 20 µs of polling. The interrupt is tested once with an admin command, and after every controller reset. If it does not arrive, or goes missing three times in a row, the driver polls again. Off until it has been tested with a drive. On `MalumPi5Status`, `NvmeInterruptDriven`, `NvmeSleeps` and `NvmeWaitsPolled` mean the same as the SD ones. |
+| `malum_nvme_irq` | `1` | `1` lets the NVMe waiter that polls the completion queue sleep until the drive's MSI-X interrupt, after 20 µs of polling. The interrupt is tested once with an admin command, and after every controller reset. If it does not arrive, or goes missing three times in a row, the driver polls again. `0` always polls. On `MalumPi5Status`, `NvmeInterruptDriven`, `NvmeSleeps` and `NvmeWaitsPolled` mean the same as the SD ones. |
 | `pi5_nvme_hmb_mb` | `128` | Cap in MiB on the NVMe host memory buffer offered to DRAM-less controllers, never more than the controller's HMPRE. `0` turns it off. `HMBPreferredPages` and `HMBAllocatedPages` on `MalumPi5NVMeController` show what was asked for and what was allocated. |
 | `malum_quiesce` | `1` | At halt and restart, before PSCI: stops RP1 Ethernet DMA, halts both RP1 xHCIs and sends the NVMe a normal shutdown (CC.SHN), then waits for CSTS.SHST up to the drive's RTD3E clamped to 1–10 s, or 5 s if the drive doesn't report one. `0` publishes no `MalumPi5Quiesce` service and shuts down the old way. |
 | `pi5_pwrbtn` | `1` | Power button. `0` leaves the pin alone and publishes no service, `1` sends the macOS power key, `2` only logs and counts presses. |
@@ -141,12 +141,12 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_nvme_posted_db` | `1` | Maps NVMe doorbell registers as posted Device-GRE memory (`0` falls back to Device-nGnRnE BAR0). |
 | `malum_nvme_fast_barriers` | `1` | Uses lightweight barriers on the NVMe submission/completion fast path (`0` uses full barriers). |
 | `malum_nvme_fast_4k` | `1` | Enables the 4 KiB single-page fast path in the NVMe driver (`0` disables). |
-| `malum_nvme_dc_ivac` | `0` | Cache-invalidation mode for NVMe reads (`0` to `2`; `2` uses targeted `dc ivac` invalidation). |
+| `malum_nvme_dc_ivac` | `2` | Cache-invalidation mode for NVMe reads (`0` to `2`; `2` uses targeted `dc ivac` invalidation). |
 | `malum_nvme_mdts_kb` | `1024` | Caps maximum NVMe data transfer size in KiB (`256` to `2048`). |
 | `malum_nvme_apst` | `0` | `0` disables NVMe Autonomous Power State Transitions for lower latency; `1` keeps the drive default. |
 | `malum_nvme_unmap` | `1` | Enables NVMe Dataset Management (TRIM/UNMAP) support (`0` disables). |
-| `malum_nvme_lowqd_spin_us` | `0` | Low-QD foreground read spin window in microseconds (`0` = early-yield only; non-zero enables predictive adaptive spin). |
-| `malum_nvme_bg_chunk_kb` | `0` | Enables adaptive NVMe background write chunking with the given chunk size in KiB (`0` disables). |
+| `malum_nvme_lowqd_spin_us` | `1` | Low-QD foreground read spin window in microseconds (`0` = early-yield only; non-zero enables predictive adaptive spin). |
+| `malum_nvme_bg_chunk_kb` | `256` | Enables adaptive NVMe background write chunking with the given chunk size in KiB (`0` disables). |
 | `malum_nvme_bg_fg_window` | Default | Foreground activity window size (`1` to `4`) for NVMe adaptive background write chunking. |
 | `malum_nvme_fg_reserve` | Default | Hardware I/O slots reserved for foreground traffic (`0` to `15`) during adaptive background chunking. |
 | `malum_nvme_fg_grace_us` | Default | Foreground grace window in microseconds before background writes resume full throughput. |

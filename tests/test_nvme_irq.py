@@ -75,9 +75,9 @@ class TestNvmeIrq(unittest.TestCase):
         self.assertIn("nvmeVector = 8, nvmeIntid = 32 + 247 + nvmeVector", msi)
         self.assertIn('struct.pack("<II", 255 + 32, 0)', pack)
 
-    def test_polling_is_the_default(self):
+    def test_the_interrupt_is_the_default(self):
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
-        self.assertIn('int irq = 0;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_irq"', nvme)
+        self.assertIn('int irq = 1;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_irq"', nvme)
 
 
 if __name__ == "__main__":
