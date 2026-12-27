@@ -6,6 +6,7 @@ Memory layout on physical Raspberry Pi 5 (clean upper RAM from 0x40000000 to the
 finds at boot):
   - 0x00080000 : Pi 5 EEPROM loads kernel_2712.img (~78 MiB, ends < 0x05000000)
   - 0x06000000 : VideoCore Property Mailbox request/response buffer (144 B)
+  - 0x06001000 : Stage-1 EL2 4 KiB L1 identity page table (1 GiB blocks, torn down before EL2 entry)
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
   - 0x42FE4000 : PHYS_BASE & External TrustCache (23.3 KiB, < segLOWEST!)
   - 0x43004000 : vma2_arm64_e.img (81.67 MB static arm64e->v8.2 + 3.2 KiB EL1 (e)/GICv2 shim)
@@ -39,6 +40,20 @@ RD_IMG = WORK / "ramdisk_gpt.raw"
 
 STAGE_ADDR      = 0x00080000
 MBOX_BUF_PA     = 0x06000000
+STAGE1_PT_PA    = MBOX_BUF_PA + 0x1000  # 4 KiB-aligned L1 identity page table (torn down before EL2 entry)
+# EL2 Non-VHE (HCR_EL2.E2H=0) Stage-1 4 KiB granule, 39-bit VA (T0SZ=25 -> 512 x 1 GiB L1 blocks):
+#   - Attr0 = 0xFF: Normal Memory, Outer/Inner Write-Back Non-transient Read/Write-Allocate
+#   - Attr1 = 0x00: Device-nGnRnE
+#   - Entries 0..15  (0x00_0000_0000..0x03_FFFF_FFFF, 16 GiB): Normal WB WA, ISH, RW, X (BCM2712 4/8/16 GB DRAM;
+#     unlike BCM2711, BCM2712 has no MMIO at 0xFC000000..0xFFFF_FFFF — verified in stage1_ram.c & malum_platform.hpp)
+#   - Entries 64..127 (0x10_0000_0000..0x1F_FFFF_FFFF, 64 GiB): Device-nGnRnE, RW, XN (BCM2712 /arm-io + RP1 MMIO)
+STAGE1_MAIR_EL2       = 0x00000000000000FF
+STAGE1_TCR_EL2        = 0x80823519  # RES1(31,23) | PS=40b(2<<16) | TG0=4K | SH0=ISH | ORGN0=WBWA | IRGN0=WBWA | T0SZ=25
+STAGE1_L1_DRAM_ATTR   = 0x0000000000000741  # Valid|Block | AttrIndx=0 | AP[1]=1(RES1) | SH=ISH | AF=1 | XN=0
+STAGE1_L1_MMIO_ATTR   = 0x0040000000000445  # Valid|Block | AttrIndx=1 | AP[1]=1(RES1) | SH=0   | AF=1 | XN=1
+STAGE1_DRAM_GIB_COUNT = 16
+STAGE1_MMIO_GIB_START = 64
+STAGE1_MMIO_GIB_COUNT = 64
 INITRD_STAGE_PA = 0x08000000  # Optional 358 MiB initramfs staging (if used)
 CONSOLE_UART_PA = {"rp1": 0x1c00030000, "debug": 0x107d001000}  # RP1 UART0 (GPIO14/15), J14 debug UART
 ARM_IO_BASE     = 0x1000000000
@@ -323,6 +338,153 @@ ram_layout: .quad {', '.join(f'{v:#x}' for v in table)}
     return code, data
 
 
+
+def stage1_l1_descriptors() -> list[int]:
+    """Reference 512-entry EL2 Stage-1 L1 1 GiB-block page table for BCM2712 (4/8/16 GB Pi 5)."""
+    table = [0] * 512
+    for i in range(STAGE1_DRAM_GIB_COUNT):
+        table[i] = (i << 30) | STAGE1_L1_DRAM_ATTR
+    for i in range(STAGE1_MMIO_GIB_START, STAGE1_MMIO_GIB_START + STAGE1_MMIO_GIB_COUNT):
+        table[i] = (i << 30) | STAGE1_L1_MMIO_ATTR
+    return table
+
+
+def stage1_dcache_helpers_asm() -> str:
+    """Leaf ARM64 helpers (zero stack writes) for temporary EL2 identity-mapped D-cache around bulk copy64."""
+    mmio_base_desc = (STAGE1_MMIO_GIB_START << 30) | STAGE1_L1_MMIO_ATTR
+    return f"""
+stage1_mmu_enable:
+    /* Build 4 KiB L1 identity page table (512 x 1 GiB blocks) at x0 (STAGE1_PT_PA) */
+    mov     x1, x0
+    add     x2, x0, #0x1000
+1:  stp     xzr, xzr, [x1], #16
+    cmp     x1, x2
+    b.lo    1b
+
+    /* DRAM 0x00_0000_0000..0x03_FFFF_FFFF (entries 0..15): Normal WB RW-Allocate, ISH, RW, X */
+    mov     x1, x0
+    movz    x2, #{hex(STAGE1_L1_DRAM_ATTR)}
+    mov     x3, #{STAGE1_DRAM_GIB_COUNT}
+    mov     x4, #0x40000000
+2:  str     x2, [x1], #8
+    add     x2, x2, x4
+    subs    x3, x3, #1
+    b.ne    2b
+
+    /* BCM2712 /arm-io + RP1 MMIO 0x10_0000_0000..0x1F_FFFF_FFFF (entries 64..127): Device-nGnRnE, XN */
+    add     x1, x0, #{STAGE1_MMIO_GIB_START * 8}
+    ldr     x2, ={hex(mmio_base_desc)}
+    mov     x3, #{STAGE1_MMIO_GIB_COUNT}
+3:  str     x2, [x1], #8
+    add     x2, x2, x4
+    subs    x3, x3, #1
+    b.ne    3b
+
+    dsb     sy
+    movz    x1, #{hex(STAGE1_MAIR_EL2)}
+    msr     mair_el2, x1
+    ldr     x1, ={hex(STAGE1_TCR_EL2)}
+    msr     tcr_el2, x1
+    msr     ttbr0_el2, x0
+    tlbi    alle2
+    dsb     sy
+    isb
+
+    mrs     x28, sctlr_el2
+    bic     x1, x28, #(1 << 19)         /* clear WXN so writable identity-mapped Stage-1 text stays executable */
+    orr     x1, x1, #(1 << 0)           /* SCTLR_EL2.M */
+    orr     x1, x1, #(1 << 2)           /* SCTLR_EL2.C */
+    orr     x1, x1, #(1 << 12)          /* SCTLR_EL2.I */
+    bic     x28, x28, #(1 << 0)         /* ensure teardown always clears M */
+    bic     x28, x28, #(1 << 2)         /* ensure teardown always clears C */
+    msr     sctlr_el2, x1
+    isb
+    ret
+
+stage1_dc_civac:
+    cbz     x1, 2f
+    add     x1, x0, x1
+    bic     x0, x0, #63
+1:  dc      civac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+2:  ret
+
+stage1_mmu_disable:
+    dsb     sy
+    isb
+    msr     sctlr_el2, x28              /* clear SCTLR_EL2.M | SCTLR_EL2.C (restore pre-MMU state) */
+    dsb     sy
+    isb
+    tlbi    alle2
+    ic      iallu
+    dsb     sy
+    isb
+    ret
+"""
+
+
+def stage1_dcache_copy_asm(kc_off: int, kc_len: int, rd_sz: int, enabled: bool = True) -> str:
+    """Stage-1 bulk copy64 sequence for kernelcache + optional ramdisk, with EL2 D-cache when enabled."""
+    kc_aligned = align64(kc_len)
+    rd_aligned = align64(rd_sz)
+    if not enabled:
+        return f"""
+    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} (uncached: --no-stage1-dcache) */
+    adr     x0, msg_copy_kc
+    bl      puts
+    adr     x10, _start
+    ldr     x11, ={hex(kc_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(KC_PA)}
+    ldr     x2, ={hex(kc_aligned)}
+    bl      copy64
+
+    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
+    ldr     x2, ={hex(rd_aligned)}
+    cbz     x2, skip_rd
+    adr     x0, msg_copy_rd
+    bl      puts
+    ldr     x0, ={hex(INITRD_STAGE_PA)}
+    ldr     x1, ={hex(RD_PA)}
+    ldr     x2, ={hex(rd_aligned)}  /* puts clobbers x2 */
+    bl      copy64
+skip_rd:
+"""
+    return f"""
+    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} with temporary EL2 identity-mapped D-cache */
+    adr     x0, msg_copy_kc
+    bl      puts
+    ldr     x0, ={hex(STAGE1_PT_PA)}
+    bl      stage1_mmu_enable
+
+    adr     x10, _start
+    ldr     x11, ={hex(kc_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(KC_PA)}
+    ldr     x2, ={hex(kc_aligned)}
+    bl      copy64
+    ldr     x0, ={hex(KC_PA)}
+    ldr     x1, ={hex(kc_aligned)}
+    bl      stage1_dc_civac
+
+    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} while EL2 D-cache is active */
+    ldr     x2, ={hex(rd_aligned)}
+    cbz     x2, skip_rd
+    adr     x0, msg_copy_rd
+    bl      puts
+    ldr     x0, ={hex(INITRD_STAGE_PA)}
+    ldr     x1, ={hex(RD_PA)}
+    ldr     x2, ={hex(rd_aligned)}  /* puts clobbers x2 */
+    bl      copy64
+    ldr     x0, ={hex(RD_PA)}
+    ldr     x1, ={hex(rd_aligned)}
+    bl      stage1_dc_civac
+skip_rd:
+    bl      stage1_mmu_disable
+"""
+
 STAGE1_CONSOLE_C = SRC / "stage1_console.c"
 STAGE1_RANDOM_C = SRC / "stage1_random.c"
 STAGE1_RAM_C = SRC / "stage1_ram.c"
@@ -381,6 +543,8 @@ def build_parser():
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--keep-rtc", action=argparse.BooleanOptionalAction, default=True,
                     help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
+    ap.add_argument("--stage1-dcache", action=argparse.BooleanOptionalAction, default=True,
+                    help="Enable temporary EL2 identity-mapped D-cache around Stage-1 bulk copy64 (default: on)")
     ap.add_argument("--mem-gb", type=int, default=None, choices=sorted(MEM_PROFILES),
                     help="always use 3, 7 or 15 GiB (4, 8 or 16 GB boards). Default: the size Stage-1 finds at boot, "
                          "or 7 GiB if the firmware's device tree doesn't give a clear answer")
@@ -790,6 +954,8 @@ def main():
     ram_asm, ram_table = ram_detect_asm([
         DT_PA, BA_PA, *ram_offs, PHYS_BASE, mem_size, fb_reserve, PANIC_SIZE, top_kd + 0x1000000,
     ], stage1_sz) if args.mem_gb is None else ("", "")
+    bulk_copy_asm = stage1_dcache_copy_asm(kc_off, len(kc_blob), rd_sz, enabled=args.stage1_dcache)
+    dcache_helpers = stage1_dcache_helpers_asm() if args.stage1_dcache else ""
 
     asm = f"""
 .section .text.boot, "ax"
@@ -923,26 +1089,7 @@ seed_said:
     ldr     x2, ={hex(align64(len(ba)))}
     bl      copy64
 {words_asm}{ram_asm}
-    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} */
-    adr     x0, msg_copy_kc
-    bl      puts
-    adr     x10, _start
-    ldr     x11, ={hex(kc_off)}
-    add     x0, x10, x11
-    ldr     x1, ={hex(KC_PA)}
-    ldr     x2, ={hex(align64(len(kc_blob)))}
-    bl      copy64
-
-    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
-    ldr     x2, ={hex(align64(rd_sz))}
-    cbz     x2, skip_rd
-    adr     x0, msg_copy_rd
-    bl      puts
-    ldr     x0, ={hex(INITRD_STAGE_PA)}
-    ldr     x1, ={hex(RD_PA)}
-    ldr     x2, ={hex(align64(rd_sz))}  /* puts clobbers x2 */
-    bl      copy64
-skip_rd:
+{bulk_copy_asm}
 
     /* Query Pi 5 VideoCore Property Mailbox for real 1024x768x32 HDMI framebuffer */
     ldr     x21, ={hex(MBOX_BUF_PA)}
@@ -1038,8 +1185,8 @@ fl_radio:
     cmp     x0, x1
     b.lo    fl_radio
 
-    /* Stage-1 runs with SCTLR_EL2.M = 0 (D-cache off), so copy64 writes go straight to PoC/DRAM;
-     * skip the ~1.38M redundant dc cvac loop over [PHYS_BASE, top_kd) and just sync + invalidate I-cache. */
+    /* Bulk copy64 ran with temporary EL2 D-cache cleaned+invalidated via dc civac before SCTLR_EL2.M|C teardown
+     * (or uncached with --no-stage1-dcache); all payloads are at PoC/DRAM. Sync + invalidate I-cache before EL2. */
     dsb     sy
     ic      iallu
     dsb     sy
@@ -1064,6 +1211,7 @@ copy_loop:
     b.hi    copy_loop
 copy_done:
     ret
+{dcache_helpers}
 
 puts:
     ldrb    w1, [x0], #1
