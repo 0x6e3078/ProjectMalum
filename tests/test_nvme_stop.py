@@ -27,6 +27,7 @@ class TestNvmeStop(unittest.TestCase):
             "void cleanup_driver(",
             "DeviceDone stop_controller_dma(",
             "bool setup_host_memory(",
+            "bool stop_dma_and_end_io_locked(",
             "bool nvme_recover_controller_locked(",
             "void quarantine_exposed_driver(",
             "bool start_controller(",

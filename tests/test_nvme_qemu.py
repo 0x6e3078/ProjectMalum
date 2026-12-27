@@ -17,9 +17,11 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 KEXT = TESTS.parent / "malum-kext"
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
-MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT = range(1, 8)
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN = range(1, 9)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
+# The test drives the driver itself, so the start ends before IOKit, with the drive online.
+STOP = ('        quarantine_exposed_driver(drv, "IOService provider init failed");\n', "")
 # QEMU's GICv2m takes messages at this address for interrupts from 80 on; the Pi's MIP1 has another.
 MESSAGE = [("messageAddress = 0xff'ffff'f000", "messageAddress = 0x0802'0040"), ("nvmeVector = 8,", "nvmeVector = 80,")]
 FLAGS = """--target=aarch64-none-elf -std=c++20 -O2 -ffreestanding -nostdinc++ -nostdlib -ffixed-x18 -mcpu=cortex-a76
@@ -51,7 +53,7 @@ class TestNvmeQemu(unittest.TestCase):
         out.mkdir()
         subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
                        check=True, capture_output=True)
-        (out / "nvme_bcm2712.cpp").write_text(replaced((KEXT / "nvme_bcm2712.cpp").read_text(), changes))
+        (out / "nvme_bcm2712.cpp").write_text(replaced((KEXT / "nvme_bcm2712.cpp").read_text(), (STOP, *changes)))
         (out / "rp1_msi.hpp").write_text(replaced((KEXT / "rp1_msi.hpp").read_text(), MESSAGE))
         subprocess.run(["clang++", *FLAGS, "-I", out, "-I", KEXT, "-c", TESTS / "nvme_qemu.cpp", "-o",
                         out / "nvme.o"], check=True)
@@ -121,6 +123,7 @@ class TestNvmeQemu(unittest.TestCase):
         for what in ("reads", "writes", "flushes", "trims", "trimmed"):
             self.assertGreater(n[what], 0, what)
         self.assertEqual((n["resets"], n["errors"], n["failed"]), (0, 0, 0))
+        self.assertGreater(n["single_pages"], 0)
         self.check_disk(disk)
         return n, disk
 
@@ -150,7 +153,7 @@ class TestNvmeQemu(unittest.TestCase):
                 self.passes(AGAIN, disk)
 
     def test_drive_that_stops_answering(self):
-        for scenario in (DEAD, GONE, SILENT):
+        for scenario in (DEAD, GONE, SILENT, STUBBORN):
             for irq in (0, 1) if FULL else (0,):
                 with self.subTest(scenario=scenario, irq=irq):
                     n = self.passes(scenario, self.disk(), seed=41, irq=irq)
@@ -174,29 +177,49 @@ class TestNvmeQemu(unittest.TestCase):
 
     @unittest.skipUnless(FULL, "MALUM_NVME_QEMU=full")
     def test_mistakes_are_found(self):
+        # Each has to show as what it is: a run can fail for another reason, which would prove nothing.
+        wrong_data, not_done = r"FAIL line \d+: holds\(", r"FAIL line \d+: failures_allowed"
+        never_ended = "FAIL: a request never ended"
         mistakes = {
             "every command one block too far": (
-                MIXED, [("    io.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);\n",
-                         "    io.cdw10 = static_cast<uint32_t>((lba + 1u) & 0xFFFFFFFFULL);\n")]),
+                MIXED, wrong_data,
+                [("    io.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);\n",
+                  "    io.cdw10 = static_cast<uint32_t>((lba + 1u) & 0xFFFFFFFFULL);\n")]),
+            "a single page one block too far": (
+                MIXED, wrong_data, [("prp1_dma, 0ULL, block, nblocks_minus_1,",
+                                     "prp1_dma, 0ULL, block + 1u, nblocks_minus_1,")]),
             "one wrong page in a long list": (
-                MIXED, [("prp_list[list_count++] = dma_addr;",
-                         "prp_list[list_count] = dma_addr + (list_count == 20u ? 4096u : 0u), ++list_count;")]),
+                MIXED, wrong_data,
+                [("prp_list[list_count++] = dma_addr;",
+                  "prp_list[list_count] = dma_addr + (list_count == 20u ? 4096u : 0u), ++list_count;")]),
             "writes that a reset cut short not repeated": (
-                HICCUP, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
+                HICCUP, not_done, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
             "a slot given back before its command ended": (
-                MIXED, [("        bool ok = await_io(d, win_slot[k], 5000000ULL);\n",
-                         "        bool ok = win_cnt[k] == 7u || await_io(d, win_slot[k], 5000000ULL);\n")]),
+                MIXED, wrong_data,
+                [("        bool ok = await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n",
+                  "        bool ok = win_cnt[k] == 7u || await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n")]),
+            "a buffer of a type that has no addresses to ask for": (
+                MIXED, r"FAIL line \d+: o->kind == Kind::General",
+                [("d.vptr_cache.matches(vptr)) return true;", "d.vptr_cache.slot0 != 0u) return true;")]),
             "an offline drive that still has the bus": (
-                DEAD, [("    if (!ok && !stop_controller_dma(d)) klog(",
-                        "    if (!ok && false) klog(")]),
+                SILENT, r"FAIL line \d+: \(reg\(kEcamDrive \+ 4u\) & 4u\) == 0u",
+                [("    const bool stopped = static_cast<bool>(stop_controller_dma(d));\n",
+                  "    const bool stopped = true;\n")]),
+            "requests that end while the drive still has the bus": (
+                STUBBORN, r"FAIL line \d+: g_nvme->io\.in_flight\(\) == held",
+                [("    if (!stopped) return false;\n", "")]),
+            "requests of a dead drive that never end": (
+                DEAD, never_ended, [("    d.io.fail_issued();\n    wake_done_locked(d);\n    return true;\n",
+                                     "    return true;\n")]),
+            "a drive that is stopped late, and nobody told": (
+                STUBBORN, never_ended,
+                [("if (!stop_dma_and_end_io_locked(d))\n", "if (!stop_controller_dma(d))\n")]),
         }
-        for n, (name, (scenario, changes)) in enumerate(mistakes.items()):
+        for n, (name, (scenario, symptom, changes)) in enumerate(mistakes.items()):
             with self.subTest(name):
-                disk = self.disk()
-                done, _ = self.boot(scenario, disk, program=self.build(f"mistake{n}", *changes), seed=61)
-                if done.returncode == 0:
-                    with self.assertRaises(AssertionError):
-                        self.check_disk(disk)
+                done, _ = self.boot(scenario, self.disk(), program=self.build(f"mistake{n}", *changes), seed=61)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertRegex(done.stdout, symptom)
 
 
 if __name__ == "__main__":

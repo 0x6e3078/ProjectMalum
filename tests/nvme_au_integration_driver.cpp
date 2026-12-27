@@ -428,7 +428,20 @@ struct Rig {
 
 /* ---- AU Independent AN+AE Combined Adversarial Tests (Real nvme_bcm2712.cpp) ---- */
 
-/* 1. Early-yield (LowQdSpinUs=1) + AN fail-closed quarantine on unproven BME=0 drain. */
+/* The drive is dead but could be stopped, so the request has to end by itself. If it doesn't, its thread can't be
+ * joined and the test ends here. */
+void must_end(int line, const std::atomic<bool> &ended) {
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
+    while (!ended.load(std::memory_order_acquire)) {
+        if (Clock::now() > deadline) {
+            std::fprintf(stderr, "FAIL %s:%d: a request never ended [%s]\n", __FILE__, line, g_case);
+            std::_Exit(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+/* 1. Early-yield (LowQdSpinUs=1) + a failed reset: the request ends with an error once the drive is stopped. */
 void test_early_yield_fail_closed_quarantine() {
     Rig r("AU early-yield + fail-closed quarantine");
     r.d.lowqd_spin.configure(1u);
@@ -439,7 +452,7 @@ void test_early_yield_fail_closed_quarantine() {
         r.drive.reset_hangs_rdy = true;
     }
     std::atomic<bool> io_done{false};
-    std::atomic<bool> io_ok{false};
+    std::atomic<bool> io_ok{true};
     std::thread t_io([&] {
         const int i = acquire_slot(r.d);
         CHECK(i >= 0);
@@ -450,37 +463,25 @@ void test_early_yield_fail_closed_quarantine() {
         io_done.store(true, std::memory_order_release);
         release_slot(r.d, i);
     });
-    const auto deadline = Clock::now() + std::chrono::milliseconds(500);
-    while (Clock::now() < deadline && !__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE))
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    const bool exited_early = io_done.load(std::memory_order_acquire);
+    must_end(__LINE__, io_done);
+    t_io.join();
     std::printf(
-        "  [au_ey1_quarantine] online=%d bme=%u quarantined=%d waiter_exited=%d ey=%llu\n",
-        driver_online(r.d) ? 1 : 0, (r.drive.config[1] & 4u) ? 1u : 0u,
-        __atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE) ? 1 : 0, exited_early ? 1 : 0,
+        "  [au_ey1_quarantine] online=%d bme=%u quarantined=%d ey=%llu\n", driver_online(r.d) ? 1 : 0,
+        (r.drive.config[1] & 4u) ? 1u : 0u, __atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE) ? 1 : 0,
         static_cast<unsigned long long>(__atomic_load_n(&r.d.lowqd_spin.early_yields, __ATOMIC_RELAXED)));
     CHECK(!driver_online(r.d));
     CHECK((r.drive.config[1] & 4u) == 0u);
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!exited_early);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.early_yields, __ATOMIC_RELAXED) >= 1ULL);
-    if (!exited_early) {
-        std::lock_guard held(r.drive.m);
-        for (const auto &p : r.drive.pending_io)
-            post(r.drive.iocq, r.drive.io_cq, r.drive.io_phase, kIoQDepth, p.cid, 0u);
-        r.drive.pending_io.clear();
-    }
-    t_io.join();
-    CHECK(io_ok.load(std::memory_order_acquire));
+    CHECK(!io_ok.load(std::memory_order_acquire));
     CHECK(__atomic_load_n(&r.d.lowqd_spin.sample_count, __ATOMIC_RELAXED) == 0u);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.hits, __ATOMIC_RELAXED) == 0ULL);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.misses, __ATOMIC_RELAXED) == 0ULL);
 }
 
 /* 2. Adaptive spin (LowQdSpinUs=110) + pre-seeded predictor + fail-closed quarantine:
- *    reset_runtime() must clear stale EWMA/dev/misses/cooldown, waiter must stay parked,
- *    and genuine late CQE must NOT re-train lowqd_spin. */
+ *    reset_runtime() must clear stale EWMA/dev/misses/cooldown, the request ends with an error,
+ *    and that must NOT re-train lowqd_spin. */
 void test_adaptive_spin_fail_closed_quarantine() {
     Rig r("AU adaptive-spin + fail-closed quarantine");
     r.d.lowqd_spin.configure(110u);
@@ -501,29 +502,18 @@ void test_adaptive_spin_fail_closed_quarantine() {
         NvmeSqe c{};
         c.opc = kIoRead;
         CHECK(issue_io(r.d, i, c));
-        (void)await_io(r.d, i, 20000u, 4096ULL);
+        CHECK(!await_io(r.d, i, 20000u, 4096ULL));
         io_done.store(true, std::memory_order_release);
         release_slot(r.d, i);
     });
-    const auto deadline = Clock::now() + std::chrono::milliseconds(500);
-    while (Clock::now() < deadline && !__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE))
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    const bool exited_early = io_done.load(std::memory_order_acquire);
-    CHECK(!exited_early);
+    must_end(__LINE__, io_done);
+    t_io.join();
     CHECK(__atomic_load_n(&r.d.lowqd_spin.ewma_us, __ATOMIC_RELAXED) == 0u);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.dev_us, __ATOMIC_RELAXED) == 0u);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.consec_misses, __ATOMIC_RELAXED) == 0u);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.cooldown, __ATOMIC_RELAXED) == 0u);
     CHECK(__atomic_load_n(&r.d.lowqd_spin.sample_count, __ATOMIC_RELAXED) == 0u);
     CHECK(r.d.lowqd_spin.configured_us() == 110u);
-    if (!exited_early) {
-        std::lock_guard held(r.drive.m);
-        for (const auto &p : r.drive.pending_io)
-            post(r.drive.iocq, r.drive.io_cq, r.drive.io_phase, kIoQDepth, p.cid, 0u);
-        r.drive.pending_io.clear();
-    }
-    t_io.join();
     std::printf("  [au_adapt110_quarantine] ewma=%u sample_count=%u target=%u\n",
                 __atomic_load_n(&r.d.lowqd_spin.ewma_us, __ATOMIC_RELAXED),
                 __atomic_load_n(&r.d.lowqd_spin.sample_count, __ATOMIC_RELAXED),

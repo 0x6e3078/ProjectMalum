@@ -36,8 +36,9 @@ struct Model {
     bool identify_ok = true, hmb_times_out = false, hmb_rejected = false;
     bool expose_before_enable_fail = false;
     int enables_ok = 100; /* how many times enabling works */
-    int freed = 0, failed_io = 0;
-    bool can_write() const { return link && bus_master && pending; }
+    int freed = 0, failed_io = 0, woken = 0;
+    uint64_t last_writes_us = 0; /* how long what it wrote before it was stopped still takes to memory */
+    bool can_write() const { return pending && ((link && bus_master) || last_writes_us != 0u); }
 } g_hw;
 
 constexpr uint32_t kRegCc = 0x14u, kStatus = 0x4068u, kUp = 0x30u;
@@ -78,6 +79,11 @@ uint64_t phys_to_bcm2712_dma(uint64_t pa) {
     return pa;
 }
 void dsb_st() {}
+template <typename Pred> bool wait_us_until(uint64_t timeout_us, uint32_t, Pred &&pred) {
+    if (pred()) return true;
+    g_hw.last_writes_us -= timeout_us < g_hw.last_writes_us ? timeout_us : g_hw.last_writes_us;
+    return pred();
+}
 } // namespace platform
 
 namespace pcie {
@@ -166,7 +172,11 @@ bool enable_host_memory(NvmeDriver &d, bool) {
 bool configure_power_management(NvmeDriver &) noexcept {
     return true;
 }
-void wake_done_locked(NvmeDriver &) {}
+void wake_done_locked(NvmeDriver &d) {
+    ++g_hw.woken;
+    CHECK(g_hw.failed_io == g_hw.woken); /* they look again only when they are woken */
+    CHECK(!g_hw.pending || !d.online);   /* or they would try again with a dead drive */
+}
 void reset_tail_pace_locked(NvmeDriver &) {}
 void wake_offline_waiters_locked(NvmeDriver &) {}
 
@@ -221,9 +231,26 @@ void recover(const char *name, Model hw, bool works) {
     if (works) {
         CHECK(g_hw.failed_io == 1 && !d->dma_quarantined);
     } else {
-        /* Fail-closed: unproven RC/UBUS drain keeps in-flight I/O quarantined even if BME cleared or link dropped. */
-        CHECK(g_hw.failed_io == 0 && d->dma_quarantined && !d->dma_stop_pending);
+        /* It is stopped, so its requests end. fail_issued() checks that nothing is still on its way to memory. */
+        CHECK(g_hw.failed_io == 1 && g_hw.woken == 1 && d->dma_quarantined && !d->dma_stop_pending);
     }
+}
+
+/* As long as the drive can't be stopped it may write to the buffers, so no request ends. Then it can. */
+void recover_unstoppable(const char *name, Model hw) {
+    NvmeDriver *d = fresh(name, hw);
+    d->online = true;
+    CHECK(!nvme_recover_controller_locked(*d));
+    for (int again = 0; again < 3; ++again) {
+        CHECK(!d->online && d->dma_quarantined && d->dma_stop_pending);
+        CHECK(g_hw.failed_io == 0 && g_hw.woken == 0 && g_hw.bus_master);
+        CHECK(!hw.cfg_all_ones || g_hw.cfg_writes == 0);
+        CHECK(!stop_dma_and_end_io_locked(*d));
+    }
+    g_hw.keeps_bus_master = g_hw.cfg_all_ones = false;
+    CHECK(stop_dma_and_end_io_locked(*d));
+    CHECK(!d->online && d->dma_quarantined && !d->dma_stop_pending && !g_hw.bus_master);
+    CHECK(g_hw.failed_io == 1 && g_hw.woken == 1 && g_hw.freed == 0);
 }
 
 } // namespace
@@ -242,22 +269,14 @@ int main() {
           true);
     start_unstoppable();
     recover("recovery works", {.pending = true}, true);
-    recover("recovery fails", {.hung = true, .pending = true, .enables_ok = 0}, false);
-    recover("recovery fails, link lost", {.link = false, .pending = true, .enables_ok = 0}, false);
-    {
-        NvmeDriver *d = fresh("recovery fails, unkillable",
-                              {.hung = true, .pending = true, .keeps_bus_master = true, .enables_ok = 0});
-        d->online = true;
-        CHECK(!nvme_recover_controller_locked(*d));
-        CHECK(!d->online && d->dma_quarantined && g_hw.failed_io == 0 && g_hw.bus_master);
-    }
-    {
-        NvmeDriver *d = fresh("recovery fails, config all-ones",
-                              {.hung = true, .pending = true, .cfg_all_ones = true, .enables_ok = 0});
-        d->online = true;
-        CHECK(!nvme_recover_controller_locked(*d));
-        CHECK(!d->online && d->dma_quarantined && g_hw.failed_io == 0 && g_hw.cfg_writes == 0);
-    }
+    recover("recovery fails", {.hung = true, .pending = true, .enables_ok = 0, .last_writes_us = 9000u},
+            false);
+    recover("recovery fails, link lost",
+            {.link = false, .pending = true, .enables_ok = 0, .last_writes_us = 9000u}, false);
+    recover_unstoppable("recovery fails, unkillable",
+                        {.hung = true, .pending = true, .keeps_bus_master = true, .enables_ok = 0});
+    recover_unstoppable("recovery fails, config all-ones",
+                        {.hung = true, .pending = true, .cfg_all_ones = true, .enables_ok = 0});
     if (g_failures) return 1;
     std::puts("nvme stop before free: OK");
     return 0;

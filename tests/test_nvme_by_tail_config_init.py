@@ -58,6 +58,7 @@ class TestNvmeByTailConfigInit(unittest.TestCase):
             "bool nvme_identify_and_smart(",
             "bool is_online(",
             "void query_info(",
+            "bool stop_dma_and_end_io_locked(",
             "bool shutdown_notify(",
             "void quarantine_exposed_driver(",
             "bool start_controller(",

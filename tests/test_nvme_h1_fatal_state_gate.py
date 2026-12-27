@@ -47,6 +47,7 @@ class TestNvmeH1FatalStateGate(unittest.TestCase):
             "bool setup_host_memory(",
             "bool configure_power_management(",
             "bool recover_host_memory_locked(",
+            "bool stop_dma_and_end_io_locked(",
             "bool nvme_recover_controller_locked(",
             "bool nvme_identify_and_smart(",
             "bool is_online(",

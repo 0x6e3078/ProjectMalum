@@ -45,6 +45,7 @@ class TestNvmeAuIntegration(unittest.TestCase):
             "void wake_done_locked(",
             "void reset_tail_pace_locked(",
             "void wake_offline_waiters_locked(",
+            "bool stop_dma_and_end_io_locked(",
             "bool nvme_recover_controller_locked(",
             "void reap_io_locked(",
             "bool cqe_posted(",

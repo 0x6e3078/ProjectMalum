@@ -538,19 +538,21 @@ struct Rig {
     }
 };
 
-void post_cqe_for_inflight_test_teardown(Rig &r, uint16_t status) {
-    std::vector<uint16_t> cids;
-    {
-        platform::ScopedIoLock guard(r.d.lock);
-        for (uint32_t j = 0; j < kIoSlots; ++j) {
-            if (r.d.io.slots[j].state == slots::kIssued && !r.d.io.done(static_cast<int>(j)))
-                cids.push_back(r.d.io.slots[j].cid);
+/* The request has to end by itself. If it doesn't, its thread can't be joined and the test ends here. */
+template <typename Pred> void must_end(int line, Pred &&ended) {
+    const uint64_t start = now_usec();
+    while (!ended()) {
+        if (now_usec() - start > 2000000u) {
+            std::fprintf(stderr, "FAIL %s:%d: a request never ended [%s]\n", __FILE__, line, g_case);
+            std::_Exit(1);
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+}
+
+bool reaches_memory(Rig &r) {
     std::lock_guard held(r.drive.m);
-    for (uint16_t cid : cids)
-        post(r.drive.iocq, r.drive.io_cq, r.drive.io_phase, kIoQDepth, cid, status);
-    r.drive.pending_io.clear();
+    return r.drive.link && (r.drive.config[0x04 / 4] & 0x0004u) != 0u;
 }
 
 /* 1. Shutdown while I/O is in flight and stalled: must NOT reset controller during drain;
@@ -630,9 +632,12 @@ void test_shutdown_cross_thread_races() {
     CHECK(r.drive.shn_seen && !r.drive.reset_after_shn);
 }
 
-/* 3. CC.SHN timeout: shutdown_notify() must stop controller DMA before waking stalled waiters. */
-void test_shutdown_timeout_stops_dma_before_wake() {
-    Rig r("shutdown CC.SHN timeout stops DMA before wake", true);
+/* 3. CC.SHN timeout, or a controller that isn't ready and can't be told: shutdown_notify() must stop controller DMA
+ *    before waking stalled waiters. */
+void test_shutdown_timeout_stops_dma_before_wake(bool ready) {
+    Rig r(ready ? "shutdown CC.SHN timeout stops DMA before wake"
+                : "shutdown of a controller that isn't ready stops DMA before wake",
+          true);
     CHECK(r.start_msix());
     const uint32_t rtd3e = 1000000u;
     std::memcpy(r.d.controller_id + quiesce::kNvmeIdRtd3eOffset, &rtd3e, sizeof(rtd3e));
@@ -643,6 +648,9 @@ void test_shutdown_timeout_stops_dma_before_wake() {
     }
     std::atomic<bool> io_issued{false};
     std::atomic<bool> dma_still_enabled_on_exit{false};
+    std::atomic<bool> await_returned{false};
+    std::atomic<bool> await_ok{true};
+    std::atomic<uint16_t> await_status{0u};
     std::thread t_io([&] {
         const int i = acquire_slot(r.d);
         CHECK(i >= 0);
@@ -651,30 +659,32 @@ void test_shutdown_timeout_stops_dma_before_wake() {
         c.cdw10 = 101u;
         CHECK(issue_io(r.d, i, c));
         io_issued.store(true, std::memory_order_release);
-        (void)await_io(r.d, i, 80000u);
-        {
-            std::lock_guard held(r.drive.m);
-            if ((r.drive.config[0x04 / 4] & 0x0004u) != 0u)
-                dma_still_enabled_on_exit.store(true, std::memory_order_release);
-        }
+        await_ok.store(await_io(r.d, i, 80000u), std::memory_order_release);
+        dma_still_enabled_on_exit.store(reaches_memory(r), std::memory_order_release);
+        await_status.store(r.d.io.slots[i].status, std::memory_order_release);
+        await_returned.store(true, std::memory_order_release);
         release_slot(r.d, i);
     });
     while (!io_issued.load(std::memory_order_acquire))
         std::this_thread::yield();
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    CHECK(!shutdown_notify());
-    CHECK(!is_online());
-    CHECK(r.drive.shn_seen && !r.drive.shn_complete);
-    /* Best-effort BME=0 cleared, AND in-flight buffer remains quarantined on unproven drain. */
-    CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     {
         std::lock_guard held(r.drive.m);
-        CHECK((r.drive.config[0x04 / 4] & 0x0004u) == 0u);
+        r.drive.ready = ready;
     }
-    post_cqe_for_inflight_test_teardown(r, 0u);
+    CHECK(!shutdown_notify());
+    CHECK(!is_online());
+    CHECK(r.drive.shn_seen == ready && !r.drive.shn_complete);
+    /* The drive is stopped, so the request ends: with an error, and not before the drive lost the bus. */
+    CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
+    CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
+    CHECK(!reaches_memory(r));
+    must_end(__LINE__, [&] { return await_returned.load(std::memory_order_acquire); });
     t_io.join();
     CHECK(!dma_still_enabled_on_exit.load(std::memory_order_acquire));
+    CHECK(!await_ok.load(std::memory_order_acquire));
+    CHECK(await_status.load(std::memory_order_acquire) == slots::kAborted);
+    CHECK(r.d.io.in_flight() == 0u);
 }
 
 /* 4. CC.SHN timeout + unkillable controller (keeps Bus Master): must NOT fail_issued / release buffers. */
@@ -695,11 +705,25 @@ void test_shutdown_unkillable_retains_buffers() {
     c.opc = kIoRead;
     c.cdw10 = 102u;
     CHECK(issue_io(r.d, i, c));
+    for (int again = 0; again < 3; ++again) { /* the first time it was online, then it is offline */
+        CHECK(!shutdown_notify());
+        CHECK(!is_online());
+        CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
+        CHECK(__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
+        CHECK(!r.d.io.done(i));
+        CHECK(r.d.io.in_flight() == 1u);
+        CHECK(r.d.io.slots[i].state == slots::kIssued);
+    }
+    {
+        std::lock_guard held(r.drive.m);
+        r.drive.keeps_bus_master = false;
+    }
     CHECK(!shutdown_notify());
-    CHECK(!is_online());
+    CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!r.d.io.done(i));
-    CHECK(r.d.io.in_flight() == 1u);
+    CHECK(!reaches_memory(r));
+    CHECK(r.d.io.done(i) && r.d.io.slots[i].status == slots::kAborted);
+    CHECK(r.d.io.in_flight() == 0u);
 }
 
 /* 5. Recovery failure + unkillable controller: must NOT fail_issued / release in-flight buffers,
@@ -744,6 +768,7 @@ void test_recover_unkillable_retains_buffers_and_wakes_slot_waiters() {
     CHECK(waiter_slot.load(std::memory_order_acquire) == -1);
     CHECK(!is_online());
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
+    CHECK(__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(!r.d.io.done(held_slots[0]));
     CHECK(r.d.io.in_flight() == 1u);
 }
@@ -780,6 +805,7 @@ void test_online_timeout_failed_reset_bus_master_stuck(bool wanted_irq) {
         const bool ok = await_io(r.d, i, 25000u);
         await_ok.store(ok, std::memory_order_release);
         await_status.store(r.d.io.slots[i].status, std::memory_order_release);
+        CHECK(!reaches_memory(r));
         await_returned.store(true, std::memory_order_release);
         release_slot(r.d, i);
     });
@@ -801,24 +827,19 @@ void test_online_timeout_failed_reset_bus_master_stuck(bool wanted_irq) {
         CHECK(r.d.io.slots[i].state == slots::kIssued);
     }
     CHECK(lock_acq_delta < 50u);
+    CHECK(__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     {
         std::lock_guard held(r.drive.m);
         r.drive.keeps_bus_master = false;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
-    /* BME cleared best-effort, dma_stop_pending cleared, yet quarantine MUST hold (unproven drain). */
+    /* The first attempts to stop the drive failed. The waiter tries again, and now the request ends. */
+    must_end(__LINE__, [&] { return await_returned.load(std::memory_order_acquire); });
     CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!await_returned.load(std::memory_order_acquire));
-    {
-        std::lock_guard held(r.drive.m);
-        CHECK((r.drive.config[0x04 / 4] & 0x0004u) == 0u);
-    }
-    post_cqe_for_inflight_test_teardown(r, 1u);
     t_io.join();
     CHECK(await_returned.load(std::memory_order_acquire));
     CHECK(!await_ok.load(std::memory_order_acquire));
-    CHECK(await_status.load(std::memory_order_acquire) == 1u);
+    CHECK(await_status.load(std::memory_order_acquire) == slots::kAborted);
     {
         platform::ScopedIoLock guard(r.d.lock);
         CHECK(r.d.io.in_flight() == 0u);
@@ -868,15 +889,15 @@ void test_admin_timeout_failed_reset_bus_master_stuck() {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(!await_returned.load(std::memory_order_acquire));
     CHECK(!r.d.io.done(slot_idx.load(std::memory_order_acquire)));
+    CHECK(__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     {
         std::lock_guard held(r.drive.m);
         r.drive.keeps_bus_master = false;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    must_end(__LINE__, [&] { return await_returned.load(std::memory_order_acquire); });
     CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!await_returned.load(std::memory_order_acquire));
-    post_cqe_for_inflight_test_teardown(r, 1u);
+    CHECK(!reaches_memory(r));
     t_io.join();
     CHECK(await_returned.load(std::memory_order_acquire));
     CHECK(!await_ok.load(std::memory_order_acquire));
@@ -933,18 +954,17 @@ void test_issue_reset_failed_bus_master_stuck() {
         std::lock_guard held(r.drive.m);
         r.drive.keeps_bus_master = false;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    must_end(__LINE__, [&] { return await0_returned.load(std::memory_order_acquire); });
     CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!await0_returned.load(std::memory_order_acquire));
-    post_cqe_for_inflight_test_teardown(r, 1u);
+    CHECK(!reaches_memory(r));
     t_io0.join();
     CHECK(await0_returned.load(std::memory_order_acquire));
     CHECK(!await0_ok.load(std::memory_order_acquire));
     CHECK(r.d.io.in_flight() == 0u);
 }
 
-/* 9. Repeated timeouts + multi-waiter quarantine + already-offline shutdown_notify() releasing quarantine. */
+/* 9. Repeated timeouts + multi-waiter quarantine + already-offline shutdown_notify() ending the requests. */
 void test_repeated_timeout_and_shutdown_release() {
     Rig r("repeated timeout multi-waiter quarantine + shutdown release", false);
     r.d.timeout_ms = 30u;
@@ -994,22 +1014,18 @@ void test_repeated_timeout_and_shutdown_release() {
     CHECK(returned_cnt.load(std::memory_order_acquire) == 0);
     CHECK(r.d.resets == 2u);
     CHECK(lock_delta < 80u);
-    /* Defer await_io retry timer far into the future so shutdown_notify() itself must release quarantine. */
+    /* Defer await_io retry timer far into the future so shutdown_notify() itself must end the requests. */
     __atomic_store_n(&r.d.dma_stop_next_us, now_usec() + 60000000ULL, __ATOMIC_RELAXED);
     {
         std::lock_guard held(r.drive.m);
         r.drive.keeps_bus_master = false;
     }
     CHECK(!shutdown_notify());
-    /* shutdown_notify() clears BME/dma_stop_pending best-effort while retaining quarantine on unproven drain. */
+    /* It could stop the drive, so both requests end. */
     CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(returned_cnt.load(std::memory_order_acquire) == 0);
-    {
-        std::lock_guard held(r.drive.m);
-        CHECK((r.drive.config[0x04 / 4] & 0x0004u) == 0u);
-    }
-    post_cqe_for_inflight_test_teardown(r, 1u);
+    CHECK(!reaches_memory(r));
+    must_end(__LINE__, [&] { return returned_cnt.load(std::memory_order_acquire) == 2; });
     t1.join();
     t2.join();
     CHECK(returned_cnt.load(std::memory_order_acquire) == 2);
@@ -1018,7 +1034,7 @@ void test_repeated_timeout_and_shutdown_release() {
 }
 
 /* 10. All-ones (0xFFFFFFFFu) PCI config read during stop_controller_dma: must NOT write PCI Command,
- *     must retain quarantine, and must release quarantine once PCIe link drops. */
+ *     must hold the request, and must end it once the PCIe link drops. */
 void test_config_all_ones_no_write_then_link_down_releases() {
     Rig r("config all-ones no write then link-down release", true);
     CHECK(r.start_msix());
@@ -1056,18 +1072,15 @@ void test_config_all_ones_no_write_then_link_down_releases() {
     {
         std::lock_guard held(r.drive.m);
         CHECK(r.drive.cfg_cmd_writes == 0u);
-        r.drive.link =
-            false; /* Link drops -> stop_controller_dma() clears dma_stop_pending, quarantine holds */
+        r.drive.link = false; /* without a link it can't reach memory any more */
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    must_end(__LINE__, [&] { return await_returned.load(std::memory_order_acquire); });
     CHECK(!__atomic_load_n(&r.d.dma_stop_pending, __ATOMIC_ACQUIRE));
     CHECK(__atomic_load_n(&r.d.dma_quarantined, __ATOMIC_ACQUIRE));
-    CHECK(!await_returned.load(std::memory_order_acquire));
     {
         std::lock_guard held(r.drive.m);
         CHECK(r.drive.cfg_cmd_writes == 0u);
     }
-    post_cqe_for_inflight_test_teardown(r, 1u);
     t_io.join();
     CHECK(await_returned.load(std::memory_order_acquire));
     CHECK(!await_ok.load(std::memory_order_acquire));
@@ -1078,7 +1091,8 @@ void test_config_all_ones_no_write_then_link_down_releases() {
 int main() {
     test_shutdown_drains_without_reset();
     test_shutdown_cross_thread_races();
-    test_shutdown_timeout_stops_dma_before_wake();
+    test_shutdown_timeout_stops_dma_before_wake(true);
+    test_shutdown_timeout_stops_dma_before_wake(false);
     test_shutdown_unkillable_retains_buffers();
     test_recover_unkillable_retains_buffers_and_wakes_slot_waiters();
     test_online_timeout_failed_reset_bus_master_stuck(true);

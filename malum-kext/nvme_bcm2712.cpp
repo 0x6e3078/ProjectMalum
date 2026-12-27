@@ -226,8 +226,8 @@ struct NvmeDriver {
     uint64_t dc_ivac_fallback_hits;
     lowqd::AdaptiveSpin lowqd_spin;
     bool dma_exposed;      /* ASQ/ACQ or HMB physical addresses have been exposed to controller */
-    bool dma_quarantined;  /* failed init/reset/shutdown: exposed buffers held (unproven RC drain) */
-    bool dma_stop_pending; /* best-effort BME/CC.EN stop has not yet succeeded */
+    bool dma_quarantined;  /* failed init/reset/shutdown: the memory the drive was given is never freed */
+    bool dma_stop_pending; /* the drive may still reach memory, so its I/O commands must not end */
     uint64_t dma_stop_next_us;
     msix::Place msix_place;
     HostMemory hmb;
@@ -754,6 +754,23 @@ void wake_offline_waiters_locked(NvmeDriver &d) noexcept {
     (void)kpi_thread_wakeup_prim(&d.tail_bg_waiters, false, kThreadAwakened);
 }
 
+/* For a drive that is offline: takes its access to memory away and then ends every I/O command in flight with
+ * kAborted, so that the callers get an error and can have their buffers back. If the drive can't be stopped it may
+ * still write to those buffers. Then nothing ends, and await_io() and shutdown_notify() try again. */
+bool stop_dma_and_end_io_locked(NvmeDriver &d) noexcept {
+    /* The Pi's PCIe controller may still be handing the drive's last writes to memory. */
+    constexpr uint64_t kDmaSettleUs = 10000ULL;
+    const bool stopped = static_cast<bool>(stop_controller_dma(d));
+    __atomic_store_n(&d.dma_stop_pending, !stopped, __ATOMIC_RELEASE);
+    if (d.io.in_flight() == 0u) return stopped;
+    __atomic_store_n(&d.dma_quarantined, true, __ATOMIC_RELEASE);
+    if (!stopped) return false;
+    (void)platform::wait_us_until(kDmaSettleUs, 1000u, []() noexcept { return false; });
+    d.io.fail_issued();
+    wake_done_locked(d);
+    return true;
+}
+
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     const uint32_t reset_seq = __atomic_add_fetch(&d.resets, 1u, __ATOMIC_RELEASE);
     klog("[PI5-NVME] Controller timeout/CFS detected; executing reset recovery #%u\n", reset_seq);
@@ -772,9 +789,8 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
             }
         }(d);
     }
-    /* Only a spec-confirmed controller reset (CSTS.RDY == 0 in enable_controller_and_create_ioq) proves
-     * in-flight I/O DMA has ceased. On recovery failure, clear CC.EN/BME best-effort to stop new DMA,
-     * but quarantine any still-in-flight buffers rather than releasing on unproven BCM2712 RC drain. */
+    /* After a controller reset (CSTS.RDY == 0 in enable_controller_and_create_ioq) nothing in flight can touch
+     * memory any more. Without one, the drive has to be stopped before its commands may end. */
     reset_tail_pace_locked(d);
     if (ok &&
         (__atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
@@ -790,17 +806,11 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
         }(d);
         return true;
     }
-    const bool bme_stopped = static_cast<bool>(stop_controller_dma(d));
-    __atomic_store_n(&d.online, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&d.online, false, __ATOMIC_RELEASE); /* first, so that no ended command is retried */
     d.info.online = false;
-    if (d.io.in_flight() > 0u) {
-        __atomic_store_n(&d.dma_quarantined, true, __ATOMIC_RELEASE);
-        __atomic_store_n(&d.dma_stop_pending, !bme_stopped, __ATOMIC_RELEASE);
-        klog("[PI5-NVME] Controller reset recovery failed (bme_stopped=%u); quarantining in-flight DMA\n",
-             bme_stopped ? 1u : 0u);
-    } else {
-        klog("[PI5-NVME] Controller reset recovery failed; marking offline\n");
-    }
+    const bool stopped = stop_dma_and_end_io_locked(d);
+    klog("[PI5-NVME] Controller reset recovery failed; marking offline%s\n",
+         stopped ? "" : " (the drive can't be stopped, holding its requests)");
     wake_offline_waiters_locked(d);
     return false;
 }
@@ -1252,11 +1262,8 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us, uint64_t lowqd_read_byt
                 const uint64_t now = now_usec();
                 if (__atomic_load_n(&d.dma_stop_pending, __ATOMIC_ACQUIRE) &&
                     now >= __atomic_load_n(&d.dma_stop_next_us, __ATOMIC_RELAXED)) {
-                    if (stop_controller_dma(d)) {
-                        __atomic_store_n(&d.dma_stop_pending, false, __ATOMIC_RELEASE);
-                    } else {
+                    if (!stop_dma_and_end_io_locked(d))
                         __atomic_store_n(&d.dma_stop_next_us, now + 10000ULL, __ATOMIC_RELAXED);
-                    }
                 }
             }
             continue;
@@ -2527,9 +2534,7 @@ bool shutdown_notify() noexcept {
     {
         platform::ScopedIoLock guard(d.lock);
         if (!driver_online(d)) {
-            if (__atomic_load_n(&d.dma_stop_pending, __ATOMIC_ACQUIRE) && stop_controller_dma(d)) {
-                __atomic_store_n(&d.dma_stop_pending, false, __ATOMIC_RELEASE);
-            }
+            if (__atomic_load_n(&d.dma_stop_pending, __ATOMIC_ACQUIRE)) (void)stop_dma_and_end_io_locked(d);
             return false;
         }
         __atomic_store_n(&d.online, false,
@@ -2544,14 +2549,9 @@ bool shutdown_notify() noexcept {
     const uint32_t csts = d.bar0.rd32(kRegCsts);
     if (csts == 0xFFFFFFFFu || (csts & 1u) == 0u) {
         reap_io_locked(d);
-        const bool bme_stopped = static_cast<bool>(stop_controller_dma(d));
-        if (d.io.in_flight() > 0u) {
-            __atomic_store_n(&d.dma_quarantined, true, __ATOMIC_RELEASE);
-            __atomic_store_n(&d.dma_stop_pending, !bme_stopped, __ATOMIC_RELEASE);
-            klog("[PI5-NVME] shutdown: controller not ready (bme_stopped=%u); quarantining in-flight DMA\n",
-                 bme_stopped ? 1u : 0u);
-        }
-        klog("[PI5-NVME] shutdown: controller not ready (CSTS=0x%08x), skipping notification\n", csts);
+        const bool stopped = stop_dma_and_end_io_locked(d);
+        klog("[PI5-NVME] shutdown: controller not ready (CSTS=0x%08x stopped=%u), skipping notification\n",
+             csts, stopped ? 1u : 0u);
         return false;
     }
     const uint32_t rtd3e = read_le32(d.controller_id + quiesce::kNvmeIdRtd3eOffset);
@@ -2569,13 +2569,7 @@ bool shutdown_notify() noexcept {
         d.io.fail_issued();
         wake_done_locked(d);
     } else {
-        const bool bme_stopped = static_cast<bool>(stop_controller_dma(d));
-        if (d.io.in_flight() > 0u) {
-            __atomic_store_n(&d.dma_quarantined, true, __ATOMIC_RELEASE);
-            __atomic_store_n(&d.dma_stop_pending, !bme_stopped, __ATOMIC_RELEASE);
-            klog("[PI5-NVME] shutdown: TIMED OUT (bme_stopped=%u); quarantining in-flight DMA\n",
-                 bme_stopped ? 1u : 0u);
-        }
+        (void)stop_dma_and_end_io_locked(d);
     }
     klog("[PI5-NVME] shutdown notification %s in %u ms (CSTS=0x%08x RTD3E=%u us limit=%u ms)\n",
          done ? "complete" : "TIMED OUT", took_ms, d.bar0.rd32(kRegCsts), rtd3e, timeout_ms);
@@ -2596,9 +2590,9 @@ void quarantine_exposed_driver(NvmeDriver *drv, const char *reason) noexcept {
 }
 
 /* Starts the controller. Before any DMA address is exposed, failure frees the driver cleanly.
- * Once ASQ/ACQ/HMB addresses have been exposed, failure stops DMA best-effort, retains the
- * allocations (avoiding unproven BCM2712 RC inbound-drain assumptions on BME=0 or link-down),
- * and publishes the offline quarantined driver so retries cannot re-enable hardware or duplicate g_nvme. */
+ * Once ASQ/ACQ/HMB addresses have been exposed, failure stops DMA best-effort, retains the allocations, because
+ * the drive has been told their addresses, and publishes the offline quarantined driver so retries cannot
+ * re-enable hardware or duplicate g_nvme. */
 bool start_controller(NvmeDriver *drv) noexcept {
     if (enable_controller_and_create_ioq(*drv) && nvme_identify_and_smart(*drv) &&
         configure_power_management(*drv) && setup_host_memory(*drv) &&

@@ -132,7 +132,7 @@ struct Thread {
 Spin g_wait_lock;
 
 /* ---- Memory descriptors ---- */
-enum class Kind : uint32_t { None, General, Sub, Other, Map, Node };
+enum class Kind : uint32_t { None, General, Sub, Other, Map, Node, kKinds };
 struct Object {
     void *const *vtable;
     Kind kind;
@@ -153,7 +153,11 @@ uint64_t g_heap = kRam + kCpus * kBufferBytes, g_small = 0x60000000u;
 int32_t g_live;
 
 uint64_t segment(Object *o, uint64_t offset, uint64_t *length, uint32_t options);
-void *g_vtable[256];
+/* One per kind, as each of the kernel's classes has its own: the driver knows a class by this address. */
+void *g_vtables[uint32_t(Kind::kKinds)][256];
+void *const *vtable_of(Kind kind) {
+    return g_vtables[uint32_t(kind)];
+}
 
 void check_freed(uint64_t at, uint32_t size_class) {
     const auto *p = reinterpret_cast<const uint64_t *>(at);
@@ -172,7 +176,7 @@ Object *new_object(Kind kind) {
     for (auto &o : g_objects) {
         if (o.kind != Kind::None) continue;
         o = Object{};
-        o.vtable = g_vtable;
+        o.vtable = vtable_of(kind);
         o.kind = kind;
         o.refs = 1;
         ++g_live;
@@ -226,13 +230,15 @@ struct {
     uint64_t taken;
 } g_line;
 bool g_print_lock;
+bool g_stubborn; /* the drive keeps its access to memory, whatever the driver writes */
 
 } // namespace
 
 /* ---- What the driver calls ---- */
 namespace malum::led {
 uint32_t io_seq;
-}
+uint32_t io_active;
+} // namespace malum::led
 namespace malum::pcie {
 bool bring_up_pcie1(MmioRegion &, uint8_t) noexcept {
     return false;
@@ -241,7 +247,12 @@ uint32_t ep_rd32(MmioRegion &, uint16_t off) noexcept {
     return reg(kEcamDrive + (off & 0xffcu));
 }
 void ep_wr32(MmioRegion &, uint16_t off, uint32_t v) noexcept {
+    if (off == 4u && __atomic_load_n(&g_stubborn, __ATOMIC_ACQUIRE)) v |= reg(kEcamDrive + 4u) & 4u;
     reg(kEcamDrive + (off & 0xffcu), v);
+}
+/* Packet sizes are between the Pi's controller and the drive. QEMU has neither, so nothing is tuned. */
+bool tune_pcie1_link(MmioRegion &, LinkTuning &) noexcept {
+    return true;
 }
 } // namespace malum::pcie
 namespace malum::bootdev {
@@ -407,6 +418,15 @@ uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t size) {
     CHECK(pa >= kGiB && pa + size <= kGiB + kRamBytes, pa, size, 0ULL);
     return (pa | kWindow) + kDevice;
 }
+/* The kernel's own mapping of RAM. */
+uintptr_t kpi_ml_static_ptovirt(uint64_t pa) {
+    CHECK(pa >= kGiB && pa < kGiB + kRamBytes, pa, 0ULL, 0ULL);
+    return pa | kWindow;
+}
+/* The doorbells, mapped for posted writes. The emulated drive can't tell the difference. */
+uintptr_t kpi_io_map(uint64_t pa, uint64_t size, uint32_t, uint32_t, uint32_t) {
+    return kpi_ml_io_map(pa, size);
+}
 
 IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits options, size_t capacity,
                                                                    size_t) {
@@ -537,7 +557,7 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int) {
     return v != 0u;
 }
 IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *) {
-    static Object node{g_vtable, Kind::Node, 1, 0, 0, 0u, 0u, nullptr, 0u, 0u, nullptr};
+    static Object node{vtable_of(Kind::Node), Kind::Node, 1, 0, 0, 0u, 0u, nullptr, 0u, 0u, nullptr};
     return reinterpret_cast<IORegistryEntry *>(&node);
 }
 IOReturn kpi_IOService_registerInterrupt(IOService *, int, OSObject *, IOInterruptHandlerFn handler,
@@ -786,13 +806,14 @@ uint32_t g_done, g_go;
 
 /* ---- Scenarios ---- */
 enum : uint32_t {
-    Mixed = 1u,  /* every CPU reads, writes, flushes and trims its part of the disk */
-    Hiccup = 2u, /* the same while the drive loses commands four times: resets, retries, whole data */
-    Dead = 3u,   /* it stops answering for good: every request ends, the driver goes offline */
-    Gone = 4u,   /* it disappears from the bus */
-    Again = 5u,  /* after a restart, everything Mixed wrote is there */
-    Bad = 6u,    /* one unit can't be read, another only at the second try */
-    Silent = 7u, /* the same as Dead, but it doesn't say that something is wrong */
+    Mixed = 1u,    /* every CPU reads, writes, flushes and trims its part of the disk */
+    Hiccup = 2u,   /* the same while the drive loses commands four times: resets, retries, whole data */
+    Dead = 3u,     /* it stops answering for good: every request ends, the driver goes offline */
+    Gone = 4u,     /* it disappears from the bus */
+    Again = 5u,    /* after a restart, everything Mixed wrote is there */
+    Bad = 6u,      /* one unit can't be read, another only at the second try */
+    Silent = 7u,   /* the same as Dead, but it doesn't say that something is wrong */
+    Stubborn = 8u, /* the same as Silent, but at first it can't be stopped: until then no request may end */
 };
 
 struct Result {
@@ -831,7 +852,7 @@ struct Worker {
                      uint64_t &moved) const {
         const uint64_t sector = g_nvme ? g_nvme->info.sector_bytes : kUnit;
         Object md{};
-        md.vtable = g_vtable;
+        md.vtable = vtable_of(kind);
         md.kind = kind;
         md.refs = 1;
         md.direction = write ? kIODirectionOut : kIODirectionIn;
@@ -906,7 +927,9 @@ struct Worker {
     bool step(bool failures_allowed) const {
         const uint32_t per = g_nvme->info.sector_bytes / kUnit;
         const uint32_t what = below(100u), size = below(100u);
-        uint32_t units = (1u + below(size < 50u ? 16u : size < 85u ? 256u : 8192u) / per) * per;
+        /* Many are one page, for which the driver has a path of its own. */
+        const uint32_t most = size < 50u ? 16u : size < 85u ? 256u : 8192u;
+        uint32_t units = size < 15u ? kPage / kUnit : (1u + below(most) / per) * per;
         const uint32_t from = below((kUnits - units) / per + 1u) * per;
         const uint32_t place = below(100u);
         uint8_t *at = window + kPage +
@@ -951,7 +974,15 @@ struct Worker {
                 ++w().n[Failed];
             }
         } else if (what < 94u) {
-            const IOReturn st = blk_doSynchronizeCache(nullptr);
+            /* A reset may cost the drive what was in its cache, so the driver must not claim that a flush
+             * worked which a reset cut short. Only then may it fail, and the next one works again. */
+            const uint32_t resets = __atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE);
+            IOReturn st = blk_doSynchronizeCache(nullptr);
+            if (st != kIOReturnSuccess && g_config.scenario == Hiccup) {
+                CHECK(__atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE) != resets, resets, 0ULL, 0ULL);
+                ++w().n[Failed];
+                st = blk_doSynchronizeCache(nullptr);
+            }
             CHECK(st == kIOReturnSuccess || failures_allowed, FAIL0);
             ++w().n[st == kIOReturnSuccess ? Flushes : Failed];
         } else if (what < 98u) {
@@ -1054,7 +1085,8 @@ void disturb() {
         }
     } else {
         if (scenario == Gone) *reinterpret_cast<volatile uint32_t *>(g_registers + kLink) = 0u;
-        if (scenario == Silent)
+        __atomic_store_n(&g_stubborn, scenario == Stubborn, __ATOMIC_RELEASE);
+        if (scenario == Silent || scenario == Stubborn)
             doorbells(false);
         else
             allow(scenario == Gone ? 0u : 2u);
@@ -1063,6 +1095,13 @@ void disturb() {
             wait_ms(1u);
         klog("offline after %llu ms\n", (now_usec() - start) / 1000u);
         CHECK(!is_online(), FAIL0);
+        if (scenario == Stubborn) {
+            const uint32_t held = g_nvme->io.in_flight();
+            wait_ms(1000u);
+            CHECK(held > 0u && (reg(kEcamDrive + 4u) & 4u) != 0u, held, 0ULL, 0ULL);
+            CHECK(g_nvme->io.in_flight() == held, g_nvme->io.in_flight(), held, 0ULL);
+            __atomic_store_n(&g_stubborn, false, __ATOMIC_RELEASE);
+        }
     }
     __atomic_store_n(&g_worker[0].stop, true, __ATOMIC_RELEASE);
 }
@@ -1144,21 +1183,22 @@ void finish(int32_t live) {
     klog("RESULT resets=%u errors=%llu slowest_ms=%llu interrupts=%llu msix=%u sleeps=%llu combined=%u\n",
          d.resets, d.io_errors, slowest / 1000u, g_line.taken, d.msix && s.interrupts ? 1u : 0u, s.sleeps,
          memory_attribute(d.io_q.sq_dma.as<const void>()) == 0x44u ? 1u : 0u);
+    klog("RESULT single_pages=%llu\n", d.fast_4k_hits);
 }
 
-void wait_for(const uint32_t &count, uint32_t n) {
+bool wait_for(const uint32_t &count, uint32_t n, uint32_t seconds) {
     const uint64_t start = now_usec();
     while (__atomic_load_n(&count, __ATOMIC_ACQUIRE) < n) {
         wait_ms(1u);
-        if (now_usec() - start < 120000000u) continue;
-        klog("FAIL: a request never ended\n");
-        leave(1u);
+        if (now_usec() - start >= seconds * 1000000ULL) return false;
     }
+    return true;
 }
 
 void run() {
     const uint32_t scenario = g_config.scenario;
-    g_vtable[kpi::kSlotMdGetPhysicalSegment] = reinterpret_cast<void *>(&segment);
+    for (auto &vtable : g_vtables)
+        vtable[kpi::kSlotMdGetPhysicalSegment] = reinterpret_cast<void *>(&segment);
     *reinterpret_cast<uint32_t *>(g_registers + kLink) = kPcieStatusPhylinkup | kPcieStatusDlActive;
     reg(kEcamDrive + 0x10u, static_cast<uint32_t>(kBar));
     reg(kEcamDrive + 0x14u, 0u);
@@ -1178,13 +1218,20 @@ void run() {
         wait_ms(50u);
         CHECK(enable_interrupt(), FAIL0); /* while the others already use the drive */
     }
-    const bool ends = scenario == Dead || scenario == Gone || scenario == Silent;
+    const bool ends = scenario == Dead || scenario == Gone || scenario == Silent || scenario == Stubborn;
     if (scenario == Hiccup || ends)
         disturb();
     else
         work(0u);
     if (scenario == Bad) bad_units();
-    wait_for(g_done, kCpus - 1u);
+    /* Once the drive is offline nothing is left to wait for. The driver allows one request 30 s at most. */
+    if (!wait_for(g_done, kCpus - 1u, ends ? 40u : 120u)) {
+        klog("FAIL: a request never ended: %u of %u CPUs still wait, %u commands in flight\n",
+             kCpus - 1u - __atomic_load_n(&g_done, __ATOMIC_ACQUIRE), kCpus - 1u, g_nvme->io.in_flight());
+        if (ends) after_the_end(); /* the rest must hold all the same */
+        klog("FAILED\n");
+        leave(1u);
+    }
     if (scenario == Mixed || scenario == Hiccup) {
         const uint32_t resets = g_nvme->resets;
         CHECK(scenario == Hiccup || (!resets && !g_nvme->io_errors), resets, g_nvme->io_errors, 0ULL);
