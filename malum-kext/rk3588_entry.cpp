@@ -84,6 +84,10 @@ namespace malum::rk3588_thermal {
 bool start_fan_controller() noexcept;
 }
 
+namespace malum::rk3588_cpu_clk {
+bool configure_clocks() noexcept;
+}
+
 namespace malum::rk3588_usb2 {
 bool register_usb2() noexcept;
 }
@@ -98,14 +102,15 @@ extern "C" int malum_rk3588_before_find_bsd_root(char *rootName, unsigned int ro
     if (!s_logged) {
         s_logged = true;
         malum::klog(
-            "[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> probing RTC + SDMMC + RTL8125B + HDMI0 + MALI + GPU(SW) + FAN + USB2\n");
+            "[RK3588-KEXT] Radxa ROCK 5B (RK3588) kext online -> probing RTC + FAN + CLK + SDMMC + RTL8125B + HDMI0 + MALI + GPU(SW) + USB2\n");
         (void)malum::rk3588_rtc::register_rtc();
+        (void)malum::rk3588_thermal::start_fan_controller();
+        (void)malum::rk3588_cpu_clk::configure_clocks();
         (void)malum::rk3588_dwmmc::register_service();
         (void)malum::rk3588_rtl8125::register_ethernet();
         (void)malum::rk3588_hdmi::register_display();
         (void)malum::rk3588_mali::bring_up();
         (void)malum::rk3588_gpu_sw::register_service();
-        (void)malum::rk3588_thermal::start_fan_controller();
         (void)malum::rk3588_usb2::register_usb2();
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);

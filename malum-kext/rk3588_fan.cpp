@@ -22,6 +22,19 @@ MmioRegion g_tsadc{};
 fanctl::Controller g_ctl{};
 uint32_t g_last_flags = 0u;
 bool g_started = false;
+bool g_thermal_guard_ok = false;
+
+bool all_tsadc_channels_valid() noexcept {
+    if (!g_tsadc.valid()) return false;
+    if ((g_tsadc.rd32(kTsadcAutoCon) & 1u) == 0u) return false;
+    if ((g_tsadc.rd32(kTsadcHshutCruIntEn) & 0x7Fu) != 0x7Fu) return false;
+    for (uint32_t ch = 0u; ch < kTsadcChannels; ++ch) {
+        int32_t t = 0;
+        if (!tsadc_code_to_millic(g_tsadc.rd32(tsadc_data_reg(ch)), t)) return false;
+        if (t <= -40000 || t >= 125000) return false;
+    }
+    return true;
+}
 
 void pwm1_set_duty(uint32_t duty_0_255) noexcept {
     const uint32_t duty_ticks = pwm_duty_ticks(duty_0_255, kPwmPeriodTicks);
@@ -142,7 +155,11 @@ bool start_fan_controller() noexcept {
 
     init_tsadc_and_pwm1_clocks(cru, pmu_cru, pmu2_ioc);
     init_tsadc_hw();
-    udelay(10000u); /* wait > 1 auto-scan period (2.5 ms) for initial valid TSADC samples */
+    /* Wait for all 7 TSADC channels to complete at least one auto-scan (7 * 2.5 ms, bounded 100 ms). */
+    for (uint32_t i = 0u; i < 20u; ++i) {
+        udelay(5000u);
+        if (all_tsadc_channels_valid()) break;
+    }
 
     char arg[32]{};
     const bool have_arg = kpi_PE_parse_boot_argn("malum_fan", arg, sizeof(arg));
@@ -168,10 +185,15 @@ bool start_fan_controller() noexcept {
 
     if (kpi_IOCreateThread(fan_worker_thread, nullptr) != nullptr) {
         g_started = true;
+        g_thermal_guard_ok = all_tsadc_channels_valid();
         return true;
     }
     klog("[RK3588-FAN] failed to start fan worker thread (leaving fan at 100%%)\n");
     return false;
+}
+
+bool thermal_guard_ready() noexcept {
+    return g_started && g_thermal_guard_ok && all_tsadc_channels_valid();
 }
 
 } // namespace malum::rk3588_thermal

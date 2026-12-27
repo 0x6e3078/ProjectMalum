@@ -105,6 +105,8 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_bo_bench` | `0` | `1` measures allocating, clearing, reading and writing 1, 8 and 32 MiB buffers in both modes once at startup (`[malum:bo]` lines). |
 | `malum_sd` | `1` | RK3588 (`rk3588_dwmmc.cpp`): `0` disables the DesignWare microSD block driver (`0xFE2C0000`). |
 | `malum_mali_mhz` | `594` | RK3588 (`rk3588_mali.cpp`): Mali-G610 clock in MHz (`198`, `297`, `396`, `594` at 675 mV baseline; `702` or `750` at 750 mV RK806 BUCK1 supply). Unknown values fall back to `594`. |
+| `malum_a76_mhz` | `2400` | RK3588 (`rk3588_cpu_clk.cpp`): Cortex-A76 cluster target in MHz (`0` leaves U-Boot 816 MHz unchanged; supports `rk3588-opp.dtsi` steps `816..2400`). Requires TSADC thermal guard + raises RK8602/RK8603 on I²C0 up-only before SCMI rate change. |
+| `malum_a55_mhz` | `1200` | RK3588 (`rk3588_cpu_clk.cpp`): Cortex-A55 + L3 cluster target in MHz (`0` leaves U-Boot 594 MHz unchanged; supports `594`, `816`, `1008`, `1200` within the 750 mV RK806 BUCK2 boot rail). Requires TSADC thermal guard. |
 | `malum_rtc` | `1` | RK3588 (`rk3588_rtc.cpp`): `1` probes the onboard HYM8563 RTC on I²C6 (`0x51`) and publishes `MalumRk3588RTC` as `IORTC`; `0` keeps the virtual PL031 RTC. |
 | `rd` | — | Standard XNU root-device boot-arg (e.g. `rd=disk1s1` for ramdisk boot); RK3588's `rk3588_dwmmc.cpp` checks it to defer microSD registration until after ramdisk root discovery. |
 | `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |

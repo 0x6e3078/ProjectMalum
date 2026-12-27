@@ -728,6 +728,11 @@ void el2_handle_sync(TrapFrame *tf) {
         } else if (fid == 0x8400000aULL) {
             tf->x[0] = (tf->x[1] == 0xc4000003ULL || tf->x[1] == 0x84000008ULL ||
                         tf->x[1] == 0x84000009ULL) ? 0ULL : (uint64_t)-1LL;
+#ifdef TARGET_RK3588
+        } else if (ec == 0x17u && fid == 0x82000010ULL) {
+            /* Forward ARM SCMI SMC doorbell (/firmware/scmi arm,smc-id) to TF-A. */
+            tf->x[0] = psci_smc4(fid, tf->x[1], tf->x[2], tf->x[3]);
+#endif
         } else {
             if (g_hvc_logs < 8) {
                 g_hvc_logs++;
