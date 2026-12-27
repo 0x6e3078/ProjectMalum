@@ -388,13 +388,20 @@ void emit_tsd_v10(uint32_t *tsd, uint32_t tls_size, uint64_t tls_ptr, uint32_t w
     }
 }
 
-bool add_submit_bo(MalumMaliCsfSubmit *req, uint32_t handle) {
+bool add_submit_bo(MalumMaliCsfSubmit *req, uint32_t handle, bool is_write, bool skip_pre) {
     if (handle < MALUM_MALI_BO_HANDLE_BASE || handle >= 0xF000u) return true;
     for (uint32_t i = 0; i < req->bo_count; ++i) {
-        if (req->bo_handles[i] == handle) return true;
+        if (req->bo_handles[i] == handle) {
+            if (is_write) req->bo_write_mask |= (1u << i);
+            if (!skip_pre) req->bo_skip_pre_mask &= ~(1u << i);
+            return true;
+        }
     }
     if (req->bo_count >= MALUM_MALI_MAX_SUBMIT_BOS) return false;
-    req->bo_handles[req->bo_count++] = handle;
+    const uint32_t idx = req->bo_count++;
+    req->bo_handles[idx] = handle;
+    if (is_write) req->bo_write_mask |= (1u << idx);
+    if (skip_pre) req->bo_skip_pre_mask |= (1u << idx);
     return true;
 }
 
@@ -691,12 +698,16 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
         }
     }
 
-    /* 4. 96-entry UBO/SSBO Binding Table (@ +0x400) + BO handle list */
+    /* 4. 96-entry UBO/SSBO Binding Table (@ +0x400) + BO handle list with per-BO sync masks.
+     * shader_bo is cleaned once on first submit (MALUM_MALI_BO_EXEC); desc_bo/UBOs are GPU-RO;
+     * tls_bo/wls_bo are GPU-private scratch (zero CPU pre/post cache maintenance). */
     MalumMaliCsfSubmit req{};
+    req.flags = MALUM_MALI_SUBMIT_F_SYNC_MASKS;
     req.timeout_us = 2000000u;
-    bool bos_ok = add_submit_bo(&req, prog->shader_bo.handle) && add_submit_bo(&req, st->desc_bo.handle);
-    if (prog->tls_size > 0u) bos_ok = bos_ok && add_submit_bo(&req, st->tls_bo.handle);
-    if (prog->wls_size > 0u) bos_ok = bos_ok && add_submit_bo(&req, st->wls_bo.handle);
+    bool bos_ok = add_submit_bo(&req, prog->shader_bo.handle, false, false) &&
+                  add_submit_bo(&req, st->desc_bo.handle, false, false);
+    if (prog->tls_size > 0u) bos_ok = bos_ok && add_submit_bo(&req, st->tls_bo.handle, false, true);
+    if (prog->wls_size > 0u) bos_ok = bos_ok && add_submit_bo(&req, st->wls_bo.handle, false, true);
 
     auto *table = reinterpret_cast<MaliCsBinding *>(desc + 0x400u);
     for (uint32_t i = 0; i < MF_CS_MAX_UBOS; ++i) {
@@ -708,7 +719,7 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
                           : ((disp->ubo_offset[i] < b->size) ? (b->size - disp->ubo_offset[i]) : 0u);
         if (sz > MALUM_MALI_MAX_BO_BYTES) sz = MALUM_MALI_MAX_BO_BYTES;
         table[i] = {(uint64_t)b->offset + disp->ubo_offset[i], sz, 0u};
-        bos_ok = bos_ok && add_submit_bo(&req, b->handle);
+        bos_ok = bos_ok && add_submit_bo(&req, b->handle, false, false);
     }
     for (uint32_t i = 0; i < MF_CS_MAX_SSBOS; ++i) {
         const struct mf_bo *b = disp->ssbo_bo[i];
@@ -719,7 +730,7 @@ bool mf_mali_compute_run(struct mf_device *dev, const struct mf_compute_dispatch
                           : ((disp->ssbo_offset[i] < b->size) ? (b->size - disp->ssbo_offset[i]) : 0u);
         if (sz > MALUM_MALI_MAX_BO_BYTES) sz = MALUM_MALI_MAX_BO_BYTES;
         table[MF_CS_MAX_UBOS + i] = {(uint64_t)b->offset + disp->ssbo_offset[i], sz, 0u};
-        bos_ok = bos_ok && add_submit_bo(&req, b->handle);
+        bos_ok = bos_ok && add_submit_bo(&req, b->handle, true, false);
     }
     if (!bos_ok) {
         pthread_mutex_unlock(&st->lock);

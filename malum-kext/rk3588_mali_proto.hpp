@@ -43,11 +43,37 @@ inline constexpr uint16_t kGpuSoftRst66Mask =
     (1u << 4) | (1u << 5) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 14) | (1u << 15);
 inline constexpr uint16_t kGpuSoftRst67Mask = (1u << 0) | (1u << 2) | (1u << 3);
 
-/* Safe boot clock: GPLL (1188 MHz, mux=0) / 6 = 198 MHz (matches DTS assigned-clock-rates 200 MHz
- * so GPU operates reliably at RK806 boot voltage vdd_gpu_s0 without requiring I2C DVFS yet). */
+/* RK3588 CLK_GPU_SRC (CLKSEL_CON158): mux [7:5], div [4:0] (clk-rk3588.c).
+ *   mux=0: GPLL 1188 MHz (/6=198, /4=297, /3=396, /2=594 MHz; 675 mV baseline OPP)
+ *   mux=4: SPLL  702 MHz (/1=702 MHz; 750 mV OPP)
+ *   mux=1: CPLL 1500 MHz (/2=750 MHz; 750 mV OPP) */
+constexpr uint32_t gpu_clksel158_mux_div(uint32_t mux, uint32_t div) noexcept {
+    const uint32_t enc_div = (div > 0u && div <= 32u) ? (div - 1u) : 5u;
+    const uint16_t val = static_cast<uint16_t>(((mux & 7u) << 5) | (enc_div & 0x1Fu));
+    return hiword_update(val, 0x00FFu);
+}
+
 constexpr uint32_t gpu_clksel158_gpll_div(uint32_t div) noexcept {
-    const uint32_t enc = (div > 0u && div <= 32u) ? (div - 1u) : 5u;
-    return hiword_update(static_cast<uint16_t>(enc & 0x1Fu), 0x00FFu);
+    return gpu_clksel158_mux_div(0u, div);
+}
+
+struct GpuOppConfig {
+    uint32_t mhz;
+    uint32_t mux;
+    uint32_t div;
+};
+
+/* Select verified RK3588 GPU OPP from requested MHz (defaults to 594 MHz @ 675 mV baseline). */
+constexpr GpuOppConfig select_gpu_opp(uint32_t req_mhz) noexcept {
+    switch (req_mhz) {
+    case 198u: return {198u, 0u, 6u};
+    case 297u: return {297u, 0u, 4u};
+    case 396u: return {396u, 0u, 3u};
+    case 594u: return {594u, 0u, 2u};
+    case 702u: return {702u, 4u, 1u};
+    case 750u: return {750u, 1u, 2u};
+    default: return {594u, 0u, 2u};
+    }
 }
 
 constexpr uint32_t gpu_clksel159_stacks_div(uint32_t div) noexcept {

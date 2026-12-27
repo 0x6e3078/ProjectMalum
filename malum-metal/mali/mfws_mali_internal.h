@@ -32,8 +32,9 @@ enum {
     MALI_STAGE_BYTES = 8u * 1024u * 1024u,
 };
 
+/* h0 = written dst BO (0 if scanout FB); h1, h2 = read-only src BOs; clean_mask bits [2:0] = gpu_clean. */
 int mali_queue_dispatch(int prog_idx, const void *args, size_t args_bytes, uint32_t w, uint32_t h,
-                        uint32_t h0, uint32_t h1, uint32_t h2);
+                        uint32_t h0, uint32_t h1, uint32_t h2, uint8_t clean_mask);
 int mali_reserve_batch(uint32_t nquads, uint32_t need_bos);
 int mali_stage_surface(const struct mfws_surface *s, uint64_t *out_va, uint32_t *out_handle, uint32_t *out_pitch_px);
 int mali_tex_flags_basic(const struct mfws_surface *t, uint32_t *flags_io);
@@ -43,6 +44,8 @@ int mali_extract_draw_quads(const struct mfws_draw *d, int need_uv0, uint32_t te
                             uint32_t *out_nquads);
 void mali_record_draw(void);
 void mali_record_op_decline(int op, uint32_t sig);
+void mali_record_quad_decline(uint32_t qcnt);
+int mali_map_swizzle(int in_kind, uint32_t *out_swiz);
 
 /* Effect dispatchers implemented in mfws_mali_effects.c (caller holds g_mali_lock).
  * Return: 1 = queued on Mali GPU (or fully clipped no-op), 0 = declined (caller flushes & falls back). */

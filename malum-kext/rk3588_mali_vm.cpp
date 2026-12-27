@@ -62,6 +62,7 @@ struct BoEntry {
     bool used;
     BoKind kind;
     bool prepared;
+    bool exec_cleaned;
     uint8_t flags;
     uint32_t handle;
     uint32_t pins;
@@ -456,12 +457,20 @@ IOReturn sync_bo(uint32_t handle, uintptr_t owner, uint64_t offset, uint64_t len
         return kIOReturnBadArgument;
     }
     if (bo->kvaddr && len != 0ULL && (bo->flags & MALUM_MALI_BO_UNCACHED) == 0u) {
+        ++bo->pins;
         uint8_t *ptr = static_cast<uint8_t *>(bo->kvaddr) + offset;
+        const bool is_exec = (bo->flags & MALUM_MALI_BO_EXEC) != 0u;
+        if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
         if (sync_op == MALUM_MALI_SYNC_CLEAN_FOR_GPU) {
             cpu_cache_clean_range(ptr, static_cast<size_t>(len));
         } else {
             cpu_cache_clean_inv(ptr, static_cast<size_t>(len));
         }
+        if (g_vm_lock) kpi_IOLockLock(g_vm_lock);
+        if (is_exec && (sync_op == MALUM_MALI_SYNC_CLEAN_FOR_GPU || sync_op == MALUM_MALI_SYNC_CLEAN_INV)) {
+            bo->exec_cleaned = true;
+        }
+        --bo->pins;
     }
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
     return kIOReturnSuccess;
@@ -511,7 +520,8 @@ IOReturn get_or_map_fb_va(uintptr_t owner, uint64_t &out_va, uint32_t &out_size,
 IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &out_seqno,
                     uint32_t &out_elapsed_us) noexcept {
     if (!csf_ready()) return kIOReturnNotReady;
-    if (!owner || req.flags != 0u || req.cmd_count == 0u || req.cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS ||
+    if (!owner || (req.flags & ~static_cast<uint32_t>(MALUM_MALI_SUBMIT_VALID_FLAGS)) != 0u ||
+        req.cmd_count == 0u || req.cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS ||
         req.bo_count > MALUM_MALI_MAX_SUBMIT_BOS) {
         return kIOReturnBadArgument;
     }
@@ -519,44 +529,67 @@ IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &ou
         if (!malum_mali_csf_op_allowed(req.cmds[i])) return kIOReturnBadArgument;
     }
 
-    /* Validate ownership, pin every referenced BO across GPU execution, and clean CPU caches. */
+    /* Validate ownership and pin every referenced BO under g_vm_lock; run cache ops outside lock. */
     if (!ensure_vm_ready()) return kIOReturnNoMemory;
+    const bool use_masks = (req.flags & MALUM_MALI_SUBMIT_F_SYNC_MASKS) != 0u;
+    struct PinnedSync {
+        BoEntry *bo;
+        void *kvaddr;
+        size_t size;
+        bool do_pre;
+        bool do_post;
+    };
+    PinnedSync pinned[MALUM_MALI_MAX_SUBMIT_BOS]{};
+
     kpi_IOLockLock(g_vm_lock);
-    BoEntry *pinned[MALUM_MALI_MAX_SUBMIT_BOS]{};
     for (uint32_t i = 0u; i < req.bo_count; ++i) {
         BoEntry *bo = find_bo_locked(req.bo_handles[i], owner);
         if (!bo) {
-            for (uint32_t j = 0u; j < i; ++j) --pinned[j]->pins;
+            for (uint32_t j = 0u; j < i; ++j) --pinned[j].bo->pins;
             if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
             return kIOReturnNotFound;
         }
         ++bo->pins;
-        pinned[i] = bo;
-        if (bo->kvaddr && (bo->flags & MALUM_MALI_BO_UNCACHED) == 0u) {
-            cpu_cache_clean_range(bo->kvaddr, static_cast<size_t>(bo->size_bytes));
-        }
+        const bool is_exec = (bo->flags & MALUM_MALI_BO_EXEC) != 0u;
+        const bool is_nc = (bo->flags & MALUM_MALI_BO_UNCACHED) != 0u;
+        const uint32_t bit = 1u << i;
+        const bool do_pre = (bo->kvaddr != nullptr) && !is_nc && (!is_exec || !bo->exec_cleaned) &&
+                            (!use_masks || (req.bo_skip_pre_mask & bit) == 0u);
+        const bool do_post = (bo->kvaddr != nullptr) && !is_nc && !is_exec &&
+                             (!use_masks || (req.bo_write_mask & bit) != 0u);
+        if (is_exec && do_pre) bo->exec_cleaned = true;
+        pinned[i] = {bo, bo->kvaddr, static_cast<size_t>(bo->size_bytes), do_pre, do_post};
     }
     const uint64_t client_l0_pa = as1_client_l0_pa(owner);
     if (!client_l0_pa) {
-        for (uint32_t j = 0u; j < req.bo_count; ++j) --pinned[j]->pins;
+        for (uint32_t j = 0u; j < req.bo_count; ++j) --pinned[j].bo->pins;
         if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
         return kIOReturnNoMemory;
     }
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
+
+    for (uint32_t i = 0u; i < req.bo_count; ++i) {
+        if (pinned[i].do_pre) {
+            cpu_cache_clean_range(pinned[i].kvaddr, pinned[i].size);
+        }
+    }
 
     const uint32_t timeout = (req.timeout_us == 0u || req.timeout_us > MALUM_MALI_MAX_TIMEOUT_US)
                                  ? 1000000u
                                  : req.timeout_us;
     const bool ok = submit_cs0_commands(client_l0_pa, req.cmds, req.cmd_count, timeout, out_seqno, out_elapsed_us);
 
-    /* Invalidate CPU cache lines and release BO pins on both success and failure. */
+    if (ok) {
+        for (uint32_t i = 0u; i < req.bo_count; ++i) {
+            if (pinned[i].do_post) {
+                cpu_cache_clean_inv(pinned[i].kvaddr, pinned[i].size);
+            }
+        }
+    }
+
     if (g_vm_lock) kpi_IOLockLock(g_vm_lock);
     for (uint32_t i = 0u; i < req.bo_count; ++i) {
-        BoEntry *bo = pinned[i];
-        if (ok && bo->kvaddr && (bo->flags & MALUM_MALI_BO_UNCACHED) == 0u) {
-            cpu_cache_clean_inv(bo->kvaddr, static_cast<size_t>(bo->size_bytes));
-        }
-        --bo->pins;
+        --pinned[i].bo->pins;
     }
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
     return ok ? kIOReturnSuccess : kIOReturnIOError;

@@ -83,10 +83,13 @@ bool power_on_pd_gpu(const MmioRegion &pmu) noexcept {
     return true;
 }
 
-void enable_gpu_clocks_and_resets(const MmioRegion &cru) noexcept {
-    /* Configure 594 MHz GPU clock (GPLL 1188 MHz / 2, stacks / 1), strictly within the
-     * RK3588 600 MHz @ 675 mV baseline OPP (Linux rk3588-base.dtsi gpu_opp_table). */
-    cru.wr32(kCruClkSel158, gpu_clksel158_gpll_div(2u));
+uint32_t enable_gpu_clocks_and_resets(const MmioRegion &cru) noexcept {
+    /* Default 594 MHz (GPLL / 2, within 675 mV baseline OPP); optional malum_mali_mhz= boot-arg
+     * selects 198/297/396/594/702/750 MHz (702/750 MHz require 750 mV RK806 BUCK1 supply). */
+    uint32_t req_mhz = 594u;
+    (void)kpi_PE_parse_boot_argn("malum_mali_mhz", &req_mhz, sizeof(req_mhz));
+    const GpuOppConfig opp = select_gpu_opp(req_mhz);
+    cru.wr32(kCruClkSel158, gpu_clksel158_mux_div(opp.mux, opp.div));
     cru.wr32(kCruClkSel159, gpu_clksel159_stacks_div(1u));
     cru.wr32(kCruClkGate66, hiword_update(0u, kGpuClkGate66Mask));
     /* Ensure all GPU core, BIU, and GRF soft resets are deasserted. */
@@ -94,6 +97,7 @@ void enable_gpu_clocks_and_resets(const MmioRegion &cru) noexcept {
     cru.wr32(kCruSoftRst67, hiword_update(0u, kGpuSoftRst67Mask));
     __asm__ volatile("dsb sy" ::: "memory");
     kpi_IODelay(50u);
+    return opp.mhz;
 }
 
 bool soft_reset_gpu(const MmioRegion &gpu) noexcept {
@@ -158,7 +162,7 @@ bool bring_up() noexcept {
     }
 
     /* Ungate GPU clocks before transitioning PD_GPU (matches Linux rockchip_pd_power). */
-    enable_gpu_clocks_and_resets(cru);
+    const uint32_t gpu_mhz = enable_gpu_clocks_and_resets(cru);
     if (!power_on_pd_gpu(pmu)) {
         return false;
     }
@@ -221,11 +225,11 @@ bool bring_up() noexcept {
     klog("[RK3588-MALI] ONLINE (B1 probe)! Mali-G610 id=0x%08x (arch %u.%u.%u r%up%u) csf=0x%08x\n",
          gpu_id, d.arch_major, d.arch_minor, d.arch_rev, d.ver_major, d.ver_minor, csf_id);
     klog("[RK3588-MALI] cores=%u (shader=0x%llx tiler=0x%llx l2=0x%llx) L2=%uKiB VA=%ub PA=%ub AS=0x%x "
-         "L2_READY=%u clk=594MHz ts_delta=%llu\n",
+         "L2_READY=%u clk=%uMHz ts_delta=%llu\n",
          popcount64(shader_pres), static_cast<unsigned long long>(shader_pres),
          static_cast<unsigned long long>(tiler_pres), static_cast<unsigned long long>(l2_pres),
          l2_cache_bytes(l2_feat) / 1024u, mmu_va_bits(mmu_feat), mmu_pa_bits(mmu_feat), as_pres,
-         l2_ok ? 1u : 0u, static_cast<unsigned long long>(ts_delta));
+         l2_ok ? 1u : 0u, gpu_mhz, static_cast<unsigned long long>(ts_delta));
     if (l2_ok) {
         (void)boot_csf_firmware(gpu, g_info);
     }

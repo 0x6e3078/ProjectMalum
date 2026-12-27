@@ -77,11 +77,19 @@ typedef struct {
     uint64_t fault_count;
 } MalumMaliInfo;
 
+enum MalumMaliSubmitFlags {
+    /* Honor bo_write_mask (post-invalidate written BOs) and bo_skip_pre_mask (skip pre-clean). */
+    MALUM_MALI_SUBMIT_F_SYNC_MASKS = 1u << 0,
+    MALUM_MALI_SUBMIT_VALID_FLAGS = MALUM_MALI_SUBMIT_F_SYNC_MASKS,
+};
+
 typedef struct {
     uint32_t flags;
     uint32_t timeout_us;
     uint32_t bo_count;
     uint32_t cmd_count;
+    uint32_t bo_write_mask;    /* bit i: GPU writes bo_handles[i] -> post-invalidate for CPU */
+    uint32_t bo_skip_pre_mask; /* bit i: bo_handles[i] already GPU-clean -> skip pre-clean */
     uint32_t bo_handles[MALUM_MALI_MAX_SUBMIT_BOS];
     uint64_t cmds[MALUM_MALI_MAX_SUBMIT_CMDS];
 } MalumMaliCsfSubmit;
@@ -123,9 +131,9 @@ static inline int malum_mali_csf_op_allowed(uint64_t insn) {
 #endif
 MALUM_MALI_CHECK(sizeof(MalumMaliInfo) == 64u, "MalumMaliInfo ABI size");
 MALUM_MALI_CHECK(__builtin_offsetof(MalumMaliInfo, shader_present) == 40u, "MalumMaliInfo shader_present offset");
-MALUM_MALI_CHECK(sizeof(MalumMaliCsfSubmit) == 2192u, "MalumMaliCsfSubmit ABI size");
-MALUM_MALI_CHECK(__builtin_offsetof(MalumMaliCsfSubmit, bo_handles) == 16u, "MalumMaliCsfSubmit bo_handles offset");
-MALUM_MALI_CHECK(__builtin_offsetof(MalumMaliCsfSubmit, cmds) == 144u, "MalumMaliCsfSubmit cmds offset");
+MALUM_MALI_CHECK(sizeof(MalumMaliCsfSubmit) == 2200u, "MalumMaliCsfSubmit ABI size");
+MALUM_MALI_CHECK(__builtin_offsetof(MalumMaliCsfSubmit, bo_handles) == 24u, "MalumMaliCsfSubmit bo_handles offset");
+MALUM_MALI_CHECK(__builtin_offsetof(MalumMaliCsfSubmit, cmds) == 152u, "MalumMaliCsfSubmit cmds offset");
 #undef MALUM_MALI_CHECK
 
 #ifdef __cplusplus

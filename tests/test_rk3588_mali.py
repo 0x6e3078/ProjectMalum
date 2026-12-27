@@ -83,6 +83,13 @@ int main() {
     CHECK(kCruClkGate66 == 0x0908u && kCruSoftRst66 == 0x0B08u && kCruSoftRst67 == 0x0B0Cu);
     CHECK(gpu_clksel158_gpll_div(6u) == 0x00FF0005u);
     CHECK(gpu_clksel158_gpll_div(0u) == 0x00FF0005u);
+    CHECK(gpu_clksel158_mux_div(1u, 2u) == 0x00FF0021u); /* CPLL / 2 = 750 MHz */
+    CHECK(gpu_clksel158_mux_div(4u, 1u) == 0x00FF0080u); /* SPLL / 1 = 702 MHz */
+    CHECK(select_gpu_opp(198u).div == 6u && select_gpu_opp(198u).mux == 0u);
+    CHECK(select_gpu_opp(594u).div == 2u && select_gpu_opp(594u).mux == 0u);
+    CHECK(select_gpu_opp(702u).div == 1u && select_gpu_opp(702u).mux == 4u);
+    CHECK(select_gpu_opp(750u).div == 2u && select_gpu_opp(750u).mux == 1u);
+    CHECK(select_gpu_opp(9999u).mhz == 594u); /* unknown MHz falls back to safe 594 MHz */
     CHECK(gpu_clksel159_stacks_div(1u) == 0x001F0000u);
     CHECK(gpu_clksel159_stacks_div(2u) == 0x001F0001u);
     CHECK(hiword_update(0u, kGpuClkGate66Mask) == 0x00D20000u);
@@ -359,6 +366,9 @@ int main() {
     CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x00FFULL << 16) | (7ULL << 48)) == 1);
     CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x0100ULL << 16) | (1ULL << 48)) == 0);
     CHECK(malum_mali_csf_op_allowed((36ULL << 56) | (0x0001ULL << 16) | (8ULL << 48)) == 0);
+    // 6. Per-BO sync-mask submit ABI
+    CHECK(sizeof(MalumMaliCsfSubmit) == 2200u);
+    CHECK(MALUM_MALI_SUBMIT_F_SYNC_MASKS == 1u);
     return 0;
 }
 """
