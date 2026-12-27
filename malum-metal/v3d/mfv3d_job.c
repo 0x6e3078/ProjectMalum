@@ -702,11 +702,6 @@ static bool mf_no_early_z(void) {
     return e && e[0] && e[0] != '0';
 }
 
-static bool mf_no_tlb_db(void) {
-    const char *e = getenv("MALUM_NO_TLB_DB");
-    return e && e[0] && e[0] != '0';
-}
-
 static inline bool mf_f32_eq(float a, float b) {
     return memcmp(&a, &b, sizeof(float)) == 0;
 }
@@ -808,19 +803,6 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     const bool is_msaa = tile_cfg ? (tile_cfg[3] != 0) : false;
     v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, is_msaa, false, &job->tile_w,
                          &job->tile_h);
-    /* V3D 7.1 non-MSAA TLB double-buffering halves tile area (64x64 -> 64x32,
-     * 64x32 -> 32x32) to overlap Tile N store/load with Tile N+1 shading.
-     * Guard on !is_msaa, rt_count <= 2, and base tile area >= 64*32 so idx + 1
-     * never overflows Mesa's tile_sizes[] table or drops below 32x32 on MRT/128bpp. */
-    if (!is_msaa && !mf_no_tlb_db() && rt_count <= 2 && (uint64_t)job->tile_w * job->tile_h >= 64u * 32u) {
-        uint32_t db_w = 0, db_h = 0;
-        v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, false, true, &db_w, &db_h);
-        if (db_w >= 32 && db_h >= 32) {
-            job->double_buffer = true;
-            job->tile_w = db_w;
-            job->tile_h = db_h;
-        }
-    }
     job->draw_tiles_x = DIV_ROUND_UP_U(job->width, job->tile_w);
     job->draw_tiles_y = DIV_ROUND_UP_U(job->height, job->tile_h);
     job->ez_state = (job->has_zs && !mf_no_early_z()) ? MF_EZ_UNDECIDED : MF_EZ_DISABLED;
@@ -2597,7 +2579,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         a->bo->offset != b->bo->offset || a->offset != b->offset || a->format != b->format ||
         a->tiling != b->tiling || a->stride != b->stride || dst->width != src->width ||
         dst->height != src->height || src->win_x || src->win_y || dst->win_x || dst->win_y ||
-        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h || dst->double_buffer != src->double_buffer)
+        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h)
         return false;
     const uint32_t bytes = mf_cl_offset(&src->bcl) - src->draws_at;
     if (!src->draw_count) return true;
@@ -2882,7 +2864,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         config.number_of_render_targets =
             job->general ? (job->nrt ? job->nrt : 1) : (job->has_color1 ? 2 : 1);
         config.multisample_mode_4x = job->msaa;
-        config.double_buffer_in_non_ms_mode = job->double_buffer;
+        config.double_buffer_in_non_ms_mode = false; /* it left tiles of old memory on the desktop */
         config.log2_tile_width = log2_tile_size(job->tile_w);
         config.log2_tile_height = log2_tile_size(job->tile_h);
     }

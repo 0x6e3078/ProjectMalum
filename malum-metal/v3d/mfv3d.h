@@ -649,7 +649,6 @@ struct mf_job {
     * every sample of every target and of depth/stencil; loads and stores move all samples
     * (struct mf_rt_target), a depth/stencil surface is 2x as wide and tall as the pass */
     bool msaa;
-    bool double_buffer; /* V3D 7.1 non-MSAA TLB double-buffering (64x32 or 32x32 tiles) */
     /* A draw counts samples: every tile then ends by switching the counter off. The renderer keeps the
      * address after the job, and later jobs would write to it when the memory has another use. */
     bool counted;
