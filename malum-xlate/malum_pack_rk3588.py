@@ -543,7 +543,7 @@ def build_boot_args(
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, dt_sz)
 
-    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw"]
+    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw", "fips_mode=4"]
     parts.append(f"cpus={len(topo.mpidrs)}")
     if root_dev and root_dev != "system":
         parts.append(f"rd={root_dev}")
