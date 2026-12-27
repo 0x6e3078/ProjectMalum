@@ -579,6 +579,149 @@ static void passmerge_setbytes_isolation(id<MTLDevice> d, id<MTLLibrary> l, id<M
     NEED(!t[5] && !t[6]);
 }
 
+/* Regression test for mf_job_new_part() partial bcl_cache invalidation on pass-merge resume:
+ * Part 0 draws with blend=true and blend_color=bc1 (setting bc->blend_color_valid=true, bc->blend_color_f16=bc1).
+ * mf_job_new_part() emits a zeroed BLEND_CONSTANT_COLOR {0,0,0,0} for Part 1. If it only clears
+ * bcl_cache.valid without clearing blend_color_valid, a Part 1 first draw with blend=false (or without
+ * setBlendColor) sets bc->valid=true, causing a subsequent Part 1 blended draw reusing bc1 to hit the
+ * stale cache and suppress BLEND_CONSTANT_COLOR, leaving {0,0,0,0} active in hardware. */
+static uint64_t draw_blend_resume_seq(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q,
+                                      id<MTLTexture> rt, const float p0_bc[4],
+                                      BOOL p1_d0_blend, const float *p1_d0_bc,
+                                      const float *p1_d1_bc, const float *p1_d2_bc,
+                                      BOOL commit_between) {
+    static const float quad_v[6][4] = {{-1, -1, 0, 0}, {1, -1, 1, 0}, {1, 1, 1, 1},
+                                       {-1, -1, 0, 0}, {1, 1, 1, 1},  {-1, 1, 0, 1}};
+    static const float colorP0[4] = {0.875f, 0.125f, 0.5f, 1.0f};
+    static const float colorD0[4] = {0.25f, 0.75f, 0.125f, 1.0f};
+    static const float colorD1[4] = {0.5f, 0.25f, 0.75f, 1.0f};
+    static const float colorD2[4] = {0.125f, 0.5f, 0.875f, 1.0f};
+    id<MTLRenderPipelineState> pso_noblend = pipeline(d, l, 0, KINDS, 0, 0);
+    id<MTLRenderPipelineState> pso_bc = pipeline(d, l, 0, KINDS, 0, 2);
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    @autoreleasepool {
+        MTLRenderPassDescriptor *p1 = [MTLRenderPassDescriptor renderPassDescriptor];
+        p1.colorAttachments[0].texture = rt;
+        p1.colorAttachments[0].loadAction = MTLLoadActionClear;
+        p1.colorAttachments[0].clearColor = MTLClearColorMake(0.25, 0.5, 0.75, 1.0);
+        p1.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> e1 = [cb renderCommandEncoderWithDescriptor:p1];
+        NEED(e1);
+        [e1 setRenderPipelineState:pso_bc];
+        [e1 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+        [e1 setFragmentBytes:colorP0 length:16 atIndex:0];
+        [e1 setBlendColorRed:p0_bc[0] green:p0_bc[1] blue:p0_bc[2] alpha:p0_bc[3]];
+        [e1 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [e1 endEncoding];
+    }
+    if (commit_between) {
+        [cb commit];
+        [cb waitUntilCompleted];
+        NEED(cb.status == MTLCommandBufferStatusCompleted);
+        cb = [q commandBuffer];
+    }
+    @autoreleasepool {
+        MTLRenderPassDescriptor *p2 = [MTLRenderPassDescriptor renderPassDescriptor];
+        p2.colorAttachments[0].texture = rt;
+        p2.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        p2.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> e2 = [cb renderCommandEncoderWithDescriptor:p2];
+        NEED(e2);
+        [e2 setRenderPipelineState:p1_d0_blend ? pso_bc : pso_noblend];
+        [e2 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+        [e2 setFragmentBytes:colorD0 length:16 atIndex:0];
+        if (p1_d0_bc)
+            [e2 setBlendColorRed:p1_d0_bc[0] green:p1_d0_bc[1] blue:p1_d0_bc[2] alpha:p1_d0_bc[3]];
+        [e2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+        [e2 setRenderPipelineState:pso_bc];
+        [e2 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+        [e2 setFragmentBytes:colorD1 length:16 atIndex:0];
+        if (p1_d1_bc)
+            [e2 setBlendColorRed:p1_d1_bc[0] green:p1_d1_bc[1] blue:p1_d1_bc[2] alpha:p1_d1_bc[3]];
+        [e2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+        if (p1_d2_bc) {
+            [e2 setRenderPipelineState:pso_bc];
+            [e2 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+            [e2 setFragmentBytes:colorD2 length:16 atIndex:0];
+            [e2 setBlendColorRed:p1_d2_bc[0] green:p1_d2_bc[1] blue:p1_d2_bc[2] alpha:p1_d2_bc[3]];
+            [e2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        }
+        [e2 endEncoding];
+    }
+    [cb commit];
+    [cb waitUntilCompleted];
+    NEED(cb.status == MTLCommandBufferStatusCompleted);
+    static uint8_t bytes[64 * 64 * 4];
+    [rt getBytes:bytes bytesPerRow:64 * 4 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+    return hash(0xcbf29ce484222325ull, bytes, sizeof(bytes));
+}
+static void passmerge_blend_resume_isolation(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q) {
+    static const float bc1[4] = {0.75f, 0.5f, 0.25f, 1.0f};
+    static const float bc2[4] = {0.25f, 0.5f, 0.25f, 1.0f};
+    static const float bc0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    MTLTextureDescriptor *td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                           width:64
+                                                          height:64
+                                                       mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> rt = [d newTextureWithDescriptor:td];
+    NEED(rt);
+    int bad = 0;
+
+    /* Case 1 (minimal repro): resumed pass Draw 0 blend=false, Draw 1 blend=true reusing Part 0's bc1 */
+    const uint64_t want1 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc1, NULL, YES);
+    const uint64_t zero1 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc0, NULL, YES);
+    NEED(want1 != zero1);
+    const uint64_t got1 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc1, NULL, NO);
+    if (got1 != want1) {
+        printf("passmerge blend_resume case1 (blend=false then reuse bc1): got %016llx, want %016llx (buggy_zero=%016llx)\n",
+               (unsigned long long)got1, (unsigned long long)want1, (unsigned long long)zero1);
+        bad++;
+    }
+
+    /* Case 2: resumed pass Draw 0 blend=true immediately reusing Part 0's bc1 */
+    const uint64_t want2 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, bc1, bc1, NULL, YES);
+    const uint64_t zero2 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, bc0, bc0, NULL, YES);
+    NEED(want2 != zero2);
+    const uint64_t got2 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, bc1, bc1, NULL, NO);
+    if (got2 != want2) {
+        printf("passmerge blend_resume case2 (blend=true reuse bc1): got %016llx, want %016llx (buggy_zero=%016llx)\n",
+               (unsigned long long)got2, (unsigned long long)want2, (unsigned long long)zero2);
+        bad++;
+    }
+
+    /* Case 3: resumed pass Draw 0 blend=true using Metal default {0,0,0,0} (no setBlendColor), Draw 1 sets bc1 */
+    const uint64_t want3 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, NULL, bc1, NULL, YES);
+    const uint64_t zero3 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, NULL, bc0, NULL, YES);
+    const uint64_t leak3 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, bc1, bc1, NULL, YES);
+    NEED(want3 != zero3 && want3 != leak3);
+    const uint64_t got3 = draw_blend_resume_seq(d, l, q, rt, bc1, YES, NULL, bc1, NULL, NO);
+    if (got3 != want3) {
+        printf("passmerge blend_resume case3 (default zero then bc1): got %016llx, want %016llx (buggy_zero=%016llx leak=%016llx)\n",
+               (unsigned long long)got3, (unsigned long long)want3, (unsigned long long)zero3, (unsigned long long)leak3);
+        bad++;
+    }
+
+    /* Case 4: resumed pass Draw 0 blend=false, Draw 1 sets bc2, Draw 2 reuses Part 0's bc1 */
+    const uint64_t want4 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc2, bc1, YES);
+    const uint64_t zero4 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc2, bc0, YES);
+    NEED(want4 != zero4);
+    const uint64_t got4 = draw_blend_resume_seq(d, l, q, rt, bc1, NO, NULL, bc2, bc1, NO);
+    if (got4 != want4) {
+        printf("passmerge blend_resume case4 (blend=false then bc2 then bc1): got %016llx, want %016llx (buggy_zero=%016llx)\n",
+               (unsigned long long)got4, (unsigned long long)want4, (unsigned long long)zero4);
+        bad++;
+    }
+
+    NEED(!bad);
+    uint64_t t[8];
+    web_jobs_totals(t);
+    NEED(!t[5] && !t[6]);
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     gSay = getenv("WEB_JOBS_SAY") != NULL;
@@ -605,6 +748,7 @@ int main(int argc, char **argv) {
         alarm(600); /* somebody waits for what never comes */
         siblings(d, l, q, count);
         passmerge_setbytes_isolation(d, l, q);
+        passmerge_blend_resume_isolation(d, l, q);
         const uint32_t first = getenv("WEB_JOBS_SEED") ? (uint32_t)atoi(getenv("WEB_JOBS_SEED")) : 1;
         for (uint32_t seed = first; seed < first + seeds; seed++)
             @autoreleasepool {

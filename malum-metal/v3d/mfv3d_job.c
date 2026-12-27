@@ -770,6 +770,10 @@ bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indi
            mf_cl_offset(&job->indirect) + indirect_bytes < job->indirect.size;
 }
 
+static inline void mf_bcl_cache_invalidate(struct mf_job *job) {
+    memset(&job->bcl_cache, 0, sizeof(job->bcl_cache));
+}
+
 /* tile_cfg (general passes): { render targets, max internal bpp, total bytes per pixel, 4x MSAA } */
 static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *job_pool_arg,
                           const struct mf_surface *color, const struct mf_surface *color1,
@@ -825,7 +829,7 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     job->draw_tiles_y = DIV_ROUND_UP_U(job->height, job->tile_h);
     job->ez_state = (job->has_zs && !mf_no_early_z()) ? MF_EZ_UNDECIDED : MF_EZ_DISABLED;
     job->first_ez_state = MF_EZ_UNDECIDED;
-    job->bcl_cache.valid = false;
+    mf_bcl_cache_invalidate(job);
 
     const uint32_t ra = dev->devinfo->cle_readahead;
     /* tile lists and tile state for every layer (v3dv_cmd_buffer.c job_allocate_tile_state) */
@@ -2473,7 +2477,7 @@ static bool rect_clip(const struct mf_job *job, const struct mf_rect *r, struct 
 void mf_job_new_part(struct mf_job *job) {
     mf_cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color);
     if (job->base_used) mf_cl_emit(&job->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
-    job->bcl_cache.valid = false;
+    mf_bcl_cache_invalidate(job);
 }
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                   const struct mf_rect *full, uint32_t nfull) {
@@ -2662,7 +2666,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
             dst->ez_state = MF_EZ_DISABLED;
         }
     }
-    dst->bcl_cache.valid = false;
+    mf_bcl_cache_invalidate(dst);
     dst->reads_position |= src->reads_position;
     dst->draw_count += src->draw_count;
     return true;
