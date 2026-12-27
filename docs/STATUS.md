@@ -42,10 +42,10 @@ categories, zoom, layers) don't always appear.
 | Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
 | Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. After a start it joins your saved network by itself, which can take about a minute. [If it doesn't join](#if-wi-fi-doesnt-join-after-a-start). WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
 | Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
-| USB | Works | Keyboards, mice, hubs and drives. |
+| USB | Works | Keyboards, mice, hubs and drives. Last tested with v0.3.3: nothing was plugged in while we tested v0.3.4. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
-| NVMe | Built in, not measured | Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
-| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet. That needs one extra setting, `malum_netdisk=2`. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts this way. Nobody has started a Pi from a card the installer made yet. |
+| NVMe | Works | Tested with one drive, a Samsung PM991. Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
+| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet. That needs one extra setting, `malum_netdisk=2`. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts this way. |
 
 ### If Wi-Fi doesn't join after a start
 
@@ -58,16 +58,15 @@ Please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and te
 
 ### NVMe
 
-An earlier version of the driver ran the system disk in mid-December, at 90 MB/s read and 40 MB/s write. We reworked it
-on 21 December for more speed. We have no drive to test the new version with, and no measurement from a Pi. Pectin's
-driver is similar. With it, Jeff Geerling [measured](https://github.com/Cosmo/pectin/pull/9) 590 MB/s on a Pi 5 with a
-PCIe HAT at Gen 3, and 363 MB/s at Gen 2.
+macOS runs from an NVMe drive. We test with one: a Samsung PM991 (512 GB) on a PCIe HAT at Gen 3. It reads large files at 880 MB/s
+and writes them at 826 MB/s. [All numbers](PERFORMANCE.md#nvme). In our tests the kernel comes over the network and macOS from the
+drive, so tell us how a start from the drive alone goes for you.
 
 Malum starts the link at Gen 2. `dtparam=pciex1_gen=3` in `config.txt` allows Gen 3. Raspberry Pi doesn't certify the
 Pi 5 for it, and some adapters and cables don't work at that speed, so have a backup. If the firmware has already started
 the link, Malum keeps the firmware's speed.
 
-Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new) the model, Gen 2 or Gen 3, and how fast it reads.
+Do you have another drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new) the model, Gen 2 or Gen 3, and how fast it reads.
 
 ## Raspberry Pi hardware
 
@@ -105,11 +104,11 @@ Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new
 - Whole numbers with 8 or 16 bits in vertex data come out wrong when a shader reads them as decimals (unsigned 8-bit
   numbers with two or more components are right). Vertex attributes with a single 8-bit or 16-bit whole number aren't
   drawn at all. We measured both on a Pi with a test page in Safari; v0.3.3 has the same code.
-- A WebGL drawing that takes its vertex data from more than five buffers doesn't appear, and what is drawn together with
-  it can be missing too. We measured this on a Pi with a test page that uses seven; v0.3.3 has the same limit in its
-  code.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
+- Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, macOS can mix them up: in
+  our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and once used the key storage of the
+  other drive. Take one of them out.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.

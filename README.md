@@ -93,7 +93,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
-| Storage | macOS starts from an SD card. NVMe is in too: up to 63 commands at once, host memory buffer, and PCIe Gen 2, or Gen 3 with one line in `config.txt`. [Pectin](https://github.com/Cosmo/pectin) reads at over 500 MB/s with a similar driver. We don't have a drive to test Malum's with, so [tell us your number](https://github.com/Cam396/ProjectMalum/issues/new). |
+| Storage | macOS starts from an SD card or an NVMe drive. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
 | Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
@@ -133,8 +133,8 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB download, plus the time to write the card.
 
-**The installer is new.** Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts over the
-network. Nobody has started a Pi from a card the installer made yet, so please
+**The installer is new.** We've used it for one real SD card so far. It ran on the Pi itself, and the Pi then started
+from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
@@ -174,10 +174,10 @@ that name. Here it runs directly on the Pi, with nothing underneath but the boot
 
 ## Numbers
 
-![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 90 MB/s from the SD card](docs/assets/best-numbers.webp)
+![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s from an NVMe SSD](docs/assets/best-numbers.webp)
 
 Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
-Ethernet, 135 Mbit/s over Wi-Fi, 87 MB/s from the SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
+Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
 Geekbench, 3.1 GHz for the rest. The 120 fps is the best case, seen on a 120 Hz monitor. Our own test screen stops at 60.
 
 A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693). **[All numbers, and how we measured them →](docs/PERFORMANCE.md)**

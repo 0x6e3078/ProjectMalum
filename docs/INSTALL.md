@@ -4,9 +4,9 @@
 Mac does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the card. Linux can
 write a base image that a Mac built.
 
-**Use an SD card.** That's what we test with. The installer can also write a USB drive, or an NVMe drive in a USB
-enclosure. The [NVMe driver](STATUS.md#nvme) is in, but we have no drive to test it with, and nobody has tried a USB
-stick or a USB SSD as the start drive. The installer says so before it erases one.
+**Use an SD card or an NVMe drive.** That's what we test macOS with. The installer writes an NVMe drive in a USB
+enclosure; then you move it to the Pi. It can also write a USB drive, but nobody has tried a USB stick or a USB SSD as
+the start drive. The installer says so before it erases one.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -27,8 +27,8 @@ On an Apple silicon Mac, paste this line into Terminal:
 curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 ```
 
-**The installer is new.** Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts over the
-network. Nobody has started a Pi from a card the installer made yet, so please
+**The installer is new.** We've used it for one real SD card so far. It ran on the Pi itself, and the Pi then started
+from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
@@ -166,7 +166,9 @@ On the Mac:
   linker can't write ELF. Nothing from Homebrew or pip.
 - macOS 26.6.2 or 27.4 beta, to be on the safe side. The installer has run completely on 27.4 beta (a real Mac, onto a
   disk image) and on 26.6.2 (a virtual Mac, onto a virtual USB drive, with every question answered in Terminal). Older
-  versions haven't been tried yet, and neither has a real SD card.
+  versions haven't been tried yet. A real SD card has been written once, by macOS 27.2.1 on a Pi that runs Malum. The Pi
+  then started from that card alone and reached the desktop. Its NVMe drive has Malum on it too, so we switched that off
+  in software first ([why](STATUS.md#known-problems)).
 - About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
   30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
@@ -524,11 +526,11 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 ## Not covered or not tried
 
-- Starting a Pi from a drive that a Mac alone built and wrote.
-- Starting from an installed SD card alone. In our tests the kernel came over the network and macOS from the card.
-- Starting from a USB stick or USB SSD, and from NVMe with the current driver ([what we know](STATUS.md#nvme)).
-- Writing a real SD card or drive. The drive code ran against attached disk images and a virtual USB drive in a virtual Mac
-  (macOS) and file-backed loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
-  `diskutil` and `lsblk` output.
+- Starting a Pi from a drive that a real Mac built and wrote.
+- Starting from a USB stick or USB SSD, and from an NVMe drive alone. In our tests the kernel came over the network and
+  macOS from the drive ([what we know](STATUS.md#nvme)).
+- Writing real drives other than one SD card. Otherwise the drive code ran against attached disk images and a virtual USB
+  drive in a virtual Mac (macOS) and file-backed loop devices (Linux) only. Real USB and NVMe-enclosure drives are covered
+  by tests with fake `diskutil` and `lsblk` output.
 - Booting a composed or Linux-written drive on a Pi, and growing its APFS container there.
 - Setup Assistant on the Pi. Use `--account` or `--root-ssh-key` so there is a way to sign in.
