@@ -1951,7 +1951,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     job->last_clip = (struct mf_rect){(int)x0, (int)y0, (int)x1, (int)y1};
     struct mf_job_clip *rec = job->draw_count < MF_MAX_WINDOW_DRAWS ? &job->clips[job->draw_count] : NULL;
     if (rec)
-        *rec = (struct mf_job_clip){.clip_at = mf_cl_offset(bcl),
+        *rec = (struct mf_job_clip){.clip_at = UINT32_MAX,
+                                    .vp_at = UINT32_MAX,
                                     .x0 = (uint16_t)x0,
                                     .y0 = (uint16_t)y0,
                                     .x1 = (uint16_t)x1,
@@ -1962,6 +1963,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
      * can rewrite every draw's clip packet offset cleanly. */
     if (job->bin_window || !bc_valid || !bc->clip_valid ||
         bc->clip_x0 != x0 || bc->clip_y0 != y0 || bc->clip_x1 != x1 || bc->clip_y1 != y1) {
+        if (rec) rec->clip_at = mf_cl_offset(bcl);
         mf_cl_emit(bcl, CLIP_WINDOW, clip) {
             clip.clip_window_left_pixel_coordinate = x0;
             clip.clip_window_bottom_pixel_coordinate = y0;
@@ -2002,10 +2004,10 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
             bc->zmax = z_hi;
         }
     }
-    if (rec) rec->vp_at = mf_cl_offset(bcl);
     /* CRITICAL: Only deduplicate VIEWPORT_OFFSET when !job->bin_window. */
     if (job->bin_window || !bc_valid || !bc->vp_offset_valid ||
         !mf_f32_eq(bc->vp_tx, dc.vp_translate[0]) || !mf_f32_eq(bc->vp_ty, dc.vp_translate[1])) {
+        if (rec) rec->vp_at = mf_cl_offset(bcl);
         mf_cl_emit(bcl, VIEWPORT_OFFSET, vp) {
             set_viewport_offset(&vp, dc.vp_translate[0], dc.vp_translate[1]);
         }
@@ -2053,12 +2055,12 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     }
     const enum V3D71_Primitive prim_mode = hw_prim_mode(draw->prim_type);
     const uint32_t ninst = draw->instance_count > 1 ? draw->instance_count : 1;
-    if (draw->base_vertex != 0 || draw->first_instance != 0) {
-        job->base_used = true;
+    if (draw->base_vertex != 0 || draw->first_instance != 0 || job->base_used) {
         mf_cl_emit(bcl, BASE_VERTEX_BASE_INSTANCE, bv) {
             bv.base_vertex = (uint32_t)draw->base_vertex;
             bv.base_instance = draw->first_instance;
         }
+        job->base_used = (draw->base_vertex != 0 || draw->first_instance != 0);
     }
     if (draw->index_bo) {
         mf_job_add_bo(job, draw->index_bo);
@@ -2476,7 +2478,10 @@ static bool rect_clip(const struct mf_job *job, const struct mf_rect *r, struct 
 
 void mf_job_new_part(struct mf_job *job) {
     mf_cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color);
-    if (job->base_used) mf_cl_emit(&job->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+    if (job->base_used) {
+        mf_cl_emit(&job->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+        job->base_used = false;
+    }
     mf_bcl_cache_invalidate(job);
 }
 void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
@@ -2619,6 +2624,10 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     for (uint32_t i = 0; i < nfresh; i++)
         dst->bos[dst->bo_count++] = fresh[i];
 
+    if (dst->base_used) {
+        mf_cl_emit(&dst->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
+        dst->base_used = false;
+    }
     const uint32_t at = mf_cl_offset(&dst->bcl);
     memcpy(dst->bcl.next, src->bcl.base + src->draws_at, bytes);
     dst->bcl.next += bytes;
@@ -2626,8 +2635,8 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         const uint32_t k = dst->draw_count + i;
         if (k >= MF_MAX_WINDOW_DRAWS) break;
         dst->clips[k] = src->clips[i];
-        dst->clips[k].clip_at += at - src->draws_at;
-        dst->clips[k].vp_at += at - src->draws_at;
+        if (dst->clips[k].clip_at != UINT32_MAX) dst->clips[k].clip_at += at - src->draws_at;
+        if (dst->clips[k].vp_at != UINT32_MAX) dst->clips[k].vp_at += at - src->draws_at;
     }
     if (src->base_used) mf_cl_emit(&dst->bcl, BASE_VERTEX_BASE_INSTANCE, bv);
     if (src->bb_x1 > src->bb_x0 && src->bb_y1 > src->bb_y0) {
@@ -2789,14 +2798,18 @@ static void apply_bin_window(struct mf_job *job) {
         const struct mf_job_clip *c = &job->clips[i];
         const uint32_t x0 = c->x0 > ox ? c->x0 : ox, y0 = c->y0 > oy ? c->y0 : oy;
         const uint32_t x1 = c->x1 < ex ? c->x1 : ex, y1 = c->y1 < ey ? c->y1 : ey;
-        mf_cl_rewrite(&job->bcl, c->clip_at, CLIP_WINDOW, clip) {
-            clip.clip_window_left_pixel_coordinate = x0 - ox;
-            clip.clip_window_bottom_pixel_coordinate = y0 - oy;
-            clip.clip_window_width_in_pixels = x1 - x0;
-            clip.clip_window_height_in_pixels = y1 - y0;
+        if (c->clip_at != UINT32_MAX) {
+            mf_cl_rewrite(&job->bcl, c->clip_at, CLIP_WINDOW, clip) {
+                clip.clip_window_left_pixel_coordinate = x0 - ox;
+                clip.clip_window_bottom_pixel_coordinate = y0 - oy;
+                clip.clip_window_width_in_pixels = x1 - x0;
+                clip.clip_window_height_in_pixels = y1 - y0;
+            }
         }
-        mf_cl_rewrite(&job->bcl, c->vp_at, VIEWPORT_OFFSET, vp) {
-            set_viewport_offset(&vp, c->tx - (float)ox, c->ty - (float)oy);
+        if (c->vp_at != UINT32_MAX) {
+            mf_cl_rewrite(&job->bcl, c->vp_at, VIEWPORT_OFFSET, vp) {
+                set_viewport_offset(&vp, c->tx - (float)ox, c->ty - (float)oy);
+            }
         }
     }
     if (cover) {
