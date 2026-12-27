@@ -1105,7 +1105,7 @@ static void *air_cache_read_fd(int fd, bool is_seed, const blake3_hash key, size
                          (is_seed ? (st.st_uid == 0 && !(st.st_mode & 0022))
                                   : (st.st_uid == geteuid() && !(st.st_mode & 077)));
     if (!perm_ok || read(fd, &h, sizeof(h)) != sizeof(h) || memcmp(h.magic, "WS-NIR-1", 8) ||
-        memcmp(h.key, key, sizeof(key)) || !h.code_size || h.code_size > (9u << 20) ||
+        memcmp(h.key, key, sizeof(h.key)) || !h.code_size || h.code_size > (9u << 20) ||
         (size_t)st.st_size != sizeof(h) + h.code_size)
         goto out;
     data = malloc(h.code_size);

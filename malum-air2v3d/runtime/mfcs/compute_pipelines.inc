@@ -284,7 +284,7 @@ static bool cs_disk_key(const void *bitcode, size_t size, const char *name,
     _mesa_blake3_update(&b, constants ? constants->set : none, sizeof(none));
     for (unsigned i = 0; constants && i < MF_AIR_MAX_FUNCTION_CONSTANTS; i++)
         if ((constants->set[i >> 6] >> (i & 63)) & 1ull)
-            _mesa_blake3_update(&b, constants->bytes[i], MF_AIR_FC_BYTES);
+            _mesa_blake3_update(&b, constants->value[i], MF_AIR_FC_BYTES);
     _mesa_blake3_final(&b, digest);
     return true;
 }
