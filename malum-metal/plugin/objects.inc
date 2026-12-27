@@ -675,6 +675,7 @@ struct rv_drawable {
     id _userDict;
     struct rv_handlers _committed;
     struct mfrp_ticket _renderTicket;
+    uint64_t _lastTfuSeqno;
     /* IOSurface targets of queued passes (asyncpass, applications): their seeds move once the
      * passes are done (rv_render_barrier), so other readers do not take a frame still drawn */
 #define RV_CB_MAX_SEEDS 16
@@ -716,6 +717,14 @@ struct rv_drawable {
 - (void)setLabel:(NSString *)label;
 - (NSError *)error;
 @end
+static inline void rv_cb_wait_tfu(MalumV3DCommandBuffer *cb) {
+    if (!cb || !cb->_lastTfuSeqno || !cb->_conn) return;
+    uint64_t in[2] = {cb->_lastTfuSeqno, 5000000ULL};
+    uint64_t out[6];
+    uint32_t no = 6;
+    (void)IOConnectCallScalarMethod(cb->_conn, MALUM_WAIT_SEQNO, in, 2, out, &no);
+    cb->_lastTfuSeqno = 0;
+}
 static void rv_cb_seed_later(MalumV3DCommandBuffer *cb, MalumV3DTexture *r);
 static void rv_cb_keep_used(MalumV3DCommandBuffer *cb, id const *objs, NSUInteger n);
 

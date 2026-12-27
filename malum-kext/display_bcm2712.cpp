@@ -3594,10 +3594,22 @@ static ScanoutResult scanout_acquire_for_display(DisplayState &d, uintptr_t owne
             return ScanoutResult::kUnavailable;
         }
         waited = true;
-        uint64_t now_abs = 0, delta = 0;
+        uint64_t now_abs = 0, poll_abs = 0;
         kpi_clock_get_uptime(&now_abs);
-        kpi_nanoseconds_to_absolutetime(kScanPollNs, &delta);
-        (void)kpi_IOLockSleepDeadline(d.fb_lock, &d.flips, now_abs + delta, kThreadUnint);
+        kpi_nanoseconds_to_absolutetime(kScanPollNs, &poll_abs);
+        uint64_t deadline = now_abs + poll_abs;
+        const auto &clk = d.info.clock;
+        if (clk.seen != 0ULL && clk.period != 0ULL && (clk.hi - clk.lo) <= clk.period / 8u) {
+            const uint64_t vblank_at = clk.look(clk.frame + 1u, now_abs);
+            const uint64_t elapsed_us = now_usec() - start;
+            const uint64_t rem_us = elapsed_us < timeout_us ? (timeout_us - elapsed_us) : 0ULL;
+            uint64_t rem_abs = 0;
+            kpi_nanoseconds_to_absolutetime(rem_us * 1000ULL, &rem_abs);
+            if (vblank_at > deadline && vblank_at < now_abs + rem_abs) {
+                deadline = vblank_at;
+            }
+        }
+        (void)kpi_IOLockSleepDeadline(d.fb_lock, &d.flips, deadline, kThreadUnint);
         if (d.fb_phys_gen != generation || d.scan_broken || d.scan_owner != owner || !d.scan1.valid()) {
             kpi_IOLockUnlock(d.fb_lock);
             return ScanoutResult::kUnavailable;

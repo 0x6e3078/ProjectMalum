@@ -14,6 +14,48 @@ static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done);
 static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NSUInteger dOff,
                               NSUInteger dPitch, MalumV3DBuffer *src, NSUInteger sOff, NSUInteger sPitch,
                               NSUInteger rowBytes, NSUInteger rows, char *why, size_t whyLen);
+static inline int rv_sync_tfu_forced(void) {
+    static int sSyncTfu = -1;
+    if (sSyncTfu < 0) {
+        const char *e = getenv("MALUM_SYNC_TFU");
+        sSyncTfu = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return sSyncTfu;
+}
+/* Submit a blit TFU job asynchronously via queued MALUM_SUBMIT_TFU2 when allowed (opt-out via
+ * MALUM_SYNC_TFU=1), falling back cleanly to synchronous v1 MALUM_SUBMIT_TFU. */
+static int rv_blit_submit_tfu(MalumV3DCommandBuffer *cb, const MalumTfuJob *tfu, uint32_t bo1, uint32_t bo2,
+                              int wantAsync, int *usedAsync) {
+    if (wantAsync && !rv_sync_tfu_forced()) {
+        MalumQueuedTfu qtfu;
+        memset(&qtfu, 0, sizeof(qtfu));
+        qtfu.tfu = *tfu;
+        qtfu.flags = 0;
+        if (bo1) qtfu.bo_handles[qtfu.bo_count++] = bo1;
+        if (bo2 && bo2 != bo1) qtfu.bo_handles[qtfu.bo_count++] = bo2;
+        uint64_t seqno = 0;
+        uint32_t oc = 1;
+        if (IOConnectCallMethod(cb->_conn, malum_request(cb->_conn, MALUM_SUBMIT_TFU2), NULL, 0, &qtfu,
+                                sizeof(qtfu), &seqno, &oc, NULL, NULL) == KERN_SUCCESS &&
+            seqno != 0) {
+            if (seqno > cb->_lastTfuSeqno) cb->_lastTfuSeqno = seqno;
+            if (usedAsync) *usedAsync = 1;
+            return 1;
+        }
+    }
+    rv_cb_wait_tfu(cb);
+    if (bo1) mfrp_wait_resource(bo1);
+    if (bo2 && bo2 != bo1) mfrp_wait_resource(bo2);
+    uint64_t dtUs = 0;
+    uint32_t oc = 1;
+    if (IOConnectCallMethod(cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, tfu, sizeof(*tfu), &dtUs, &oc, NULL,
+                            NULL) == KERN_SUCCESS) {
+        cb->_gpuDurationSec += (double)dtUs / 1e6;
+        if (usedAsync) *usedAsync = 0;
+        return 1;
+    }
+    return 0;
+}
 @implementation MalumV3DBlitCommandEncoder
 MALUM_COMMAND_ERRORS("blit command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -117,12 +159,16 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             const uint32_t h = pixels / w;
             const BOOL tfuTakes = (srcOff & 3u) == 0 && (dstOff & 3u) == 0 && (size & 3u) == 0 &&
                                   size >= 1024 && h > 0 && h <= 16384 && (uint64_t)w * h == pixels;
+            /* Private buffers never mapped by CPU cannot hold dirty CPU lines and sync on first map
+             * (rv_buf_cpu), so they safely skip post-TFU invalidation and queue asynchronously via TFU2. */
+            const BOOL dstGpuOnly = (dst->_rvNoMap && !dst->_contents) ? YES : NO;
             rv_set_cleaning();
             /* The kernel copy below cleans what it uses itself, right before its job ("cleanonce": here as well, all
              * of both buffers, as before). */
             if (tfuTakes || rv_off_word("cleanonce")) {
                 mfcs_clean(_cb->_conn, src->_boHandle, from, tfuTakes ? (uint32_t)size : 0, 0);
-                mfcs_clean(_cb->_conn, dst->_boHandle, to, tfuTakes ? (uint32_t)size : 0, 0);
+                if (!tfuTakes || !dstGpuOnly)
+                    mfcs_clean(_cb->_conn, dst->_boHandle, to, tfuTakes ? (uint32_t)size : 0, 0);
             }
             if (tfuTakes) {
                 MalumTfuJob tfu;
@@ -133,16 +179,15 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 tfu.ios = (h << 16) | w;
                 tfu.ioc = (w << 16);
                 tfu.icfg = (101u << 16);
-                uint64_t dtUs = 0;
-                uint32_t oc = 1;
-                if (IOConnectCallMethod(_cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, &tfu, sizeof(tfu), &dtUs, &oc,
-                                        NULL, NULL) == KERN_SUCCESS) {
-                    _cb->_gpuDurationSec += (double)dtUs / 1e6;
-                    mfcs_clean(_cb->_conn, dst->_boHandle, to, (uint32_t)size, 0);
+                int usedAsync = 0;
+                if (rv_blit_submit_tfu(_cb, &tfu, src->_boHandle, dst->_boHandle, dstGpuOnly ? 1 : 0,
+                                       &usedAsync)) {
+                    if (!dstGpuOnly) mfcs_clean(_cb->_conn, dst->_boHandle, to, (uint32_t)size, 0);
                     return;
                 }
             }
         }
+        rv_cb_wait_tfu(_cb);
         (void)rv_blit_copy_rows(_cb, dst, dstOff, 0, src, srcOff, 0, size, 1, why, sizeof(why));
     }
     if (why[0]) rv_blit_fail(_cb, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", why);
@@ -223,12 +268,25 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             so.y == 0 && do_.x == 0 && do_.y == 0 && bpp == 4 && rv_tex_tfu_image(src, &tsrc) &&
             rv_tex_tfu_image(dst, &tdst) && malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
             uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
+            MalumV3DTexture *srcRoot = rv_tex_root(src);
+            MalumV3DTexture *dstRoot = rv_tex_root(dst);
+            rv_tex_refresh_iosurf(srcRoot);
+            rv_tex_refresh_iosurf(dstRoot);
             /* a render pass still in flight may write the source or the destination */
             if (src->_iosurface || dst->_iosurface) mfrp_desktop_barrier(); /* or under another handle */
-            mfrp_wait_resource(src->_boHandle);
-            mfrp_wait_resource(dst->_boHandle);
-            mfcs_clean(_cb->_conn, (uint32_t)sh1, 0, 0, 0);
-            mfcs_clean(_cb->_conn, (uint32_t)sh2, 0, 0, 0);
+            const uint64_t srcSpan64 = (h > 0) ? ((uint64_t)(h - 1) * tsrc.pitch + (uint64_t)w * 4u) : 0ULL;
+            const uint64_t dstSpan64 = (h > 0) ? ((uint64_t)(h - 1) * tdst.pitch + (uint64_t)w * 4u) : 0ULL;
+            const uint32_t srcSpan = (srcSpan64 > 0 && srcSpan64 <= UINT32_MAX) ? (uint32_t)srcSpan64 : 0u;
+            const uint32_t dstSpan = (dstSpan64 > 0 && dstSpan64 <= UINT32_MAX) ? (uint32_t)dstSpan64 : 0u;
+            if (srcRoot->_cpuDirty || srcRoot->_parentBuf) {
+                mfcs_clean(_cb->_conn, (uint32_t)sh1, srcSpan ? plan.iia : 0u, srcSpan, 0);
+                if (!srcRoot->_parentBuf && srcSpan && plan.iia == srcRoot->_gpuVa &&
+                    srcSpan64 >= srcRoot->_bytesLen)
+                    srcRoot->_cpuDirty = 0;
+            }
+            if (dstRoot->_cpuDirty || dstRoot->_parentBuf) {
+                mfcs_clean(_cb->_conn, (uint32_t)sh2, dstSpan ? plan.ioa : 0u, dstSpan, 0);
+            }
             MalumTfuJob tfu;
             memset(&tfu, 0, sizeof(tfu));
             tfu.iia = plan.iia;
@@ -237,16 +295,15 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             tfu.ios = plan.ios;
             tfu.ioc = plan.ioc;
             tfu.icfg = (101u << 16);
-            uint64_t dtUs = 0;
-            uint32_t oc = 1;
-            if (IOConnectCallMethod(_cb->_conn, MALUM_SUBMIT_TFU, NULL, 0, &tfu, sizeof(tfu), &dtUs, &oc,
-                                    NULL, NULL) == KERN_SUCCESS) {
-                _cb->_gpuDurationSec += (double)dtUs / 1e6;
-                mfcs_clean(_cb->_conn, (uint32_t)sh2, 0, 0, 0);
-                rv_tex_mark_gpu_wrote(dst, 0);
+            int usedAsync = 0;
+            if (rv_blit_submit_tfu(_cb, &tfu, (uint32_t)sh1, (uint32_t)sh2, 1, &usedAsync)) {
+                /* Skip dead post-TFU clean on dst: skippedPostSync=1 sets _gpuNeedsCpuSync so any
+                 * subsequent CPU read invalidates on demand via rv_tex_sync_for_cpu(). */
+                rv_tex_mark_gpu_wrote(dst, 1);
                 return;
             }
         }
+        rv_cb_wait_tfu(_cb);
         /* image by image (array slice / cube face, or depth planes of 3D textures): the rows of
          * image k of a level are rows k * height.. of that level */
         done = YES;

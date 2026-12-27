@@ -618,6 +618,7 @@ static void rv_cb_used_done(MalumV3DCommandBuffer *cb) {
 static void rv_render_barrier(MalumV3DCommandBuffer *cb) {
     if (!mfrp_finish(&cb->_renderTicket) && !cb->_rvErr[0])
         snprintf(cb->_rvErr, sizeof(cb->_rvErr), "V3D render submission failed");
+    rv_cb_wait_tfu(cb);
     rv_cb_seeds_done(cb);
     rv_cb_used_done(cb);
 }

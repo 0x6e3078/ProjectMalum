@@ -2970,14 +2970,30 @@ bool register_nvme() noexcept {
         return false;
     }
     kpi_IORegistryEntry_setName(blk, "MalumPi5NVMe", nullptr);
+    const uint32_t sector_bytes = drv->info.sector_bytes;
+    const uint32_t phys_block_bytes = sector_bytes >= 4096u ? sector_bytes : 4096u;
     storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
-                                 "Solid State", "PCI-Express", "Internal"});
-    /* IOBlockStorageDriver copies these at start: Unmap routes APFS TRIM to doUnmap. */
-    if (OSObject *feat = kpi_OSDictionary_withCapacity(2u)) {
+                                 "Solid State", "PCI-Express", "Internal", sector_bytes, phys_block_bytes});
+    const uint64_t max_bytes = drv->info.max_transfer_bytes;
+    const uint64_t max_blks = sector_bytes ? (max_bytes / sector_bytes) : 0ULL;
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountRead", max_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumByteCountWrite", max_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountRead", max_blks, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountWrite", max_blks, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumSegmentCountRead", kMaxPrpListEntries, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumSegmentCountWrite", kMaxPrpListEntries, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumSegmentByteCountRead", max_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumSegmentByteCountWrite", max_bytes, 64u);
+    kpi_IORegistryEntry_setPropU64(blk, "IOMaximumSegmentAddressableBitCount", 64u, 64u);
+    /* IOBlockStorageDriver copies these at start: Unmap routes APFS TRIM to doUnmap, and Force Unit Access
+     * lets APFS issue per-write FUA (CDW12 bit 30) instead of full-drive DKIOCSYNCHRONIZECACHE flushes. */
+    if (OSObject *feat = kpi_OSDictionary_withCapacity(3u)) {
         if (OSObject *unmap = kpi_OSBoolean_withBoolean(drv->info.supports_trim && drv->unmap_enabled))
             kpi_OSDictionary_setObject(feat, "Unmap", unmap); /* OSBoolean singletons: no release */
         if (OSObject *barrier = kpi_OSBoolean_withBoolean(true))
             kpi_OSDictionary_setObject(feat, "Barrier", barrier);
+        if (OSObject *fua = kpi_OSBoolean_withBoolean(true))
+            kpi_OSDictionary_setObject(feat, "Force Unit Access", fua);
         kpi_IORegistryEntry_setPropObj(blk, "IOStorageFeatures", feat);
         kpi_OSObject_release(feat);
     }

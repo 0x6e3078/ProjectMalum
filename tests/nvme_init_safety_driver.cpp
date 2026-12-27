@@ -247,6 +247,7 @@ struct Partitions {
 namespace storage_props {
 struct Props {
     const char *a, *b, *c, *d, *e, *f, *g;
+    uint32_t h = 0, i = 0;
 };
 void publish(IOService *, Props) {}
 } // namespace storage_props

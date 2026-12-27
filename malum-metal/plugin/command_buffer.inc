@@ -84,6 +84,7 @@ MALUM_COMMAND_ERRORS("command buffer")
 }
 - (void)dealloc {
     mfrp_finish(&_renderTicket);
+    rv_cb_wait_tfu(self);
     rv_cb_seeds_done(self);
     rv_cb_used_done(self);
     rv_cb_unuse(self);

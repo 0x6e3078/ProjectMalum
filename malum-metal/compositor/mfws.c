@@ -2234,7 +2234,7 @@ static nir_shader *build_fs(uint64_t key) {
             nir_if *nif = nir_push_if(&b, inside);
             nir_def *in_col;
             if (mode == 1u) {
-                /* narrow_blur: single loop k = 0 .. 2*pairs - 1 (even=c-off, odd=c+off) */
+                /* narrow_blur: symmetric loop k = 0 .. pairs - 1 pairing (c - off) + (c + off) */
                 nir_variable *vk = nir_local_variable_create(b.impl, glsl_int_type(), "nb_k");
                 nir_variable *vacc = nir_local_variable_create(b.impl, glsl_vec4_type(), "nb_acc");
                 nir_store_var(&b, vk, nir_imm_int(&b, 0), 0x1);
@@ -2242,14 +2242,12 @@ static nir_shader *build_fs(uint64_t key) {
                 nir_loop *lp = nir_push_loop(&b);
                 nir_def *k = nir_load_var(&b, vk);
                 nir_break_if(&b, nir_ige(&b, k, cs_n));
-                nir_def *pidx = nir_ushr_imm(&b, k, 1);
-                nir_def *pos = nir_ine_imm(&b, nir_iand_imm(&b, k, 1), 0);
-                nir_def *ov = ubo_load(&b, 2, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, pidx, 3), POFF(blur_off)));
-                nir_def *wk = ubo_load(&b, 1, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, pidx, 2), POFF(blur_w)));
+                nir_def *ov = ubo_load(&b, 2, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, k, 3), POFF(blur_off)));
+                nir_def *wk = ubo_load(&b, 1, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, k, 2), POFF(blur_w)));
                 nir_def *ox = nir_channel(&b, ov, 0), *oy = nir_channel(&b, ov, 1);
-                nir_def *sx = nir_bcsel(&b, pos, nir_fadd(&b, cx, ox), nir_fsub(&b, cx, ox));
-                nir_def *sy = nir_bcsel(&b, pos, nir_fadd(&b, cy, oy), nir_fsub(&b, cy, oy));
-                nir_def *t = cs_bilinear(&b, 0, f0, sx, sy, w, h, pitch);
+                nir_def *t = nir_fadd(
+                    &b, cs_bilinear(&b, 0, f0, nir_fsub(&b, cx, ox), nir_fsub(&b, cy, oy), w, h, pitch),
+                    cs_bilinear(&b, 0, f0, nir_fadd(&b, cx, ox), nir_fadd(&b, cy, oy), w, h, pitch));
                 nir_store_var(&b, vacc, nir_fadd(&b, nir_load_var(&b, vacc), nir_fmul(&b, t, wk)), 0xf);
                 nir_store_var(&b, vk, nir_iadd_imm(&b, k, 1), 0x1);
                 nir_pop_loop(&b, lp);
@@ -4120,7 +4118,7 @@ static int draw_locked(const struct mfws_draw *d) {
         } else if (n.op == MFWS_OP_CS_BLUR) {
             dp->cs_outside = d->copy_edge ? 1 : 0;
             if (d->blur_taps >= 1 && d->blur_taps <= 8) {
-                dp->cs_n = d->blur_taps * 2;
+                dp->cs_n = d->blur_taps;
             } else if (d->blur_taps >= 102) {
                 int dn = d->blur_taps - 100;
                 dp->cs_n = (dn & 1) ? dn : (dn / 2);
