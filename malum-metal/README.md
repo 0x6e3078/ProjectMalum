@@ -52,6 +52,8 @@ Without a Mac, run `sudo scripts/malum-plugin-install.sh MalumV3DMetal.bundle` o
 stays as it is: a job mounts a RAM disk with the plug-in (about 80 MB) at that place at every start. A build the kernel
 doesn't trust is not used, and `remove` undoes it.
 
+Those install routes also copy `types/MalumTypes.bundle` (the Raspberry Pi 5 icon for About This Mac) to `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/MalumTypes.bundle` on the Data volume.
+
 Don't put a build older than the configuration folding (`mfrp_pipeline_config`) here. Safari loads the plug-in from
 this location, and those builds leave its pages blank: the first accelerated draw compiles QuartzCore's generic
 shader for longer than WebKit waits. `malum-plugin-try.sh` below tests a build in Safari without installing it.

@@ -20,6 +20,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -60,6 +61,9 @@ NVRAM_STORE = "PI5NVRAM.BIN"
 # than WebKit waits and stays blank, which is worse than the missing icons.
 METAL_BUNDLE_DIR = "System/Library/Extensions"
 METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
+TYPES_BUNDLE = Path(__file__).resolve().parent.parent / "malum-metal/types/MalumTypes.bundle"
+TYPES_DIR = "System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
+TYPES_NAME = "MalumTypes.bundle"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can't
@@ -372,6 +376,26 @@ def install_bundle(bundle: Path, system: Path, data: Path) -> None:
     run("codesign", "--verify", "--strict", "--all-architectures", str(dest))
 
 
+def install_types_bundle(data: Path, *, create_dir: bool = False) -> bool:
+    """The Raspberry Pi 5 picture for About This Mac. An install never fails because of it."""
+    dest = data / TYPES_DIR / TYPES_NAME
+    try:
+        if create_dir:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        elif not dest.parent.is_dir():
+            raise FileNotFoundError(f"no {dest.parent}")
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(TYPES_BUNDLE, dest, copy_function=shutil.copyfile)
+        for path in (dest, *dest.rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+            if os.geteuid() == 0:
+                os.chown(path, 0, 0)
+    except OSError as error:
+        print(f"About This Mac keeps its usual picture: {error}", flush=True)
+        return False
+    return True
+
+
 def group_system_data(grow: Path, system: str) -> bool:
     """Volume-group System (index 0) and Data (index 1); False if macOS refuses."""
     roles = []
@@ -633,6 +657,7 @@ def build(made: list) -> None:
         run("mount", "-uw", str(sys_mnt))
         if args.metal_bundle:
             install_bundle(args.metal_bundle, sys_mnt, data_mnt)
+            install_types_bundle(data_mnt, create_dir=True)
         fips = sys_mnt / "usr/libexec/cc_fips_test"
         run("mv", str(fips), f"{fips}.orig")
         run("cp", str(sys_mnt / "usr/bin/true"), str(fips))

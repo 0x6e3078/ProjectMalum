@@ -438,5 +438,125 @@ class TestBusyPartition(unittest.TestCase):
                         bni.attached(new, "/dev/disk3")
 
 
+class TestInstallTypesBundle(unittest.TestCase):
+    """About This Mac Raspberry Pi 5 icon bundle: contents and all install routes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "data"
+        self.data.mkdir()
+
+    def types_parent(self) -> Path:
+        return self.data / bni.TYPES_DIR
+
+    def check_installed(self, dest: Path) -> None:
+        self.assertTrue(dest.is_dir())
+        for dirpath, _dirnames, filenames in os.walk(dest):
+            dp = Path(dirpath)
+            self.assertEqual(dp.stat().st_mode & 0o777, 0o755, dp)
+            for name in filenames:
+                fp = dp / name
+                self.assertEqual(fp.stat().st_mode & 0o777, 0o644, fp)
+        self.assertEqual(
+            (dest / "Contents/Info.plist").read_bytes(),
+            (bni.TYPES_BUNDLE / "Contents/Info.plist").read_bytes(),
+        )
+        self.assertEqual(
+            (dest / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+            (bni.TYPES_BUNDLE / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+        )
+
+    def test_bundle_plist_and_icns(self) -> None:
+        plist_data = plistlib.loads((bni.TYPES_BUNDLE / "Contents/Info.plist").read_bytes())
+        decls = plist_data["UTExportedTypeDeclarations"]
+        codes = [c for d in decls for c in d["UTTypeTagSpecification"]["com.apple.device-model-code"]]
+        self.assertIn("VirtualMac2,1", codes)
+        icon = (bni.TYPES_BUNDLE / "Contents/Resources/RaspberryPi5.icns").read_bytes()
+        self.assertTrue(icon.startswith(b"icns"))
+
+    def test_install_modes_owner_idempotent_and_leaves_others_alone(self) -> None:
+        parent = self.types_parent()
+        other = parent / "OtherTypes.bundle/Contents"
+        other.mkdir(parents=True)
+        (other / "Info.plist").write_text("keep")
+
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "chown") as chown:
+            self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        dest = parent / bni.TYPES_NAME
+        self.check_installed(dest)
+        chowned = {c.args for c in chown.call_args_list}
+        self.assertTrue(all(uid == 0 and gid == 0 for _, uid, gid in chowned))
+        self.assertGreaterEqual(len(chowned), 5)
+
+        # Second run changes nothing and leaves other bundles untouched.
+        before = {p.relative_to(dest): (p.stat().st_mode & 0o777, p.read_bytes() if p.is_file() else None)
+                  for p in sorted(dest.rglob("*"))}
+        self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        after = {p.relative_to(dest): (p.stat().st_mode & 0o777, p.read_bytes() if p.is_file() else None)
+                 for p in sorted(dest.rglob("*"))}
+        self.assertEqual(before, after)
+        self.assertEqual(sorted(p.name for p in parent.iterdir()), [bni.TYPES_NAME, "OtherTypes.bundle"])
+        self.assertEqual((other / "Info.plist").read_text(), "keep")
+
+    def test_missing_folder_does_not_fail_when_not_creating(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = bni.install_types_bundle(self.data, create_dir=False)
+        self.assertFalse(ok)
+        self.assertFalse(self.types_parent().exists())
+        self.assertEqual(len(buf.getvalue().strip().splitlines()), 1)
+
+    def test_creates_missing_folder_when_allowed(self) -> None:
+        self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        self.check_installed(self.types_parent() / bni.TYPES_NAME)
+
+    def test_plugin_install_script_copies_types_bundle(self) -> None:
+        import shutil
+        import subprocess
+
+        script = Path(bni.__file__).resolve().parents[1] / "scripts/malum-plugin-install.sh"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for name, body in (
+            ("id", "echo 0"),
+            ("codesign", "echo 'CDHash=0000000000000000000000000000000000000000' >&2; exit 0"),
+            ("chown", "exit 0"),
+            ("perl", "exit 0"),
+            ("sync", "exit 0"),
+        ):
+            tool = bin_dir / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+
+        bundle = self.root / "MalumV3DMetal.bundle"
+        (bundle / "Contents/MacOS").mkdir(parents=True)
+        exe = bundle / "Contents/MacOS/MalumV3DMetal"
+        exe.write_bytes(b"fake")
+        exe.chmod(0o755)
+        (self.data / "Library/LaunchDaemons").mkdir(parents=True)
+        env = {**os.environ, "MALUM_TEST_ROOT": str(self.data), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        # Missing folder on Data does not fail the install.
+        r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("keeps its usual picture", r.stdout)
+        self.assertFalse(self.types_parent().exists())
+
+        # Existing folder: installs bundle, leaves other bundles untouched, second run changes nothing.
+        other = self.types_parent() / "OtherTypes.bundle/Contents"
+        other.mkdir(parents=True)
+        (other / "Info.plist").write_text("keep")
+        for _ in range(2):
+            r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.check_installed(self.types_parent() / bni.TYPES_NAME)
+            self.assertEqual(sorted(p.name for p in self.types_parent().iterdir()),
+                             [bni.TYPES_NAME, "OtherTypes.bundle"])
+            self.assertEqual((other / "Info.plist").read_text(), "keep")
+        shutil.rmtree(self.types_parent() / bni.TYPES_NAME)
+
+
 if __name__ == "__main__":
     unittest.main()

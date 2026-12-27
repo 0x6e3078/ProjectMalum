@@ -82,6 +82,26 @@ class TestReplaceBundle(unittest.TestCase):
         self.replace()
         self.check_done()
 
+    def test_installs_types_bundle_when_folder_exists(self) -> None:
+        parent = self.data / bni.TYPES_DIR
+        other = parent / "OtherTypes.bundle/Contents"
+        other.mkdir(parents=True)
+        (other / "Info.plist").write_text("keep")
+        for _ in range(2):
+            self.replace()
+            self.check_done()
+            dest = parent / bni.TYPES_NAME
+            self.assertEqual(
+                (dest / "Contents/Info.plist").read_bytes(),
+                (bni.TYPES_BUNDLE / "Contents/Info.plist").read_bytes(),
+            )
+            self.assertEqual(
+                (dest / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+                (bni.TYPES_BUNDLE / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+            )
+            self.assertEqual(sorted(p.name for p in parent.iterdir()), [bni.TYPES_NAME, "OtherTypes.bundle"])
+            self.assertEqual((other / "Info.plist").read_text(), "keep")
+
 
 if __name__ == "__main__":
     unittest.main()

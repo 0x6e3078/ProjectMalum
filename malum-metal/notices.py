@@ -14,6 +14,7 @@ def runtime_notices(project=PROJECT):
         ("Mesa", licenses / "mesa.txt"),
         ("Mesa build dependencies", licenses / "mesa-runtime.txt"),
         ("Broadcom brcmfmac (Wi-Fi driver)", licenses / "broadcom-isc.txt"),
+        ("Raspberry Pi 5 3D model", licenses / "raspberry-pi.txt"),
     ]
     blocks = []
     for title, path in sections:

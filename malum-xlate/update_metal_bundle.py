@@ -46,6 +46,7 @@ def replace_bundle(bundle: Path, system: Path, data: Path) -> None:
         override.unlink()
     elif override.exists():
         shutil.rmtree(override)
+    bni.install_types_bundle(data)
 
 
 def malum_volumes(disk: str) -> tuple[str, str]:

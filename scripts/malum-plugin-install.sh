@@ -14,10 +14,12 @@
 set -eu
 
 NAME=MalumV3DMetal.bundle
+TYPES_NAME=MalumTypes.bundle
 ROOT="${MALUM_TEST_ROOT:-}" # a scratch tree for tests
 KIT="$ROOT/Library/Malum/plugin"
 EXTENSIONS="$ROOT/System/Library/Extensions"
 LIBRARY="$ROOT/Library/GPUBundles"
+TYPES_DIR="$ROOT/System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
 LABEL=com.malum.plugin
 PLIST="$ROOT/Library/LaunchDaemons/$LABEL.plist"
 
@@ -62,6 +64,16 @@ mount_plugin() {
         chmod -R u+rwX,go+rX,go-w "$EXTENSIONS/$NAME" &&
         diff -r "$LIBRARY/$NAME/Contents" "$EXTENSIONS/$NAME/Contents" &&
         mount_tmpfs -o nobrowse -s 1m "$LIBRARY" && chmod 755 "$LIBRARY"
+}
+
+# The Raspberry Pi 5 picture for About This Mac. This place is on the Data volume; an install never fails because of it.
+install_types() {
+    source="$(dirname "$0")/../malum-metal/types/$TYPES_NAME"
+    [ -d "$source" ] || source="$(dirname "$1")/$TYPES_NAME"
+    if [ -d "$source" ] && [ -d "$TYPES_DIR" ] && rm -rf "${TYPES_DIR:?}/$TYPES_NAME" &&
+        cp -R "$source" "$TYPES_DIR/" && chown -R 0:0 "$TYPES_DIR/$TYPES_NAME" &&
+        chmod -R u=rwX,go=rX "$TYPES_DIR/$TYPES_NAME"; then return 0; fi
+    echo "About This Mac keeps its usual picture: can't copy $TYPES_NAME to $TYPES_DIR"
 }
 
 case "${1:-}" in
@@ -128,6 +140,7 @@ status)
 END
     chown 0:0 "$PLIST" "$KIT/run.sh"
     chmod 644 "$PLIST" "$KIT/run.sh"
+    install_types "$bundle"
     sync
     echo "ready: $(cdhash "$KIT/$NAME"). Restart to use it."
     ;;

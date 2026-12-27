@@ -106,6 +106,13 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## Raspberry Pi 5 icon
+
+`malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a
+render made for this project from Raspberry Pi's 3D model of the Raspberry Pi 5,
+Copyright (c) 2026 Raspberry Pi Ltd, under the [MIT license](licenses/raspberry-pi.txt).
+Raspberry Pi is a trademark of Raspberry Pi Ltd.
+
 ## HakiOS / DarwinTV AIR front end (host tool, fetched)
 
 [`malum-metal/air/build_air_host.sh`](malum-metal/air/build_air_host.sh) builds, on a
@@ -228,6 +235,7 @@ patch's context lines do not change the result. Summary:
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
 | `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
+| `malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
 Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
 x86-64 and QEMU bring-up records.

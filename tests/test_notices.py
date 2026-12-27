@@ -213,3 +213,12 @@ class ProvenanceNoticeTests(unittest.TestCase):
             with self.subTest(rel=rel):
                 self.assertFalse(name.endswith((".hcd", ".clm_blob")) or name.startswith(("brcmfmac", "cyfmac")),
                                  f"{rel} looks like redistributed radio firmware")
+
+    def test_raspberry_pi_icon_is_documented(self):
+        self.requireToml()
+        _, annotations = reuse_annotations()
+        rel = "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
+        self.assertEqual(reuse_license(rel, annotations), "MIT")
+        self.assertIn(rel, self.notices)
+        self.assertIn("licenses/raspberry-pi.txt", self.notices)
+        self.assertIn("Raspberry Pi is a trademark of Raspberry Pi Ltd.", self.notices)
