@@ -387,8 +387,9 @@ struct mf_shader_cache {
     pthread_cond_t done; /* a pending compile finished */
     struct mf_cache_entry *mem;
     struct mf_cache_pending *pending;
-    char *dir;   /* NULL: memory only */
-    bool unread; /* the writer hasn't looked at it yet */
+    char *dir;       /* NULL: memory only (per-sandbox writable overlay) */
+    int seed_dir_fd; /* -1 if absent; read-only root-owned SeedCache/<lc_uuid> inside bundle */
+    bool unread;     /* the writer hasn't looked at it yet */
     /* the entries in it, sorted; without have_names every entry is looked for */
     blake3_hash *names;
     size_t name_count, name_cap;
@@ -440,6 +441,56 @@ static bool image_uuid(uint8_t out[16]) {
     return false;
 }
 
+/* Build <bundle>/Contents/Resources/SeedCache/<32-hex-lc_uuid> from dladdr's dli_fname. */
+static bool seed_dir_path_from_binary(const char *dli_fname, const uint8_t build_id[16],
+                                      char *out, size_t out_size) {
+    if (!dli_fname || !dli_fname[0] || !out || out_size < 64) return false;
+    const char *marker = strstr(dli_fname, "/Contents/MacOS/");
+    if (!marker || marker == dli_fname) return false;
+    static const char hex[] = "0123456789abcdef";
+    char uuid_hex[33];
+    for (int i = 0; i < 16; i++) {
+        uuid_hex[i * 2] = hex[build_id[i] >> 4];
+        uuid_hex[i * 2 + 1] = hex[build_id[i] & 0xf];
+    }
+    uuid_hex[32] = 0;
+    const size_t prefix_len = (size_t)(marker - dli_fname);
+    const int n = snprintf(out, out_size, "%.*s/Contents/Resources/SeedCache/%s",
+                           (int)prefix_len, dli_fname, uuid_hex);
+    return n > 0 && (size_t)n < out_size;
+}
+
+/* Open a read-only immutable seed cache directory only if owned by required_uid (0 = root)
+ * and not group/world-writable. */
+static int seed_dir_open_checked(const char *path, uid_t required_uid) {
+    if (!path || !path[0]) return -1;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != required_uid || (st.st_mode & 0022)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int seed_dir_open(const uint8_t build_id[16]) {
+    Dl_info info;
+    if (!dladdr((const void *)&image_uuid, &info) || !info.dli_fname) return -1;
+    char path[1024];
+    if (!seed_dir_path_from_binary(info.dli_fname, build_id, path, sizeof(path))) return -1;
+    return seed_dir_open_checked(path, 0);
+}
+
+static void key_to_hex(const blake3_hash key, char out[BLAKE3_HEX_LEN]) {
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(blake3_hash); i++) {
+        out[i * 2] = hex[key[i] >> 4];
+        out[i * 2 + 1] = hex[key[i] & 0xf];
+    }
+    out[BLAKE3_HEX_LEN - 1] = 0;
+}
+
 static uint64_t cache_max_bytes(void) {
     const char *e = getenv("MF_SHADER_CACHE_MAX_MB");
     if (e && *e) {
@@ -462,7 +513,9 @@ static struct mf_shader_cache *shader_cache(struct mf_device *dev) {
             pthread_mutex_init(&sc->lock, NULL);
             pthread_cond_init(&sc->done, NULL);
             pthread_cond_init(&sc->store_changed, NULL);
+            sc->seed_dir_fd = -1;
             sc->have_build_id = image_uuid(sc->build_id);
+            if (sc->have_build_id) sc->seed_dir_fd = seed_dir_open(sc->build_id);
             sc->max_bytes = cache_max_bytes();
             __atomic_store_n(&dev->shader_cache, sc, __ATOMIC_RELEASE);
         }
@@ -505,6 +558,7 @@ void mf_shader_cache_free(struct mf_device *dev) {
     pthread_cond_destroy(&sc->store_changed);
     pthread_cond_destroy(&sc->done);
     pthread_mutex_destroy(&sc->lock);
+    if (sc->seed_dir_fd >= 0) close(sc->seed_dir_fd);
     free(sc->names);
     free(sc->dir);
     free(sc);
@@ -784,18 +838,16 @@ static void touch(int fd, const struct stat *st) {
     if (time(NULL) - st->st_mtimespec.tv_sec > MF_CACHE_TOUCH_AGE) (void)futimes(fd, NULL);
 }
 
-static bool disk_load(const char *dir, mesa_shader_stage stage, const blake3_hash key, uint64_t **code_out,
-                      uint32_t *size_out, struct v3d_prog_data **pd_out) {
-    char path[1024];
-    entry_path(dir, key, path, sizeof(path));
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) return false;
+static bool disk_load_fd(int fd, bool is_seed, mesa_shader_stage stage, const blake3_hash key,
+                         uint64_t **code_out, uint32_t *size_out, struct v3d_prog_data **pd_out) {
     bool ok = false;
     uint8_t *buf = NULL;
     struct stat st;
     struct mf_cache_header h;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) ||
-        st.st_size < (off_t)sizeof(h) || pread(fd, &h, sizeof(h), 0) != (ssize_t)sizeof(h))
+    const bool perm_ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                         (is_seed ? (st.st_uid == 0 && !(st.st_mode & 0022))
+                                  : (st.st_uid == geteuid() && !(st.st_mode & 077)));
+    if (!perm_ok || st.st_size < (off_t)sizeof(h) || pread(fd, &h, sizeof(h), 0) != (ssize_t)sizeof(h))
         goto out;
     const uint32_t pdsz = v3d_prog_data_size(stage);
     if (memcmp(h.magic, MF_CACHE_MAGIC, 8) != 0 || memcmp(h.key, key, sizeof(blake3_hash)) != 0 ||
@@ -826,11 +878,30 @@ static bool disk_load(const char *dir, mesa_shader_stage stage, const blake3_has
     *size_out = h.code_size;
     *pd_out = pd;
     ok = true;
-    touch(fd, &st);
+    if (!is_seed) touch(fd, &st);
 out:
     free(buf);
     close(fd);
     return ok;
+}
+
+static bool disk_load(const char *dir, mesa_shader_stage stage, const blake3_hash key, uint64_t **code_out,
+                      uint32_t *size_out, struct v3d_prog_data **pd_out) {
+    char path[1024];
+    entry_path(dir, key, path, sizeof(path));
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    return disk_load_fd(fd, false, stage, key, code_out, size_out, pd_out);
+}
+
+static bool disk_load_seed(int seed_dir_fd, mesa_shader_stage stage, const blake3_hash key,
+                           uint64_t **code_out, uint32_t *size_out, struct v3d_prog_data **pd_out) {
+    if (seed_dir_fd < 0) return false;
+    char name[BLAKE3_HEX_LEN];
+    key_to_hex(key, name);
+    int fd = openat(seed_dir_fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    return disk_load_fd(fd, true, stage, key, code_out, size_out, pd_out);
 }
 
 /* Writes an entry; returns its size, 0 if that failed. */
@@ -1026,17 +1097,14 @@ static bool air_path(struct mf_device *dev, const uint8_t digest[32], char path[
     return ok;
 }
 
-void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t *n) {
-    char path[1024];
-    blake3_hash key;
-    if (!air_path(dev, digest, path, key)) return NULL;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) return NULL;
+static void *air_cache_read_fd(int fd, bool is_seed, const blake3_hash key, size_t *n) {
     struct stat st;
     struct mf_cache_header h;
     void *data = NULL;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) ||
-        read(fd, &h, sizeof(h)) != sizeof(h) || memcmp(h.magic, "WS-NIR-1", 8) ||
+    const bool perm_ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                         (is_seed ? (st.st_uid == 0 && !(st.st_mode & 0022))
+                                  : (st.st_uid == geteuid() && !(st.st_mode & 077)));
+    if (!perm_ok || read(fd, &h, sizeof(h)) != sizeof(h) || memcmp(h.magic, "WS-NIR-1", 8) ||
         memcmp(h.key, key, sizeof(key)) || !h.code_size || h.code_size > (9u << 20) ||
         (size_t)st.st_size != sizeof(h) + h.code_size)
         goto out;
@@ -1050,7 +1118,7 @@ void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t 
     _mesa_blake3_final(&b, sum);
     if (memcmp(h.sum, sum, sizeof(sum))) goto invalid;
     *n = h.code_size;
-    touch(fd, &st);
+    if (!is_seed) touch(fd, &st);
     goto out;
 invalid:
     free(data);
@@ -1058,6 +1126,25 @@ invalid:
 out:
     close(fd);
     return data;
+}
+
+void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t *n) {
+    char path[1024];
+    blake3_hash key;
+    if (air_path(dev, digest, path, key)) {
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd >= 0) {
+            void *data = air_cache_read_fd(fd, false, key, n);
+            if (data) return data;
+        }
+    }
+    struct mf_shader_cache *sc = air_key(dev, digest, key);
+    if (!sc || sc->seed_dir_fd < 0) return NULL;
+    char name[BLAKE3_HEX_LEN];
+    key_to_hex(key, name);
+    int fd = openat(sc->seed_dir_fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    return air_cache_read_fd(fd, true, key, n);
 }
 
 void mf_air_cache_write(struct mf_device *dev, const uint8_t digest[32], const void *data, size_t n) {
@@ -1127,9 +1214,11 @@ static bool cache_lookup(struct mf_shader_cache *sc, mesa_shader_stage stage, co
     }
     char *dir = dir_with_locked(sc, key);
     const bool unread = sc->unread;
+    const int seed_fd = sc->seed_dir_fd;
     pthread_mutex_unlock(&sc->lock);
     bool found =
         dir && (!unread || dir_look(dir) == DIR_USABLE) && disk_load(dir, stage, key, code, size, pd);
+    if (!found && seed_fd >= 0) found = disk_load_seed(seed_fd, stage, key, code, size, pd);
     free(dir);
     return found;
 }

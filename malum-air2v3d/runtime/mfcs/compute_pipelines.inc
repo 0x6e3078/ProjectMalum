@@ -257,6 +257,81 @@ struct mfcs_pipeline *mfcs_pipeline_create(const void *bitcode, size_t size, con
     return mfcs_pipeline_create_linked(bitcode, size, name, constants, NULL, 0, err, err_size);
 }
 
+#define CS_DISK_MAGIC 0x43534e31u /* 'CSN1' */
+
+struct cs_disk_entry {
+    uint32_t magic;
+    uint32_t nir_size;
+    struct mf_air_info info;
+};
+
+/* Deterministic disk-cache digest for a compute AIR->NIR translation, mirroring rp_disk_key().
+ * Linked functions are excluded; mf_air_cache_read/write fold in the binary LC_UUID and devinfo. */
+static bool cs_disk_key(const void *bitcode, size_t size, const char *name,
+                        const struct mf_air_constants *constants, unsigned linked_count,
+                        uint8_t digest[32]) {
+    if (!bitcode || !size || !name || !name[0] || linked_count) return false;
+    struct mesa_blake3 b;
+    _mesa_blake3_init(&b);
+    _mesa_blake3_update(&b, "CS-NIR-1", 8);
+    const uint32_t name_len = (uint32_t)strlen(name);
+    _mesa_blake3_update(&b, &name_len, sizeof(name_len));
+    _mesa_blake3_update(&b, name, name_len);
+    const uint64_t bc_size = (uint64_t)size;
+    _mesa_blake3_update(&b, &bc_size, sizeof(bc_size));
+    _mesa_blake3_update(&b, bitcode, size);
+    const uint64_t none[2] = {0, 0};
+    _mesa_blake3_update(&b, constants ? constants->set : none, sizeof(none));
+    for (unsigned i = 0; constants && i < MF_AIR_MAX_FUNCTION_CONSTANTS; i++)
+        if ((constants->set[i >> 6] >> (i & 63)) & 1ull)
+            _mesa_blake3_update(&b, constants->bytes[i], MF_AIR_FC_BYTES);
+    _mesa_blake3_final(&b, digest);
+    return true;
+}
+
+static bool cs_disk_read(struct mfcs_pipeline *p, const uint8_t digest[32]) {
+    size_t n = 0;
+    struct cs_disk_entry *ent = mf_air_cache_read(&g_dev, digest, &n);
+    if (!ent) return false;
+    if (n <= sizeof(*ent) || ent->magic != CS_DISK_MAGIC || !ent->nir_size ||
+        sizeof(*ent) + (size_t)ent->nir_size != n || ent->info.stage != MESA_SHADER_COMPUTE) {
+        free(ent);
+        return false;
+    }
+    struct blob_reader reader;
+    blob_reader_init(&reader, (const uint8_t *)(ent + 1), ent->nir_size);
+    nir_shader *nir = nir_deserialize(NULL, mf_nir_options(&g_dev), &reader);
+    if (!nir || reader.overrun) {
+        ralloc_free(nir);
+        free(ent);
+        return false;
+    }
+    p->tmpl = nir;
+    p->info = ent->info;
+    free(ent);
+    return true;
+}
+
+static void cs_disk_write(const struct mfcs_pipeline *p, const uint8_t digest[32]) {
+    struct blob packed;
+    blob_init(&packed);
+    nir_serialize(&packed, p->tmpl, false);
+    if (!packed.out_of_memory && packed.size > 0 && packed.size <= (8u << 20)) {
+        struct cs_disk_entry ent = {
+            .magic = CS_DISK_MAGIC,
+            .nir_size = (uint32_t)packed.size,
+            .info = p->info,
+        };
+        struct blob data;
+        blob_init(&data);
+        blob_write_bytes(&data, &ent, sizeof(ent));
+        blob_write_bytes(&data, packed.data, packed.size);
+        if (!data.out_of_memory) mf_air_cache_write(&g_dev, digest, data.data, data.size);
+        blob_finish(&data);
+    }
+    blob_finish(&packed);
+}
+
 struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t size, const char *name,
                                                   const struct mf_air_constants *constants,
                                                   const struct mfrp_linked_function *linked,
@@ -284,15 +359,22 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         snprintf(err, err_size, "out of memory");
         return NULL;
     }
-    struct mf_air_varyings vary;
-    memset(&vary, 0, sizeof(vary));
-    pthread_mutex_lock(&g_front_lock);
-    const uint64_t translate_start = mf_perf_now_ns();
-    p->tmpl = mf_air_to_nir_linked(&g_dev, bitcode, size, name, constants,
-                                   (const struct mf_air_linked_function *)linked, linked_count, &vary,
-                                   &p->info, err, err_size);
-    mf_perf_record_setup(mf_perf_now_ns() - translate_start, 0);
-    pthread_mutex_unlock(&g_front_lock);
+    uint8_t digest[32];
+    const bool cacheable = cs_disk_key(bitcode, size, name, constants, linked_count, digest);
+    const bool hit = cacheable && cs_disk_read(p, digest);
+    if (!hit) {
+        struct mf_air_varyings vary;
+        memset(&vary, 0, sizeof(vary));
+        pthread_mutex_lock(&g_front_lock);
+        const uint64_t translate_start = mf_perf_now_ns();
+        p->tmpl = mf_air_to_nir_linked(&g_dev, bitcode, size, name, constants,
+                                       (const struct mf_air_linked_function *)linked, linked_count, &vary,
+                                       &p->info, err, err_size);
+        mf_perf_record_setup(mf_perf_now_ns() - translate_start, 0);
+        pthread_mutex_unlock(&g_front_lock);
+    } else {
+        logf_("mfcs: AIR disk hit %s", name);
+    }
     if (!p->tmpl) {
         free(p);
         return NULL;
@@ -303,6 +385,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         free(p);
         return NULL;
     }
+    if (!hit && cacheable) cs_disk_write(p, digest);
     snprintf(p->name, sizeof(p->name), "%s", name);
     pthread_mutex_init(&p->compile_lock, NULL);
     scan_template(p);

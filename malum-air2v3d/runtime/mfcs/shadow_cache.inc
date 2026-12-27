@@ -14,7 +14,9 @@
  * about two dozen distinct textures; with 16 entries LRU evicted each shadow before the next
  * frame came back to it, so every frame made a TFU copy of every texture (live 2z4: h=2 m=22 per
  * frame, 130-320 ms of shadow copies). The byte limit below still bounds the memory. */
-#define RP_SHADOW_CACHE_MAX 64u
+/* Icon grids (/Applications, Dock, System Settings) touch 80-250 small textures (~10-20 MB total).
+ * Raising the entry cap to 512 while keeping the 128 MB byte cap prevents small-icon LRU thrashing. */
+#define RP_SHADOW_CACHE_MAX 512u
 #define RP_SHADOW_CACHE_MAX_BYTES (128u * 1024u * 1024u)
 
 struct shadow_cache_ent {

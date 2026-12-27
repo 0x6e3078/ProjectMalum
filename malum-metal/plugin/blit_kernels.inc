@@ -223,8 +223,38 @@ static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level
     rv_tex_plane_move(t, plane, level, x, y, rowBytes, rows, linear, pitch, NO);
     MalumV3DTexture *root = rv_tex_root(t);
     if (root->_boHandle && root->_conn) {
-        const uint64_t handle = root->_boHandle;
-        IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
+        uint8_t *lvlPtr = NULL;
+        NSUInteger lp = 0, lw = 0, lh = 0;
+        size_t syncOff = 0, syncLen = 0, boBase = 0, boOff = 0;
+        BOOL usedRange = NO;
+        const size_t cap = root->_allocationBytes ? root->_allocationBytes : root->_bytesLen;
+        if (root->_gpuVa && root->_contents && malum_tex_level(t, level, &lvlPtr, &lp, &lw, &lh) &&
+            lvlPtr >= (uint8_t *)root->_contents) {
+            NSUInteger effW = lw, effH = lh;
+            if (t->_rvKind == RV_TEX_2D_MS) effW *= 2, effH *= 2;
+            const NSUInteger firstSlice = effH ? (y / effH) : 0;
+            const NSUInteger lastSlice = (effH && rows) ? ((y + rows - 1) / effH) : firstSlice;
+            const NSUInteger sliceCount = lastSlice - firstSlice + 1;
+            const size_t lvlOff = (size_t)(lvlPtr - (uint8_t *)root->_contents);
+            if (root->_parentBuf)
+                boBase = root->_parentBufOff;
+            else if (root->_iosurface && IOSurfaceGetBaseAddress(root->_iosurface))
+                boBase = (size_t)((uint8_t *)root->_contents -
+                                  (uint8_t *)IOSurfaceGetBaseAddress(root->_iosurface));
+            if (malum_plane_byte_span(lvlOff, lp, effW, effH, firstSlice, sliceCount, 0, effH,
+                                      RV_PLANE_STENCIL, root->_pixelFormat == 260, &syncOff, &syncLen) &&
+                syncOff <= cap && syncLen <= cap - syncOff && syncLen <= UINT32_MAX &&
+                !__builtin_add_overflow(boBase, syncOff, &boOff) &&
+                boOff <= (size_t)UINT32_MAX - root->_gpuVa) {
+                mfcs_clean(root->_conn, root->_boHandle, root->_gpuVa + (uint32_t)boOff,
+                           (uint32_t)syncLen, 0);
+                usedRange = YES;
+            }
+        }
+        if (!usedRange) {
+            const uint64_t handle = root->_boHandle;
+            IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
+        }
     }
 }
 /* after pectin_copy_bytes wrote texture 't' (done) or failed to (WindowServer: its contents are stale) */

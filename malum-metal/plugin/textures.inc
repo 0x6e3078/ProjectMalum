@@ -382,6 +382,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
         if (root->_iosurface && rv_async_passes()) mfrp_desktop_barrier();
         mfrp_wait_cpu(rv_tex_memory(root), 1);
     }
+    const uint8_t wasDirty = root->_cpuDirty;
     if (input) {
         rv_tex_sync_for_cpu(t);
         if (plane)
@@ -393,10 +394,39 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
     }
     // A CPU read consumes GPU writes. A CPU upload publishes its own writes.
     if (root->_boHandle && root->_conn) {
-        const uint64_t start = rv_uptime_ns(), handle = root->_boHandle;
-        IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
-        mfcs_perf_add_sync(rv_uptime_ns() - start, layout.capacity, 0, 1, 0);
+        const uint64_t start = rv_uptime_ns();
+        uint64_t syncedBytes = layout.capacity;
+        size_t syncOff = 0, syncLen = 0, boBase = 0, boOff = 0;
+        BOOL haveRange = NO, usedRange = NO;
+        if (root->_gpuVa) {
+            if (root->_parentBuf)
+                boBase = root->_parentBufOff;
+            else if (root->_iosurface && root->_contents && IOSurfaceGetBaseAddress(root->_iosurface))
+                boBase = (size_t)((uint8_t *)root->_contents -
+                                  (uint8_t *)IOSurfaceGetBaseAddress(root->_iosurface));
+            if (plane)
+                haveRange = malum_plane_byte_span(layout.offset, layout.pitch, layout.width, layout.height,
+                                                  box.z, box.depth, box.y, box.height, plane,
+                                                  root->_pixelFormat == 260, &syncOff, &syncLen) != 0;
+            else
+                haveRange = malum_transfer_byte_span(plan, &syncOff, &syncLen) != 0;
+        }
+        if (haveRange && syncOff <= layout.capacity && syncLen <= layout.capacity - syncOff &&
+            syncLen <= UINT32_MAX && !__builtin_add_overflow(boBase, syncOff, &boOff) &&
+            boOff <= (size_t)UINT32_MAX - root->_gpuVa) {
+            mfcs_clean(root->_conn, root->_boHandle, root->_gpuVa + (uint32_t)boOff, (uint32_t)syncLen, 1);
+            syncedBytes = syncLen;
+            usedRange = YES;
+        } else {
+            const uint64_t handle = root->_boHandle;
+            IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
+        }
+        mfcs_perf_add_sync(rv_uptime_ns() - start, syncedBytes, 0, 1, 0);
         root->_gpuNeedsCpuSync = 0;
+        /* Flush completed: clear _cpuDirty when no earlier un-flushed CPU writes remain outside the
+         * synced byte span so the next TFU/render job does not re-clean the entire BO. */
+        if (input && (!wasDirty || !usedRange || (syncOff == 0 && syncLen == layout.capacity)))
+            root->_cpuDirty = 0;
     }
     if (output && plane)
         rv_tex_plane_transfer(t, plane, level, box, plan.host, output, YES);

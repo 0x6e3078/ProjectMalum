@@ -132,3 +132,56 @@ static inline void malum_copy_rows(MalumTransfer plan, void *destination, MalumS
             memcpy(dst + y * to.row, src + y * from.row, plan.bytes);
     }
 }
+
+// Exact byte span [offset, offset + bytes) touched in the texture storage by a
+// validated MalumTransfer. Returns 0 on empty/overflowing spans.
+static inline int malum_transfer_byte_span(MalumTransfer plan, size_t *offset, size_t *bytes) {
+    if (!plan.bytes || !plan.rows || !plan.planes) return 0;
+    size_t end = plan.offset;
+    if (!malum_advance(&end, plan.planes - 1, plan.texture.plane) ||
+        !malum_advance(&end, plan.rows - 1, plan.texture.row) || !malum_advance(&end, 1, plan.bytes) ||
+        end <= plan.offset)
+        return 0;
+    *offset = plan.offset;
+    *bytes = end - plan.offset;
+    return 1;
+}
+
+// Byte span [offset, offset + bytes) touched in a depth (plane == 1) or UIF stencil
+// (plane == 2) sub-region of a texture level. For UIF-tiled stencil, covers the full
+// stencil plane of every touched slice so no swizzled tile bytes are ever missed.
+static inline int malum_plane_byte_span(size_t level_offset, size_t lp, size_t lw, size_t lh,
+                                        size_t slice_first, size_t slice_count, size_t y, size_t height,
+                                        int plane, int is_d32s8, size_t *offset, size_t *bytes) {
+    if (!lp || !lw || !lh || !slice_count || !height || y >= lh || height > lh - y) return 0;
+    size_t img_bytes = 0;
+    if (__builtin_mul_overflow(lh, lp, &img_bytes)) return 0;
+    size_t start = level_offset;
+    if (!malum_advance(&start, slice_first, img_bytes)) return 0;
+    if (plane == 1) { /* RV_PLANE_DEPTH: D32F half of Depth32Float_Stencil8, row pitch lp / 2 */
+        const size_t row_pitch = lp / 2;
+        if (!row_pitch) return 0;
+        size_t end = start;
+        if (!malum_advance(&end, slice_count - 1, img_bytes) ||
+            !malum_advance(&end, y + height, row_pitch) || !malum_advance(&start, y, row_pitch) ||
+            end <= start)
+            return 0;
+        *offset = start;
+        *bytes = end - start;
+        return 1;
+    }
+    if (plane == 2) { /* RV_PLANE_STENCIL: UIF S8 plane (second half if Depth32Float_Stencil8) */
+        const size_t s8_off = is_d32s8 ? (img_bytes / 2) : 0;
+        const size_t s8_bytes = is_d32s8 ? (img_bytes - s8_off) : img_bytes;
+        if (!s8_bytes) return 0;
+        size_t end = start;
+        if (!malum_advance(&start, 1, s8_off) ||
+            !malum_advance(&end, slice_count - 1, img_bytes) ||
+            !malum_advance(&end, 1, s8_off) || !malum_advance(&end, 1, s8_bytes) || end <= start)
+            return 0;
+        *offset = start;
+        *bytes = end - start;
+        return 1;
+    }
+    return 0;
+}
