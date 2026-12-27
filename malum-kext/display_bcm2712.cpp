@@ -35,7 +35,7 @@ namespace {
 // physical boot record IOBootFramebuffer uses.
 inline constexpr uint32_t kPEGraphicsMode = 1u;
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
-inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
+inline constexpr uint32_t kMfbInstanceSize = 0x2000u;
 inline constexpr uint32_t kUcInstanceSize = 0x280u;
 
 CustomMetaClass g_prov_meta{};
@@ -109,13 +109,13 @@ struct DisplayState {
     uint8_t *gamma_table = nullptr;
     bool gamma_valid = false;
     bool hvs_cursor_ready = false;
-    bool blanked = false; /* display sleep: every new list is empty (fb_lock) */
+    bool blanked = false;   /* display sleep: every new list is empty (fb_lock) */
     bool offscreen = false; /* no output since the start: a flip only picks the buffer (fb_lock) */
     uint32_t hvs_ch = 0u;
     uint32_t hvs_orig_dl = 0u;
     uint32_t hvs_active_slot = 0u;
     uint32_t hvs_primary[8]{};
-    Raster scan_layout{}; // shared by the desktop flip and later cursor-only lists
+    Raster scan_layout{};             // shared by the desktop flip and later cursor-only lists
     underscan::Setting underscan{};   // boot-arg fallback, independent of WindowServer
     scanout::Rect swap_destination{}; // layer 0 of the last swap: the Displays slider
     platform::UncachedDmaRegion cursor_memory{};
@@ -131,11 +131,11 @@ struct DisplayState {
     uint8_t scan_alloc_failed = 0u; /* bit mask of buffers that could not be allocated for this mode */
     uint32_t list_frcnt = 0u;       /* FRCNT when the newest list was armed (flip or cursor) */
     uint64_t scan_arm_us = 0ULL;    /* when the newest flip was armed */
-    uint64_t scan_address = 0;    // expected primary plane address
-    uint32_t scan_arm_frcnt = 0u; /* SCALER6_DISPX_STATUS.FRCNT when it was armed */
-    bool scan_pending = false;    /* armed, not yet known to be taken over by HVS6 */
-    bool scan_broken = false;     /* setup failed or a flip was never taken over: single buffer */
-    uintptr_t scan_owner = 0u;    /* the one client that flips (WindowServer's) */
+    uint64_t scan_address = 0;      // expected primary plane address
+    uint32_t scan_arm_frcnt = 0u;   /* SCALER6_DISPX_STATUS.FRCNT when it was armed */
+    bool scan_pending = false;      /* armed, not yet known to be taken over by HVS6 */
+    bool scan_broken = false;       /* setup failed or a flip was never taken over: single buffer */
+    uintptr_t scan_owner = 0u;      /* the one client that flips (WindowServer's) */
     ScanoutStats scan_stats{};
     uint32_t port = 0u;
     uint32_t firmware_index = 0u;

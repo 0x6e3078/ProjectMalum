@@ -17,12 +17,12 @@
 #include "nvme_io_slots.hpp"
 #include "nvme_tail_chunk.hpp"
 
-#define CHECK(cond)                                                                             \
-    do {                                                                                        \
-        if (!(cond)) {                                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                \
-            std::abort();                                                                       \
-        }                                                                                       \
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            std::abort();                                                                                    \
+        }                                                                                                    \
     } while (0)
 
 namespace {
@@ -34,8 +34,12 @@ constexpr int kThreadAwakened = 0;
 struct IOLock {
     std::mutex mu;
 };
-void kpi_IOLockLock(IOLock *l) noexcept { l->mu.lock(); }
-void kpi_IOLockUnlock(IOLock *l) noexcept { l->mu.unlock(); }
+void kpi_IOLockLock(IOLock *l) noexcept {
+    l->mu.lock();
+}
+void kpi_IOLockUnlock(IOLock *l) noexcept {
+    l->mu.unlock();
+}
 
 namespace platform {
 struct ScopedIoLock {
@@ -302,10 +306,12 @@ void test_credit_bucket_bounded_debt_and_starvation() {
     st.fg_oldest_age_us = 1000ULL;
     bool paced = false;
     // At elapsed=100 us (< 400 us): paced
-    CHECK(!tail::can_admit(d.tail_cfg, st, tail::SlotClass::BgWrite, true, 3000400ULL, nullptr, nullptr, &paced));
+    CHECK(!tail::can_admit(d.tail_cfg, st, tail::SlotClass::BgWrite, true, 3000400ULL, nullptr, nullptr,
+                           &paced));
     CHECK(paced);
     // At elapsed=400 us (== bg_debt_max_us): admitted! Never stalls > bg_debt_max_us!
-    CHECK(tail::can_admit(d.tail_cfg, st, tail::SlotClass::BgWrite, true, 3000100ULL, nullptr, nullptr, &paced));
+    CHECK(tail::can_admit(d.tail_cfg, st, tail::SlotClass::BgWrite, true, 3000100ULL, nullptr, nullptr,
+                          &paced));
     CHECK(!paced);
 
     // Bounded sleep duration
@@ -412,7 +418,8 @@ void bench_hotpath_overhead() {
             release_slot(d, s);
         }
         auto dt_ns =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
+                .count();
         std::printf("HOTPATH %-14s: %.1f ns/op (acquire+release)\n", c.name,
                     static_cast<double>(dt_ns) / kIters);
     }

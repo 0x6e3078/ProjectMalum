@@ -61,22 +61,22 @@ struct PerfStats {
     uint64_t cleared_buffers; /* new buffers, and the time spent clearing them */
     uint64_t cleared_bytes;
     uint64_t clear_us;
-    bool buffers_uncached;    /* malum_bo_cache=0 */
-    uint64_t va_bytes;        /* GPU address window used up to the frontier, holes included */
-    uint64_t va_holes;        /* free ranges below the frontier */
-    uint64_t va_lost_bytes;   /* released addresses the allocator could not record (must stay 0) */
+    bool buffers_uncached;  /* malum_bo_cache=0 */
+    uint64_t va_bytes;      /* GPU address window used up to the frontier, holes included */
+    uint64_t va_holes;      /* free ranges below the frontier */
+    uint64_t va_lost_bytes; /* released addresses the allocator could not record (must stay 0) */
     uint64_t recoveries;
     uint64_t failed_resets;
-    uint64_t mmu_fault_jobs; /* v2 jobs lost to a GPU MMU fault */
-    uint64_t timeout_jobs;   /* v2 jobs lost to a deadline */
-    uint64_t last_failure;   /* QUERY_QUEUE word [6] of the most recent failure */
+    uint64_t mmu_fault_jobs;                          /* v2 jobs lost to a GPU MMU fault */
+    uint64_t timeout_jobs;                            /* v2 jobs lost to a deadline */
+    uint64_t last_failure;                            /* QUERY_QUEUE word [6] of the most recent failure */
     uint64_t last_failure_job, last_failure_words[3]; /* its seqno and words [7] to [9] */
     uint64_t soft_fault_last[4]; /* SoftFaultReport of the newest fault that was let past */
-    uint64_t soft_faults;    /* page-table faults running control lists were let past */
+    uint64_t soft_faults;        /* page-table faults running control lists were let past */
     uint64_t soft_fault_jobs;
     uint64_t soft_muted_jobs; /* jobs whose later faults no longer woke the driver */
     uint64_t hub_irqs, core_irqs;
-    uint64_t late_rcl_jobs;   /* render lists that ended in the grace after their deadline */
+    uint64_t late_rcl_jobs; /* render lists that ended in the grace after their deadline */
 };
 
 void query_info(DeviceInfo &out) noexcept;

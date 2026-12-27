@@ -123,10 +123,10 @@ NoticeStats notice_stats() noexcept;
 SwapTimes swap_times() noexcept;
 
 struct ScanoutBuffer {
-    uint32_t index; /* buffer to render the next frame into (not scanned out) */
-    uint32_t front; /* buffer scanned out */
-    uint64_t phys;  /* physical address of `index` */
-    uint32_t size;  /* stride * height */
+    uint32_t index;          /* buffer to render the next frame into (not scanned out) */
+    uint32_t front;          /* buffer scanned out */
+    uint64_t phys;           /* physical address of `index` */
+    uint32_t size;           /* stride * height */
     uint32_t hdr_white = 0u; /* as in FramebufferDesc: holds 10-bit PQ pixels when not 0 */
 };
 /* A buffer the display does not read. With two buffers that means waiting (up to timeout_us) until the

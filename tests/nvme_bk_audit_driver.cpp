@@ -16,12 +16,12 @@
 #include "nvme_io_slots.hpp"
 #include "nvme_tail_chunk.hpp"
 
-#define CHECK(cond)                                                                             \
-    do {                                                                                        \
-        if (!(cond)) {                                                                          \
-            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                \
-            std::abort();                                                                       \
-        }                                                                                       \
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            std::abort();                                                                                    \
+        }                                                                                                    \
     } while (0)
 
 namespace {
@@ -498,13 +498,12 @@ void test_sustained_mixed_fairness_and_tsan_quarantine() {
     CHECK(d.tail_fg_in_flight == 0u && d.tail_bg_in_flight == 0u && d.tail_bg_writes_in_flight == 0u);
     CHECK(!d.tail_pace.congested && d.tail_pace.bg_debt_until_us == 0ULL);
     CHECK(d.tail_oldest_fg_read_start_us == 0ULL);
-    std::printf("BK_MIXED_FAIRNESS fg=%llu bg1=%llu bg2=%llu fl=%llu bulk=%llu max_bg_wait_us=%llu\n",
-                static_cast<unsigned long long>(fg_done.load()),
-                static_cast<unsigned long long>(bg1_done.load()),
-                static_cast<unsigned long long>(bg2_done.load()),
-                static_cast<unsigned long long>(fl_done.load()),
-                static_cast<unsigned long long>(bulk_done.load()),
-                static_cast<unsigned long long>(max_bg_wait_us.load()));
+    std::printf(
+        "BK_MIXED_FAIRNESS fg=%llu bg1=%llu bg2=%llu fl=%llu bulk=%llu max_bg_wait_us=%llu\n",
+        static_cast<unsigned long long>(fg_done.load()), static_cast<unsigned long long>(bg1_done.load()),
+        static_cast<unsigned long long>(bg2_done.load()), static_cast<unsigned long long>(fl_done.load()),
+        static_cast<unsigned long long>(bulk_done.load()),
+        static_cast<unsigned long long>(max_bg_wait_us.load()));
 }
 
 } // namespace

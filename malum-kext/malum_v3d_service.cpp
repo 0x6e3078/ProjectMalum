@@ -18,8 +18,8 @@ namespace {
 
 inline constexpr uint32_t kSgxInstanceSize = 0x180u;
 inline constexpr uint32_t kSvcInstanceSize = 0x400u;
-inline constexpr uint32_t kUcInstanceSize  = 0x200u;
-inline constexpr uint32_t kUcTaskOffset    = 0x180u;
+inline constexpr uint32_t kUcInstanceSize = 0x200u;
+inline constexpr uint32_t kUcTaskOffset = 0x180u;
 
 ServiceClass<kSgxInstanceSize> profilerNode{};
 ServiceClass<kSgxInstanceSize> scaler{};
@@ -49,7 +49,9 @@ const OSMetaClass *scaler_getMetaClass(const void *) noexcept {
 const OSMetaClass *uc_getMetaClass(const void *) noexcept {
     return clients.type.as_meta();
 }
-OSObject *uc_alloc(const OSMetaClass *) noexcept { return nullptr; }
+OSObject *uc_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 
 inline uintptr_t uc_owner(const void *self) noexcept {
     return reinterpret_cast<uintptr_t>(self);
@@ -72,8 +74,7 @@ void uc_dtor_d0(void *self) noexcept {
     kpi_IOFreeData(self, kUcInstanceSize);
 }
 
-bool uc_initWithTask4(void *self, task_t task, void *security, uint32_t type,
-                      OSDictionary *props) noexcept {
+bool uc_initWithTask4(void *self, task_t task, void *security, uint32_t type, OSDictionary *props) noexcept {
     if (!kpi_IOUserClient_initWithTask4(self, task, security, type, props)) return false;
     client_task(self) = task;
     return true;
@@ -484,8 +485,8 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         args->scalarOutputCount = 4u;
         return kIOReturnSuccess;
     }
-        default:
-            return kIOReturnUnsupported;
+    default:
+        return kIOReturnUnsupported;
     }
 }
 
@@ -495,7 +496,9 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
 const OSMetaClass *svc_getMetaClass(const void *) noexcept {
     return accelerator.type.as_meta();
 }
-OSObject *svc_alloc(const OSMetaClass *) noexcept { return nullptr; }
+OSObject *svc_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void svc_dtor_noop(void *) noexcept {}
 
 IOReturn svc_newUserClient5(void *self, task_t owning_task, void *security_id, uint32_t type,
