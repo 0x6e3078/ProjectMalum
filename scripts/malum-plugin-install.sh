@@ -19,7 +19,9 @@ ROOT="${MALUM_TEST_ROOT:-}" # a scratch tree for tests
 KIT="$ROOT/Library/Malum/plugin"
 EXTENSIONS="$ROOT/System/Library/Extensions"
 LIBRARY="$ROOT/Library/GPUBundles"
-TYPES_DIR="$ROOT/System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
+CORE_TYPES="$ROOT/System/Library/CoreServices/CoreTypes.bundle"
+TYPES_DIR="$CORE_TYPES/Contents/Library"
+LSREGISTER="$ROOT/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 LABEL=com.malum.plugin
 PLIST="$ROOT/Library/LaunchDaemons/$LABEL.plist"
 
@@ -72,7 +74,14 @@ install_types() {
     [ -d "$source" ] || source="$(dirname "$1")/$TYPES_NAME"
     if [ -d "$source" ] && [ -d "$TYPES_DIR" ] && rm -rf "${TYPES_DIR:?}/$TYPES_NAME" &&
         cp -R "$source" "$TYPES_DIR/" && chown -R 0:0 "$TYPES_DIR/$TYPES_NAME" &&
-        chmod -R u=rwX,go=rX "$TYPES_DIR/$TYPES_NAME"; then return 0; fi
+        chmod -R u=rwX,go=rX "$TYPES_DIR/$TYPES_NAME"; then
+        # Each user has an own list of types. It takes ours only when all of CoreTypes is registered again.
+        if [ -n "${SUDO_USER:-}" ] && [ -x "$LSREGISTER" ]; then
+            sudo -u "$SUDO_USER" "$LSREGISTER" -f "$CORE_TYPES" ||
+                echo "About This Mac may keep its usual picture: registering $TYPES_NAME failed"
+        fi
+        return 0
+    fi
     echo "About This Mac keeps its usual picture: can't copy $TYPES_NAME to $TYPES_DIR"
 }
 

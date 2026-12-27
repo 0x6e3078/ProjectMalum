@@ -525,6 +525,7 @@ class TestInstallTypesBundle(unittest.TestCase):
             ("chown", "exit 0"),
             ("perl", "exit 0"),
             ("sync", "exit 0"),
+            ("sudo", f'echo "$@" >> "{self.root}/sudo.log"; exit 1'),
         ):
             tool = bin_dir / name
             tool.write_text(f"#!/bin/sh\n{body}\n")
@@ -555,6 +556,20 @@ class TestInstallTypesBundle(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in self.types_parent().iterdir()),
                              [bni.TYPES_NAME, "OtherTypes.bundle"])
             self.assertEqual((other / "Info.plist").read_text(), "keep")
+        self.assertFalse((self.root / "sudo.log").exists())
+
+        # Run with sudo: the user's list of types is renewed. An error there doesn't stop the install.
+        core_types = self.types_parent().parents[1]
+        support = "System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
+        lsregister = self.data / support / "lsregister"
+        lsregister.parent.mkdir(parents=True)
+        lsregister.write_text("#!/bin/sh\n")
+        lsregister.chmod(0o755)
+        env["SUDO_USER"] = "someone"
+        r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.root / "sudo.log").read_text(), f"-u someone {lsregister} -f {core_types}\n")
+        self.assertIn("may keep its usual picture", r.stdout)
         shutil.rmtree(self.types_parent() / bni.TYPES_NAME)
 
 
