@@ -104,6 +104,8 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_bo_cache` | `1` | GPU buffers are cached for the kernel from the start. `0` allocates them uncached, as older versions did: clearing a new buffer is slow. `V3DBuffersCleared`, `V3DBuffersClearedBytes` and `V3DBuffersClearUs` in the GPU's `PerformanceStatistics` count the clearing. |
 | `malum_bo_bench` | `0` | `1` measures allocating, clearing, reading and writing 1, 8 and 32 MiB buffers in both modes once at startup (`[malum:bo]` lines). |
 | `malum_sd` | `1` | RK3588 (`rk3588_dwmmc.cpp`): `0` disables the DesignWare microSD block driver (`0xFE2C0000`). |
+| `malum_mali_mhz` | `594` | RK3588 (`rk3588_mali.cpp`): Mali-G610 clock in MHz (`198`, `297`, `396`, `594` at 675 mV baseline; `702` or `750` at 750 mV RK806 BUCK1 supply). Unknown values fall back to `594`. |
+| `malum_rtc` | `1` | RK3588 (`rk3588_rtc.cpp`): `1` probes the onboard HYM8563 RTC on I²C6 (`0x51`) and publishes `MalumRk3588RTC` as `IORTC`; `0` keeps the virtual PL031 RTC. |
 | `rd` | — | Standard XNU root-device boot-arg (e.g. `rd=disk1s1` for ramdisk boot); RK3588's `rk3588_dwmmc.cpp` checks it to defer microSD registration until after ramdisk root discovery. |
 | `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
