@@ -365,13 +365,14 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
     if (!hit) {
         struct mf_air_varyings vary;
         memset(&vary, 0, sizeof(vary));
-        pthread_mutex_lock(&g_front_lock);
+        const bool serial = mf_serial_llvm();
+        if (serial) pthread_mutex_lock(&g_front_lock);
         const uint64_t translate_start = mf_perf_now_ns();
         p->tmpl = mf_air_to_nir_linked(&g_dev, bitcode, size, name, constants,
                                        (const struct mf_air_linked_function *)linked, linked_count, &vary,
                                        &p->info, err, err_size);
         mf_perf_record_setup(mf_perf_now_ns() - translate_start, 0);
-        pthread_mutex_unlock(&g_front_lock);
+        if (serial) pthread_mutex_unlock(&g_front_lock);
     } else {
         logf_("mfcs: AIR disk hit %s", name);
     }

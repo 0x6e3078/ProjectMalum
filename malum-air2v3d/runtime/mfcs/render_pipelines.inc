@@ -736,7 +736,8 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     const bool cacheable = rp_disk_key(d, digest);
     const bool hit = cacheable && rp_disk_read(p, digest, &vary);
     if (!hit) {
-        pthread_mutex_lock(&g_front_lock);
+        const bool serial = mf_serial_llvm();
+        if (serial) pthread_mutex_lock(&g_front_lock);
         p->vs.tmpl = mf_air_to_nir_linked(&g_dev, d->vs_bitcode, d->vs_size, d->vs_name, vs_fc,
                                           (const struct mf_air_linked_function *)d->vs_linked,
                                           d->vs_linked_count, &vary, &p->vs.info, err, err_size);
@@ -746,7 +747,7 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
                                               d->fs_linked_count, &vary, &p->fs.info, err, err_size);
         else if (p->vs.tmpl)
             p->fs.tmpl = rp_null_fs(&p->fs.info);
-        pthread_mutex_unlock(&g_front_lock);
+        if (serial) pthread_mutex_unlock(&g_front_lock);
     } else {
         logf_("mfrp: AIR disk hit %s", p->name);
     }

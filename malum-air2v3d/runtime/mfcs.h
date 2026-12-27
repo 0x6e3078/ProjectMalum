@@ -542,6 +542,7 @@ struct mfrp_ticket {
     uint32_t kept;   /* passes kept back for a later part (mfrp_pass_resume), not yet submitted */
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
+void mfrp_flush_kept(struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
 void mfrp_wait_resource(uint32_t handle);
 /* The CPU reads or writes memory that stays allocated. As mfrp_wait_resource, but a pass that is kept back

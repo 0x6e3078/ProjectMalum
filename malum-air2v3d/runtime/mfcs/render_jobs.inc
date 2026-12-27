@@ -389,6 +389,19 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
     pass->ticket = ticket;
 }
 
+/* Submits any passmerge-kept passes belonging to ticket asynchronously without waiting for
+ * completion, so Stage-2 async -commit can kick off GPU work before returning to the caller. */
+void mfrp_flush_kept(struct mfrp_ticket *ticket) {
+    if (!ticket || !__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&g_lock);
+    for (unsigned i = 0; i < kept_count;)
+        if (kept[i]->ticket == ticket)
+            (void)rp_run_kept_locked(i, MFRP_RUN_FINISH, NULL);
+        else
+            i++;
+    pthread_mutex_unlock(&g_lock);
+}
+
 int mfrp_finish(struct mfrp_ticket *ticket) {
     /* 'kept' first: a pass that is submitted meanwhile counts as outstanding before it leaves it */
     if (__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE) ||
