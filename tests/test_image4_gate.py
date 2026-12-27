@@ -98,6 +98,51 @@ class TestInstall(unittest.TestCase):
         self.assertIn("\n    gate_new = ensure_image4_gate(kc, gate_code, gate_syms, allow_already_patched=args.reinject)", body)
 
 
+class TestNoAes(unittest.TestCase):
+    """A nonce request without the AES accelerator ends with ENOSYS; EAGAIN made XNU's sysctl ask again for good."""
+
+    @staticmethod
+    def image() -> bytearray:
+        kc = bytearray(m.off(m.IMAGE4_NO_AES_VA) + 0x100)
+        fn, words = m.IMAGE4_ENTANGLE_FN
+        struct.pack_into("<2I", kc, m.off(fn), *words)
+        struct.pack_into("<2I", kc, m.off(m.IMAGE4_NO_AES_VA), *m.IMAGE4_NO_AES_ORIG)
+        return kc
+
+    def test_only_the_error_number_changes(self) -> None:
+        old, new = m.IMAGE4_NO_AES_ORIG[0], m.IMAGE4_NO_AES_NEW
+        self.assertEqual((old & ~(0xFFFF << 5), new & ~(0xFFFF << 5)), (0x52800013, 0x52800013))  # mov w19, #imm16
+        self.assertEqual((old >> 5 & 0xFFFF, new >> 5 & 0xFFFF), (35, 78))  # EAGAIN, ENOSYS on macOS
+        kc = self.image()
+        before = bytes(kc)
+        self.assertTrue(m.ensure_image4_no_aes(kc))
+        at = m.off(m.IMAGE4_NO_AES_VA)
+        self.assertEqual(m.rd32(kc, m.IMAGE4_NO_AES_VA), new)
+        self.assertEqual((kc[:at], kc[at + 4:]), (before[:at], before[at + 4:]))
+
+    def test_again_only_with_reinject(self) -> None:
+        kc = self.image()
+        m.ensure_image4_no_aes(kc)
+        done = bytes(kc)
+        self.assertFalse(m.ensure_image4_no_aes(kc, allow_already_patched=True))
+        with self.assertRaises(RuntimeError):
+            m.ensure_image4_no_aes(kc)
+        self.assertEqual(bytes(kc), done)
+
+    def test_refuses_unknown_kernels(self) -> None:
+        for va in (m.IMAGE4_ENTANGLE_FN[0], m.IMAGE4_NO_AES_VA, m.IMAGE4_NO_AES_VA + 4):
+            kc = self.image()
+            m.wr32(kc, va, m.NOP_INSN)
+            before = bytes(kc)
+            with self.assertRaises(RuntimeError):
+                m.ensure_image4_no_aes(kc, allow_already_patched=True)
+            self.assertEqual(bytes(kc), before)
+
+    def test_main_installs_it(self) -> None:
+        src = (XLATE / "inject_el1_shim.py").read_text()
+        self.assertIn("\n    aes_new = ensure_image4_no_aes(kc, allow_already_patched=args.reinject)", src[src.index("\ndef main("):])
+
+
 @unittest.skipUnless(HAVE_BINUTILS, "aarch64 binutils not installed")
 class TestCode(unittest.TestCase):
     def test_links_and_leaves_only_for_the_two_functions(self) -> None:

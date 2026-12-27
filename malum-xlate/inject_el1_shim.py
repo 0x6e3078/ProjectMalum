@@ -896,6 +896,28 @@ def ensure_image4_gate(
     return not ours
 
 
+# _darwin_el2_entangle_nonce answers EAGAIN while IOAESAccelerator, which the Pi does not have, is missing. XNU's
+# sysctl calls a handler again for as long as it answers EAGAIN, so one request for a nonce proposal (mobileassetd
+# makes one when it has mounted an update) kept a core busy in the kernel for good and filled the serial log. It
+# answers ENOSYS instead, as AppleImage4 does for chips that cannot entangle. The request still fails: no nonce is made.
+IMAGE4_ENTANGLE_FN = (0xFFFFFE0008451E54, (0xD503245F, 0xD503237F))  # bti c; pacibsp
+IMAGE4_NO_AES_VA = 0xFFFFFE0008451F94
+IMAGE4_NO_AES_ORIG = (0x52800473, 0xF90003F3)  # mov w19, #EAGAIN; str x19, [sp] (for the log line)
+IMAGE4_NO_AES_NEW = 0x528009D3  # mov w19, #ENOSYS
+
+
+def ensure_image4_no_aes(kc: bytearray, *, allow_already_patched: bool = False) -> bool:
+    """Make a nonce request without the AES accelerator fail for good. Returns True if newly patched."""
+    fn, words = IMAGE4_ENTANGLE_FN
+    first, log = (rd32(kc, IMAGE4_NO_AES_VA + 4 * i) for i in range(2))
+    done = allow_already_patched and first == IMAGE4_NO_AES_NEW
+    if (struct.unpack_from("<2I", kc, off(fn)) != words or log != IMAGE4_NO_AES_ORIG[1]
+            or not (done or first == IMAGE4_NO_AES_ORIG[0])):
+        raise RuntimeError(f"unexpected nonce code at {IMAGE4_NO_AES_VA:#x}: {first:#010x} {log:#010x}")
+    wr32(kc, IMAGE4_NO_AES_VA, IMAGE4_NO_AES_NEW)
+    return not done
+
+
 def parse_csr_config(spec: str, *, allow_kernel_debugger: bool = False) -> int:
     """Parse a CSR value from a preset name, integer literal, or flag list."""
     raw = spec.strip()
@@ -1129,6 +1151,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[EL1-SHIM] AppleImage4 start: {len(gate_code)} B @ {IMAGE4_GATE_VA:#x}, call "
           f"{'newly patched' if gate_new else 'already patched'}, no wait for IOAESAccelerator "
           "(malum_image4_wait=1 brings it back)")
+    aes_new = ensure_image4_no_aes(kc, allow_already_patched=args.reinject)
+    print(f"[EL1-SHIM] AppleImage4 nonces without IOAESAccelerator @ {IMAGE4_NO_AES_VA:#x}: ENOSYS, "
+          f"{'newly patched' if aes_new else 'already patched'}")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)

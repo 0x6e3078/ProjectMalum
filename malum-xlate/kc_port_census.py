@@ -108,6 +108,8 @@ SITES = [
     ("image4.finalize_call", 0xFFFFFE000844379C, "code", [0x94003509], "inject_el1_shim.py IMAGE4_FINALIZE_CALL_VA (BL word)"),
     ("image4.finalize", 0xFFFFFE0008450BC0, "func", None, "inject_el1_shim.py IMAGE4_GATE_CALLEES"),
     ("image4.parse_boot_argn", 0xFFFFFE000A7F6874, "func", None, "inject_el1_shim.py IMAGE4_GATE_CALLEES"),
+    ("image4.entangle_nonce", 0xFFFFFE0008451E54, "func", None, "inject_el1_shim.py IMAGE4_ENTANGLE_FN"),
+    ("image4.no_aes", 0xFFFFFE0008451F94, "code", [0x52800473, 0xF90003F3], "inject_el1_shim.py IMAGE4_NO_AES_VA"),
     # malum_el1_shim.c compile-time addresses
     ("shimc.phystokv", 0xFFFFFE000A09E740, "func", None, "malum_el1_shim.c:17 (called blind)"),
     ("shimc.g_gicd_va_ptr", 0xFFFFFE000AC7D8F8, "data", None, "malum_el1_shim.c:446 (read blind)"),
