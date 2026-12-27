@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <initializer_list>
 
+#include "nvme_tail_chunk.hpp"
+
 namespace {
 
 int g_failures = 0;
@@ -34,7 +36,9 @@ constexpr size_t kHostPageSize = 16384u;
 
 struct OSObject {};
 struct IOMemoryMap {};
-struct IOStorageAttributes {};
+struct IOStorageAttributes {
+    uint32_t options;
+};
 struct IOLock {};
 struct IOMemoryDescriptor {
     IODirection dir;
@@ -181,16 +185,38 @@ void run() {
 } // namespace sd
 
 namespace nvme {
+namespace tail = ::malum::nvme::tail;
+
+constexpr uint32_t kIOStorageOptionForceUnitAccess = 0x0001u;
+enum class CacheOp : uint8_t;
+struct BufferMapping;
 
 struct NvmeDriver {
     bool online;
+    bool zeromap_enabled;
     IOLock *lock;
     struct {
         uint32_t max_transfer_bytes, sector_bytes;
     } info;
+    tail::Config tail_cfg;
     uint64_t read_ops, write_ops;
+    uint64_t tail_split_reqs, tail_split_chunks;
 };
 NvmeDriver *g_nvme;
+
+bool driver_online(const NvmeDriver &d) {
+    return d.online;
+}
+bool sync_phys_range_no_barrier(uint64_t, uint64_t, CacheOp) {
+    return false;
+}
+bool sync_md_phys(IOMemoryDescriptor *, uint64_t, uint64_t, CacheOp) {
+    return false;
+}
+void tail_limits(NvmeDriver &d, bool, uint32_t hw_window, uint32_t &max_blks, uint32_t &win) {
+    max_blks = d.info.max_transfer_bytes / d.info.sector_bytes;
+    win = hw_window;
+}
 
 namespace platform {
 struct ScopedIoLock {
@@ -200,35 +226,46 @@ struct ScopedIoLock {
 void dsb_sy() {}
 } // namespace platform
 
+void cpu_cache_clean(void *, size_t) {
+    CHECK(g_mapped == 1);
+}
 void cpu_cache_clean_inv(void *, size_t) {
     CHECK(g_mapped == 1);
 }
-int try_acquire_slot(NvmeDriver &) {
+int try_acquire_slot(NvmeDriver &, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                     bool * = nullptr) {
     return 0;
 }
-int acquire_slot(NvmeDriver &) {
+int acquire_slot(NvmeDriver &, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                 bool * = nullptr) {
     return 0;
 }
-void release_slot(NvmeDriver &, int) {}
+void release_slot(NvmeDriver &, int, uint32_t = 0u) {}
 bool aborted(const NvmeDriver &, int) {
     return false;
 }
-bool await_io(NvmeDriver &, int, uint64_t) {
+bool await_io(NvmeDriver &, int, uint64_t, uint64_t = 0ULL) {
     return g_io_ok;
 }
-bool start_rw(NvmeDriver &, int, IOMemoryDescriptor *, uint64_t, uint64_t, uint64_t, bool) {
+IOReturn start_rw(NvmeDriver &, int, IOMemoryDescriptor *, uint64_t, uint64_t, uint64_t, bool, bool, bool,
+                  bool &, BufferMapping &, uint64_t, uint64_t, uint64_t &contig_pa_out) {
+    contig_pa_out = 0ULL;
     ++g_io_calls;
     g_mapped_during_io = g_mapped;
-    return true;
+    return kIOReturnSuccess;
 }
 
 namespace request_memory {
 bool has_segments(const IOMemoryDescriptor *) {
     return true;
 }
+uint64_t segment(IOMemoryDescriptor *md, IOByteCount off, IOByteCount *len) {
+    *len = md->length - off;
+    return 0x40000000u + off;
+}
 } // namespace request_memory
 /* Its own buffer needs memory too: here there is none. */
-IOReturn bounced_rw(NvmeDriver &, IOMemoryDescriptor *, uint64_t, uint64_t, bool, uint64_t &) {
+IOReturn bounced_rw(NvmeDriver &, IOMemoryDescriptor *, uint64_t, uint64_t, bool, bool, uint64_t &) {
     return kIOReturnNoMemory;
 }
 
@@ -236,7 +273,7 @@ IOReturn bounced_rw(NvmeDriver &, IOMemoryDescriptor *, uint64_t, uint64_t, bool
 
 void run() {
     static IOLock lock;
-    static NvmeDriver d{true, &lock, {128u * 1024u, 512u}, 0u, 0u};
+    static NvmeDriver d{true, false, &lock, {128u * 1024u, 512u}, {}, 0u, 0u, 0u, 0u};
     g_nvme = &d;
     IOStorageCompletion done{nullptr, on_complete, nullptr};
     constexpr uint64_t kBlocks = 2048u;

@@ -4,15 +4,19 @@
  * nvme_bcm2712.cpp by test_request_memory.py). */
 
 #include "fake_descriptors.hpp"
+#include "nvme_tail_chunk.hpp"
 #if __has_include("request_memory.hpp")
 #include "request_memory.hpp"
 #endif
 
 namespace malum {
+namespace tail = ::malum::nvme::tail;
 
 constexpr uint64_t kDiskBytes = 8ULL << 20;
 constexpr uint32_t kPrpPageSize = 4096u, kMaxPrpListEntries = 512u;
+constexpr uint32_t kNvmeRwFuaBit = 1u << 30, kIOStorageOptionForceUnitAccess = 0x0001u;
 constexpr uint8_t kIoWrite = 1u, kIoRead = 2u;
+enum class CacheOp : uint8_t;
 uint8_t g_disk[kDiskBytes];
 bool g_own_buffer;
 uint64_t g_moved;
@@ -29,12 +33,30 @@ struct NvmeDriver {
         uint64_t total_blocks = kDiskBytes / 512u;
     } info;
     bool online = true;
+    bool zeromap_enabled = false;
     int lock = 0;
+    tail::Config tail_cfg = {};
     uint64_t read_ops = 0u, write_ops = 0u;
+    uint64_t tail_split_reqs = 0u, tail_split_chunks = 0u;
     bool ok[4] = {}, taken[4] = {};
 } g_drive;
 NvmeDriver *g_nvme = &g_drive;
 uint64_t g_pages[4][512];
+
+inline bool driver_online(const NvmeDriver &d) {
+    return d.online;
+}
+inline void dsb_ishst() {}
+inline bool sync_phys_range_no_barrier(uint64_t, uint64_t, CacheOp) {
+    return false;
+}
+inline bool sync_md_phys(IOMemoryDescriptor *, uint64_t, uint64_t, CacheOp) {
+    return false;
+}
+inline void tail_limits(NvmeDriver &d, bool, uint32_t hw_window, uint32_t &max_blks, uint32_t &win) {
+    max_blks = d.info.max_transfer_bytes / d.info.sector_bytes;
+    win = hw_window;
+}
 
 namespace led {
 void activity() {}
@@ -57,7 +79,8 @@ uint64_t *slot_page(NvmeDriver &, int i) {
 uint64_t slot_page_dma(NvmeDriver &, int i) {
     return static_cast<uint64_t>(i) + 1u;
 }
-int try_acquire_slot(NvmeDriver &d) {
+int try_acquire_slot(NvmeDriver &d, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                     bool * = nullptr) {
     for (int i = 0; i < 4; ++i) {
         if (d.taken[i]) continue;
         d.taken[i] = true;
@@ -65,13 +88,14 @@ int try_acquire_slot(NvmeDriver &d) {
     }
     return -1;
 }
-int acquire_slot(NvmeDriver &) {
+int acquire_slot(NvmeDriver &, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                 bool * = nullptr) {
     return -2;
 }
-void release_slot(NvmeDriver &d, int i) {
+void release_slot(NvmeDriver &d, int i, uint32_t = 0u) {
     d.taken[i] = false;
 }
-bool await_io(NvmeDriver &d, int i, uint64_t) {
+bool await_io(NvmeDriver &d, int i, uint64_t, uint64_t = 0ULL) {
     return d.ok[i];
 }
 bool aborted(NvmeDriver &, int) {

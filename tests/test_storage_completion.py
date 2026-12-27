@@ -29,11 +29,13 @@ class TestStorageCompletion(unittest.TestCase):
                 cut(sd, "inline constexpr uint32_t kMaxDirectSegs", "\n};\n")
                 + cut(sd, "void log_first_direct(") + cut(sd, request))
             (Path(tmp) / "nvme_request.inc").write_text(
-                cut(nvme, "struct BufferMapping {", "\n};\n") + cut(nvme, "IOReturn direct_rw(")
+                cut(nvme, "enum class CacheOp", "\n")
+                + cut(nvme, "struct BufferMapping {", "\n};\n")
+                + cut(nvme, "IOReturn direct_rw(")
                 + cut(nvme, request))
             exe = Path(tmp) / "storage_completion_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, "-I", KEXT,
                  TESTS / "storage_completion_driver.cpp", "-o", exe],
                 check=True,
             )

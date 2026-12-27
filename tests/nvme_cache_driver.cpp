@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Host test: the NVMe driver's cache maintenance, on a model of a CPU cache that the drive doesn't see, as on the
- * Pi. It compiles the driver's read/write path (cut out of nvme_bcm2712.cpp by test_nvme_cache.py).
+ * Pi. It compiles the driver's read/write paths (cut out of nvme_bcm2712.cpp and nvme_cpu_slayer.hpp by
+ * test_nvme_cache.py) and runs the same random mix of reads and writes through the mapped path, the zero-map
+ * physical-aperture path, and the fast 4 KiB path.
  *
  * While commands are in flight the model does what hardware and other threads may do at any time: it reads lines of
  * the buffer into the cache, writes dirty lines back, and other code writes the bytes next to the buffer. The drive
@@ -16,6 +18,14 @@
 #include <random>
 #include <vector>
 
+extern "C" {
+void model_dc_cvac(uintptr_t va);
+void model_dc_ivac(uintptr_t va);
+void model_dc_civac(uintptr_t va);
+}
+
+#include "nvme_cpu_slayer.hpp"
+#include "nvme_tail_chunk.hpp"
 #include "request_memory.hpp"
 #include "vma2_kpi.hpp"
 
@@ -23,7 +33,7 @@ using namespace malum;
 
 namespace {
 int g_failures;
-char g_case[128];
+char g_case[160];
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \
         if (!(cond)) {                                                                                       \
@@ -40,7 +50,9 @@ uint32_t below(uint32_t n) {
 /* ---- Memory: RAM, and a write-back cache of 64-byte lines in front of it ---- */
 constexpr uint64_t kLine = 64u, kPage = 4096u, kPhys = 0x40000000ULL;
 constexpr uint64_t kVirt =
-    0x7000000000ULL; /* the driver never follows these addresses, it only cleans them */
+    0x7000000000ULL; /* mapped virtual addresses; the driver never dereferences them, it only maintains them */
+constexpr uint64_t kPhysVirt =
+    0x8000000000ULL; /* linear physical aperture returned by kpi_ml_static_ptovirt() */
 constexpr uint64_t kRam = 512u * 1024u;
 
 std::vector<uint8_t> g_ram(kRam);
@@ -67,6 +79,17 @@ void cpu_write(uint64_t at, uint8_t v) {
     l.bytes[at % kLine] = v;
     l.dirty = true;
 }
+void clean(uint64_t at) { /* write back if dirty, keep in cache */
+    const auto found = g_cache.find(at / kLine * kLine);
+    if (found == g_cache.end() || !found->second.dirty) return;
+    std::memcpy(&g_ram[found->first], found->second.bytes, kLine);
+    found->second.dirty = false;
+}
+void invalidate_only(uint64_t at) { /* forget without writing back */
+    const auto found = g_cache.find(at / kLine * kLine);
+    if (found == g_cache.end()) return;
+    g_cache.erase(found);
+}
 void drop(uint64_t at) { /* write back if dirty, then forget */
     const auto found = g_cache.find(at / kLine * kLine);
     if (found == g_cache.end()) return;
@@ -91,9 +114,16 @@ Buffer *g_request, *g_own;
 uint64_t segment(Buffer *b, uint64_t offset, uint64_t *length, uint32_t) {
     *length = 0u;
     if (offset >= b->length) return 0u;
-    const uint64_t left = kPage - (b->start + offset) % kPage;
-    *length = left < b->length - offset ? left : b->length - offset;
-    return kPhys + b->at(offset);
+    const uint64_t base = b->at(offset);
+    uint64_t got = kPage - (b->start + offset) % kPage;
+    if (got > b->length - offset) got = b->length - offset;
+    while (offset + got < b->length && b->at(offset + got) == base + got) {
+        uint64_t more = kPage;
+        if (more > b->length - offset - got) more = b->length - offset - got;
+        got += more;
+    }
+    *length = got;
+    return kPhys + base;
 }
 void *const *vtable() {
     static void *slots[128];
@@ -108,8 +138,12 @@ void step(unsigned times = 1u);
 } // namespace
 
 namespace malum {
+namespace tail = ::malum::nvme::tail;
+namespace w2 = ::malum::nvme::w2;
 constexpr uint32_t kPrpPageSize = 4096u, kMaxPrpListEntries = 512u, kSlots = 8u;
+constexpr uint32_t kNvmeRwFuaBit = 1u << 30, kIOStorageOptionForceUnitAccess = 0x0001u;
 constexpr uint8_t kIoWrite = 1u, kIoRead = 2u;
+enum class CacheOp : uint8_t;
 
 struct NvmeSqe {
     uint8_t opc;
@@ -128,13 +162,35 @@ struct NvmeDriver {
         uint64_t total_blocks = kDiskBytes / 512u;
     } info;
     bool online = true;
+    bool zeromap_enabled = false;
+    bool fast_4k_enabled = false;
+    uint8_t dc_ivac_mode = 0u;
     int lock = 0;
+    tail::Config tail_cfg = {};
     uint64_t read_ops = 0u, write_ops = 0u;
+    uint64_t fast_4k_hits = 0u;
+    uint64_t dc_ivac_aligned_hits = 0u, dc_ivac_fallback_hits = 0u;
+    uint64_t tail_split_reqs = 0u, tail_split_chunks = 0u;
     Command slot[kSlots] = {};
+
+    bool can_pre_ivac(uint64_t pa, uint64_t len) const noexcept {
+        return w2::can_use_pre_read_dc_ivac(dc_ivac_mode >= 2u, true, pa, len);
+    }
+    bool can_post_ivac(uint64_t pa, uint64_t len) const noexcept {
+        return w2::can_use_post_read_dc_ivac(dc_ivac_mode >= 1u, true, pa, len);
+    }
 } g_drive;
 NvmeDriver *g_nvme = &g_drive;
 uint64_t g_pages[kSlots][512];
-unsigned g_retries, g_bounced;
+unsigned g_retries, g_bounced, g_map_calls, g_ptovirt_calls, g_phys_cache_ops;
+
+inline bool driver_online(const NvmeDriver &d) {
+    return d.online;
+}
+inline void tail_limits(NvmeDriver &d, bool, uint32_t hw_window, uint32_t &max_blks, uint32_t &win) {
+    max_blks = d.info.max_transfer_bytes / d.info.sector_bytes;
+    win = hw_window;
+}
 
 namespace led {
 void activity() {}
@@ -157,7 +213,8 @@ uint64_t *slot_page(NvmeDriver &, int i) {
 uint64_t slot_page_dma(NvmeDriver &, int i) {
     return static_cast<uint64_t>(i) + 1u;
 }
-int try_acquire_slot(NvmeDriver &d) {
+int try_acquire_slot(NvmeDriver &d, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                     bool * = nullptr) {
     for (uint32_t i = 0; i < kSlots; ++i) {
         if (d.slot[i].taken) continue;
         d.slot[i].taken = true;
@@ -165,10 +222,11 @@ int try_acquire_slot(NvmeDriver &d) {
     }
     return -1;
 }
-int acquire_slot(NvmeDriver &) {
+int acquire_slot(NvmeDriver &, tail::SlotClass = tail::SlotClass::Bulk, bool = false, bool * = nullptr,
+                 bool * = nullptr) {
     return -2;
 }
-void release_slot(NvmeDriver &d, int i) {
+void release_slot(NvmeDriver &d, int i, uint32_t = 0u) {
     CHECK(!d.slot[i].issued);
     d.slot[i].taken = false;
 }
@@ -181,7 +239,9 @@ bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) {
     c.issued = true;
     c.write = cmd.opc == kIoWrite;
     c.pieces.clear();
-    uint64_t left = (cmd.cdw12 + 1ULL) * 512u, page = cmd.prp1, disk = cmd.cdw10 * 512ULL;
+    const uint64_t sb = d.info.sector_bytes;
+    const uint64_t lba = static_cast<uint64_t>(cmd.cdw10) | (static_cast<uint64_t>(cmd.cdw11) << 32);
+    uint64_t left = ((cmd.cdw12 & 0xFFFFu) + 1ULL) * sb, page = cmd.prp1, disk = lba * sb;
     const uint64_t pages = (left + page % kPage + kPage - 1u) / kPage;
     for (uint32_t n = 0u; left > 0u; ++n) {
         if (n == 1u && pages == 2u) page = cmd.prp2;
@@ -199,7 +259,19 @@ bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) {
     step(below(8u));
     return true;
 }
-bool await_io(NvmeDriver &d, int i, uint64_t) {
+bool issue_io_rw_fast(NvmeDriver &d, int i, bool is_write, uint64_t prp1_dma, uint64_t block,
+                      uint32_t nblocks_minus_1, bool fua) noexcept {
+    NvmeSqe io{};
+    io.opc = is_write ? kIoWrite : kIoRead;
+    io.nsid = 1u;
+    io.prp1 = prp1_dma;
+    io.prp2 = 0ULL;
+    io.cdw10 = static_cast<uint32_t>(block & 0xFFFFFFFFULL);
+    io.cdw11 = static_cast<uint32_t>(block >> 32);
+    io.cdw12 = nblocks_minus_1 | (fua ? kNvmeRwFuaBit : 0u);
+    return issue_io(d, i, io);
+}
+bool await_io(NvmeDriver &d, int i, uint64_t, uint64_t = 0ULL) {
     while (d.slot[i].issued)
         step();
     d.slot[i].again = !d.slot[i].ok; /* the second try works */
@@ -247,7 +319,18 @@ void step(unsigned times) {
     }
 }
 
-/* What the driver calls to clean and invalidate; each line may be interleaved with everything above. */
+/* What the driver calls on the mapped path; each line may be interleaved with everything above. */
+void model_clean(void *vaddr, size_t bytes) {
+    const auto va = reinterpret_cast<uint64_t>(vaddr);
+    Buffer *b = va >= g_own_virt ? g_own : g_request;
+    const uint64_t base = (va >= g_own_virt ? g_own_virt : kVirt) + b->start;
+    CHECK(bytes && va >= base && va + bytes <= base + b->length);
+    for (uint64_t line = va / kLine * kLine; line < va + bytes; line += kLine) {
+        const uint64_t inside = line < va ? va : line;
+        clean(b->at(inside - base));
+        if (below(8u) == 0u) step();
+    }
+}
 void model_clean_inv(void *vaddr, size_t bytes) {
     const auto va = reinterpret_cast<uint64_t>(vaddr);
     Buffer *b = va >= g_own_virt ? g_own : g_request;
@@ -268,19 +351,52 @@ void completed(void *, void *, IOReturn status, uint64_t bytes) {
 }
 } // namespace
 
+extern "C" {
+/* Single cache-line instructions executed through the physical aperture. */
+void model_dc_cvac(uintptr_t va) {
+    CHECK((va & (kLine - 1u)) == 0u && va >= kPhysVirt && va < kPhysVirt + kRam);
+    if ((va & (kLine - 1u)) != 0u || va < kPhysVirt || va >= kPhysVirt + kRam) return;
+    ++g_phys_cache_ops;
+    clean(va - kPhysVirt);
+    if (below(8u) == 0u) step();
+}
+void model_dc_ivac(uintptr_t va) {
+    CHECK((va & (kLine - 1u)) == 0u && va >= kPhysVirt && va < kPhysVirt + kRam);
+    if ((va & (kLine - 1u)) != 0u || va < kPhysVirt || va >= kPhysVirt + kRam) return;
+    ++g_phys_cache_ops;
+    invalidate_only(va - kPhysVirt);
+    if (below(8u) == 0u) step();
+}
+void model_dc_civac(uintptr_t va) {
+    CHECK((va & (kLine - 1u)) == 0u && va >= kPhysVirt && va < kPhysVirt + kRam);
+    if ((va & (kLine - 1u)) != 0u || va < kPhysVirt || va >= kPhysVirt + kRam) return;
+    ++g_phys_cache_ops;
+    drop(va - kPhysVirt);
+    if (below(8u) == 0u) step();
+}
+}
+
 namespace malum {
+#define cpu_cache_clean model_clean
 #define cpu_cache_clean_inv model_clean_inv
 #include "nvme_request.inc"
 #undef cpu_cache_clean_inv
+#undef cpu_cache_clean
 } // namespace malum
 
 extern "C" {
 void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
+uintptr_t kpi_ml_static_ptovirt(uint64_t paddr) {
+    ++g_ptovirt_calls;
+    if (paddr < kPhys || paddr >= kPhys + kRam) return 0u;
+    return static_cast<uintptr_t>(kPhysVirt + (paddr - kPhys));
+}
 const OSObject *kpi_OSMetaClassBase_metaCast(const OSObject *self, const char *name) {
     return std::strcmp(name, "IOGeneralMemoryDescriptor") ? nullptr : self;
 }
 int g_own_refs;
 IOMemoryMap *kpi_IOMemoryDescriptor_map(IOMemoryDescriptor *self, IOOptionBits) {
+    ++g_map_calls;
     if (reinterpret_cast<Buffer *>(self) == g_own) ++g_own_refs; /* the map holds one until it is released */
     return reinterpret_cast<IOMemoryMap *>(self);
 }
@@ -331,33 +447,63 @@ IOByteCount kpi_IOMemoryDescriptor_writeBytes(IOMemoryDescriptor *self, IOByteCo
 }
 }
 
-int main() {
-    unsigned reads = 0u, writes = 0u, edges = 0u;
+namespace {
+void fill_random(uint8_t *buf, size_t len) {
+    for (size_t i = 0; i < len; i += 4u) {
+        const uint32_t w = g_random();
+        std::memcpy(buf + i, &w, 4u);
+    }
+}
+
+void run_mode(const char *mode, bool zeromap, bool fast_4k) {
+    g_random.seed(1);
+    g_drive.zeromap_enabled = zeromap;
+    g_drive.fast_4k_enabled = fast_4k;
+    g_drive.dc_ivac_mode = 0u;
+    g_drive.fast_4k_hits = 0u;
+    g_drive.read_ops = 0u;
+    g_drive.write_ops = 0u;
+    g_retries = 0u;
+    g_bounced = 0u;
+    g_map_calls = 0u;
+    g_ptovirt_calls = 0u;
+    g_phys_cache_ops = 0u;
+
+    unsigned reads = 0u, writes = 0u, edges = 0u, sec512 = 0u, sec4k = 0u;
     for (int round = 0; round < 3000 && !g_failures; ++round) {
-        static const uint64_t kStarts[] = {0u, 0u, 64u, 512u, 4u, 60u, 100u, 2052u, 4092u, 2050u, 7u};
-        static const uint64_t kSectors[] = {1u, 7u, 8u, 16u, 17u, 100u, 256u};
-        const bool write = below(2u);
-        Buffer b{vtable(),
-                 write ? kIODirectionOut : kIODirectionIn,
-                 kStarts[below(11u)],
-                 kSectors[below(7u)] * 512u,
-                 {}};
-        std::vector<uint32_t> pages(64u);
-        for (uint32_t i = 0; i < 64u; ++i)
-            pages[i] = i;
-        std::shuffle(pages.begin(), pages.end(), g_random);
-        for (uint64_t i = 0; i * kPage < b.start + b.length; ++i)
-            b.page.push_back(pages[i]);
-        const uint64_t block = below(1024u);
-        std::snprintf(g_case, sizeof(g_case), "round %d: %s of %llu bytes, buffer %llu bytes into a page",
-                      round, write ? "write" : "read", static_cast<unsigned long long>(b.length),
+        static const uint64_t kStarts[] = {0u, 0u, 0u, 64u, 512u, 4u, 60u, 100u, 2052u, 4092u, 2050u, 7u};
+        static const uint64_t kSectors512[] = {1u, 7u, 8u, 16u, 17u, 100u, 256u};
+        static const uint64_t kSectors4k[] = {1u, 1u, 2u, 3u, 8u, 16u, 32u};
+        const bool use_4k_sec = below(2u) != 0u;
+        const uint32_t sb = use_4k_sec ? 4096u : 512u;
+        g_drive.info.sector_bytes = sb;
+        g_drive.info.total_blocks = kDiskBytes / sb;
+        g_drive.info.max_transfer_bytes = (round % 8 == 0) ? 24576u : 8192u;
+        const uint64_t nblks = use_4k_sec ? kSectors4k[below(7u)] : kSectors512[below(7u)];
+        const bool write = below(2u) != 0u;
+        Buffer b{vtable(), write ? kIODirectionOut : kIODirectionIn, kStarts[below(12u)], nblks * sb, {}};
+        const uint64_t need_pages = (b.start + b.length + kPage - 1u) / kPage;
+        if (round % 8 == 0) {
+            const uint32_t first_page = below(64u - static_cast<uint32_t>(need_pages) + 1u);
+            for (uint64_t i = 0; i < need_pages; ++i)
+                b.page.push_back(first_page + static_cast<uint32_t>(i));
+        } else {
+            std::vector<uint32_t> pages(64u);
+            for (uint32_t i = 0; i < 64u; ++i)
+                pages[i] = i;
+            std::shuffle(pages.begin(), pages.end(), g_random);
+            for (uint64_t i = 0; i < need_pages; ++i)
+                b.page.push_back(pages[i]);
+        }
+        const uint64_t block = below(static_cast<uint32_t>(g_drive.info.total_blocks - nblks + 1u));
+        std::snprintf(g_case, sizeof(g_case),
+                      "%s round %d: %s of %llu bytes (%uB sector), buffer %llu bytes into a page", mode,
+                      round, write ? "write" : "read", static_cast<unsigned long long>(b.length), sb,
                       static_cast<unsigned long long>(b.start));
 
         g_cache.clear();
-        for (auto &x : g_ram)
-            x = static_cast<uint8_t>(g_random());
-        for (auto &x : g_disk)
-            x = static_cast<uint8_t>(g_random());
+        fill_random(g_ram.data(), g_ram.size());
+        fill_random(g_disk, sizeof(g_disk));
         g_request = &b;
         g_neighbours.clear();
         g_neighbour_value.clear();
@@ -378,8 +524,8 @@ int main() {
         done.action = completed;
         g_status = kIOReturnError;
         g_moved = 0u;
-        CHECK(blk_doAsyncReadWrite(nullptr, reinterpret_cast<IOMemoryDescriptor *>(&b), block,
-                                   b.length / 512u, nullptr, &done) == kIOReturnSuccess);
+        CHECK(blk_doAsyncReadWrite(nullptr, reinterpret_cast<IOMemoryDescriptor *>(&b), block, nblks, nullptr,
+                                   &done) == kIOReturnSuccess);
         CHECK(g_status == kIOReturnSuccess && g_moved == b.length);
         CHECK(!g_own);
         for (const auto &c : g_drive.slot)
@@ -388,24 +534,49 @@ int main() {
 
         bool same = true;
         for (uint64_t i = 0; i < b.length; ++i)
-            same &=
-                write ? g_disk[block * 512u + i] == data[i] : cpu_read(b.at(i)) == before[block * 512u + i];
+            same &= write ? g_disk[block * sb + i] == data[i] : cpu_read(b.at(i)) == before[block * sb + i];
         CHECK(same);
         same = true;
         for (const auto &[at, v] : g_neighbour_value)
             same &= cpu_read(at) == v;
         CHECK(same);
         if (write) {
-            std::memcpy(&before[block * 512u], data.data(), b.length);
+            std::memcpy(&before[block * sb], data.data(), b.length);
             ++writes;
         } else {
             ++reads;
         }
+        if (use_4k_sec)
+            ++sec4k;
+        else
+            ++sec512;
         CHECK(!std::memcmp(before.data(), g_disk, kDiskBytes)); /* nothing else on the disk changed */
     }
     CHECK(reads > 1000u && writes > 1000u && edges > 1000u && g_retries > 1000u && g_bounced > 100u);
-    if (g_failures) return 1;
-    std::printf("nvme cache: OK, %u reads, %u writes, %u with shared lines, %u retries, %u bounced\n", reads,
-                writes, edges, g_retries, g_bounced);
-    return 0;
+    CHECK(sec512 > 1000u && sec4k > 1000u);
+    if (!zeromap) {
+        CHECK(g_map_calls > 1000u && g_ptovirt_calls == 0u && g_phys_cache_ops == 0u &&
+              g_drive.fast_4k_hits == 0u);
+    } else if (!fast_4k) {
+        CHECK(g_map_calls == 0u && g_ptovirt_calls > 1000u && g_phys_cache_ops > 1000u &&
+              g_drive.fast_4k_hits == 0u);
+    } else {
+        CHECK(g_map_calls == 0u && g_ptovirt_calls > 1000u && g_phys_cache_ops > 1000u &&
+              g_drive.fast_4k_hits > 100u);
+    }
+    if (!g_failures) {
+        std::printf("nvme cache (%s): OK, %u reads, %u writes, %u 512B, %u 4K, %u shared lines, %u retries, "
+                    "%u bounced, %llu fast4k\n",
+                    mode, reads, writes, sec512, sec4k, edges, g_retries, g_bounced,
+                    static_cast<unsigned long long>(g_drive.fast_4k_hits));
+    }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    const char *only = argc > 1 ? argv[1] : nullptr;
+    if (!only || std::strcmp(only, "mapped") == 0) run_mode("mapped", false, false);
+    if (!g_failures && (!only || std::strcmp(only, "zeromap") == 0)) run_mode("zeromap", true, false);
+    if (!g_failures && (!only || std::strcmp(only, "fast4k") == 0)) run_mode("fast4k", true, true);
+    return g_failures ? 1 : 0;
 }

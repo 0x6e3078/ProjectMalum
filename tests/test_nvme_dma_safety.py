@@ -31,11 +31,6 @@ class TestNvmeDmaSafety(unittest.TestCase):
         nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
         types = nvme[nvme.index("/* NVMe Controller Registers (BAR0) */"):
                      nvme.index("/* Host memory buffer chunks stay allocated")]
-        constants = [
-            "inline constexpr uint32_t kPcieStatusPhylinkup",
-            "inline constexpr uint32_t kPcieStatusDlActive",
-            "inline constexpr uint32_t kPciBusMaster",
-        ]
         parts = [
             "inline bool driver_online(",
             "inline uint32_t read_le32(",
