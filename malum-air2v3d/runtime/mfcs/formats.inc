@@ -19,10 +19,10 @@ enum fmt_id {
     F_RG16UN,
     F_R16UN,
     F_RGB10A2,
-    F_GBGR422,   /* MTLPixelFormatGBGR422 (240): bytes Y'0 Cb Y'1 Cr ('yuvs'); read-only */
-    F_BGRG422,   /* MTLPixelFormatBGRG422 (241): bytes Cb Y'0 Cr Y'1 ('2vuy'); read-only */
+    F_GBGR422, /* MTLPixelFormatGBGR422 (240): bytes Y'0 Cb Y'1 Cr ('yuvs'); read-only */
+    F_BGRG422, /* MTLPixelFormatBGRG422 (241): bytes Cb Y'0 Cr Y'1 ('2vuy'); read-only */
     /* Adopted from Pectin MIT commit e4f069e2 (Cosmo/pectin). */
-    F_X420,      /* MTLPixelFormatRGB10_420_2P (543): raw 'x420' values, Cb Cr plane bound as level 1; read-only */
+    F_X420, /* MTLPixelFormatRGB10_420_2P (543): raw 'x420' values, Cb Cr plane bound as level 1; read-only */
     F_R32UI,     /* MTLPixelFormatR32Uint (53): written (VideoToolbox packs 4 Y' or 2 CbCr per texel) */
     F_D32F,      /* MTLPixelFormatDepth32Float (252): read and sampled as (d, d, d, 1); not written */
     F_D16,       /* MTLPixelFormatDepth16Unorm (250) */

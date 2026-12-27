@@ -943,8 +943,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
         rp_foreign_wait(NULL); /* runs as a v1 job */
     else if (sub->prefer_userspace_sync)
         rp_foreign_wait(sub);
-    const struct mf_bo *target =
-        ps->job.rt[0].resolve.bo ? ps->job.rt[0].resolve.bo : ps->job.rt[0].surf.bo;
+    const struct mf_bo *target = ps->job.rt[0].resolve.bo ? ps->job.rt[0].resolve.bo : ps->job.rt[0].surf.bo;
     const bool tracked =
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
                              ps->output.handle == target->handle);

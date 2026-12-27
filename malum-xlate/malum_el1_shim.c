@@ -194,7 +194,7 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
-#define TRAP_ABI_T1_LOGS 4u  /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
+#define TRAP_ABI_T1_LOGS 4u /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
 #define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u

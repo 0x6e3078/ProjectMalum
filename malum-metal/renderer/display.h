@@ -29,7 +29,8 @@ static inline bool malum_display_mode(mach_port_t connection, unsigned index, Ma
         if (!info[i] || info[i] > UINT32_MAX) return false;
     // The scanout target holds one BGRA8 or BGR10A2 word per pixel, possibly with row padding.
     if (info[3] < 4 * info[1] || info[4] < info[3] * info[2]) return false;
-    *mode = (MalumDisplayMode){info[0], info[1], info[2], info[3], info[4], count == 6 ? (uint32_t)info[5] : 0u};
+    *mode =
+        (MalumDisplayMode){info[0], info[1], info[2], info[3], info[4], count == 6 ? (uint32_t)info[5] : 0u};
     return true;
 }
 

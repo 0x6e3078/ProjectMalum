@@ -9,26 +9,35 @@
  * Ported from Pectin (github.com/Cosmo/pectin, 0235b232, 6932d9a9) by Cosmo; MIT license. */
 static inline void malum_block_dims(size_t format, size_t *bw, size_t *bh) {
     static const uint8_t astc[14][2] = {
-        { 4, 4 },  { 5, 4 },  { 5, 5 },  { 6, 5 },   { 6, 6 },   { 8, 5 },   { 8, 6 },
-        { 8, 8 },  { 10, 5 }, { 10, 6 }, { 10, 8 },  { 10, 10 }, { 12, 10 }, { 12, 12 },
+        {4, 4}, {5, 4},  {5, 5},  {6, 5},  {6, 6},   {8, 5},   {8, 6},
+        {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
     };
     if ((format >= 130 && format <= 135) || (format >= 140 && format <= 143) ||
         (format >= 150 && format <= 153) || (format >= 170 && format <= 183)) {
-        *bw = 4; *bh = 4; return;
+        *bw = 4;
+        *bh = 4;
+        return;
     }
     if (format >= 160 && format <= 167) {
         /* PVRTC 2bpp (even: 8x4) and 4bpp (odd: 4x4) */
-        *bw = (format & 1u) ? 4 : 8; *bh = 4; return;
+        *bw = (format & 1u) ? 4 : 8;
+        *bh = 4;
+        return;
     }
     if (format >= 186 && format <= 200 && format != 191) {
         const size_t idx = (format < 191) ? (format - 186) : (format - 187);
-        *bw = astc[idx][0]; *bh = astc[idx][1]; return;
+        *bw = astc[idx][0];
+        *bh = astc[idx][1];
+        return;
     }
     if (format >= 204 && format <= 218 && format != 209) {
         const size_t idx = (format < 209) ? (format - 204) : (format - 205);
-        *bw = astc[idx][0]; *bh = astc[idx][1]; return;
+        *bw = astc[idx][0];
+        *bh = astc[idx][1];
+        return;
     }
-    *bw = 1; *bh = 1;
+    *bw = 1;
+    *bh = 1;
 }
 
 /* Compressed pixel formats wired end-to-end through mfcs/formats.inc, texture_tmu.inc, and mfv3d_job.c.

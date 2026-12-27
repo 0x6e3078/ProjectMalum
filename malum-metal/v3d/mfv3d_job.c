@@ -711,11 +711,10 @@ static inline bool mf_f32_eq(float a, float b) {
     return memcmp(&a, &b, sizeof(float)) == 0;
 }
 
-static inline uint32_t mf_pack_blend_key(uint8_t m_rgb, uint8_t s_rgb, uint8_t d_rgb,
-                                         uint8_t m_a, uint8_t s_a, uint8_t d_a) {
-    return ((uint32_t)(m_rgb & 0xfu)) | ((uint32_t)(s_rgb & 0x1fu) << 4) |
-           ((uint32_t)(d_rgb & 0x1fu) << 9) | ((uint32_t)(m_a & 0xfu) << 14) |
-           ((uint32_t)(s_a & 0x1fu) << 18) | ((uint32_t)(d_a & 0x1fu) << 23);
+static inline uint32_t mf_pack_blend_key(uint8_t m_rgb, uint8_t s_rgb, uint8_t d_rgb, uint8_t m_a,
+                                         uint8_t s_a, uint8_t d_a) {
+    return ((uint32_t)(m_rgb & 0xfu)) | ((uint32_t)(s_rgb & 0x1fu) << 4) | ((uint32_t)(d_rgb & 0x1fu) << 9) |
+           ((uint32_t)(m_a & 0xfu) << 14) | ((uint32_t)(s_a & 0x1fu) << 18) | ((uint32_t)(d_a & 0x1fu) << 23);
 }
 
 static void mf_job_update_ez_state(struct mf_job *job, const struct mf_draw *draw,
@@ -727,8 +726,7 @@ static void mf_job_update_ez_state(struct mf_job *job, const struct mf_draw *dra
     else if (draw->depth_func == MF_COMPARE_GREATER || draw->depth_func == MF_COMPARE_GEQUAL)
         dir = MF_EZ_GT_GE;
 
-    const bool disables_ez = (dir == MF_EZ_DISABLED) ||
-                             (fs && (fs->writes_z || fs->disable_ez)) ||
+    const bool disables_ez = (dir == MF_EZ_DISABLED) || (fs && (fs->writes_z || fs->disable_ez)) ||
                              (draw->stencil_enable && draw->depth_write);
     if (disables_ez) {
         if (draw->depth_write) job->ez_state = MF_EZ_DISABLED;
@@ -808,17 +806,15 @@ static bool job_begin_cfg(struct mf_device *dev, struct mf_job *job, struct mf_j
     const uint32_t rt_max_bpp = tile_cfg ? tile_cfg[1] : max_bpp;
     const uint32_t rt_total_bpp = tile_cfg ? tile_cfg[2] : total_bpp;
     const bool is_msaa = tile_cfg ? (tile_cfg[3] != 0) : false;
-    v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, is_msaa, false,
-                         &job->tile_w, &job->tile_h);
+    v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, is_msaa, false, &job->tile_w,
+                         &job->tile_h);
     /* V3D 7.1 non-MSAA TLB double-buffering halves tile area (64x64 -> 64x32,
      * 64x32 -> 32x32) to overlap Tile N store/load with Tile N+1 shading.
      * Guard on !is_msaa, rt_count <= 2, and base tile area >= 64*32 so idx + 1
      * never overflows Mesa's tile_sizes[] table or drops below 32x32 on MRT/128bpp. */
-    if (!is_msaa && !mf_no_tlb_db() && rt_count <= 2 &&
-        (uint64_t)job->tile_w * job->tile_h >= 64u * 32u) {
+    if (!is_msaa && !mf_no_tlb_db() && rt_count <= 2 && (uint64_t)job->tile_w * job->tile_h >= 64u * 32u) {
         uint32_t db_w = 0, db_h = 0;
-        v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, false, true,
-                             &db_w, &db_h);
+        v3d_choose_tile_size(dev->devinfo, rt_count, rt_max_bpp, rt_total_bpp, false, true, &db_w, &db_h);
         if (db_w >= 32 && db_h >= 32) {
             job->double_buffer = true;
             job->tile_w = db_w;
@@ -1203,7 +1199,7 @@ static void pack_texture_state(struct mf_cl *cl, const struct mf_texture_binding
         case MF_FORMAT_EAC_RG11_SNORM:
             tex.texture_type = TEXTURE_DATA_FORMAT_SIGNED_RG11_EAC;
             break;
-    case MF_FORMAT_RGB9E5:
+        case MF_FORMAT_RGB9E5:
             tex.texture_type = TEXTURE_DATA_FORMAT_RGB9_E5;
             break;
         case MF_FORMAT_R8_SNORM:
@@ -1709,13 +1705,13 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         for (uint32_t i = 0; i < job->nrt; i++)
             cfg_blend |= draw->rt[i].blend;
     }
-    const uint32_t cfg_key =
-        ((uint32_t)cfg_fwd) | ((uint32_t)cfg_rev << 1) | ((uint32_t)draw->front_ccw << 2) |
-        ((uint32_t)draw->provoking_first << 3) | ((uint32_t)draw->wireframe << 4) |
-        ((uint32_t)draw->depth_clamp << 5) | ((uint32_t)draw->depth_bias_enable << 6) |
-        (((uint32_t)cfg_dfunc & 0x7u) << 7) | ((uint32_t)cfg_zupd << 10) |
-        ((uint32_t)draw->depth_bounds_enable << 11) | ((uint32_t)draw->stencil_enable << 12) |
-        ((uint32_t)job->msaa << 13) | ((uint32_t)cfg_blend << 14);
+    const uint32_t cfg_key = ((uint32_t)cfg_fwd) | ((uint32_t)cfg_rev << 1) |
+                             ((uint32_t)draw->front_ccw << 2) | ((uint32_t)draw->provoking_first << 3) |
+                             ((uint32_t)draw->wireframe << 4) | ((uint32_t)draw->depth_clamp << 5) |
+                             ((uint32_t)draw->depth_bias_enable << 6) | (((uint32_t)cfg_dfunc & 0x7u) << 7) |
+                             ((uint32_t)cfg_zupd << 10) | ((uint32_t)draw->depth_bounds_enable << 11) |
+                             ((uint32_t)draw->stencil_enable << 12) | ((uint32_t)job->msaa << 13) |
+                             ((uint32_t)cfg_blend << 14);
     if (!bc_valid || bc->cfg_bits_key != cfg_key) {
         mf_cl_emit(bcl, CFG_BITS, cfg) {
             /* culling is for triangles, but V3D drops points and lines too without this bit */
@@ -1745,8 +1741,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         uint8_t sf_raw[16] = {0}, sb_raw[16] = {0};
         _Static_assert(sizeof(struct mf_stencil_face) <= sizeof(sf_raw), "stencil face fits cache");
         memcpy(sf_raw, &draw->stencil_front, sizeof(struct mf_stencil_face));
-        if (draw->stencil_two_sided)
-            memcpy(sb_raw, &draw->stencil_back, sizeof(struct mf_stencil_face));
+        if (draw->stencil_two_sided) memcpy(sb_raw, &draw->stencil_back, sizeof(struct mf_stencil_face));
         const bool stencil_same =
             bc_valid && bc->stencil_valid && bc->stencil_two_sided == draw->stencil_two_sided &&
             memcmp(bc->stencil_front_raw, sf_raw, sizeof(struct mf_stencil_face)) == 0 &&
@@ -1796,8 +1791,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         for (uint32_t i = 0; i < job->nrt; i++) {
             if (!draw->rt[i].blend) continue;
             const struct mf_draw_rt *r = &draw->rt[i];
-            const uint32_t bkey = mf_pack_blend_key(r->mode_rgb, r->src_rgb, r->dst_rgb,
-                                                    r->mode_a, r->src_a, r->dst_a) | (1u << 31);
+            const uint32_t bkey =
+                mf_pack_blend_key(r->mode_rgb, r->src_rgb, r->dst_rgb, r->mode_a, r->src_a, r->dst_a) |
+                (1u << 31);
             if (!bc_valid || bc->blend_cfg[i] != bkey) {
                 mf_cl_emit(bcl, BLEND_CFG, b) {
                     b.render_target_mask = 1u << i;
@@ -1813,11 +1809,12 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         }
         if (blend_mask && draw->has_blend_color) {
             const uint16_t f16[4] = {
-                f32_to_f16(draw->blend_color[0]), f32_to_f16(draw->blend_color[1]),
-                f32_to_f16(draw->blend_color[2]), f32_to_f16(draw->blend_color[3]),
+                f32_to_f16(draw->blend_color[0]),
+                f32_to_f16(draw->blend_color[1]),
+                f32_to_f16(draw->blend_color[2]),
+                f32_to_f16(draw->blend_color[3]),
             };
-            if (!bc_valid || !bc->blend_color_valid ||
-                memcmp(bc->blend_color_f16, f16, sizeof(f16)) != 0) {
+            if (!bc_valid || !bc->blend_color_valid || memcmp(bc->blend_color_f16, f16, sizeof(f16)) != 0) {
                 mf_cl_emit(bcl, BLEND_CONSTANT_COLOR, color) {
                     color.red_f16 = f16[0];
                     color.green_f16 = f16[1];
@@ -1903,15 +1900,18 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     }
     {
         _Static_assert(sizeof(fsd->flat_shade_flags) <= sizeof(bc->flat_flags), "flat flags fit cache");
-        _Static_assert(sizeof(fsd->noperspective_flags) <= sizeof(bc->nopersp_flags), "nopersp flags fit cache");
+        _Static_assert(sizeof(fsd->noperspective_flags) <= sizeof(bc->nopersp_flags),
+                       "nopersp flags fit cache");
         _Static_assert(sizeof(fsd->centroid_flags) <= sizeof(bc->centroid_flags), "centroid flags fit cache");
         if (!bc_valid || memcmp(bc->flat_flags, fsd->flat_shade_flags, sizeof(fsd->flat_shade_flags)) != 0) {
             if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->flat_shade_flags), fsd->flat_shade_flags, emit_flat_cb))
                 mf_cl_emit(bcl, ZERO_ALL_FLAT_SHADE_FLAGS, f);
             memcpy(bc->flat_flags, fsd->flat_shade_flags, sizeof(fsd->flat_shade_flags));
         }
-        if (!bc_valid || memcmp(bc->nopersp_flags, fsd->noperspective_flags, sizeof(fsd->noperspective_flags)) != 0) {
-            if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->noperspective_flags), fsd->noperspective_flags, emit_nopersp_cb))
+        if (!bc_valid ||
+            memcmp(bc->nopersp_flags, fsd->noperspective_flags, sizeof(fsd->noperspective_flags)) != 0) {
+            if (!emit_var_flags(bcl, ARRAY_SIZE(fsd->noperspective_flags), fsd->noperspective_flags,
+                                emit_nopersp_cb))
                 mf_cl_emit(bcl, ZERO_ALL_NON_PERSPECTIVE_FLAGS, f);
             memcpy(bc->nopersp_flags, fsd->noperspective_flags, sizeof(fsd->noperspective_flags));
         }
@@ -1961,8 +1961,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
                                     .ty = dc.vp_translate[1]};
     /* CRITICAL: Only deduplicate CLIP_WINDOW when !job->bin_window so apply_bin_window()
      * can rewrite every draw's clip packet offset cleanly. */
-    if (job->bin_window || !bc_valid || !bc->clip_valid ||
-        bc->clip_x0 != x0 || bc->clip_y0 != y0 || bc->clip_x1 != x1 || bc->clip_y1 != y1) {
+    if (job->bin_window || !bc_valid || !bc->clip_valid || bc->clip_x0 != x0 || bc->clip_y0 != y0 ||
+        bc->clip_x1 != x1 || bc->clip_y1 != y1) {
         if (rec) rec->clip_at = mf_cl_offset(bcl);
         mf_cl_emit(bcl, CLIP_WINDOW, clip) {
             clip.clip_window_left_pixel_coordinate = x0;
@@ -2005,8 +2005,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
         }
     }
     /* CRITICAL: Only deduplicate VIEWPORT_OFFSET when !job->bin_window. */
-    if (job->bin_window || !bc_valid || !bc->vp_offset_valid ||
-        !mf_f32_eq(bc->vp_tx, dc.vp_translate[0]) || !mf_f32_eq(bc->vp_ty, dc.vp_translate[1])) {
+    if (job->bin_window || !bc_valid || !bc->vp_offset_valid || !mf_f32_eq(bc->vp_tx, dc.vp_translate[0]) ||
+        !mf_f32_eq(bc->vp_ty, dc.vp_translate[1])) {
         if (rec) rec->vp_at = mf_cl_offset(bcl);
         mf_cl_emit(bcl, VIEWPORT_OFFSET, vp) {
             set_viewport_offset(&vp, dc.vp_translate[0], dc.vp_translate[1]);
@@ -2597,8 +2597,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         a->bo->offset != b->bo->offset || a->offset != b->offset || a->format != b->format ||
         a->tiling != b->tiling || a->stride != b->stride || dst->width != src->width ||
         dst->height != src->height || src->win_x || src->win_y || dst->win_x || dst->win_y ||
-        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h ||
-        dst->double_buffer != src->double_buffer)
+        dst->tile_w != src->tile_w || dst->tile_h != src->tile_h || dst->double_buffer != src->double_buffer)
         return false;
     const uint32_t bytes = mf_cl_offset(&src->bcl) - src->draws_at;
     if (!src->draw_count) return true;
@@ -2865,15 +2864,12 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     * ZS_CLEAR_VALUES the last. */
     const bool zs_needs_load = job->zs[0].load || job->zs[1].load;
     const bool zs_needs_store = job->zs[0].store || job->zs[1].store;
-    const bool ez_ok = job->has_zs && !mf_no_early_z() &&
-                       job->ez_state != MF_EZ_DISABLED &&
+    const bool ez_ok = job->has_zs && !mf_no_early_z() && job->ez_state != MF_EZ_DISABLED &&
                        job->first_ez_state != MF_EZ_UNDECIDED;
     mf_cl_emit(rcl, TILE_RENDERING_MODE_CFG_COMMON, config) {
         config.early_z_disable = !ez_ok;
         config.early_z_test_and_update_direction =
-            (job->first_ez_state == MF_EZ_GT_GE)
-                ? EARLY_Z_DIRECTION_GT_GE
-                : EARLY_Z_DIRECTION_LT_LE;
+            (job->first_ez_state == MF_EZ_GT_GE) ? EARLY_Z_DIRECTION_GT_GE : EARLY_Z_DIRECTION_LT_LE;
         config.depth_buffer_disable = !job->has_zs && !job->counted;
         if (job->has_zs) {
             config.internal_depth_type = internal_depth_type(job->zs_format);
@@ -2942,8 +2938,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         const bool is_f16 = ten_bits || (job->has_color && job->color.format == MF_FORMAT_RGBA16F);
         if (ten_bits)
             rt_clear_words(job->color.format,
-                           (const double[4]){job->clear_color[0], job->clear_color[1],
-                                             job->clear_color[2], job->clear_color[3]},
+                           (const double[4]){job->clear_color[0], job->clear_color[1], job->clear_color[2],
+                                             job->clear_color[3]},
                            clear_words);
         else if (!is_f16)
             pack_clear_color_rgba8(job->clear_color, clear_words);

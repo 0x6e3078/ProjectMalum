@@ -164,7 +164,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             const BOOL dstGpuOnly = (dst->_rvNoMap && !dst->_contents) ? YES : NO;
             rv_set_cleaning();
             const BOOL cleanSrc = (tfuTakes || rv_off_word("cleanonce")) ? YES : NO;
-            const BOOL cleanDst = ((!tfuTakes && rv_off_word("cleanonce")) || (tfuTakes && !dstGpuOnly)) ? YES : NO;
+            const BOOL cleanDst =
+                ((!tfuTakes && rv_off_word("cleanonce")) || (tfuTakes && !dstGpuOnly)) ? YES : NO;
             /* Flush passmerge-kept passes before queueing TFU2, and retire any in-flight pass on a BO
              * we are about to clean in userspace so mfcs_clean cannot race an active GPU write. */
             mfrp_wait_queued_access(src->_boHandle, 0u, cleanSrc ? 1 : 0);

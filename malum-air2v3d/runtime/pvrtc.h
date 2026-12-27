@@ -17,8 +17,8 @@ typedef unsigned int uint;
 #endif
 
 typedef struct {
-    uint columns, rows, pitch;   /* blocks; words from one row of blocks in memory to the next */
-    uint wide;                   /* 1: 8 x 4 texels */
+    uint columns, rows, pitch; /* blocks; words from one row of blocks in memory to the next */
+    uint wide;                 /* 1: 8 x 4 texels */
 } PvrtcImage;
 
 /* The first word of the block at (x, y), which wraps around the image. y has the lower bits of the Morton order. */
@@ -74,14 +74,15 @@ static inline uint pvrtc_texel(PVRTC_BLOCKS blocks, PvrtcImage m, uint x, uint y
     const uint width = m.wide ? 8u : 4u, shift = m.wide ? 3u : 2u;
     const uint px = x + m.columns * width - width / 2u, py = y + m.rows * 4u - 2u;
     const uint fx = px & (width - 1u), fy = py & 3u;
-    uint sum[2][4] = { { 0u, 0u, 0u, 0u }, { 0u, 0u, 0u, 0u } };
+    uint sum[2][4] = {{0u, 0u, 0u, 0u}, {0u, 0u, 0u, 0u}};
     for (uint i = 0u; i < 4u; ++i) {
         const uint weight = (i & 1u ? fx : width - fx) * (i & 2u ? fy : 4u - fy);
         const uint word = blocks[pvrtc_at(m, (px >> shift) + (i & 1u), (py >> 2) + (i >> 1)) + 1u];
         for (uint second = 0u; second < 2u; ++second) {
             uint c[4];
             pvrtc_colour(word, second, c);
-            for (uint k = 0u; k < 4u; ++k) sum[second][k] += c[k] * weight;
+            for (uint k = 0u; k < 4u; ++k)
+                sum[second][k] += c[k] * weight;
         }
     }
 
@@ -91,9 +92,12 @@ static inline uint pvrtc_texel(PVRTC_BLOCKS blocks, PvrtcImage m, uint x, uint y
         how = pvrtc_modulation(blocks, m, x, y);
     } else {
         const uint w = m.columns * 8u, h = m.rows * 4u;
-        const uint across = pvrtc_modulation(blocks, m, x + w - 1u, y) + pvrtc_modulation(blocks, m, x + 1u, y);
+        const uint across =
+            pvrtc_modulation(blocks, m, x + w - 1u, y) + pvrtc_modulation(blocks, m, x + 1u, y);
         const uint down = pvrtc_modulation(blocks, m, x, y + h - 1u) + pvrtc_modulation(blocks, m, x, y + 1u);
-        how = !(bits & 1u) ? (across + down + 2u) >> 2 : bits >> 20 & 1u ? (down + 1u) >> 1 : (across + 1u) >> 1;
+        how = !(bits & 1u)      ? (across + down + 2u) >> 2
+              : bits >> 20 & 1u ? (down + 1u) >> 1
+                                : (across + 1u) >> 1;
     }
     uint texel = 0u;
     for (uint k = 0u; k < 4u; ++k) {

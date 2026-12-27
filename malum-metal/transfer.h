@@ -162,9 +162,8 @@ static inline int malum_plane_byte_span(size_t level_offset, size_t lp, size_t l
         const size_t row_pitch = lp / 2;
         if (!row_pitch) return 0;
         size_t end = start;
-        if (!malum_advance(&end, slice_count - 1, img_bytes) ||
-            !malum_advance(&end, y + height, row_pitch) || !malum_advance(&start, y, row_pitch) ||
-            end <= start)
+        if (!malum_advance(&end, slice_count - 1, img_bytes) || !malum_advance(&end, y + height, row_pitch) ||
+            !malum_advance(&start, y, row_pitch) || end <= start)
             return 0;
         *offset = start;
         *bytes = end - start;
@@ -175,8 +174,7 @@ static inline int malum_plane_byte_span(size_t level_offset, size_t lp, size_t l
         const size_t s8_bytes = is_d32s8 ? (img_bytes - s8_off) : img_bytes;
         if (!s8_bytes) return 0;
         size_t end = start;
-        if (!malum_advance(&start, 1, s8_off) ||
-            !malum_advance(&end, slice_count - 1, img_bytes) ||
+        if (!malum_advance(&start, 1, s8_off) || !malum_advance(&end, slice_count - 1, img_bytes) ||
             !malum_advance(&end, 1, s8_off) || !malum_advance(&end, 1, s8_bytes) || end <= start)
             return 0;
         *offset = start;

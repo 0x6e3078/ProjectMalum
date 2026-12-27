@@ -177,9 +177,9 @@ static nir_def *fetch_x420(nir_builder *b, const struct lower_ctx *lc, unsigned 
         for (int i = 0; i < 2; i++) {
             nir_def *w = tex_mem_load(b, lc, 1, t, nir_iadd(b, row, nir_ishl_imm(b, at[0][i], 2)), 4);
             for (int k = 0; k < 2; k++)
-                sum[k] = nir_iadd(
-                    b, sum[k],
-                    nir_imul_imm(b, nir_ubitfield_extract_imm(b, w, 16 * k + 6, 10), (i ? 1 : 3) * (j ? 1 : 3)));
+                sum[k] = nir_iadd(b, sum[k],
+                                  nir_imul_imm(b, nir_ubitfield_extract_imm(b, w, 16 * k + 6, 10),
+                                               (i ? 1 : 3) * (j ? 1 : 3)));
         }
     }
     return nir_vec4(b, nir_fmul_imm(b, nir_u2f32(b, sum[1]), 1.0 / (16 * 1023)),

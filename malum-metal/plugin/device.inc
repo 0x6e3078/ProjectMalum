@@ -88,14 +88,18 @@ static id rv_addon_device(const char *symbol, mach_port_t port) {
 static void rv_hdr_videos_on_gpu(void) {
     static int done;
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
-    const char *(*option)(unsigned) = (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugOptionEnvVariableName");
-    const char *(*value)(unsigned) = (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugValueEnvVariableName");
-    void (*setOption)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugOption");
+    const char *(*option)(unsigned) =
+        (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugOptionEnvVariableName");
+    const char *(*value)(unsigned) =
+        (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugValueEnvVariableName");
+    void (*setOption)(unsigned, unsigned) =
+        (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugOption");
     void (*setValue)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugValue");
     if (!option || !value || !setOption || !setValue) return;
     const unsigned forced = 62, which = 65, gpu = 2;
     const char *a = option(forced), *b = value(which);
-    if (!a || strcmp(a, "CA_FORCE_PREFERRED_TONEMAP_ACCELERATOR") || !b || strcmp(b, "CA_PREFERRED_TONEMAP_ACCELERATOR")) {
+    if (!a || strcmp(a, "CA_FORCE_PREFERRED_TONEMAP_ACCELERATOR") || !b ||
+        strcmp(b, "CA_PREFERRED_TONEMAP_ACCELERATOR")) {
         malum_public_log("QuartzCore has no setting for HDR videos on the GPU");
         return;
     }

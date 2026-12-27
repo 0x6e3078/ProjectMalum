@@ -792,7 +792,8 @@ static nir_def *fetch(nir_builder *b, unsigned t, unsigned fmt, nir_def *x, nir_
         for (int i = 0; i < 3; i++)
             c[i] = nir_fmul_imm(b, nir_u2f32(b, nir_iand_imm(b, nir_ushr_imm(b, w, 20 - 10 * i), 0x3ff)),
                                 1.0 / 1023.0);
-        return nir_vec4(b, c[0], c[1], c[2], nir_fmul_imm(b, nir_u2f32(b, nir_ushr_imm(b, w, 30)), 1.0 / 3.0));
+        return nir_vec4(b, c[0], c[1], c[2],
+                        nir_fmul_imm(b, nir_u2f32(b, nir_ushr_imm(b, w, 30)), 1.0 / 3.0));
     }
     if (fmt == MFWS_FMT_XR10)
         return xr10_decode(b, ubo_load(b, 1, 2 + t, nir_iadd(b, row, nir_ishl_imm(b, x, 2))));
@@ -3724,13 +3725,12 @@ static int draw_locked(const struct mfws_draw *d) {
         return decline("sdf-out-target", d);
     if (d->blend == MFWS_BLEND_SDFU && n.op != MFWS_OP_SDF_OUT) return decline("sdfu-op", d);
     const bool hdr10 = dfmt == MFWS_FMT_BGR10A2;
-    if (hdr10 && (n.op != MFWS_OP_COPY_CLAMP || d->blend != MFWS_BLEND_NONE))
-        return decline("hdr10-op", d);
+    if (hdr10 && (n.op != MFWS_OP_COPY_CLAMP || d->blend != MFWS_BLEND_NONE)) return decline("hdr10-op", d);
     const uint32_t dbpp = f16 ? 8u : 4u;
     if (!d->dst.handle || !d->dst.va ||
-        (dfmt != MFWS_FMT_BGRA8 && dfmt != MFWS_FMT_RGBA8 && !xr && !f16 && !hdr10) ||
-        d->dst.bpp == 1 || d->dst.width > 8192 || d->dst.height > 8192 ||
-        d->dst.pitch < d->dst.width * dbpp || (d->dst.bo_offset & 3u) != 0 ||
+        (dfmt != MFWS_FMT_BGRA8 && dfmt != MFWS_FMT_RGBA8 && !xr && !f16 && !hdr10) || d->dst.bpp == 1 ||
+        d->dst.width > 8192 || d->dst.height > 8192 || d->dst.pitch < d->dst.width * dbpp ||
+        (d->dst.bo_offset & 3u) != 0 ||
         (uint64_t)d->dst.bo_offset + (uint64_t)d->dst.pitch * d->dst.height > d->dst.len ||
         (xr2p &&
          (d->dst.alpha_pitch < d->dst.width || (uint64_t)d->dst.bo_offset + (uint64_t)d->dst.alpha_off +

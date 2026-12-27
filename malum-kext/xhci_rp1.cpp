@@ -1929,16 +1929,15 @@ bool start_controller_interrupt(XhciController &hc, uint64_t rp1_bar1, bool use_
         }
     }
 
-fail_cleanup:
-    {
-        platform::ScopedIoLock guard(hc.lock);
-        snap_regs();
-        if (hc.online) {
-            ir_wr32(hc, kIrIman, kIrImanIp);
-            ir_wr32(hc, kIrImod, kIrImodDefault);
-            (void)ir_rd32(hc, kIrIman);
-        }
+fail_cleanup: {
+    platform::ScopedIoLock guard(hc.lock);
+    snap_regs();
+    if (hc.online) {
+        ir_wr32(hc, kIrIman, kIrImanIp);
+        ir_wr32(hc, kIrImod, kIrImodDefault);
+        (void)ir_rd32(hc, kIrIman);
     }
+}
     if (enabled) (void)kpi_IOService_disableInterrupt(nub, static_cast<int>(vector));
     if (registered) (void)kpi_IOService_unregisterInterrupt(nub, static_cast<int>(vector));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));

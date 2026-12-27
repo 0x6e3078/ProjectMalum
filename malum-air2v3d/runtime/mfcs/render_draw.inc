@@ -516,69 +516,66 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         const uint32_t cur_bv = (uint32_t)dr->base_vertex;
         const uint32_t cur_sb = stencil_bit > 0 ? (uint32_t)stencil_bit : 0u;
         const bool can_reuse_param =
-            !ps->param_ubo_dirty && ps->last_param_ubo_bo &&
-            ps->last_param_bytes == pbytes &&
-            ps->last_param_base_vertex == cur_bv &&
-            ps->last_param_stencil_bit == cur_sb &&
-            ps->last_param_mip_used == v->mip_used &&
-            st->vs.tex_gen != 0 && st->fs.tex_gen != 0 &&
-            ps->last_param_vs_tex_gen == st->vs.tex_gen &&
-            ps->last_param_fs_tex_gen == st->fs.tex_gen;
+            !ps->param_ubo_dirty && ps->last_param_ubo_bo && ps->last_param_bytes == pbytes &&
+            ps->last_param_base_vertex == cur_bv && ps->last_param_stencil_bit == cur_sb &&
+            ps->last_param_mip_used == v->mip_used && st->vs.tex_gen != 0 && st->fs.tex_gen != 0 &&
+            ps->last_param_vs_tex_gen == st->vs.tex_gen && ps->last_param_fs_tex_gen == st->fs.tex_gen;
         if (can_reuse_param) {
             ubos[MFCS_PARAM_UBO] = ps->last_param_ubo_bo;
             offs[MFCS_PARAM_UBO] = ps->last_param_ubo_off;
         } else {
-        struct mf_bo *tb;
-        uint32_t toff;
-        uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff); /* zeroed */
-        if (!pb) {
-            snprintf(err, err_size, "%s: out of memory", p->name);
-            goto out_free;
-        }
-        uint32_t *pw = (uint32_t *)pb;
-        pw[RP_PARAM_BASE_VERTEX / 4] = cur_bv;
-        pw[RP_PARAM_STENCIL_BIT / 4] = cur_sb;
-        for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
-            const struct mfcs_texture *vt = &st->vs.textures[t], *ft = &st->fs.textures[t];
-            pw[(PARAM_TEX + 16 * t) / 4 + 0] = vt->width;
-            pw[(PARAM_TEX + 16 * t) / 4 + 1] = vt->height;
-            pw[(PARAM_TEX + 16 * t) / 4 + 2] = tex_row(vt, 0);
-            pw[(PARAM_TEX + 16 * t) / 4 + 3] = vt->layers > 1 ? vt->layers : 1;
-            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 0] = ft->width;
-            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 1] = ft->height;
-            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 2] = tex_row(ft, 0);
-            pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 3] = ft->layers > 1 ? ft->layers : 1;
-        }
-        for (uint32_t sl = 0; sl < nslots; sl++) {
-            if (!(v->mip_used & (1u << sl))) continue;
-            const struct mfcs_texture *bt =
-                sl < MFCS_MAX_TEXTURES ? &st->fs.textures[sl] : &st->vs.textures[sl - MFCS_MAX_TEXTURES];
-            if (!bt->handle) continue; /* unbound: zeros (reads of it are zero) */
-            const uint32_t lvls =
-                bt->levels > 1 ? (bt->levels < MFCS_MAX_LEVELS ? bt->levels : MFCS_MAX_LEVELS) : 1;
-            uint32_t *mt = &pw[(RP_MIP_TABLE + sl * RP_MIP_SLOT_BYTES) / 4];
-            for (uint32_t l = 0; l < MFCS_MAX_LEVELS; l++) {
-                const uint32_t cl = l < lvls ? l : lvls - 1u;
-                mt[l * 4 + 0] = bt->width >> cl ? bt->width >> cl : 1;
-                mt[l * 4 + 1] = bt->height >> cl ? bt->height >> cl : 1;
-                mt[l * 4 + 2] = tex_row(bt, cl);
-                mt[l * 4 + 3] =
-                    cl == 0 ? 0
-                            : (bt->level_offset[cl] >= bt->offset ? bt->level_offset[cl] - bt->offset : 0);
+            struct mf_bo *tb;
+            uint32_t toff;
+            uint8_t *pb = rp_alloc(ps, pbytes, &tb, &toff); /* zeroed */
+            if (!pb) {
+                snprintf(err, err_size, "%s: out of memory", p->name);
+                goto out_free;
             }
-            mt[15 * 4] = lvls - 1u;
-        }
-        ubos[MFCS_PARAM_UBO] = tb;
-        offs[MFCS_PARAM_UBO] = toff;
-        ps->param_ubo_dirty = false;
-        ps->last_param_ubo_bo = tb;
-        ps->last_param_ubo_off = toff;
-        ps->last_param_bytes = pbytes;
-        ps->last_param_base_vertex = cur_bv;
-        ps->last_param_stencil_bit = cur_sb;
-        ps->last_param_mip_used = v->mip_used;
-        ps->last_param_vs_tex_gen = st->vs.tex_gen;
-        ps->last_param_fs_tex_gen = st->fs.tex_gen;
+            uint32_t *pw = (uint32_t *)pb;
+            pw[RP_PARAM_BASE_VERTEX / 4] = cur_bv;
+            pw[RP_PARAM_STENCIL_BIT / 4] = cur_sb;
+            for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
+                const struct mfcs_texture *vt = &st->vs.textures[t], *ft = &st->fs.textures[t];
+                pw[(PARAM_TEX + 16 * t) / 4 + 0] = vt->width;
+                pw[(PARAM_TEX + 16 * t) / 4 + 1] = vt->height;
+                pw[(PARAM_TEX + 16 * t) / 4 + 2] = tex_row(vt, 0);
+                pw[(PARAM_TEX + 16 * t) / 4 + 3] = vt->layers > 1 ? vt->layers : 1;
+                pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 0] = ft->width;
+                pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 1] = ft->height;
+                pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 2] = tex_row(ft, 0);
+                pw[(PARAM_TEX + 16 * (MFCS_MAX_TEXTURES + t)) / 4 + 3] = ft->layers > 1 ? ft->layers : 1;
+            }
+            for (uint32_t sl = 0; sl < nslots; sl++) {
+                if (!(v->mip_used & (1u << sl))) continue;
+                const struct mfcs_texture *bt =
+                    sl < MFCS_MAX_TEXTURES ? &st->fs.textures[sl] : &st->vs.textures[sl - MFCS_MAX_TEXTURES];
+                if (!bt->handle) continue; /* unbound: zeros (reads of it are zero) */
+                const uint32_t lvls =
+                    bt->levels > 1 ? (bt->levels < MFCS_MAX_LEVELS ? bt->levels : MFCS_MAX_LEVELS) : 1;
+                uint32_t *mt = &pw[(RP_MIP_TABLE + sl * RP_MIP_SLOT_BYTES) / 4];
+                for (uint32_t l = 0; l < MFCS_MAX_LEVELS; l++) {
+                    const uint32_t cl = l < lvls ? l : lvls - 1u;
+                    mt[l * 4 + 0] = bt->width >> cl ? bt->width >> cl : 1;
+                    mt[l * 4 + 1] = bt->height >> cl ? bt->height >> cl : 1;
+                    mt[l * 4 + 2] = tex_row(bt, cl);
+                    mt[l * 4 + 3] =
+                        cl == 0
+                            ? 0
+                            : (bt->level_offset[cl] >= bt->offset ? bt->level_offset[cl] - bt->offset : 0);
+                }
+                mt[15 * 4] = lvls - 1u;
+            }
+            ubos[MFCS_PARAM_UBO] = tb;
+            offs[MFCS_PARAM_UBO] = toff;
+            ps->param_ubo_dirty = false;
+            ps->last_param_ubo_bo = tb;
+            ps->last_param_ubo_off = toff;
+            ps->last_param_bytes = pbytes;
+            ps->last_param_base_vertex = cur_bv;
+            ps->last_param_stencil_bit = cur_sb;
+            ps->last_param_mip_used = v->mip_used;
+            ps->last_param_vs_tex_gen = st->vs.tex_gen;
+            ps->last_param_fs_tex_gen = st->fs.tex_gen;
         }
     }
     uint32_t copied = 0;
@@ -592,8 +589,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     }
     copied &= p->fs.tmu_tex_mask & ~key.raster_fragment_mask;
     if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
-        !rp_bind_stage(ps, p, &p->fs, &st->fs, 1, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs, "fragment",
-                       err, err_size))
+        !rp_bind_stage(ps, p, &p->fs, &st->fs, 1, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs,
+                       "fragment", err, err_size))
         goto out_free;
 
     struct mf_draw d;
@@ -797,8 +794,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
                 ps->job.bo_count + pre_split_new_bos + rp_new_shadow_bos(ps, st, v) > budget ||
                 ps->nshadow + v->nunits > RP_MAX_SHADOWS;
             if (resources || !mf_job_has_room(&ps->job, 8192, rp_indirect_room(ps))) {
-                if (!rp_split(ps, resources ? MF_RP_RESOURCE : MF_RP_LIST, err, err_size))
-                    goto out_free;
+                if (!rp_split(ps, resources ? MF_RP_RESOURCE : MF_RP_LIST, err, err_size)) goto out_free;
                 pre_split_new_bos_valid = false;
             }
         }

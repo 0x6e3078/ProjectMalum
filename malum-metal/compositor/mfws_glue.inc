@@ -47,7 +47,8 @@ static int rv_gpu_fmt(NSUInteger pf, int isDst) {
         case 30u: case 31u: return isDst ? -1 : MFWS_FMT_RG8;
         case 110u: return isDst ? -1 : MFWS_FMT_RGBA16U;
         case 115u: return MFWS_FMT_RGBA16F;
-        case 94u: return MFWS_FMT_BGR10A2;
+        case 94u:
+            return MFWS_FMT_BGR10A2;
         case 63u: return MFWS_FMT_RG16U;   /* RG16Uint: zero clears for AIR targets */
         /* 8-bit 4:2:2 Y'CbCr (rv_ycc_describe): textures only, converted to RGB in mfws fetch_ycc */
         case 241u: case 562u: return isDst ? -1 : MFWS_FMT_YCC422;     /* Cb Y'0 Cr Y'1 */
@@ -506,7 +507,9 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
     const int videoRange = R->unbounded && ((texUse[0] && R->cprog[0] && tex0 && tex0->_rvYccOrder) ||
                                             (texUse[1] && R->cprog[1] && tex1 && tex1->_rvYccOrder));
     /* in-shader QuartzCore blends that saturate only alpha keep RGB unclamped on unbounded-range targets */
-    d.unbounded = R->hdr || videoRange || (R->unbounded && (R->blendFn == RV_BF_VCM || R->blendFn == RV_BF_DRK || R->blendFn == RV_BF_ADC || R->texFn == RV_TF_CM4));
+    d.unbounded = R->hdr || videoRange ||
+                  (R->unbounded && (R->blendFn == RV_BF_VCM || R->blendFn == RV_BF_DRK ||
+                                    R->blendFn == RV_BF_ADC || R->texFn == RV_TF_CM4));
     /* blend (same precedence as rv_raster_tri: SDFU/floatOut -> RV_BF_VCM -> RV_BF_CDG -> RV_BF_DRK -> plusD -> fixed-function state) */
     if (d.op == MFWS_OP_SDF_OUT) {
         d.blend = (R->blendFn == RV_BF_SDFU) ? MFWS_BLEND_SDFU : MFWS_BLEND_NONE;

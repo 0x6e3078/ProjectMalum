@@ -268,8 +268,7 @@ struct cs_disk_entry {
 /* Deterministic disk-cache digest for a compute AIR->NIR translation, mirroring rp_disk_key().
  * Linked functions are excluded; mf_air_cache_read/write fold in the binary LC_UUID and devinfo. */
 static bool cs_disk_key(const void *bitcode, size_t size, const char *name,
-                        const struct mf_air_constants *constants, unsigned linked_count,
-                        uint8_t digest[32]) {
+                        const struct mf_air_constants *constants, unsigned linked_count, uint8_t digest[32]) {
     if (!bitcode || !size || !name || !name[0] || linked_count) return false;
     struct mesa_blake3 b;
     _mesa_blake3_init(&b);

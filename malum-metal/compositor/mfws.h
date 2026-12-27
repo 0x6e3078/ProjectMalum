@@ -110,7 +110,8 @@ enum {
     MFWS_FMT_XR10_2P = 8,     /* RGB10A8_2P_XR10 (550/551) with plane-1 A8 alpha at alpha_off/alpha_pitch */
     MFWS_FMT_XR10_1P = 9,     /* RGB10A8_2P_XR10 (550/551) without plane-1 alpha (black -> transparent) */
     MFWS_FMT_RGBA16U = 10,    /* RGBA16Unorm (110, 8 bpp): high byte of each 16-bit channel; textures only */
-    MFWS_FMT_BGR10A2 = 11,    /* BGR10A2Unorm (94): textures; an HDR display as target of COPY_CLAMP and clears */
+    MFWS_FMT_BGR10A2 =
+        11, /* BGR10A2Unorm (94): textures; an HDR display as target of COPY_CLAMP and clears */
     /* 8-bit 4:2:2 Y'CbCr, one plane, 2 bytes per pixel, one 32-bit word per pixel pair; textures only.
     * Each texel is converted first - its own Y', chroma interpolated at the texel centre between the
     * pair centres, RGB = sat(ycc * (Y', Cb, Cr, 1)) (struct mfws_surface.ycc), alpha 1 - and the
@@ -124,7 +125,7 @@ enum {
     * texel centre ((x + 0.5) * c_width / width - 0.5, the same vertically), clamped to the edge - then
     * the filter runs on RGB (mfws.c fetch_ycc2p; host-verify/ycc2p_oracle vs M5 Max). */
     MFWS_FMT_YCC_2P = 14,
-    MFWS_FMT_X420 = 15, /* 10-bit video range in high bits of little-endian 16-bit words */
+    MFWS_FMT_X420 = 15,  /* 10-bit video range in high bits of little-endian 16-bit words */
     MFWS_FMT_RG16U = 16, /* RG16Uint (63, 4 bpp): zero clears for AIR targets; never a texture */
 };
 static inline int mfws_fmt_ycc_planes(int fmt) {

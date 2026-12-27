@@ -842,8 +842,7 @@ static MalumDispatchQueue rv_app_overlap_init(void **outSem) {
     os_unfair_lock_lock(&gAppOverlapInitLock);
     if (!gAppOverlapQueue)
         gAppOverlapQueue = dispatch_queue_create("com.malum.MalumV3DMetal.app_overlap", NULL);
-    if (!gAppOverlapSem)
-        gAppOverlapSem = dispatch_semaphore_create((intptr_t)RV_APP_OVERLAP_MAX);
+    if (!gAppOverlapSem) gAppOverlapSem = dispatch_semaphore_create((intptr_t)RV_APP_OVERLAP_MAX);
     MalumDispatchQueue q = gAppOverlapQueue;
     if (outSem) *outSem = gAppOverlapSem;
     os_unfair_lock_unlock(&gAppOverlapInitLock);
@@ -988,7 +987,8 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
     const uint64_t acquireTime = rv_uptime_ns() - acquireStart;
     if (lost || !direct) memset(history, 0, sizeof(history));
     if (direct) {
-        next = (struct Conversion){target.display->mode, sid, direct->_boHandle, direct->_gpuVa, 0u, target.white};
+        next = (struct Conversion){target.display->mode, sid, direct->_boHandle,
+                                   direct->_gpuVa,       0u,  target.white};
         const struct Conversion prev = history[which][directIndex];
         for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
             if (b != directIndex && history[which][b].sid == sid) otherSlot = 1;
@@ -1311,11 +1311,10 @@ static int malum_present_timing_fd(void) {
      * job, so the passes folded into that job are finished after it is queued. */
     const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
-    const BOOL appAsync =
-        !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() && !rv_cb_defers(self) &&
-        !_cpuWrotePresent && !gDisplay.cpu[0] &&
-        (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
-         __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
+    const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
+                          !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
+                          (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
+                           __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
     if (appAsync) {
         /* Stage-2 async -commit: kick off any passmerge-kept passes now without stalling;
          * rv_app_overlap_finish will retire the ticket, present drawables, and run handlers. */

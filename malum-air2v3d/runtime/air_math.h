@@ -39,7 +39,7 @@ void mf_if_end(nir_builder *b, nir_block *join);
 
 /* A loop, in the same two modes: mf_loop_begin, then mf_loop_break_if once, then mf_loop_end. */
 struct mf_loop {
-   nir_block *head, *exit;
+    nir_block *head, *exit;
 };
 struct mf_loop mf_loop_begin(nir_builder *b);
 void mf_loop_break_if(nir_builder *b, struct mf_loop *l, nir_def *done);

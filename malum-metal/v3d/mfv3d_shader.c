@@ -442,8 +442,8 @@ static bool image_uuid(uint8_t out[16]) {
 }
 
 /* Build <bundle>/Contents/Resources/SeedCache/<32-hex-lc_uuid> from dladdr's dli_fname. */
-static bool seed_dir_path_from_binary(const char *dli_fname, const uint8_t build_id[16],
-                                      char *out, size_t out_size) {
+static bool seed_dir_path_from_binary(const char *dli_fname, const uint8_t build_id[16], char *out,
+                                      size_t out_size) {
     if (!dli_fname || !dli_fname[0] || !out || out_size < 64) return false;
     const char *marker = strstr(dli_fname, "/Contents/MacOS/");
     if (!marker || marker == dli_fname) return false;
@@ -455,8 +455,8 @@ static bool seed_dir_path_from_binary(const char *dli_fname, const uint8_t build
     }
     uuid_hex[32] = 0;
     const size_t prefix_len = (size_t)(marker - dli_fname);
-    const int n = snprintf(out, out_size, "%.*s/Contents/Resources/SeedCache/%s",
-                           (int)prefix_len, dli_fname, uuid_hex);
+    const int n =
+        snprintf(out, out_size, "%.*s/Contents/Resources/SeedCache/%s", (int)prefix_len, dli_fname, uuid_hex);
     return n > 0 && (size_t)n < out_size;
 }
 

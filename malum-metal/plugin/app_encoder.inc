@@ -1548,7 +1548,8 @@ RV_TILE_SETTERS
     MalumV3DTexture *zsRoot1 = _zsTexs[1] ? rv_tex_root(_zsTexs[1]) : nil;
     const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
     const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
-    const BOOL resOK = !resRoot || (!resRoot->_parentBuf && (!resRoot->_iosurface || (async && !gIsWindowServer)));
+    const BOOL resOK =
+        !resRoot || (!resRoot->_parentBuf && (!resRoot->_iosurface || (async && !gIsWindowServer)));
     const BOOL zsOK = (!zsRoot0 || !zsRoot0->_parentBuf) && (!zsRoot1 || !zsRoot1->_parentBuf);
     const BOOL colorStores = _pd.color[0].store || (_resolveTexs[0] && _pd.color[0].resolve);
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;

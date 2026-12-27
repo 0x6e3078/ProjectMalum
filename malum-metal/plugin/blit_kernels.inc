@@ -246,8 +246,8 @@ static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level
                 syncOff <= cap && syncLen <= cap - syncOff && syncLen <= UINT32_MAX &&
                 !__builtin_add_overflow(boBase, syncOff, &boOff) &&
                 boOff <= (size_t)UINT32_MAX - root->_gpuVa) {
-                mfcs_clean(root->_conn, root->_boHandle, root->_gpuVa + (uint32_t)boOff,
-                           (uint32_t)syncLen, 0);
+                mfcs_clean(root->_conn, root->_boHandle, root->_gpuVa + (uint32_t)boOff, (uint32_t)syncLen,
+                           0);
                 usedRange = YES;
             }
         }
