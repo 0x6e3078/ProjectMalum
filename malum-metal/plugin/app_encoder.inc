@@ -489,7 +489,11 @@ MALUM_COMMAND_ERRORS("render command encoder")
     } else if (!mfcs_init(gDev.conn)) {
         [self rvFail:"render pass: V3D back end unavailable"];
     } else {
-        mfrp_set_async(rv_async_passes()); /* its draws make the texture copies (rp_shadow) */
+        const int async = rv_async_passes();
+        mfrp_set_async(async); /* its draws make the texture copies (rp_shadow) */
+        /* Non-queued v1 MALUM_SUBMIT_TFU shadow copies (rp_ordered() == false) overtake the
+         * v2 FIFO queue; drain any pending async blit TFU2 on this command buffer first. */
+        if (!async) rv_cb_wait_tfu(cb);
         rv_merge_set();
         rv_set_cleaning();
         /* the pass before on the same target may go on (passmerge) */
@@ -1513,6 +1517,9 @@ RV_TILE_SETTERS
     uint64_t us = 0;
     const int async = rv_async_passes();
     mfrp_set_async(async);
+    /* Non-queued v1 MALUM_SUBMIT_TFU shadow copies (rp_ordered() == false) overtake the
+     * v2 FIFO queue; drain any pending async blit TFU2 before rp_copy_shadows(). */
+    if (!async) rv_cb_wait_tfu(_cb);
     const BOOL passWrites = _passWrites;
     _passWrites = NO;
     /* attachments in MTLBuffers: written by every pass, whatever its pipelines (RenderBox's
