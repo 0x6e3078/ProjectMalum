@@ -22,6 +22,7 @@ inline constexpr uint32_t kUcInstanceSize  = 0x200u;
 inline constexpr uint32_t kUcTaskOffset    = 0x180u;
 
 ServiceClass<kSgxInstanceSize> profilerNode{};
+ServiceClass<kSgxInstanceSize> scaler{};
 ServiceClass<kSvcInstanceSize> accelerator{};
 ServiceClass<kUcInstanceSize> clients{};
 Publication live{};
@@ -37,6 +38,9 @@ DtorFn g_uc_base_dtor = nullptr;
 
 const OSMetaClass *sgx_getMetaClass(const void *) noexcept {
     return profilerNode.type.as_meta();
+}
+const OSMetaClass *scaler_getMetaClass(const void *) noexcept {
+    return scaler.type.as_meta();
 }
 
 /* =========================================================================
@@ -286,7 +290,8 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         args->scalarOutput[2] = fb.height;
         args->scalarOutput[3] = fb.stride;
         args->scalarOutput[4] = fb.size;
-        args->scalarOutputCount = 5u;
+        if (args->scalarOutputCount > 5u) args->scalarOutput[5] = fb.hdr_white;
+        args->scalarOutputCount = args->scalarOutputCount > 5u ? 6u : 5u;
         return kIOReturnSuccess;
     }
     case MALUM_FRAMEBUFFER_VA:
@@ -471,7 +476,8 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
             (void)display::direct_finish(task, owner, which, sid, buf.index, false, 0ULL);
             return kIOReturnNoMemory;
         }
-        args->scalarOutput[0] = buf.index | (lost ? 0x100u : 0u);
+        args->scalarOutput[0] =
+            buf.index | (lost ? 0x100u : 0u) | (static_cast<uint64_t>(buf.hdr_white) << 16);
         args->scalarOutput[1] = res.gpu_va;
         args->scalarOutput[2] = buf.size;
         args->scalarOutput[3] = res.handle;
@@ -522,10 +528,12 @@ AcceleratorBase accelerator_base() noexcept {
             kpi_IOAccelerator_ctor};
 }
 
-bool define_classes(const OSMetaClass *base_meta, bool &hasNode) noexcept {
+bool define_classes(const OSMetaClass *base_meta, bool &hasNode, bool &hasScaler) noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     hasNode =
         profilerNode.type.init("MalumPi5SGXNode", &kpi_gMetaClass_IOService, kSgxInstanceSize, svc_alloc);
+    hasScaler = scaler.type.init("AppleM2ScalerParavirtDriver", &kpi_gMetaClass_IOService, kSgxInstanceSize,
+                                 svc_alloc);
     if (!clients.type.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, uc_alloc) ||
         !accelerator.type.init("MalumV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
@@ -559,12 +567,10 @@ void describe_gpu(IOService *svc, const v3d::DeviceInfo &gpu) noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelV3DUserClient");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "MalumV3DMetal");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "MalumV3DMTLDevice");
-    /* No IOGLBundleName / IOGLESBundleName: OpenGL's gfxInitializeLibrary loads the bundle a
-     * service names, and Apple's GL-on-Metal renderers only run on AMD, NVIDIA, Intel or Apple
-     * GPUs of family Apple5 or later (AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask
-     * asserts "Unknown GPU!!" otherwise - Photo Booth / ImageKit's CGLQueryRendererInfo aborted on
-     * the V3D application device). V3D has no OpenGL driver, so OpenGL uses its software
-     * renderer, as for any accelerator without one. */
+    /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license.
+     * OpenGL and OpenCL ask the accelerator for their renderer. AppleMetalOpenGLRenderer
+     * translates both to Metal, as on Apple's GPUs. */
+    kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     const char *model = "Broadcom VideoCore VII";
     if (gpu.ver == 71u && gpu.iprev == 7u) model = "Broadcom VideoCore VII (V3D 7.1.7)";
     if (gpu.ver == 71u && gpu.iprev == 10u) model = "Broadcom VideoCore VII (V3D 7.1.10)";
@@ -606,6 +612,26 @@ IOService *profiler_parent(IOService *resources, uint32_t cores) noexcept {
     return publish_node(sgx, resources) ? sgx : resources;
 }
 
+/* QuartzCore offers HDR modes only on a Mac whose scaler processes HDR, which it looks up by this name in a
+ * virtual machine. This one only says so and cannot be opened; MalumMetal keeps HDR work on the GPU.
+ * Ported from Pectin (8faf196d, MIT). */
+void publish_scaler(IOService *resources) noexcept {
+    if (!scaler.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService,
+                        [](auto *m) { permanent_methods(m, scaler_getMetaClass); }))
+        return;
+    auto *node = scaler.create(kpi_IOService_ctor);
+    if (!node || !kpi_IOService_init(node, nullptr)) return;
+    kpi_IORegistryEntry_setName(node, "AppleM2ScalerParavirtDriver", nullptr);
+    if (OSObject *can = kpi_OSDictionary_withCapacity(1u)) {
+        kpi_OSDictionary_setObject(can, "IOSurfaceAcceleratorCapabilitiesHDR",
+                                   kpi_OSBoolean_withBoolean(true));
+        kpi_IORegistryEntry_setPropObj(node, "IOSurfaceAcceleratorCapabilitiesDict",
+                                       reinterpret_cast<OSObject *>(can));
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(can));
+    }
+    (void)publish_node(node, resources);
+}
+
 IOService *publish_accelerator() noexcept {
     usage_lock = kpi_IOLockAlloc();
     if (void *table = usage_lock ? kpi_IOMallocData(kUsageClients * sizeof(ClientUsage)) : nullptr) {
@@ -613,8 +639,8 @@ IOService *publish_accelerator() noexcept {
         usage = static_cast<ClientUsage *>(table);
     }
     const auto base = accelerator_base();
-    bool hasNode = false;
-    if (!define_classes(base.meta, hasNode)) return nullptr;
+    bool hasNode = false, hasScaler = false;
+    if (!define_classes(base.meta, hasNode, hasScaler)) return nullptr;
     if (!accelerator.prepare(base.table, base.slots, [](auto *m) {
             permanent_methods(m, svc_getMetaClass);
             set_vslot(m, kpi::kSlotNewUserClient4, svc_newUserClient4);
@@ -628,6 +654,7 @@ IOService *publish_accelerator() noexcept {
     describe_gpu(svc, gpu);
     auto *resources = kpi_IOService_getResourceService();
     if (!resources) return nullptr;
+    if (hasScaler) publish_scaler(resources);
     auto *parent = hasNode ? profiler_parent(resources, gpu.total_qpus) : resources;
     return publish_node(svc, parent) ? svc : nullptr;
 }

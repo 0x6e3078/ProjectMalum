@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "display_hdr.hpp"
 #include "hvs_plane.hpp"
 
 namespace malum::display::scanout {
@@ -250,11 +251,14 @@ struct Snapshot {
         return changed ? bitmap : moved ? geometry : unchanged;
     }
 
-    void upload(volatile uint32_t *dst) const noexcept {
+    // `white`: nits of the desktop's white on an HDR output, 0 on an SDR one.
+    void upload(volatile uint32_t *dst, uint32_t white = 0u) const noexcept {
         const unsigned stride = row_bytes(static_cast<unsigned>(width)) / sizeof(uint32_t);
         for (int y = 0; y < height; ++y, dst += stride)
-            for (int x = 0; x < width; ++x)
-                dst[x] = premultiply(pixels[y * source_side + x]);
+            for (int x = 0; x < width; ++x) {
+                const uint32_t pixel = pixels[y * source_side + x];
+                dst[x] = premultiply(white ? hdr::pointer(pixel, white) : pixel);
+            }
     }
 };
 
@@ -302,8 +306,8 @@ struct Plane : hvs::Plane {
         // The two desktop prefetch windows precede the two cursor windows.
         const uint32_t ptr0 = ((512u + port * 256u) << 16) | ((15u - port) << 10) |
                               static_cast<uint32_t>((address >> 32) & 255u);
-        compose(control & ~(3u << 18), static_cast<uint32_t>(top << 16 | left), 0x2000fff0u, across.axis,
-                down.axis, ptr0, static_cast<uint32_t>(address), pitch,
+        compose((control & ~((3u << 18) | 31u)) | 7u, static_cast<uint32_t>(top << 16 | left), 0x2000fff0u,
+                across.axis, down.axis, ptr0, static_cast<uint32_t>(address), pitch,
                 port * hvs::port_lines + hvs::desktop_lines, filter_address);
     }
 };

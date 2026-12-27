@@ -1,0 +1,26 @@
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1252,6 +1252,23 @@
+         bool is_store = intr->intrinsic == nir_intrinsic_store_output;
+ 
+         nir_def *dst;
++        const struct util_format_description *desc =
++                util_format_description(c->fs_key->color_fmt[rt].format);
++        if (desc->channel[0].size == 8) {
++                /* 8-bit snorm in an 8-bit integer render target. */
++                static const unsigned bits_8[] = {8, 8, 8, 8};
++                assert(norm_signed);
++                if (is_store) {
++                        b->cursor = nir_before_instr(&intr->instr);
++                        nir_src_rewrite(&intr->src[0],
++                                        nir_format_float_to_snorm(b, intr->src[0].ssa, bits_8));
++                } else {
++                        b->cursor = nir_after_instr(&intr->instr);
++                        nir_def_rewrite_uses_after(&intr->def,
++                                                   nir_format_snorm_to_float(b, &intr->def, bits_8));
++                }
++                return true;
++        }
+         if (is_store) {
+                 b->cursor = nir_before_instr(&intr->instr);
+                 nir_def *src = intr->src[0].ssa;

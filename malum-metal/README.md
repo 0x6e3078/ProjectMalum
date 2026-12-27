@@ -56,7 +56,9 @@ Don't put a build older than the configuration folding (`mfrp_pipeline_config`) 
 this location, and those builds leave its pages blank: the first accelerated draw compiles QuartzCore's generic
 shader for longer than WebKit waits. `malum-plugin-try.sh` below tests a build in Safari without installing it.
 
-Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one. Safari can't use that copy: the
+Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one.
+
+Alternatively, when keeping `MalumV3DMetal.bundle` on the Data volume in `/Library/GPUBundles`, Safari's WebKit GPU process sandbox can still load the binary by moving `Contents/MacOS/MalumV3DMetal` into `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/MalumV3DMetal.bundle/Contents/MacOS/` and symlinking it back (ported from Pectin `8be9ef18`; MIT license). Safari can't use that copy: the
 sandbox of `com.apple.WebKit.GPU` lets the process read the directory and not map code from it. The log then says
 `file system sandbox blocked mmap()`, Safari draws pages without a GPU, and CoreGraphics leaves out drop-shadowed
 icons and clipped button backgrounds. To check what Safari loaded, open a page, wait until it's drawn, and run

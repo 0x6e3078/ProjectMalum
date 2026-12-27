@@ -450,6 +450,16 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                 mt->level_pitch[l] = (uint32_t)t->_rvLvlPitch[l];
             }
         }
+        if (t->_pixelFormat == 543u) {
+            if (!t->_alphaContents) {
+                snprintf(emsg, sizeof(emsg), "texture %d (pf 543) is not over an x420 surface", i);
+                goto fail;
+            }
+            mt->levels = 2;
+            mt->level_offset[1] =
+                mt->offset + (uint32_t)((const uint8_t *)t->_alphaContents - (const uint8_t *)t->_contents);
+            mt->level_pitch[1] = (uint32_t)t->_alphaPitch;
+        }
         rv_bind_plane(mt, rv_tex_root(t)->_pixelFormat);
     }
     b->imageblock_width = (uint32_t)_ibWidth;

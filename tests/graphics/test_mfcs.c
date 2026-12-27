@@ -103,6 +103,7 @@ fmt_bpp(uint32_t fmt)
    case 125: return 16;
    case 10: return 1;
    case 240: case 241: return 2;   /* 4:2:2, 2 pixels per 32-bit word */
+   case 543: return 2;             /* 4:2:0, 10 bits, the Cb Cr plane after the last row */
    case 53: return 4;               /* R32Uint */
    default: return 4;
    }
@@ -116,8 +117,9 @@ mktex(struct tex *t, uint32_t w, uint32_t h, uint32_t fmt)
    t->fmt = fmt;
    t->bpp = fmt_bpp(fmt);
    t->pitch = (w * t->bpp + 63u) & ~63u;
-   t->bo = mf_bo_create(&g_tdev, t->pitch * h, "test_tex");
-   memset(t->bo->map, 0, t->pitch * h);
+   const uint32_t rows = fmt == 543 ? h + h / 2 : h;
+   t->bo = mf_bo_create(&g_tdev, t->pitch * rows, "test_tex");
+   memset(t->bo->map, 0, t->pitch * rows);
 }
 
 static void
@@ -126,6 +128,11 @@ bind_tex(struct mfcs_bindings *b, unsigned slot, const struct tex *t)
    b->textures[slot] = (struct mfcs_texture){ .handle = t->bo->handle, .va = t->bo->offset, .offset = 0,
                                                .width = t->w, .height = t->h, .pitch = t->pitch,
                                                .pixel_format = t->fmt };
+   if (t->fmt == 543) {
+      b->textures[slot].levels = 2;
+      b->textures[slot].level_offset[1] = t->pitch * t->h;
+      b->textures[slot].level_pitch[1] = t->pitch;
+   }
 }
 
 /* texel as float RGBA (CPU reference decode) */
@@ -161,6 +168,20 @@ get_texel(const struct tex *t, int x, int y, float out[4])
       out[1] = w0[iy] / 255.0f;
       out[2] = (0.75f * w0[icb] + 0.25f * w1[icb]) / 255.0f;
       out[3] = 1.0f;
+      break;
+   }
+   case 543: {
+      const uint8_t *chroma = (const uint8_t *)t->bo->map + (size_t)t->h * t->pitch;
+      const float cx = (x + 0.5f) / 2 - 0.5f, cy = (y + 0.5f) / 2 - 0.5f;
+      float sum[2] = { 0, 0 };
+      for (int i = 0; i < 4; i++) {
+         const int ix = (int)floorf(cx) + (i & 1), iy = (int)floorf(cy) + (i >> 1);
+         const int px = ix < 0 ? 0 : ix >= (int)t->w / 2 ? (int)t->w / 2 - 1 : ix, py = iy < 0 ? 0 : iy >= (int)t->h / 2 ? (int)t->h / 2 - 1 : iy;
+         const uint16_t *c = (const uint16_t *)(chroma + (size_t)py * t->pitch) + 2 * px;
+         const float wgt = (1 - fabsf(cx - ix)) * (1 - fabsf(cy - iy));
+         sum[0] += wgt * (c[0] >> 6), sum[1] += wgt * (c[1] >> 6);
+      }
+      out[0] = sum[1] / 1023, out[1] = (*(const uint16_t *)p >> 6) / 1023.0f, out[2] = sum[0] / 1023, out[3] = 1;
       break;
    }
    default:
@@ -236,7 +257,7 @@ ref_sample(const struct tex *src, float u, float v, bool linear, bool repeat, fl
             x = ((x % (int)src->w) + (int)src->w) % (int)src->w;
             y = ((y % (int)src->h) + (int)src->h) % (int)src->h;
             get_texel(src, x, y, t);
-         } else if (src->fmt == 240 || src->fmt == 241) {
+         } else if (src->fmt == 240 || src->fmt == 241 || src->fmt == 543) {
             /* Apple GPUs clamp 4:2:2 formats to the edge under clamp_to_zero (measured) */
             x = x < 0 ? 0 : x >= (int)src->w ? (int)src->w - 1 : x;
             y = y < 0 ? 0 : y >= (int)src->h ? (int)src->h - 1 : y;
@@ -565,15 +586,17 @@ test_ci(const char *dir)
  * zero = edge for 4:2:2, pixel coordinates; nearest, repeat, normalized), against the measured
  * Apple model; and a write to a 4:2:2 texture must be refused (Metal cannot write them). */
 static void
-test_ycc422(const void *bc, size_t n)
+test_subsampled(const void *bc, size_t n)
 {
+   static const uint32_t formats[] = { 240, 241, 543 };
    struct mfcs_pipeline *cp = make(bc, n, "k_copy"), *sp = make(bc, n, "k_sample");
-   for (uint32_t pf = 240; cp && sp && pf <= 241; pf++) {
+   for (unsigned i = 0; cp && sp && i < 3; i++) {
+      const uint32_t pf = formats[i];
       struct tex src, dst, smp;
-      mktex(&src, 38, 23, pf);
-      mktex(&dst, 38, 23, 115);
+      mktex(&src, 38, 22, pf);
+      mktex(&dst, 38, 22, 115);
       mktex(&smp, 24, 20, 115);
-      for (uint32_t y = 0; y < src.h; y++)
+      for (uint32_t y = 0; y < src.bo->size / src.pitch; y++)
          for (uint32_t x = 0; x < src.w * 2; x++)
             ((uint8_t *)src.bo->map)[y * src.pitch + x] = (uint8_t)rnd();
       struct mfcs_bindings b;
@@ -5236,7 +5259,7 @@ main(int argc, char **argv)
    test_buffers(bc, n);
    test_constants(bc, n);
    test_textures(bc, n);
-   test_ycc422(bc, n);
+   test_subsampled(bc, n);
    test_ci(dir);
    test_mps_integral(dir);
    test_vtmts(dir);

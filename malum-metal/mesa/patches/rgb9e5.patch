@@ -1,0 +1,57 @@
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2757,11 +2757,18 @@
+         struct qreg w[V3D_MAX_SAMPLES * 4];
+ };
+ 
++static int
++tlb_components(enum pipe_format format)
++{
++        /* v3d_nir_lower_16bit_norm unpacks it. */
++        return format == PIPE_FORMAT_R9G9B9E5_FLOAT ? 1 : util_format_get_nr_components(format);
++}
++
+ static void
+ vir_tlb_read_raw(struct v3d_compile *c, int rt, struct tlb_rt_read *t)
+ {
+         enum pipe_format rt_format = c->fs_key->color_fmt[rt].format;
+-        int num_components = util_format_get_nr_components(rt_format);
++        int num_components = tlb_components(rt_format);
+ 
+         const bool swap_rb = c->fs_key->swap_color_rb & (1 << rt);
+         if (swap_rb)
+@@ -2892,7 +2899,7 @@
+         const int count = instr->def.num_components;
+         assert(component + count <= 4);
+         const enum pipe_format format = c->fs_key->color_fmt[rt].format;
+-        int channels = util_format_get_nr_components(format);
++        int channels = tlb_components(format);
+         if (c->fs_key->swap_color_rb & (1 << rt))
+                 channels = MAX2(channels, 3);
+ 
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1252,6 +1252,23 @@
+         bool is_store = intr->intrinsic == nir_intrinsic_store_output;
+ 
+         nir_def *dst;
++        if (c->fs_key->color_fmt[rt].format == PIPE_FORMAT_R9G9B9E5_FLOAT) {
++                /* The word in a 32-bit integer render target. */
++                if (is_store) {
++                        b->cursor = nir_before_instr(&intr->instr);
++                        nir_def *src = intr->src[0].ssa;
++                        nir_def *word = nir_format_pack_r9g9b9e5(b, nir_trim_vector(b, src, 3));
++                        nir_src_rewrite(&intr->src[0],
++                                        nir_pad_vector_imm_int(b, word, 0, src->num_components));
++                } else {
++                        b->cursor = nir_after_instr(&intr->instr);
++                        nir_def *rgb = nir_format_unpack_r9g9b9e5(b, nir_channel(b, &intr->def, 0));
++                        nir_def *rgba = nir_pad_vector_imm_int(b, rgb, 0x3f800000, 4);
++                        nir_def_rewrite_uses_after(&intr->def,
++                                                   nir_trim_vector(b, rgba, intr->def.num_components));
++                }
++                return true;
++        }
+         const struct util_format_description *desc =
+                 util_format_description(c->fs_key->color_fmt[rt].format);
+         if (desc->channel[0].size == 8) {

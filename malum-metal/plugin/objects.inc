@@ -98,6 +98,7 @@
     NSUInteger _allocationBytes; // complete mip chain for owned textures
     NSUInteger _rvLvlOff[RV_MAX_LEVELS], _rvLvlPitch[RV_MAX_LEVELS];
     /* GPU-to-GPU dirty tracking & persistent UIF shadow cache generation (always on root) */
+    float _hdrWhite; // nits of 1.0 in an HDR display's buffer (BGR10A2)
     uint8_t _cpuDirty;
     uint8_t _gpuNeedsCpuSync;
     uint32_t _lastIosurfSeed;
@@ -214,7 +215,7 @@ static void rv_ycc_describe(id texObj) {
         t->_rvYccOrder = 2;
     else if (pf == 241u || pf == 562u)
         t->_rvYccOrder = 1;
-    else if ((pf == 505u && t->_iosurface &&
+    else if (((pf == 505u || pf == 543u) && t->_iosurface &&
               IOSurfaceGetPixelFormat(t->_iosurface) == 0x78343230u /* x420 */) ||
              (gIsWindowServer && pf >= 505u && pf <= 507u))
         t->_rvYccOrder = 3;
@@ -222,7 +223,7 @@ static void rv_ycc_describe(id texObj) {
         t->_rvYccOrder = 3;
     else
         return;
-    if (pf == 240u || pf == 241u) {
+    if (pf == 240u || pf == 241u || pf == 543u) {
         t->_rvYccRaw = 1;
         return;
     }

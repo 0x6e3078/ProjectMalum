@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "display_hdr.hpp"
 #include "edid_extension.hpp"
 
 // HDMI timing and firmware contracts from pectin b428f5c (platform/bcm2712/vc_mailbox.hpp).
@@ -30,6 +31,10 @@ struct EdidTiming {
     uint8_t flags;
     uint8_t vic;
     bool preferred;
+    uint8_t hdr_peak = 0u; /* EDID peak luminance code for HDR10, 0 for SDR */
+    constexpr uint32_t link_hz() const noexcept {
+        return hdr_peak ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
+    }
 };
 
 struct EdidMode {
@@ -56,6 +61,7 @@ struct EdidMode {
     uint16_t max_tmds_mhz;
     bool is_hdmi;
     bool scdc_supported;
+    display::hdr::Sink hdr{};
     /* 16.16 fixed-point CIE 1931 chromaticity coordinates (0..65535) */
     uint32_t red_x, red_y;
     uint32_t green_x, green_y;

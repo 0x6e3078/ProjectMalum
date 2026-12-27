@@ -110,7 +110,7 @@ enum {
     MFWS_FMT_XR10_2P = 8,     /* RGB10A8_2P_XR10 (550/551) with plane-1 A8 alpha at alpha_off/alpha_pitch */
     MFWS_FMT_XR10_1P = 9,     /* RGB10A8_2P_XR10 (550/551) without plane-1 alpha (black -> transparent) */
     MFWS_FMT_RGBA16U = 10,    /* RGBA16Unorm (110, 8 bpp): high byte of each 16-bit channel; textures only */
-    MFWS_FMT_RG16U = 11,      /* RG16Uint (63, 4 bpp): zero clears for AIR targets */
+    MFWS_FMT_BGR10A2 = 11,    /* BGR10A2Unorm (94): textures; an HDR display as target of COPY_CLAMP and clears */
     /* 8-bit 4:2:2 Y'CbCr, one plane, 2 bytes per pixel, one 32-bit word per pixel pair; textures only.
     * Each texel is converted first - its own Y', chroma interpolated at the texel centre between the
     * pair centres, RGB = sat(ycc * (Y', Cb, Cr, 1)) (struct mfws_surface.ycc), alpha 1 - and the
@@ -125,6 +125,7 @@ enum {
     * the filter runs on RGB (mfws.c fetch_ycc2p; host-verify/ycc2p_oracle vs M5 Max). */
     MFWS_FMT_YCC_2P = 14,
     MFWS_FMT_X420 = 15, /* 10-bit video range in high bits of little-endian 16-bit words */
+    MFWS_FMT_RG16U = 16, /* RG16Uint (63, 4 bpp): zero clears for AIR targets; never a texture */
 };
 static inline int mfws_fmt_ycc_planes(int fmt) {
     return fmt == MFWS_FMT_YCC_2P || fmt == MFWS_FMT_X420;
@@ -284,6 +285,19 @@ struct mfws_draw {
 };
 
 #define MFWS_CPROG_OPS 6
+#define MFWS_CPROG_FLOATS (MFWS_CPROG_OPS * 7 * 4)
+/* The colour program that turns a finished desktop picture into HDR10. Ported from Pectin (8faf196d, MIT). */
+static inline void mfws_hdr10_colors(struct mfws_surface *tex, float white, float params[MFWS_CPROG_FLOATS]) {
+    static const float decode[5] = {2.4f, 1.0f / 1.055f, 0.055f / 1.055f, 1.0f / 12.92f, 0.04045f};
+    for (int i = 0; i < MFWS_CPROG_FLOATS; i++)
+        params[i] = 0.0f;
+    for (int i = 0; i < 5; i++)
+        for (int c = 0; c < 3; c++)
+            params[4 * i + c] = decode[i];
+    params[28] = white / 10000.0f;
+    tex->cprog = 5u | (16u << 5);
+    tex->cparams = params;
+}
 /* Can mfws run this colour program? The opcodes that read curves or cubes from textures are not done. */
 static inline int mfws_cprog_ok(uint32_t prog) {
     for (int k = 0; k < MFWS_CPROG_OPS; k++) {

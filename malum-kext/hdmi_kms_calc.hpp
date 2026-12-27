@@ -31,6 +31,10 @@ struct Timing {
     uint32_t refresh_mhz; /* logging only (spec 3) */
     uint8_t flags;        /* sync polarity bits, spec 3 */
     uint8_t vic;          /* CTA-861 VIC or 0 */
+    uint8_t hdr_peak = 0u; /* EDID peak luminance code for HDR10, 0 for SDR */
+    constexpr uint32_t link_hz() const noexcept {
+        return hdr_peak ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
+    }
 };
 
 /* Sync polarity flags in Timing::flags (spec 3, from display_edid.hpp). */
@@ -78,7 +82,7 @@ inline constexpr bool timing_accepts(const Timing &t, uint64_t fb_pa, uint32_t f
     /* T2 */
     if (height < 480u || height > 2160u) return false;
     /* T3 */
-    if (t.pclk_hz < 25000000u || t.pclk_hz > 600000000u) return false;
+    if (t.pclk_hz < 25000000u || t.link_hz() > 600000000u) return false;
     /* T4/T5: the sums h_fp+h_sw and v_fp+v_sw must not wrap; inputs are 16-bit. */
     const uint32_t fp_sw_h = static_cast<uint32_t>(t.h_fp) + t.h_sw;
     const uint32_t fp_sw_v = static_cast<uint32_t>(t.v_fp) + t.v_sw;
@@ -293,14 +297,19 @@ struct HvsPlaneDescriptor {
     uint32_t control0; /* HVS channel control 0, enable value */
 };
 
+inline constexpr uint32_t kHvsFmtMask = 31u;
+inline constexpr uint32_t kHvsFmtBgra8888 = 7u;
+inline constexpr uint32_t kHvsFmtBgrx1010102 = 16u;
+
 inline constexpr HvsPlaneDescriptor hvs_primary_descriptor(bool d0, uint32_t port, uint32_t width,
                                                            uint32_t height, uint64_t fb_pa,
-                                                           uint32_t fb_stride) noexcept {
+                                                           uint32_t fb_stride,
+                                                           bool ten_bits = false) noexcept {
     HvsPlaneDescriptor d;
     /* Word 0 (plane control): end marker 0, valid 1, 9 words until next control
      * word, linear addressing, unity (no scaling), B,G,R,A component order,
-     * 32-bit RGBA pixel format. Alpha-mask mode: 0 on C0, 3 (fixed alpha) on D0. */
-    d.words[0] = d0 ? 0x490CC007u : 0x4900C007u;
+     * 32-bit BGRA8888 (7) or BGRX1010102 (16) pixel format. Alpha-mask mode: 0 on C0, 3 on D0. */
+    d.words[0] = (d0 ? 0x490CC000u : 0x4900C000u) | (ten_bits ? kHvsFmtBgrx1010102 : kHvsFmtBgra8888);
     /* Word 1 (position): all zero. */
     d.words[1] = 0x00000000u;
     /* Word 2 (blend control): fixed alpha 0xFFF (opaque); premultiplied, mix and
@@ -379,7 +388,8 @@ struct AviInfoFrame {
  * taken in three groups of 7; each group becomes two words (first word holds the
  * group's bytes 0,1,2 in bits 7:0,15:8,23:16 with bits 31:24 zero; second word
  * holds bytes 3,4,5,6). Words 6..8 are always zero. All 17 bytes sum to 0 mod 256. */
-inline constexpr AviInfoFrame avi_infoframe(uint32_t vic, uint32_t width, uint32_t height) noexcept {
+inline constexpr AviInfoFrame avi_infoframe(uint32_t vic, uint32_t width, uint32_t height,
+                                            bool bt2020 = false) noexcept {
     uint8_t b[17] = {};
     b[0] = 0x82u; /* InfoFrame type AVI */
     b[1] = 0x02u; /* version 2 */
@@ -396,6 +406,10 @@ inline constexpr AviInfoFrame avi_infoframe(uint32_t vic, uint32_t width, uint32
     b[6] = 0x08u;
     /* B[7] PB4: VIC when it fits the 7-bit field. */
     b[7] = (vic <= 127u) ? static_cast<uint8_t>(vic) : static_cast<uint8_t>(0);
+    if (bt2020) { /* extended colorimetry, BT.2020 RGB */
+        b[5] |= 0xC0u;
+        b[6] |= 0x60u;
+    }
     /* B[8..16] stay zero. Checksum: with B[3] = 0, B[3] = (256 - S) mod 256. */
     uint32_t sum = 0;
     for (uint32_t i = 0; i < 17u; ++i)
@@ -429,6 +443,8 @@ inline constexpr AviInfoFrame avi_infoframe(uint32_t vic, uint32_t width, uint32
 inline constexpr uint32_t kAviSlotNumber = 0x82u - 0x80u;                     /* = 2 */
 inline constexpr uint32_t kPacketSlotBytes = 0x24u;                           /* 9 words per slot */
 inline constexpr uint32_t kAviSlotOffset = kAviSlotNumber * kPacketSlotBytes; /* = 0x48 */
+inline constexpr uint32_t kHdrSlotNumber = 0x87u - 0x80u;                     /* = 7 */
+inline constexpr uint32_t kHdrSlotOffset = kHdrSlotNumber * kPacketSlotBytes; /* = 0xFC */
 
 /* ------------------------------------------------------------------ */
 /* CSC selection (spec 6.11) and DVP interface words.                 */

@@ -345,7 +345,24 @@ enum mf_format {
     MF_FORMAT_S8,
     MF_FORMAT_ASTC_8X8,
     MF_FORMAT_ASTC_8X8_SRGB,
-    MF_FORMAT_RGB9E5, /* sampled only */
+    /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232, 6932d9a9) by Cosmo; MIT license. */
+    MF_FORMAT_BC1,
+    MF_FORMAT_BC1_SRGB,
+    MF_FORMAT_BC2,
+    MF_FORMAT_BC2_SRGB,
+    MF_FORMAT_BC3,
+    MF_FORMAT_BC3_SRGB,
+    MF_FORMAT_RGB9E5,
+    MF_FORMAT_ETC2_RGB8,
+    MF_FORMAT_ETC2_RGB8_SRGB,
+    MF_FORMAT_ETC2_RGB8A1,
+    MF_FORMAT_ETC2_RGB8A1_SRGB,
+    MF_FORMAT_ETC2_RGBA8,
+    MF_FORMAT_ETC2_RGBA8_SRGB,
+    MF_FORMAT_EAC_R11,
+    MF_FORMAT_EAC_R11_SNORM,
+    MF_FORMAT_EAC_RG11,
+    MF_FORMAT_EAC_RG11_SNORM,
 #define X(name, ...) MF_FORMAT_##name,
     MF_PLAIN_TARGETS(X)
 #undef X
@@ -490,7 +507,8 @@ struct mf_cl {
 
 enum mf_load_action { MF_LOAD_DONT_CARE, MF_LOAD_LOAD, MF_LOAD_CLEAR };
 
-#define MF_MAX_RTS 4
+/* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
+#define MF_MAX_RTS 8
 /* One colour target of a general render pass. */
 struct mf_rt_target {
     struct mf_surface surf; /* surf.bo == NULL: no target in this slot */

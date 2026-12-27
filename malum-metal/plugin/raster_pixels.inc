@@ -132,6 +132,7 @@ typedef struct {
     float sdfK;    /* Uniform blend_arg[0].x (RV_BF_SDFU smoothing width) */
     int sdfPath;   /* 1 = float SDF path: stage 0 yields (distance, nx, ny, 1) in float */
     int floatOut;  /* SDF path writes raw half4 values into an RGBA16Float target ("Xhfcu") */
+    int hdr;       /* unbounded pipeline while a display shows HDR: images are not clamped either */
     int unbounded; /* pipeline output stage has unbounded_range ("X...u"): in-shader blends keep RGB unclamped */
     float vb[14]; /* VariableBlurUniforms (fragment buffer 1): max_blur, noise, divide, offset, dx, dy,
                             * fade_mul, fade_add, fill_radius, fill_darken/lighten/normal_opacity, high_quality */

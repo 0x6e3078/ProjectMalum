@@ -1,0 +1,264 @@
+<!-- Ported from Pectin (github.com/Cosmo/pectin, 7423058c, d8750132, 6932d9a9) by Cosmo; MIT license. -->
+<!doctype html>
+<meta charset=utf-8>
+<title>WebGL and page icons on V3D</title>
+<!-- Open it in Safari. Each line compares one pixel with the color it must have. The two rows of circles must look
+     alike: the first draws an icon through a mask, the second as an image. The results also go to /result. -->
+<style>
+canvas { width: 64px; height: 64px; margin: 4px }
+i, img { display: inline-block; width: 48px; height: 48px; margin: 4px }
+i { background: #000 }
+</style>
+<div id=mask></div><div id=image></div><div id=canvases></div><pre id=log></pre>
+<script>
+const icon = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><circle cx="4.5" cy="4.5" r="3" fill="none" stroke="#000"/></svg>')
+for (let n = 0; n < 6; n++) {
+  const masked = mask.appendChild(document.createElement('i'))
+  masked.style.webkitMask = `url("${icon}") center/contain no-repeat`
+  image.appendChild(new Image()).src = icon
+}
+
+const corner = `#version 300 es
+uniform float z;
+void main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, z, 1); }`
+function program(gl, body, declarations = '') {
+  const p = gl.createProgram()
+  for (const [type, text] of [[gl.VERTEX_SHADER, corner], [gl.FRAGMENT_SHADER,
+      `#version 300 es\nprecision highp float;\n${declarations}\nlayout(location = 0) out vec4 color;\nvoid main() { ${body} }`]]) {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, text)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s)
+    gl.attachShader(p, s)
+  }
+  gl.linkProgram(p)
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw gl.getProgramInfoLog(p)
+  gl.useProgram(p)
+  return p
+}
+const fill = gl => gl.drawArrays(gl.TRIANGLES, 0, 3)
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+const tests = {
+  'plain color': [[255, 128, 0], gl => { program(gl, 'color = vec4(1, .5, 0, 1);'); fill(gl) }],
+  'depth': [[0, 255, 0], gl => {
+    gl.enable(gl.DEPTH_TEST)
+    for (const [z, c] of [[-.5, '0, 1, 0'], [.5, '1, 0, 0']]) {
+      gl.uniform1f(gl.getUniformLocation(program(gl, `color = vec4(${c}, 1);`), 'z'), z)
+      fill(gl)
+    }
+  }],
+  'stencil': [[0, 0, 255], gl => {
+    gl.enable(gl.STENCIL_TEST)
+    program(gl, 'color = vec4(0, 0, 1, 1);')
+    gl.stencilFunc(gl.ALWAYS, 5, 255)
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+    fill(gl)
+    gl.stencilFunc(gl.NOTEQUAL, 5, 255)
+    program(gl, 'color = vec4(1, 0, 0, 1);')
+    fill(gl)
+  }],
+  'blending': [[128, 0, 128], gl => {
+    gl.clearColor(1, 0, 0, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    program(gl, 'color = vec4(0, 0, 1, .5);')
+    fill(gl)
+  }],
+  'texture': [[40, 80, 120], gl => {
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([40, 80, 120, 255]))
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    program(gl, 'color = texture(t, vec2(.5));', 'uniform sampler2D t;')
+    fill(gl)
+  }],
+  'uniform block': [[0, 255, 255], gl => {
+    const p = program(gl, 'color = second;', 'layout(std140) uniform Colors { vec4 first, second; };')
+    const b = gl.createBuffer()
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, b)
+    gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array([1, 0, 0, 1, 0, 1, 1, 1]), gl.STATIC_DRAW)
+    gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'Colors'), 0)
+    fill(gl)
+  }],
+  'second target': [[255, 255, 0], gl => {
+    const f = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f)
+    for (const n of [0, 1]) {
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 64, 64)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + n, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0)
+    }
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
+    program(gl, 'color = vec4(1, 0, 0, 1); other = vec4(1, 1, 0, 1);', 'layout(location = 1) out vec4 other;')
+    fill(gl)
+    gl.readBuffer(gl.COLOR_ATTACHMENT1)
+  }],
+  'all targets': [[0, 128, 255], gl => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer())
+    const all = Array.from({length: gl.getParameter(gl.MAX_DRAW_BUFFERS)}, (_, n) => n)
+    for (const n of all) {
+      const t = gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D, t)
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 64, 64)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + n, gl.TEXTURE_2D, t, 0)
+    }
+    gl.drawBuffers(all.map(n => gl.COLOR_ATTACHMENT0 + n))
+    program(gl, 'color = vec4(0, 128. / 255., 1, 1);' + all.slice(1).map(n => `o${n} = vec4(${n * 16}. / 255., 128. / 255., 1, 1);`).join(''),
+      all.slice(1).map(n => `layout(location = ${n}) out vec4 o${n};`).join(''))
+    fill(gl)
+    for (const n of all) {
+      const pixel = new Uint8Array(4)
+      gl.readBuffer(gl.COLOR_ATTACHMENT0 + n)
+      gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+      if (pixel[0] != n * 16) throw `target ${n}: ${pixel}`
+    }
+    gl.readBuffer(gl.COLOR_ATTACHMENT0)
+  }],
+  'visible samples': [[0, 255, 0], async gl => {
+    gl.enable(gl.DEPTH_TEST)
+    const seen = []
+    for (const z of [0, .5]) {   // the second one is behind the first
+      const q = gl.createQuery()
+      gl.uniform1f(gl.getUniformLocation(program(gl, 'color = vec4(0, 1, 0, 1);'), 'z'), z)
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED, q)
+      fill(gl)
+      gl.endQuery(gl.ANY_SAMPLES_PASSED)
+      gl.flush()
+      for (let n = 0; n < 100 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); n++) await wait(20)
+      seen.push(Number(gl.getQueryParameter(q, gl.QUERY_RESULT)))
+    }
+    if (seen.join() != '1,0') throw `visible: ${seen}, must be 1,0`
+  }],
+  'transform feedback': [[0, 255, 0], gl => {
+    const p = gl.createProgram(), text = [
+      '#version 300 es\nflat out ivec2 v; void main() { v = ivec2(gl_VertexID * 7, -gl_VertexID); gl_Position = vec4(0); }',
+      '#version 300 es\nvoid main() {}']
+    for (const [n, type] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {
+      const s = gl.createShader(type)
+      gl.shaderSource(s, text[n])
+      gl.compileShader(s)
+      gl.attachShader(p, s)
+    }
+    gl.transformFeedbackVaryings(p, ['v'], gl.INTERLEAVED_ATTRIBS)
+    gl.linkProgram(p)
+    gl.useProgram(p)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, gl.createBuffer())
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 40, gl.STREAM_READ)
+    gl.enable(gl.RASTERIZER_DISCARD)
+    gl.beginTransformFeedback(gl.POINTS)
+    gl.drawArrays(gl.POINTS, 0, 5)
+    gl.endTransformFeedback()
+    gl.disable(gl.RASTERIZER_DISCARD)
+    const got = new Int32Array(10)
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, got)
+    if (got.join() != '0,0,7,-1,14,-2,21,-3,28,-4') throw got
+    program(gl, 'color = vec4(0, 1, 0, 1);')
+    fill(gl)
+  }],
+  'integer render target': [[0, 255, 0], gl => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer())
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16I, 64, 64)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0)
+    program(gl, 'color = ivec4(-300, 7, 30000, -1);', '#define vec4 highp ivec4')
+    fill(gl)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    program(gl, 'color = vec4(0, texelFetch(t, ivec2(gl_FragCoord), 0) == ivec4(-300, 7, 30000, -1), 0, 1);',
+            'uniform highp isampler2D t;')
+    fill(gl)
+  }],
+  'gradients': [[0, 255, 0], gl => {
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+    gl.texStorage2D(gl.TEXTURE_2D, 4, gl.RGBA8, 8, 8)
+    gl.texSubImage2D(gl.TEXTURE_2D, 2, 0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE,
+                     new Uint8Array(new Uint32Array(4).fill(0xff00ff00).buffer))
+    program(gl, 'color = textureGrad(t, vec2(.5), vec2(.5, 0), vec2(0, .5));', 'uniform sampler2D t;')
+    fill(gl)
+  }],
+  'depth and stencil copy': [[0, 255, 0], gl => {
+    const buffers = [0, 1].map(() => {
+      const f = gl.createFramebuffer()
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f)
+      for (const [format, point] of [[gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.DEPTH24_STENCIL8, gl.DEPTH_STENCIL_ATTACHMENT]]) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer())
+        gl.renderbufferStorage(gl.RENDERBUFFER, format, 64, 64)
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, gl.getParameter(gl.RENDERBUFFER_BINDING))
+      }
+      return f
+    })
+    gl.bindFramebuffer(gl.FRAMEBUFFER, buffers[0])
+    gl.clearStencil(0xa5)
+    gl.clear(gl.STENCIL_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, buffers[0])
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, buffers[1])
+    gl.blitFramebuffer(0, 0, 64, 64, 64, 64, 0, 0, gl.STENCIL_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+    gl.enable(gl.STENCIL_TEST)
+    gl.stencilFunc(gl.EQUAL, 0xa5, 255)
+    program(gl, 'color = vec4(0, 1, 0, 1);')
+    fill(gl)
+    const got = new Uint8Array(4)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, buffers[1])
+    gl.readPixels(20, 40, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, got)
+    if (got[1] != 255) throw 'the stencil was not copied'
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.disable(gl.STENCIL_TEST)
+    fill(gl)
+  }],
+  'compressed textures': [[0, 255, 0], gl => {
+    const etc = [0x01, 0x7e, 0x04, 0x02, 0xfe, 0x00, 0x1f, 0xc0], astc = [0xfc, 0xfd, 255, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]
+    const pvrtc = Array(4).fill([0, 0, 0, 0, 0xe0, 0x83, 0xe0, 0x83]).flat()
+    const flat = 'uniform highp sampler2D t;', layers = 'uniform highp sampler2DArray t;'
+    for (const [extension, format, size, bytes, declaration] of [
+      ['etc', 'COMPRESSED_RGB8_ETC2', 4, etc, flat], ['etc', 'COMPRESSED_RGB8_ETC2', 4, etc, layers],
+      ['astc', 'COMPRESSED_RGBA_ASTC_4x4_KHR', 4, astc, flat], ['astc', 'COMPRESSED_RGBA_ASTC_4x4_KHR', 4, astc, layers],
+      ['pvrtc', 'COMPRESSED_RGBA_PVRTC_4BPPV1_IMG', 8, pvrtc, flat],
+    ]) {
+      const e = gl.getExtension('WEBGL_compressed_texture_' + extension)
+      if (!e) throw `no ${extension}`
+      const array = declaration == layers, target = array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D
+      gl.bindTexture(target, gl.createTexture())
+      gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      if (array) gl.compressedTexImage3D(target, 0, e[format], size, size, 1, 0, new Uint8Array(bytes))
+      else gl.compressedTexImage2D(target, 0, e[format], size, size, 0, new Uint8Array(bytes))
+      program(gl, `color = texture(t, vec${array ? '3(.5, .5, 0)' : '2(.5)'});`, declaration)
+      fill(gl)
+      const got = new Uint8Array(4)
+      gl.readPixels(20, 40, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, got)
+      if (got[0] > 4 || got[1] < 251 || got[2] > 4) throw `${format}${array ? ', array' : ''}: ${got}`
+    }
+    program(gl, 'color = vec4(0, 1, 0, 1);')
+    fill(gl)
+  }],
+  'not a number': [[0, 255, 0], gl => {
+    program(gl, 'float zero = z - z, n = zero / zero; color = vec4(0, isnan(n), 0, 1);', 'uniform float z;')
+    fill(gl)
+  }],
+}
+
+;(async () => {
+  const lines = []
+  let failed = 0
+  for (const antialias of [false, true]) for (const [name, [want, draw]] of Object.entries(tests)) {
+    const canvas = canvases.appendChild(document.createElement('canvas'))
+    canvas.width = canvas.height = 64
+    let result = 'ok'
+    try {
+      const gl = canvas.getContext('webgl2', { antialias, stencil: true, preserveDrawingBuffer: true })
+      if (!gl) throw 'no WebGL 2'
+      await draw(gl)
+      const got = new Uint8Array(4)
+      gl.readPixels(20, 40, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, got)
+      if (gl.getError() || gl.isContextLost()) throw 'WebGL error or lost context'
+      if (want.some((v, n) => Math.abs(v - got[n]) > 1)) throw `${got.slice(0, 3)}, must be ${want}`
+    } catch (e) { result = `FAIL ${e}`; failed++ }
+    lines.push(`${name}${antialias ? ', antialiased' : ''}: ${result}`)
+    log.textContent = lines.join('\n')
+  }
+  lines.push(`${failed} of ${lines.length} failed`)
+  log.textContent = lines.join('\n')
+  fetch('/result?' + encodeURIComponent(lines.join('; '))).catch(() => {})
+})()
+</script>

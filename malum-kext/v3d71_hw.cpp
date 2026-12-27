@@ -1783,9 +1783,10 @@ bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t own
     const uint32_t width = surface ? kpi_IOSurface_getWidth(surface) : 0u;
     const uint32_t height = surface ? kpi_IOSurface_getHeight(surface) : 0u;
     const uint32_t format = surface ? kpi_IOSurface_getPixelFormat(surface) : 0u;
-    const bool valid = needs_conversion(format) && width >= 640u && width <= 4096u && height >= 400u &&
-                       height <= 2160u && pitch >= width * 4u && (pitch & 3u) == 0u &&
-                       pitch / 4u <= 0xffffu && static_cast<uint64_t>(pitch) * height <= bo->size_bytes;
+    const bool valid = (needs_conversion(format) || format == kScanoutBgra) && width >= 640u &&
+                       width <= 4096u && height >= 400u && height <= 2160u && pitch >= width * 4u &&
+                       (pitch & 3u) == 0u && pitch / 4u <= 0xffffu &&
+                       static_cast<uint64_t>(pitch) * height <= bo->size_bytes;
     if (valid) {
         if (bo->scanout_source != surface) {
             if (bo->scanout_source)
@@ -1807,7 +1808,7 @@ bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t own
     return valid;
 }
 
-bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
+bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner, bool hdr,
                         display::CopyTiming &waits) noexcept {
     if (!g.online || !task || !owner || !surface_id) return false;
     const auto start = now_usec();
@@ -1819,7 +1820,7 @@ bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
     // that the copy path itself requires to have been staged.
     bool missing = false;
     if (surface) {
-        missing = needs_conversion(kpi_IOSurface_getPixelFormat(surface)) &&
+        missing = (hdr || needs_conversion(kpi_IOSurface_getPixelFormat(surface))) &&
                   !find_conversion(g.bos, g.bo_active_end, surface, owner, kpi_IOSurface_getWidth(surface),
                                    kpi_IOSurface_getHeight(surface));
     }
@@ -1830,7 +1831,7 @@ bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
 
 display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t task, uintptr_t owner,
                                                  uint32_t port, uint32_t buffer, uint64_t phys,
-                                                 uint32_t capacity, display::Raster output,
+                                                 uint32_t capacity, display::Raster output, bool hdr,
                                                  display::Raster &layout,
                                                  display::CopyTiming &waits) noexcept {
     using display::CopyResult;
@@ -1871,9 +1872,9 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
     const auto bytes = pitch * height;
     layout = width == output.width && height == output.height ? display::Raster{} : raster;
     uint32_t src_pitch = kpi_IOSurface_getBytesPerRow(surf);
-    const bool direct = format == kScanoutBgra && src_pitch >= width * 4u && (src_pitch & 3u) == 0u &&
-                        src_pitch / 4u <= 0xffffu;
-    const bool converted = needs_conversion(format);
+    const bool converted = hdr || needs_conversion(format);
+    const bool direct = !converted && format == kScanoutBgra && src_pitch >= width * 4u &&
+                        (src_pitch & 3u) == 0u && src_pitch / 4u <= 0xffffu;
     BoEntry *src = nullptr;
     if (converted) {
         src = find_conversion(g.bos, g.bo_active_end, surf, owner, width, height);

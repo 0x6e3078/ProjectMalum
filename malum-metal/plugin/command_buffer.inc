@@ -677,6 +677,7 @@ struct rv_direct {
     MalumV3DTexture *texture;
     MalumDisplay *display;
     int buffer, lost;
+    uint32_t white;
 };
 static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h) {
     static MalumV3DTexture *textures[2][MALUM_DISPLAY_BUFFERS];
@@ -686,7 +687,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     static uint64_t acquireOp = 3;
     /* a kernel that does not know operation 4: only its single display can be drawn to directly */
     static BOOL oneDisplay;
-    struct rv_direct none = {0};
+    struct rv_direct none = {.white = gDisplay.mode.white};
     uint64_t out[4] = {0};
     if (rv_off_word("directdisplay")) return none;
     if (!oneDisplay && rv_direct_call(4, sid, 0, 0, 0, out) != KERN_SUCCESS) {
@@ -698,6 +699,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     MalumDisplay *display = which ? &gSecondDisplay : &gDisplay;
     malum_follow(display, w != display->mode.width || h != display->mode.height);
     const MalumDisplayMode mode = display->mode;
+    none.white = mode.white;
     const double now = rv_host_seconds();
     if (!known || now < retry[which] || w != mode.width || h != mode.height || (mode.pitch & 3u) ||
         mode.pitch < w * 4u || !display->cpu[0])
@@ -717,7 +719,8 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
         return none;
     }
     none.lost = (out[0] & 0x100u) != 0; /* a job failed: no telling what the buffers hold */
-    out[0] &= ~(uint64_t)0x100u;
+    const uint32_t white = display->mode.white = none.white = (uint32_t)(out[0] >> 16);
+    out[0] &= 0xffu;
     if (out[0] >= MALUM_DISPLAY_BUFFERS) {
         rv_direct_call(2, sid, out[0], 0, which, NULL);
         retry[which] = now + 1.0;
@@ -735,13 +738,16 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
         retry[which] = now + 1.0;
         return none;
     }
-    if (t->_boHandle && t->_boHandle != (uint32_t)out[3]) mfws_onepass_forget(t->_boHandle);
+    const NSUInteger format = white ? 94u : 80u;
+    if (t->_boHandle && (t->_boHandle != (uint32_t)out[3] || t->_pixelFormat != format))
+        mfws_onepass_forget(t->_boHandle);
     t->_device = dev;
     t->_conn = gDev.conn;
     t->_width = w;
     t->_height = h;
     t->_pitch = mode.pitch;
-    t->_pixelFormat = 80u;
+    t->_pixelFormat = format;
+    t->_hdrWhite = (float)white;
     t->_bytesLen = (NSUInteger)bytes;
     t->_boHandle = (uint32_t)out[3];
     t->_gpuVa = (uint32_t)out[1];
@@ -750,7 +756,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     t->_parentBuf = nil;
     t->_cpuDirty = 0;
     t->_gpuNeedsCpuSync = 0;
-    return (struct rv_direct){t, display, i, none.lost};
+    return (struct rv_direct){t, display, i, none.lost, white};
 }
 
 /* overlap: the commit that draws a finished desktop picture does not wait for the GPU. The kernel flips to
@@ -825,7 +831,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
     uint32_t held = 0; /* the take the stage holds */
     struct Conversion {
         MalumDisplayMode mode;
-        uint32_t sid, handle, va, take;
+        uint32_t sid, handle, va, take, white;
     };
     static struct Conversion
         history[2][MALUM_DISPLAY_BUFFERS]; /* the last conversion into each display's scanout buffers */
@@ -840,11 +846,12 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
     const uint64_t acquireTime = rv_uptime_ns() - acquireStart;
     if (lost || !direct) memset(history, 0, sizeof(history));
     if (direct) {
-        next = (struct Conversion){target.display->mode, sid, direct->_boHandle, direct->_gpuVa};
+        next = (struct Conversion){target.display->mode, sid, direct->_boHandle, direct->_gpuVa, 0u, target.white};
         const struct Conversion prev = history[which][directIndex];
         for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
             if (b != directIndex && history[which][b].sid == sid) otherSlot = 1;
-        remapped = prev.handle != next.handle || prev.va != next.va || !malum_same_mode(prev.mode, next.mode);
+        remapped = prev.handle != next.handle || prev.va != next.va || prev.white != target.white ||
+                   !malum_same_mode(prev.mode, next.mode);
         fresh = prev.sid != sid || remapped;
         held = fresh ? 0 : prev.take;
         // Consume the selected buffer: only a successful handoff can establish the
@@ -872,10 +879,14 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
             if (stages[i].lastUse < slot->lastUse) slot = &stages[i];
         }
         if (slot->sid != sid || !slot->texture || slot->texture->_width != width ||
-            slot->texture->_height != height) {
+            slot->texture->_height != height || slot->texture->_hdrWhite != (float)target.white) {
             if (slot->texture) mfws_onepass_forget(slot->texture->_boHandle);
             [slot->texture release];
             slot->texture = malum_create_present_stage(device, width, height);
+            if (slot->texture && target.white) {
+                slot->texture->_pixelFormat = 94u;
+                slot->texture->_hdrWhite = (float)target.white;
+            }
             slot->sid = sid;
             slot->take = 0;
             fresh = 1;
@@ -894,7 +905,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
         if (!direct) slot->take = 0; /* until this conversion is in */
         int converted;
         /* onepass: in the job that is still open, or (0) as its own job */
-        const bool fused = !fresh && rv_gpu_onepass(source, stage, rects, nrects);
+        const bool fused = !fresh && !target.white && rv_gpu_onepass(source, stage, rects, nrects);
         mfcs_perf_scanout(acquireTime, direct ? directIndex : -1, fresh, nrects < 0, fused, lastSource == sid,
                           otherSlot, lost, remapped);
         {
@@ -931,7 +942,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
                                      ? mfws_submit_nowait()
                                      : 0;
             if (!seq) mfws_flush();
-            rv_gpu_onepass_pair(source, stage);
+            if (!target.white) rv_gpu_onepass_pair(source, stage);
             if (!direct) slot->take = take;
             if (direct) {
                 const kern_return_t rc = rv_direct_call(1, sid, (uint64_t)directIndex, seq, which, NULL);

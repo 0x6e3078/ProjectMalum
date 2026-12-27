@@ -418,11 +418,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
             _colorImg[i] = rv_msg_u(a, @selector(slice), 0) + rv_msg_u(a, @selector(depthPlane), 0);
         }
     }
-    for (unsigned i = MFRP_MAX_RTS; i < 8 && atts && !bad; ++i) {
-        id a = [atts objectAtIndexedSubscript:i];
-        if (a && rv_msg_o(a, @selector(texture)))
-            bad = "colour attachments 4-7: V3D render passes have 4 (maxColorAttachments)";
-    }
+    /* MFRP_MAX_RTS == 8 (Ported from Pectin, 7423058c; MIT license): all 8 color targets supported. */
     id da = rv_msg_o(desc, @selector(depthAttachment)), sa = rv_msg_o(desc, @selector(stencilAttachment));
     for (int z = 0; z < 2 && !bad; ++z) {
         id za = z ? sa : da;

@@ -5,9 +5,34 @@
 #include <stdint.h>
 #include <string.h>
 
-// MTLPixelFormatASTC_8x8_sRGB and MTLPixelFormatASTC_8x8_LDR.
+/* Block dimensions and compressed bytes-per-block for BC1-BC7, ETC2, EAC, ASTC, and PVRTC.
+ * Ported from Pectin (github.com/Cosmo/pectin, 0235b232, 6932d9a9) by Cosmo; MIT license. */
+static inline void malum_block_dims(size_t format, size_t *bw, size_t *bh) {
+    static const uint8_t astc[14][2] = {
+        { 4, 4 },  { 5, 4 },  { 5, 5 },  { 6, 5 },   { 6, 6 },   { 8, 5 },   { 8, 6 },
+        { 8, 8 },  { 10, 5 }, { 10, 6 }, { 10, 8 },  { 10, 10 }, { 12, 10 }, { 12, 12 },
+    };
+    if ((format >= 130 && format <= 135) || (format >= 140 && format <= 143) ||
+        (format >= 150 && format <= 153) || (format >= 170 && format <= 183)) {
+        *bw = 4; *bh = 4; return;
+    }
+    if (format >= 160 && format <= 167) {
+        /* PVRTC 2bpp (even: 8x4) and 4bpp (odd: 4x4) */
+        *bw = (format & 1u) ? 4 : 8; *bh = 4; return;
+    }
+    if (format >= 186 && format <= 199) {
+        *bw = astc[format - 186][0]; *bh = astc[format - 186][1]; return;
+    }
+    if (format >= 204 && format <= 217) {
+        *bw = astc[format - 204][0]; *bh = astc[format - 204][1]; return;
+    }
+    *bw = 1; *bh = 1;
+}
+
 static inline size_t malum_block_side(size_t format) {
-    return format == 194 || format == 212 ? 8 : 1;
+    size_t bw = 1, bh = 1;
+    malum_block_dims(format, &bw, &bh);
+    return bw;
 }
 
 static inline size_t malum_blocks(size_t extent, size_t side) {
@@ -22,12 +47,18 @@ static inline size_t malum_bpp(size_t format) {
         return 1;
     if (format == 20 || (format >= 22 && format <= 25) || (format >= 30 && format <= 34) ||
         (format >= 40 && format <= 43) || format == 240 || format == 241 || format == 250 || format == 501 ||
-        (format >= 505 && format <= 507) || format == 562)
+        (format >= 505 && format <= 507) || format == 543 || format == 562)
         return 2;
+    /* 8-byte compressed blocks: BC1 (130-131), BC4 (140-141), PVRTC (160-167), EAC_R11 (170,172), ETC2_RGB8/A1 (180-183) */
+    if (format == 130 || format == 131 || format == 140 || format == 141 ||
+        (format >= 160 && format <= 167) || format == 170 || format == 172 ||
+        (format >= 180 && format <= 183))
+        return 8;
+    /* 16-byte compressed blocks: BC2/3 (132-135), BC5 (142-143), BC6H/BC7 (150-153), EAC_RG11/RGBA8 (174,176,178-179), ASTC (186-199, 204-217) */
+    if (malum_block_side(format) > 1) return 16;
     if ((format >= 103 && format <= 105) || format == 110 || (format >= 112 && format <= 115) ||
         format == 260 || format == 261 || format == 552 || format == 553)
         return 8;
-    if (malum_block_side(format) > 1) return 16; // bytes per compressed block
     if (format >= 123 && format <= 125) return 16;
     return 4;
 }

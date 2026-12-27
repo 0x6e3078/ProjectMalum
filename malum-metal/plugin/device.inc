@@ -9,6 +9,7 @@
  * - the simulated CoreAnimation's shader libraries are iOS Simulator metallibs, which Metal's
  *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
 #include "metallib_retag.h"
+#include "opengl.h"
 static BOOL rv_is_sim_metal_host(void) {
     static int sIs = -1;
     int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
@@ -82,9 +83,30 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (void)setAllowLibrariesFromOtherPlatforms:(BOOL)allow {
     _allowLibrariesFromOtherPlatforms = allow;
 }
+/* The kernel announces a scaler that processes HDR, without which QuartzCore offers no HDR modes, but nothing
+ * can use it. QuartzCore's own setting makes it adapt HDR videos on the GPU. Ported from Pectin (8faf196d, MIT). */
+static void rv_hdr_videos_on_gpu(void) {
+    static int done;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    const char *(*option)(unsigned) = (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugOptionEnvVariableName");
+    const char *(*value)(unsigned) = (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugValueEnvVariableName");
+    void (*setOption)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugOption");
+    void (*setValue)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugValue");
+    if (!option || !value || !setOption || !setValue) return;
+    const unsigned forced = 62, which = 65, gpu = 2;
+    const char *a = option(forced), *b = value(which);
+    if (!a || strcmp(a, "CA_FORCE_PREFERRED_TONEMAP_ACCELERATOR") || !b || strcmp(b, "CA_PREFERRED_TONEMAP_ACCELERATOR")) {
+        malum_public_log("QuartzCore has no setting for HDR videos on the GPU");
+        return;
+    }
+    setValue(which, gpu);
+    setOption(forced, 1);
+}
+
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port { return [self initWithAcceleratorPort:port options:0]; }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts {
     (void)opts;
+    rv_hdr_videos_on_gpu();
     const char *prog = getprogname();
     if (prog && strcmp(prog, "WindowServer") == 0) {
         if (getenv("MALUM_NO_METAL_WS")) {
@@ -457,6 +479,7 @@ static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     /* 2-plane formats: only over an IOSurface, whose planes they read */
     if (malum_block_side(pf) > 1) return !iosurface;
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
+    if (pf == 543u) return iosurface; /* 'x420', raw values: for compute (HDRProcessing) */
     if (pf == 500u || pf == 502u || pf == 503u || pf == 550u || pf == 551u) return iosurface;
     switch (pf) {
     case 1:
@@ -1373,6 +1396,7 @@ static int rv_ws_foreign_path(const char *p) {
     static const char *const kDirs[] = {
         "/System/Library/Frameworks/CoreImage.framework/",
         "/System/Library/Frameworks/MetalPerformanceShaders.framework/",
+        "/System/Library/PrivateFrameworks/HDRProcessing.framework/",
     };
     if (!p) return 0;
     for (unsigned i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); ++i) {

@@ -237,6 +237,7 @@ bool parse_edid_dtd(const uint8_t dtd[18], EdidTiming &out, bool &interlaced, ui
 
 [[gnu::cold, clang::minsize]] void edid_parse_cea_block(const uint8_t blk[128], EdidMode &out) noexcept {
     if (blk[0] != 0x02u || !edid_block_checksum_ok(blk)) return;
+    out.hdr.read(blk);
     const uint32_t dtd_off = blk[2];
     /* 1. CEA-861 Data Block Collection (bytes 4 .. dtd_off-1) */
     if (dtd_off > 4u && dtd_off <= 127u) {

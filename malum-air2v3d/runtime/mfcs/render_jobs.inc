@@ -1246,7 +1246,7 @@ static int rp_stage_key(const struct mfrp_pipeline *p, const struct rp_stage *st
                      bt->pixel_format);
             return 0;
         }
-        const uint32_t align = f->bpp > 4 ? 8 : fmt_is_422(f) ? 4 : f->bpp;
+        const uint32_t align = f->bpp > 4 ? 8 : fmt_is_subsampled(f) ? 4 : f->bpp;
         if (bt->offset % align || bt->pitch % align) {
             snprintf(err, err_size, "%s: %s texture %u is misaligned", p->name, what, t);
             return 0;

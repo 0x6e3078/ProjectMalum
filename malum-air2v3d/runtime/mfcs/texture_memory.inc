@@ -155,9 +155,42 @@ static nir_def *stencil_address(nir_builder *b, nir_def *x, nir_def *y, nir_def 
     return nir_ior(b, nir_ishl_imm(b, block, 8), nir_ior(b, tile, pixel));
 }
 
+/* RGB10_420_2P texel (x, y) as Metal returns it (adopted from Pectin MIT commit e4f069e2):
+ * (Cr, Y', Cb, 1), upper 10 bits of each 16, chroma linear at ((x, y) + 0.5) / 2 - 0.5 clamped. */
+static nir_def *fetch_x420(nir_builder *b, const struct lower_ctx *lc, unsigned t, nir_def *x, nir_def *y,
+                           nir_def *pitch) {
+    nir_def *addr = nir_iadd(b, nir_imul(b, y, pitch), nir_ishl_imm(b, x, 1));
+    nir_def *luma = nir_ushr(b, tex_mem_load(b, lc, 1, t, nir_iand_imm(b, addr, ~3), 4),
+                             nir_ishl_imm(b, nir_iand_imm(b, addr, 2), 3));
+    nir_def *plane = mip_param(b, lc, t, nir_imm_int(b, 1));
+    nir_def *at[2][2]; /* column, row: sample over the pixel and its neighbour on the pixel's side */
+    for (int i = 0; i < 2; i++) {
+        nir_def *p = i ? y : x, *c = nir_ushr_imm(b, p, 1);
+        nir_def *next = nir_iadd(b, c, nir_iadd_imm(b, nir_ishl_imm(b, nir_iand_imm(b, p, 1), 1), -1));
+        nir_def *last = nir_iadd_imm(b, nir_channel(b, plane, i), -1);
+        at[i][0] = nir_imin(b, c, last);
+        at[i][1] = nir_imax(b, nir_imin(b, next, last), nir_imm_int(b, 0));
+    }
+    nir_def *sum[2] = {nir_imm_int(b, 0), nir_imm_int(b, 0)};
+    for (int j = 0; j < 2; j++) {
+        nir_def *row = nir_iadd(b, nir_channel(b, plane, 3), nir_imul(b, at[1][j], nir_channel(b, plane, 2)));
+        for (int i = 0; i < 2; i++) {
+            nir_def *w = tex_mem_load(b, lc, 1, t, nir_iadd(b, row, nir_ishl_imm(b, at[0][i], 2)), 4);
+            for (int k = 0; k < 2; k++)
+                sum[k] = nir_iadd(
+                    b, sum[k],
+                    nir_imul_imm(b, nir_ubitfield_extract_imm(b, w, 16 * k + 6, 10), (i ? 1 : 3) * (j ? 1 : 3)));
+        }
+    }
+    return nir_vec4(b, nir_fmul_imm(b, nir_u2f32(b, sum[1]), 1.0 / (16 * 1023)),
+                    nir_fmul_imm(b, nir_u2f32(b, nir_ubitfield_extract_imm(b, luma, 6, 10)), 1.0 / 1023),
+                    nir_fmul_imm(b, nir_u2f32(b, sum[0]), 1.0 / (16 * 1023)), nir_imm_float(b, 1.0f));
+}
+
 static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struct fmt_desc *f, unsigned t,
                          nir_def *x, nir_def *y, nir_def *w_tex, nir_def *pitch, nir_def *base_off) {
-    if (fmt_is_422(f)) return fetch_422(b, lc, f, t, x, y, w_tex, pitch, base_off);
+    if (f->id == F_X420) return fetch_x420(b, lc, t, x, y, pitch);
+    if (fmt_is_subsampled(f)) return fetch_422(b, lc, f, t, x, y, w_tex, pitch, base_off);
     nir_def *addr = f->id == F_STENCIL ? stencil_address(b, x, y, pitch)
                                        : nir_iadd(b, nir_imul(b, y, pitch), nir_imul_imm(b, x, f->bpp));
     if (base_off && !def_is_const_zero(base_off)) addr = nir_iadd(b, base_off, addr);
@@ -432,11 +465,11 @@ static nir_def *texel_at(nir_builder *b, const struct lower_ctx *lc, const struc
     /* Apple GPUs clamp the 4:2:2 formats to the edge under clamp_to_zero / clamp_to_border
     * (measured: r2/host/g422_oracle) */
     const unsigned as =
-        fmt_is_422(f) && (s->addr_s == MFCS_ADDR_CLAMP_ZERO || s->addr_s == MFCS_ADDR_CLAMP_BORDER)
+        fmt_is_subsampled(f) && (s->addr_s == MFCS_ADDR_CLAMP_ZERO || s->addr_s == MFCS_ADDR_CLAMP_BORDER)
             ? MFCS_ADDR_CLAMP_EDGE
             : s->addr_s;
     const unsigned at =
-        fmt_is_422(f) && (s->addr_t == MFCS_ADDR_CLAMP_ZERO || s->addr_t == MFCS_ADDR_CLAMP_BORDER)
+        fmt_is_subsampled(f) && (s->addr_t == MFCS_ADDR_CLAMP_ZERO || s->addr_t == MFCS_ADDR_CLAMP_BORDER)
             ? MFCS_ADDR_CLAMP_EDGE
             : s->addr_t;
     nir_def *x = address(b, ix, w, as, &in_x);

@@ -622,13 +622,13 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
             snprintf(err, err_size, "%s: texture %u (ASTC) cannot be written", p->name, t);
             return 0;
         }
-        if (fmt_is_422(f) && (p->tex_write_mask & (1u << t))) {
-            /* as on Metal: the 4:2:2 formats can only be read and sampled */
-            snprintf(err, err_size, "%s: texture %u pixel format %u (4:2:2) cannot be written", p->name, t,
+        if (fmt_is_subsampled(f) && (p->tex_write_mask & (1u << t))) {
+            /* as on Metal: these formats can only be read and sampled */
+            snprintf(err, err_size, "%s: texture %u pixel format %u (4:2:x) cannot be written", p->name, t,
                      bt->pixel_format);
             return 0;
         }
-        const uint32_t align = f ? (f->bpp > 4 ? 8 : fmt_is_422(f) ? 4 : f->bpp) : 1;
+        const uint32_t align = f ? (f->bpp > 4 ? 8 : fmt_is_subsampled(f) ? 4 : f->bpp) : 1;
         if (f && (bt->offset % align || bt->pitch % align)) {
             snprintf(err, err_size, "%s: texture %u is misaligned (offset %u, pitch %u)", p->name, t,
                      bt->offset, bt->pitch);
@@ -751,7 +751,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         pw[(PARAM_TEX + 16 * t) / 4 + 0] = bt->width;
         pw[(PARAM_TEX + 16 * t) / 4 + 1] = bt->height;
         pw[(PARAM_TEX + 16 * t) / 4 + 2] = tex_row(bt, 0);
-        pw[(PARAM_TEX + 16 * t) / 4 + 3] = lvls - 1u;
+        pw[(PARAM_TEX + 16 * t) / 4 + 3] = bt->pixel_format == 543 ? 0 : lvls - 1u;
         pw[(CS_PARAM_TEX_LAYERS + 16 * t) / 4] = bt->layers > 1 ? bt->layers : 1;
         for (uint32_t l = 0; l < MFCS_MAX_LEVELS; l++) {
             const uint32_t cl = l < lvls ? l : lvls - 1u;

@@ -98,7 +98,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   /* limits (G4) */
   CHECK([dev maxTextureWidth2D] == 7680 && [dev maxTextureHeight2D] == 7680 &&
         [dev maxTextureDimensionCube] == 4096, "2D/cube texture size %lu", (unsigned long)[dev maxTextureWidth2D]);
-  CHECK([dev maxColorAttachments] == 4, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
+  /* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
+  CHECK([dev maxColorAttachments] == 8, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
   CHECK([dev maxFragmentTextures] == 16 && [dev maxFragmentSamplers] == 16 &&
         [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == 512 &&
         [dev maxFunctionConstantIndices] == 128 && [dev maxTotalComputeThreadsPerThreadgroup] == 1024,

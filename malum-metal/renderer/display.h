@@ -4,6 +4,7 @@
 typedef struct {
     uint64_t generation;
     uint32_t width, height, pitch, size;
+    uint32_t white; /* nits of the desktop's white in HDR10, 0 in SDR */
 } MalumDisplayMode;
 
 typedef struct {
@@ -18,17 +19,17 @@ typedef struct {
 
 static inline bool malum_display_mode(mach_port_t connection, unsigned index, MalumDisplayMode *mode) {
     const uint64_t which = index;
-    uint64_t info[5] = {0};
-    uint32_t count = 5;
+    uint64_t info[6] = {0};
+    uint32_t count = 6;
     if (IOConnectCallScalarMethod(connection, MALUM_FRAMEBUFFER_INFO, &which, 1, info, &count) !=
             KERN_SUCCESS ||
-        count != 5)
+        (count != 5 && count != 6))
         return false;
     for (unsigned i = 1; i < 5; ++i)
         if (!info[i] || info[i] > UINT32_MAX) return false;
-    // The scanout target holds one BGRA8 word per pixel, possibly with row padding.
+    // The scanout target holds one BGRA8 or BGR10A2 word per pixel, possibly with row padding.
     if (info[3] < 4 * info[1] || info[4] < info[3] * info[2]) return false;
-    *mode = (MalumDisplayMode){info[0], info[1], info[2], info[3], info[4]};
+    *mode = (MalumDisplayMode){info[0], info[1], info[2], info[3], info[4], count == 6 ? (uint32_t)info[5] : 0u};
     return true;
 }
 
@@ -86,7 +87,10 @@ typedef enum { MalumDisplayRetry, MalumDisplayCurrent, MalumDisplayReplaced } Ma
 static inline MalumDisplayChange malum_refresh_display(MalumDisplay *display, mach_port_t connection) {
     MalumDisplayMode next, observed;
     if (!malum_display_mode(connection, display->index, &next)) return MalumDisplayRetry;
-    if (display->cpu[0] && malum_same_mode(display->mode, next)) return MalumDisplayCurrent;
+    if (display->cpu[0] && malum_same_mode(display->mode, next)) {
+        display->mode.white = next.white;
+        return MalumDisplayCurrent;
+    }
     uint8_t *cpu = malum_map_plane(connection, display->index, 0, next);
     if (!cpu) return MalumDisplayRetry;
 

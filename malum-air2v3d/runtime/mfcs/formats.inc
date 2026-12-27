@@ -21,6 +21,8 @@ enum fmt_id {
     F_RGB10A2,
     F_GBGR422,   /* MTLPixelFormatGBGR422 (240): bytes Y'0 Cb Y'1 Cr ('yuvs'); read-only */
     F_BGRG422,   /* MTLPixelFormatBGRG422 (241): bytes Cb Y'0 Cr Y'1 ('2vuy'); read-only */
+    /* Adopted from Pectin MIT commit e4f069e2 (Cosmo/pectin). */
+    F_X420,      /* MTLPixelFormatRGB10_420_2P (543): raw 'x420' values, Cb Cr plane bound as level 1; read-only */
     F_R32UI,     /* MTLPixelFormatR32Uint (53): written (VideoToolbox packs 4 Y' or 2 CbCr per texel) */
     F_D32F,      /* MTLPixelFormatDepth32Float (252): read and sampled as (d, d, d, 1); not written */
     F_D16,       /* MTLPixelFormatDepth16Unorm (250) */
@@ -97,10 +99,11 @@ static const struct fmt_desc k_formats[] = {
     {22, F_SNORM, 2, 0, 0, 1, 16, 1},
     {62, F_SNORM, 4, 0, 0, 2, 16, 1},
     {112, F_SNORM, 8, 0, 1, 4, 16, 1},
+    {543, F_X420, 2, 0, 0},
 };
 
-static bool fmt_is_422(const struct fmt_desc *f) {
-    return f && (f->id == F_GBGR422 || f->id == F_BGRG422);
+static bool fmt_is_subsampled(const struct fmt_desc *f) {
+    return f && (f->id == F_GBGR422 || f->id == F_BGRG422 || f->id == F_X420);
 }
 
 static bool fmt_is_int(const struct fmt_desc *f) {

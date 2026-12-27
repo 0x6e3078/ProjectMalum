@@ -97,11 +97,11 @@ bool get_or_map_scanout_gpu_va(uint32_t display, uint32_t index, uint64_t phys_a
  * Present uses the swap's IOSurface identity and the kernel's destination. */
 bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t owner, uint32_t handle,
                                  uint32_t pitch) noexcept;
-bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
+bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner, bool hdr,
                         display::CopyTiming &waits) noexcept;
 display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t task, uintptr_t owner,
                                                  uint32_t port, uint32_t buffer, uint64_t phys,
-                                                 uint32_t capacity, display::Raster output,
+                                                 uint32_t capacity, display::Raster output, bool hdr,
                                                  display::Raster &layout,
                                                  display::CopyTiming &waits) noexcept;
 bool destroy_bo(uint32_t handle, uintptr_t owner) noexcept;
