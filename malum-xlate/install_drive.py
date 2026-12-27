@@ -36,6 +36,7 @@ import gpt
 import install_events as events
 
 DISKUTIL = "/usr/sbin/diskutil"
+SYSTEM_VOLUMES = Path("/System/Volumes")
 # Cards sold as 32 GB hold less than 32,000,000,000 bytes: 31,914,983,424 is common, 30,908,350,464 exists.
 # 28 GiB takes them all, and a base image made with --size 28g fits every drive that is accepted.
 MIN_BYTES = 28 << 30
@@ -230,6 +231,13 @@ def protected_disks(paths: list, run=diskutil) -> set:
         while not path.exists():
             path = path.parent
         found |= backing(run("info", "-plist", volume_device(path.resolve())))
+    # A Pi with two Malum drives can start from one and keep its keys on the other.
+    for path in sorted(SYSTEM_VOLUMES.glob("*")):
+        if path.is_mount():
+            try:
+                found |= backing(run("info", "-plist", str(path)))
+            except DriveError:  # not a disk, e.g. an automounter
+                pass
     return found
 
 

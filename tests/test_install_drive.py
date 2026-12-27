@@ -123,6 +123,20 @@ class TestListDrives(unittest.TestCase):
         self.assertEqual([d.name for d in drives], ["disk5"])
         self.assertEqual(dict(refused)["disk4"], "holds the running system or a source file")
 
+    def test_protects_a_second_drive_that_the_running_system_uses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            names = ("Hardware", "VM", "home", "odd")
+            for name in names:
+                (Path(tmp) / name).mkdir()
+            self.fake.mounts[f"{tmp}/Hardware"] = {"APFSPhysicalStores": [{"APFSPhysicalStore": "disk4s5"}]}
+            self.fake.mounts[f"{tmp}/home"] = {"ParentWholeDisk": "disk5"}
+            self.fake.mounts[f"{tmp}/odd"] = {}
+            with mock.patch.object(drv, "SYSTEM_VOLUMES", Path(tmp)), \
+                    mock.patch.object(Path, "is_mount", lambda p: p.name != "home"):
+                drives, refused = drv.list_drives([], self.fake)
+        self.assertEqual([d.name for d in drives], ["disk5"])
+        self.assertEqual(dict(refused)["disk4"], "holds the running system or a source file")
+
     def test_test_mode_lists_only_images(self) -> None:
         with mock.patch.dict(os.environ, {drv.TEST_IMAGES_ENV: "1"}):
             drives, _ = drv.list_drives([], self.fake)
