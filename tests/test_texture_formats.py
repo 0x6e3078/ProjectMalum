@@ -2,6 +2,7 @@
 import pathlib
 import subprocess
 import tempfile
+import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
@@ -19,16 +20,15 @@ def _compile_and_run(src: pathlib.Path, extra_flags=()):
         return res.stdout
 
 
-def test_bc67_decoder():
-    _compile_and_run(REPO / "tests/graphics/test_bc67.c")
+class TextureFormatsTest(unittest.TestCase):
+    def test_bc67_decoder(self):
+        _compile_and_run(REPO / "tests/graphics/test_bc67.c")
 
+    def test_pvrtc_decoder(self):
+        _compile_and_run(REPO / "tests/graphics/test_pvrtc.c")
 
-def test_pvrtc_decoder():
-    _compile_and_run(REPO / "tests/graphics/test_pvrtc.c")
-
-
-def test_pixels_compressed_formats_and_rt_limits():
-    code = r"""
+    def test_pixels_compressed_formats_and_rt_limits(self):
+        code = r"""
 #include <assert.h>
 #include <stdio.h>
 #include "malum-metal/pixels.h"
@@ -87,28 +87,31 @@ int main(void) {
     return 0;
 }
 """
-    with tempfile.TemporaryDirectory() as td:
-        src = pathlib.Path(td) / "test_pixels.c"
-        src.write_text(code, encoding="utf-8")
-        out = _compile_and_run(src, extra_flags=[f"-I{REPO}"])
-        assert "pixels_ok" in out
+        with tempfile.TemporaryDirectory() as td:
+            src = pathlib.Path(td) / "test_pixels.c"
+            src.write_text(code, encoding="utf-8")
+            out = _compile_and_run(src, extra_flags=[f"-I{REPO}"])
+            assert "pixels_ok" in out
+
+    def test_eight_color_targets_and_opengl_bundle_gate(self):
+        mfv3d = (REPO / "malum-metal/v3d/mfv3d.h").read_text(encoding="utf-8")
+        mfcs = (REPO / "malum-air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
+        v3d_svc = (REPO / "malum-kext/malum_v3d_service.cpp").read_text(encoding="utf-8")
+        dev_inc = (REPO / "malum-metal/plugin/device.inc").read_text(encoding="utf-8")
+        assert "#define MF_MAX_RTS 8" in mfv3d
+        assert "#define MFRP_MAX_RTS 8" in mfcs
+        assert '"MetalPluginName", "MalumV3DMetal"' in v3d_svc
+        assert '"MetalPluginClassName", "MalumV3DMTLDevice"' in v3d_svc
+        # Safety gate: never publish IOGLBundleName="AppleMetalOpenGLRenderer" unless
+        # MalumV3DMTLDevice also implements supportsFamily: Apple7 for AppleMetalOpenGLRenderer
+        # and wires up rv_function_air; otherwise CGLQueryRendererInfo aborts in
+        # GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure "Unknown GPU!!").
+        publishes_gl = 'setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer")' in v3d_svc
+        metal_supports_gl = '"AppleMetalOpenGLRenderer"' in dev_inc and 'rv_function_air(' in dev_inc
+        assert not publishes_gl or metal_supports_gl, (
+            "IOGLBundleName=AppleMetalOpenGLRenderer requires paired MalumV3DMetal support"
+        )
 
 
-def test_eight_color_targets_and_opengl_bundle_gate():
-    mfv3d = (REPO / "malum-metal/v3d/mfv3d.h").read_text(encoding="utf-8")
-    mfcs = (REPO / "malum-air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
-    v3d_svc = (REPO / "malum-kext/malum_v3d_service.cpp").read_text(encoding="utf-8")
-    dev_inc = (REPO / "malum-metal/plugin/device.inc").read_text(encoding="utf-8")
-    assert "#define MF_MAX_RTS 8" in mfv3d
-    assert "#define MFRP_MAX_RTS 8" in mfcs
-    assert '"MetalPluginName", "MalumV3DMetal"' in v3d_svc
-    assert '"MetalPluginClassName", "MalumV3DMTLDevice"' in v3d_svc
-    # Safety gate: never publish IOGLBundleName="AppleMetalOpenGLRenderer" unless
-    # MalumV3DMTLDevice also implements supportsFamily: Apple7 for AppleMetalOpenGLRenderer
-    # and wires up rv_function_air; otherwise CGLQueryRendererInfo aborts in
-    # GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure "Unknown GPU!!").
-    publishes_gl = 'setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer")' in v3d_svc
-    metal_supports_gl = '"AppleMetalOpenGLRenderer"' in dev_inc and 'rv_function_air(' in dev_inc
-    assert not publishes_gl or metal_supports_gl, (
-        "IOGLBundleName=AppleMetalOpenGLRenderer requires paired MalumV3DMetal support"
-    )
+if __name__ == "__main__":
+    unittest.main()

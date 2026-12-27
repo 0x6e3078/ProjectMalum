@@ -2,6 +2,7 @@
 import pathlib
 import subprocess
 import tempfile
+import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
@@ -30,8 +31,9 @@ def _compile_and_run_cpp(code: str):
         subprocess.run([str(exe)], check=True)
 
 
-def test_hdr_edid_gating_and_sdr_safety():
-    code = r"""
+class HdrAndModelTest(unittest.TestCase):
+    def test_hdr_edid_gating_and_sdr_safety(self):
+        code = r"""
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -132,20 +134,19 @@ int main() {
     return 0;
 }
 """
-    _compile_and_run_cpp(code)
+        _compile_and_run_cpp(code)
 
+    def test_safari_truthful_hv_vmm_present_hook(self):
+        bt_src = (REPO / "malum-kext/bluetooth_cyw43455.cpp").read_text()
+        # Browser-specific VM hide must be removed; Safari/WebKit receive truthful kern.hv_vmm_present
+        # so ordinary 2D page rendering works (WebGL/WebGPU are not claimed).
+        assert "malum_webgpu" not in bt_src
+        assert "is_safari_webgpu_process" not in bt_src
+        assert "webgpu_vmm_hide_enabled" not in bt_src
 
-def test_safari_truthful_hv_vmm_present_hook():
-    bt_src = (REPO / "malum-kext/bluetooth_cyw43455.cpp").read_text()
-    # Browser-specific VM hide must be removed; Safari/WebKit receive truthful kern.hv_vmm_present
-    # so ordinary 2D page rendering works (WebGL/WebGPU are not claimed).
-    assert "malum_webgpu" not in bt_src
-    assert "is_safari_webgpu_process" not in bt_src
-    assert "webgpu_vmm_hide_enabled" not in bt_src
-
-    start = bt_src.index('extern "C" int malum_hv_vmm_present_hook(')
-    hook_code = bt_src[start:]
-    code = f"""
+        start = bt_src.index('extern "C" int malum_hv_vmm_present_hook(')
+        hook_code = bt_src[start:]
+        code = f"""
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -216,4 +217,8 @@ int main() {{
     return 0;
 }}
 """
-    _compile_and_run_cpp(code)
+        _compile_and_run_cpp(code)
+
+
+if __name__ == "__main__":
+    unittest.main()
