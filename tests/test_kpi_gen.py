@@ -194,6 +194,45 @@ def chained_image(fmt: int, vtable: list[int]) -> bytes:
     return bytes(img) + struct.pack("<2Q", 0, 0) + struct.pack(f"<{len(vtable)}Q", *vtable) + bytes(16)
 
 
+def macho(symbols: list[tuple[str, int, int]], base: int) -> bytes:
+    """A 64-bit Mach-O with one LC_SYMTAB, as it sits at file offset `base` of a fileset."""
+    strings, entries = b"\0", b""
+    for name, kind, value in symbols:
+        entries += struct.pack("<IBBHQ", len(strings), kind, 1, 0, value)
+        strings += name.encode() + b"\0"
+    symoff = base + 32 + 24
+    header = struct.pack("<8I", 0xFEEDFACF, 0, 0, 2, 1, 24, 0, 0)
+    command = struct.pack("<6I", 0x2, 24, symoff, len(symbols), symoff + len(entries), len(strings))
+    return header + command + entries + strings
+
+
+class TestLoadSymbols(unittest.TestCase):
+    SECT, UNDEFINED, STAB = 0x0F, 0x01, 0x24
+
+    def test_reads_the_symbol_tables_of_fileset_entries(self) -> None:
+        first = [("_IOLog", self.SECT, 0x2000), ("_alias", self.SECT, 0x2000), ("_imported", self.UNDEFINED, 0)]
+        second = [("_debug", self.STAB, 0x3000), ("_other", self.SECT, 0x1000)]
+        entries = [(0x1000, first), (0x2000, second)]
+        commands = b"".join(struct.pack("<IIQQII", 0x80000035, 40, 0, off, 32, 0) + b"k\0".ljust(8, b"\0")
+                            for off, _ in entries)
+        image = bytearray(struct.pack("<8I", 0xFEEDFACF, 0, 0, 12, len(entries), len(commands), 0, 0) + commands)
+        for off, symbols in entries:
+            image = image.ljust(off, b"\0") + macho(symbols, off)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "kc"
+            path.write_bytes(bytes(image))
+            syms, addr2sym = gen_vma2_kpi.load_symbols(path)
+        self.assertEqual(syms, {"_IOLog": 0x2000, "_alias": 0x2000, "_other": 0x1000})
+        self.assertEqual(addr2sym, {0x2000: ["_IOLog", "_alias"], 0x1000: ["_other"]})
+
+    def test_refuses_a_file_that_is_not_mach_o(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "kc"
+            path.write_bytes(bytes(64))
+            with self.assertRaisesRegex(RuntimeError, "no 64-bit Mach-O header"):
+                gen_vma2_kpi.load_symbols(path)
+
+
 class TestChainedVtables(unittest.TestCase):
     targets = [gen_vma2_kpi.VIRT_BASE + 0x1000 * (i + 1) for i in range(8)]
 

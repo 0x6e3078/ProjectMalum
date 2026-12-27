@@ -12,8 +12,6 @@ from __future__ import annotations
 import argparse
 import os
 import struct
-import subprocess
-import sys
 from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
@@ -495,20 +493,48 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
 ]
 
 
+LC_SYMTAB = 0x2
+LC_FILESET_ENTRY = 0x80000035
+N_STAB = 0xE0
+N_TYPE = 0x0E
+
+
+def _commands(raw: bytes, header: int):
+    """(command, offset) of each load command of the 64-bit Mach-O at `header`."""
+    if struct.unpack_from("<I", raw, header)[0] != 0xFEEDFACF:
+        raise RuntimeError(f"no 64-bit Mach-O header at {header:#x}")
+    offset = header + 32
+    for _ in range(struct.unpack_from("<I", raw, header + 16)[0]):
+        cmd, size = struct.unpack_from("<2I", raw, offset)
+        yield cmd, offset
+        offset += size
+
+
 def load_symbols(kc_path: Path) -> tuple[dict[str, int], dict[int, list[str]]]:
-    nm = "nm" if sys.platform == "darwin" else "llvm-nm"  # the same tool; a Mac has llvm-nm outside PATH
-    out = subprocess.check_output([nm, "-n", str(kc_path)], text=True)
+    """The defined symbols of a kernelcache: name to address, and address to names.
+
+    Read here and not with nm: a fileset keeps its symbol tables in its entries, which the nm of some Xcode
+    releases does not look into."""
+    raw = kc_path.read_bytes()
+    headers = [struct.unpack_from("<Q", raw, at + 16)[0] for cmd, at in _commands(raw, 0) if cmd == LC_FILESET_ENTRY]
     syms: dict[str, int] = {}
     addr2sym: dict[int, list[str]] = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[0] != "U":
-            try:
-                addr = int(parts[0], 16)
-            except ValueError:
+    for header in headers or [0]:
+        found = []
+        for cmd, at in _commands(raw, header):
+            if cmd != LC_SYMTAB:
                 continue
-            syms[parts[2]] = addr
-            addr2sym.setdefault(addr, []).append(parts[2])
+            symoff, count, stroff, strsize = struct.unpack_from("<4I", raw, at + 8)
+            strings = raw[stroff : stroff + strsize]
+            for strx, kind, _, _, value in struct.iter_unpack("<IBBHQ", raw[symoff : symoff + 16 * count]):
+                if kind & N_STAB or not kind & N_TYPE:  # debugger entry, or undefined
+                    continue
+                name = strings[strx : strings.index(b"\0", strx)].decode()
+                if name:
+                    found.append((value, name))
+        for value, name in sorted(found):
+            syms[name] = value
+            addr2sym.setdefault(value, []).append(name)
     return syms, addr2sym
 
 
