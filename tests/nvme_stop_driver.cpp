@@ -9,6 +9,7 @@
 #include <initializer_list>
 
 #include "device_memory.hpp"
+#include "nvme_frontier_opt.hpp"
 #include "nvme_host_memory.hpp"
 
 using malum::DeviceDone;
@@ -30,7 +31,10 @@ const char *g_case = "";
 struct Model {
     bool link = true, bus_master = true, hung = false, pending = false;
     bool keeps_bus_master = false; /* ignores the write that takes it away */
+    bool cfg_all_ones = false;     /* config reads return 0xFFFFFFFFu while link still reports up */
+    int cfg_writes = 0;
     bool identify_ok = true, hmb_times_out = false, hmb_rejected = false;
+    bool expose_before_enable_fail = false;
     int enables_ok = 100; /* how many times enabling works */
     int freed = 0, failed_io = 0;
     bool can_write() const { return link && bus_master && pending; }
@@ -79,10 +83,12 @@ void dsb_st() {}
 namespace pcie {
 uint32_t ep_rd32(MmioRegion &, uint16_t) {
     CHECK(g_hw.link);
+    if (g_hw.cfg_all_ones) return 0xFFFFFFFFu;
     return g_hw.bus_master ? 6u : 2u;
 }
 void ep_wr32(MmioRegion &, uint16_t off, uint32_t v) {
     CHECK(g_hw.link && off == 4u && (v & 2u));
+    ++g_hw.cfg_writes;
     g_hw.bus_master = (v & 4u) != 0u || g_hw.keeps_bus_master;
 }
 } // namespace pcie
@@ -111,12 +117,13 @@ struct QueuePair {
 #include "nvme_stop_types.inc"
 
 struct NvmeDriver {
-    bool online, needs_reset;
+    bool online, needs_reset, dma_exposed, dma_quarantined, dma_stop_pending;
     IOLock *lock;
     MmioRegion rc, bar0;
     QueuePair admin_q, io_q;
     platform::UncachedDmaRegion scratch_dma, slot_pages;
     struct {
+        uint32_t in_flight() const { return g_hw.pending ? 1u : 0u; }
         void fail_issued() {
             ++g_hw.failed_io;
             CHECK(!g_hw.can_write()); /* the owners free their buffers now */
@@ -132,11 +139,15 @@ struct NvmeDriver {
     uint32_t resets;
 };
 
+NvmeDriver *g_nvme = nullptr;
+
 bool enable_controller_and_create_ioq(NvmeDriver &d) {
     if (g_hw.enables_ok-- <= 0) {
+        if (g_hw.expose_before_enable_fail) d.dma_exposed = true;
         g_hw.pending = true;
         return false;
     }
+    d.dma_exposed = true;
     g_hw.pending = false;
     d.needs_reset = false;
     return true;
@@ -152,7 +163,12 @@ bool enable_host_memory(NvmeDriver &d, bool) {
     d.hmb.enabled = !g_hw.hmb_times_out && !g_hw.hmb_rejected;
     return d.hmb.enabled;
 }
+bool configure_power_management(NvmeDriver &) noexcept {
+    return true;
+}
 void wake_done_locked(NvmeDriver &) {}
+void reset_tail_pace_locked(NvmeDriver &) {}
+void wake_offline_waiters_locked(NvmeDriver &) {}
 
 #include "nvme_stop.inc"
 
@@ -162,6 +178,7 @@ NvmeDriver *fresh(const char *name, Model hw) {
     g_case = name;
     g_hw = hw;
     g_driver_frees = 0;
+    g_nvme = nullptr;
     g_drv = {};
     g_drv.lock = &g_lock;
     g_drv.info.hmpre_pages = 4096u;
@@ -171,48 +188,76 @@ NvmeDriver *fresh(const char *name, Model hw) {
     return &g_drv;
 }
 
-void start(const char *name, Model hw, bool works, bool buffer) {
+void start(const char *name, Model hw, bool works, bool buffer, bool expect_retained = false) {
     NvmeDriver *d = fresh(name, hw);
     CHECK(start_controller(d) == works);
-    CHECK(g_driver_frees == (works ? 0 : 1));
     CHECK(d->hmb.enabled == buffer);
-    if (works)
+    if (works) {
+        CHECK(g_driver_frees == 0 && g_nvme == nullptr);
         CHECK(!d->needs_reset && g_hw.bus_master && (d->hmb.count != 0u) == buffer);
-    else
+    } else if (expect_retained) {
+        CHECK(g_driver_frees == 0 && g_hw.freed == 0);
+        CHECK(!d->online && d->dma_quarantined && g_nvme == d);
+        if (hw.hmb_times_out) CHECK(d->hmb.list.allocated && d->hmb.chunks[0].allocated);
+    } else {
+        CHECK(g_driver_frees == 1 && g_nvme == nullptr);
         CHECK(g_hw.freed >= 6 && !d->hmb.list.allocated && !d->hmb.chunks[0].allocated);
+    }
 }
 
 void start_unstoppable() {
     NvmeDriver *d =
         fresh("cannot be stopped", {.hung = true, .keeps_bus_master = true, .identify_ok = false});
     CHECK(!start_controller(d));
-    CHECK(g_hw.freed == 0 && g_driver_frees == 0);
+    CHECK(g_hw.freed == 0 && g_driver_frees == 0 && d->dma_quarantined && d->dma_stop_pending && g_nvme == d);
 }
 
 void recover(const char *name, Model hw, bool works) {
     NvmeDriver *d = fresh(name, hw);
     d->online = true;
     CHECK(nvme_recover_controller_locked(*d) == works);
-    CHECK(g_hw.failed_io == 1 && d->online == works && g_hw.freed == 0);
+    CHECK(d->online == works && g_hw.freed == 0);
     CHECK(g_hw.bus_master == (works || !hw.link));
+    if (works) {
+        CHECK(g_hw.failed_io == 1 && !d->dma_quarantined);
+    } else {
+        /* Fail-closed: unproven RC/UBUS drain keeps in-flight I/O quarantined even if BME cleared or link dropped. */
+        CHECK(g_hw.failed_io == 0 && d->dma_quarantined && !d->dma_stop_pending);
+    }
 }
 
 } // namespace
 
 int main() {
     start("healthy", {}, true, true);
-    start("enable fails", {.enables_ok = 0}, false, false);
-    start("identify times out", {.identify_ok = false}, false, false);
-    start("identify times out, hung", {.hung = true, .identify_ok = false}, false, false);
-    start("identify fails, link lost", {.link = false, .identify_ok = false}, false, false);
+    start("enable fails before exposure", {.enables_ok = 0}, false, false, false);
+    start("enable fails after exposure", {.expose_before_enable_fail = true, .enables_ok = 0}, false, false,
+          true);
+    start("identify times out", {.identify_ok = false}, false, false, true);
+    start("identify times out, hung", {.hung = true, .identify_ok = false}, false, false, true);
+    start("identify fails, link lost", {.link = false, .identify_ok = false}, false, false, true);
     start("host memory refused", {.hmb_rejected = true}, true, false);
-    start("host memory times out", {.hmb_times_out = true}, true, false);
-    start("host memory times out, hung", {.hung = true, .hmb_times_out = true, .enables_ok = 1}, false,
-          false);
+    start("host memory times out", {.hmb_times_out = true}, false, false, true);
+    start("host memory times out, hung", {.hung = true, .hmb_times_out = true, .enables_ok = 1}, false, false,
+          true);
     start_unstoppable();
     recover("recovery works", {.pending = true}, true);
     recover("recovery fails", {.hung = true, .pending = true, .enables_ok = 0}, false);
     recover("recovery fails, link lost", {.link = false, .pending = true, .enables_ok = 0}, false);
+    {
+        NvmeDriver *d = fresh("recovery fails, unkillable",
+                              {.hung = true, .pending = true, .keeps_bus_master = true, .enables_ok = 0});
+        d->online = true;
+        CHECK(!nvme_recover_controller_locked(*d));
+        CHECK(!d->online && d->dma_quarantined && g_hw.failed_io == 0 && g_hw.bus_master);
+    }
+    {
+        NvmeDriver *d = fresh("recovery fails, config all-ones",
+                              {.hung = true, .pending = true, .cfg_all_ones = true, .enables_ok = 0});
+        d->online = true;
+        CHECK(!nvme_recover_controller_locked(*d));
+        CHECK(!d->online && d->dma_quarantined && g_hw.failed_io == 0 && g_hw.cfg_writes == 0);
+    }
     if (g_failures) return 1;
     std::puts("nvme stop before free: OK");
     return 0;

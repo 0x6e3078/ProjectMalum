@@ -43,6 +43,7 @@ inline constexpr uint32_t kPcieMiscRcBar2CfgLo = 0x4034u;
 inline constexpr uint32_t kPcieMiscRcBar2CfgHi = 0x4038u;
 inline constexpr uint32_t kPcieMiscPcieStatus = 0x4068u;
 inline constexpr uint32_t kPcieMiscUbusBar2Remap = 0x40B4u;
+inline constexpr uint32_t kPcieMiscUbusBar2RemapHi = 0x40B8u;
 inline constexpr uint32_t kPcieMiscRcBar4CfgLo = 0x40D4u;
 inline constexpr uint32_t kPcieMiscRcBar4CfgHi = 0x40D8u;
 inline constexpr uint32_t kPcieMiscRcBar5CfgLo = 0x40DCu;
@@ -79,6 +80,12 @@ inline void dsb_st() noexcept {
 inline void dsb_ld() noexcept {
     __asm__ volatile("dsb ld" ::: "memory");
 }
+inline void dsb_oshst() noexcept {
+    __asm__ volatile("dsb oshst" ::: "memory");
+}
+inline void dmb_ld() noexcept {
+    __asm__ volatile("dmb ld" ::: "memory");
+}
 inline void dmb_ish() noexcept {
     __asm__ volatile("dmb ish" ::: "memory");
 }
@@ -104,6 +111,7 @@ inline void configure_bcm2712_inbound_dma(MmioRegion &rc) noexcept {
     /* RC_BAR2: PCIe 0x00_0000_0000, size=2 GiB (0x10) -> Host 0x0 */
     rc.wr32(kPcieMiscRcBar2CfgLo, 0x00000010u);
     rc.wr32(kPcieMiscRcBar2CfgHi, 0x00000000u);
+    rc.wr32(kPcieMiscUbusBar2RemapHi, 0x00000000u);
     rc.wr32(kPcieMiscUbusBar2Remap, 0x00000001u);
 
     /* RC_BAR4: PCIe 0x10_0000_0000, size=64 GiB (0x15) -> Host 0x0 (hole-free!) */
@@ -311,6 +319,15 @@ struct DeviceDmaRegion {
         phys = pa;
         size_bytes = bytes;
         return true;
+    }
+
+    void zero_and_clean() noexcept {
+        if (!desc || size_bytes == 0u) return;
+        void *cached_va = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(desc);
+        if (!cached_va) return;
+        ram_zero(cached_va, size_bytes);
+        cpu_cache_clean_inv(cached_va, size_bytes);
+        dsb_sy();
     }
 };
 

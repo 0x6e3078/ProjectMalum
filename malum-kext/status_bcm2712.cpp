@@ -124,6 +124,15 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
         nvme_irq.set(svc, drive.interrupts);
         nvme_sleeps.set(svc, drive.sleeps);
         nvme_spun.set(svc, drive.spun);
+        static Property64 nvme_tail_reqs{"NvmeTailSplitReqs"}, nvme_tail_chunks{"NvmeTailSplitChunks"},
+            nvme_tail_fg{"NvmeTailFgSignals"}, nvme_tail_throt{"NvmeTailBgThrottled"},
+            nvme_tail_promo{"NvmeTailBgPromoted"};
+        const nvme::TailStats ts = nvme::tail_stats();
+        nvme_tail_reqs.set(svc, ts.split_reqs);
+        nvme_tail_chunks.set(svc, ts.split_chunks);
+        nvme_tail_fg.set(svc, ts.fg_read_signals);
+        nvme_tail_throt.set(svc, ts.bg_throttled);
+        nvme_tail_promo.set(svc, ts.bg_promoted);
     }
     if (temp_ok) temp.set(svc, millic);
     temp_valid.set(svc, temp_ok);

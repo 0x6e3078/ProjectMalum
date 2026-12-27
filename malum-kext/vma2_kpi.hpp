@@ -219,6 +219,8 @@ void kpi_IOLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void kpi_IODelay(unsigned int microseconds);
 void kpi_IOSleep(unsigned int milliseconds);
 uintptr_t kpi_ml_io_map(uint64_t phys_addr, uint64_t size);
+uintptr_t kpi_io_map(uint64_t phys_addr, uint64_t size, uint32_t flags, uint32_t prot, uint32_t unmappable);
+uintptr_t kpi_ml_static_ptovirt(uint64_t paddr);
 void *kpi_IOMallocData(size_t size);
 void kpi_IOFreeData(void *address, size_t size);
 malum::IOLock *kpi_IOLockAlloc(void);
@@ -871,7 +873,23 @@ inline void udelay(uint32_t us) noexcept {
 #endif
 }
 
+inline void cpu_cache_clean(void *vaddr, size_t len) noexcept {
+    if (len == 0u) return;
+#if defined(__aarch64__)
+    uintptr_t p = reinterpret_cast<uintptr_t>(vaddr) & ~63ULL;
+    const uintptr_t end = reinterpret_cast<uintptr_t>(vaddr) + len;
+    for (; p < end; p += 64) {
+        __asm__ volatile("dc cvac, %0" ::"r"(p) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    (void)vaddr;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
 inline void cpu_cache_clean_inv(void *vaddr, size_t len) noexcept {
+    if (len == 0u) return;
 #if defined(__aarch64__)
     uintptr_t p = reinterpret_cast<uintptr_t>(vaddr) & ~63ULL;
     const uintptr_t end = reinterpret_cast<uintptr_t>(vaddr) + len;
@@ -914,7 +932,11 @@ inline void complete_storage(IOStorageCompletion *completion, IOReturn status,
     }
 }
 
-/* Device-nGnRnE MMIO region backed by XNU ml_io_map() */
+inline constexpr uint32_t kVmWimgIo = 0x07u;     /* ARM64 MAIR AttrIndx 3 = 0x00 (Device-nGnRnE) */
+inline constexpr uint32_t kVmWimgPosted = 0x27u; /* ARM64 MAIR AttrIndx 5 = 0x04 (Device-nGnRE) */
+inline constexpr uint32_t kVmProtReadWrite = 0x03u;
+
+/* Device-nGnRnE (map) or Device-nGnRE (map_posted) MMIO region backed by XNU ml_io_map/io_map. */
 class MmioRegion {
   public:
     bool map(uint64_t phys, size_t size) noexcept {
@@ -922,6 +944,18 @@ class MmioRegion {
         const uint64_t offset = phys - page_base;
         const size_t map_len = (offset + size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
         const uintptr_t va = kpi_ml_io_map(page_base, map_len);
+        if (va == 0) return false;
+        base_ = reinterpret_cast<volatile uint8_t *>(va + offset);
+        size_ = size;
+        return true;
+    }
+
+    /* Map as ARM64 Device-nGnRE (VM_WIMG_POSTED = 0x27, Early Write Ack) via XNU io_map(). */
+    bool map_posted(uint64_t phys, size_t size) noexcept {
+        const uint64_t page_base = phys & ~(static_cast<uint64_t>(kHostPageSize) - 1ULL);
+        const uint64_t offset = phys - page_base;
+        const size_t map_len = (offset + size + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
+        const uintptr_t va = kpi_io_map(page_base, map_len, kVmWimgPosted, kVmProtReadWrite, 0u);
         if (va == 0) return false;
         base_ = reinterpret_cast<volatile uint8_t *>(va + offset);
         size_ = size;
@@ -973,6 +1007,13 @@ class MmioRegion {
         *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
+    }
+
+    /* Posted Device-nGnRE 32-bit write for NVMe SQ/CQ doorbells where the caller has already
+     * emitted the required ordering barrier (dsb oshst before SQ/CQ DB). Avoids stalling the CPU
+     * core on a trailing dsb sy waiting for AXI BVALID while holding the queue lock. */
+    void wr32_posted(uint32_t off, uint32_t val) const noexcept {
+        *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
     }
 
   private:

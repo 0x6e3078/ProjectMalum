@@ -14,12 +14,16 @@
 
 #include "irq_wait.hpp"
 #include "nvme_io_slots.hpp"
+#include "nvme_lowqd_spin.hpp"
 #include "nvme_msix.hpp"
+#include "nvme_tail_chunk.hpp"
 #include "rp1_msi.hpp"
 
 namespace rp1 = malum::rp1;
 namespace msix = malum::nvme::msix;
 namespace slots = malum::nvme::slots;
+namespace lowqd = malum::nvme::lowqd;
+namespace tail = malum::nvme::tail;
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -246,7 +250,8 @@ void ep_wr32(MmioRegion &, uint16_t off, uint32_t v) {
 #include "nvme_irq_types.inc"
 
 struct NvmeDriver {
-    bool online, needs_reset;
+    bool online, needs_reset, dma_exposed, dma_quarantined, dma_stop_pending;
+    uint64_t dma_stop_next_us;
     IOLock *lock;
     MmioRegion rc, bar0;
     uint32_t db_stride_bytes, timeout_ms;
@@ -256,6 +261,28 @@ struct NvmeDriver {
     uint32_t io_pollers, io_poller_max;
     uint8_t io_sleeping[kIoSlots];
     uint32_t io_free_waiters;
+    uint8_t tail_slot_class[kIoSlots];
+    uint32_t tail_fg_reads_in_flight;
+    uint32_t tail_fg_in_flight;
+    uint32_t tail_bg_in_flight;
+    uint32_t tail_bg_writes_in_flight;
+    uint32_t tail_fg_waiters;
+    uint32_t tail_fg_read_waiters;
+    uint32_t tail_bg_waiters;
+    uint32_t tail_bg_other_waiters;
+    uint64_t tail_last_fg_read_us;
+    uint64_t tail_oldest_bg_wait_us;
+    uint64_t tail_slot_start_us[kIoSlots];
+    uint64_t tail_oldest_fg_read_start_us;
+    tail::Config tail_cfg;
+    tail::PaceState tail_pace;
+    uint64_t tail_split_reqs;
+    uint64_t tail_split_chunks;
+    uint64_t tail_fg_read_signals;
+    uint64_t tail_bg_throttled;
+    uint64_t tail_bg_promoted;
+    uint64_t tail_bg_paced;
+    lowqd::AdaptiveSpin lowqd_spin;
     bool irq_wanted, msix;
     ::msix::Place msix_place;
     struct {
@@ -280,6 +307,7 @@ bool stop_controller_dma(NvmeDriver &) {
 
 uint32_t Drive::rd32(uint32_t off) {
     std::lock_guard held(m);
+    if (off == kRegCapLo) return (1u << 24) | 0x3Fu;
     if (off == kRegCsts) return ready ? 1u : 0u;
     if (off >= kTable && off < kTable + 16u) return table[(off - kTable) / 4u];
     return 0u;

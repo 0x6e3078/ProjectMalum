@@ -28,9 +28,11 @@ class TestNvmeStop(unittest.TestCase):
             "DeviceDone stop_controller_dma(",
             "bool setup_host_memory(",
             "bool nvme_recover_controller_locked(",
+            "void quarantine_exposed_driver(",
             "bool start_controller(",
         ]
         constants = [
+            "inline constexpr uint32_t kRegCsts",
             "inline constexpr uint32_t kPcieStatusPhylinkup",
             "inline constexpr uint32_t kPcieStatusDlActive",
             "inline constexpr uint32_t kPciBusMaster",

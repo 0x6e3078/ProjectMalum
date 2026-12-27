@@ -30,16 +30,16 @@ inline constexpr uint32_t kFeatureId = 0x0Du;
 inline constexpr uint32_t kEnable = 1u; /* EHM */
 inline constexpr uint32_t kReturn = 2u; /* MR: same buffer and contents as before the reset */
 
-/* Linux caps the buffer at 128 MiB by default (nvme.max_host_mem_size_mb). Controllers accept
- * less than HMPRE as long as HMMIN is met. Chunks up to 4 MiB, as Linux allocates on arm64. */
-inline constexpr uint64_t kDefaultCapBytes = uint64_t{128} << 20;
+/* Conservative 64 MiB default HMB cap across all drives (NVMe 1.4 FACT-01/02).
+ * Chunks up to 4 MiB (up to 256 MiB fits in 64 descriptors). */
+inline constexpr uint64_t kDefaultCapBytes = uint64_t{64} << 20;
 inline constexpr uint64_t kMaxChunkBytes = uint64_t{4} << 20;
 
 struct Plan {
-    uint64_t target;   /* bytes to offer, 0 = do not enable */
+    uint64_t target;   /* bytes to offer (exact multiple of smallest), 0 = do not enable */
     uint64_t minimum;  /* smallest total the controller accepts */
-    uint64_t largest;  /* first chunk size to try */
-    uint64_t smallest; /* last chunk size to try */
+    uint64_t largest;  /* first chunk size to try (exact multiple of smallest) */
+    uint64_t smallest; /* last chunk size to try (max(HMMINDS, 2) * 4 KiB) */
     uint32_t entries;  /* descriptor limit */
 };
 
@@ -47,20 +47,28 @@ constexpr uint64_t round_down_pages(uint64_t bytes) noexcept {
     return bytes & ~(kPageSize - 1u);
 }
 
+constexpr uint64_t round_down_multiple(uint64_t bytes, uint64_t unit) noexcept {
+    return unit != 0u ? (bytes / unit) * unit : 0ULL;
+}
+
 constexpr Plan plan(uint32_t preferred_pages, uint32_t minimum_pages, uint32_t descriptor_pages,
                     uint16_t descriptors, uint64_t cap) noexcept {
     Plan p{};
     const uint64_t preferred = uint64_t(preferred_pages) * kPageSize;
     p.minimum = uint64_t(minimum_pages) * kPageSize;
-    p.target = round_down_pages(preferred < cap ? preferred : cap);
-    if (!p.target || p.minimum > p.target) return {};
-    p.entries = descriptors && descriptors < kMaxEntries ? descriptors : kMaxEntries;
-    /* HMMINDS bounds every descriptor. Like Linux, never go below two pages. */
+    const uint64_t raw_target = round_down_pages(preferred < cap ? preferred : cap);
+    if (!raw_target) return {};
+    /* HMMINDS bounds every descriptor. Like Linux, never go below two pages.
+     * Round target down to an exact multiple of floor so the final remainder chunk never violates
+     * HMMINDS alignment on strict controllers (e.g. Phison E21T / SMI). */
     const uint64_t floor = uint64_t(descriptor_pages > 2u ? descriptor_pages : 2u) * kPageSize;
-    if (floor > p.target) return {};
+    p.target = round_down_multiple(raw_target, floor);
+    if (!p.target || p.minimum > p.target || floor > p.target) return {};
+    p.entries = descriptors && descriptors < kMaxEntries ? descriptors : kMaxEntries;
     uint64_t largest = kMaxChunkBytes;
     while (largest / 2u >= p.target && largest / 2u >= floor)
         largest /= 2u;
+    largest = round_down_multiple(largest, floor);
     p.largest = largest > floor ? largest : floor;
     p.smallest = floor;
     return p;

@@ -7,7 +7,7 @@
 
 namespace malum::led {
 
-uint32_t io_seq = 0;
+uint32_t io_active = 0;
 
 namespace {
 
@@ -29,15 +29,16 @@ void drive(bool dark) noexcept {
 
 void poll(void *) noexcept {
     Pulse pulse{};
+    uint32_t epochs = 0u;
     for (;;) {
         kpi_IOSleep(32u);
-        if (!pulse.step(__atomic_load_n(&io_seq, __ATOMIC_RELAXED))) continue;
+        if (__atomic_exchange_n(&io_active, 0u, __ATOMIC_RELAXED) != 0u) ++epochs;
+        if (!pulse.step(epochs)) continue;
         drive(pulse.dark);
         if (!pulse.dark) {
             __atomic_store_n(&pulse_count, pulse.count, __ATOMIC_RELAXED);
             if (pulse.count == 1u || (pulse.count % 512u) == 0u)
-                klog("[MALUM-LED] pulses=%u requests=%u data=0x%x\n", pulse.count, pulse.seen,
-                     gio.rd32(kData));
+                klog("[MALUM-LED] pulses=%u epochs=%u data=0x%x\n", pulse.count, pulse.seen, gio.rd32(kData));
         }
     }
 }

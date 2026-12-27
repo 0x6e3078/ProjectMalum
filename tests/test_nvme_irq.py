@@ -25,6 +25,7 @@ class TestNvmeIrq(unittest.TestCase):
         types = nvme[nvme.index("/* NVMe Controller Registers (BAR0) */"):
                      nvme.index("/* Host memory buffer chunks stay allocated")]
         parts = [
+            "inline bool driver_online(",
             "inline void ring_sq_doorbell(",
             "inline void ring_cq_doorbell(",
             "void reset_queue_indices(",
@@ -34,11 +35,15 @@ class TestNvmeIrq(unittest.TestCase):
             "bool check_interrupt(",
             "bool enable_controller_and_create_ioq(",
             "void wake_done_locked(",
+            "void reset_tail_pace_locked(",
+            "void wake_offline_waiters_locked(",
             "bool nvme_recover_controller_locked(",
             "void reap_io_locked(",
             "bool cqe_posted(",
             "void poll_io(",
             "void unlock_and_sleep(",
+            "tail::State tail_state_locked(",
+            "int try_acquire_slot_locked(",
             "int acquire_slot(",
             "void release_slot(",
             "bool issue_io(",

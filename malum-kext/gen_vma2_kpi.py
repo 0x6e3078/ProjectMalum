@@ -716,6 +716,32 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     return target
 
 
+def find_io_map(raw: bytes, syms: dict[str, int]) -> int:
+    """Resolve XNU unexported io_map(phys_addr, size, flags, prot, unmappable) from _ml_io_map.
+
+    In macOS 27.2.1 (vma2), _ml_io_map is a 4-instruction tail-branch wrapper:
+        mov w2, #7   (VM_WIMG_IO)
+        mov w3, #3   (VM_PROT_READ | VM_PROT_WRITE)
+        mov w4, #0   (unmappable = false)
+        b   io_map
+    """
+    entry_va = syms["_ml_io_map"]
+    off = entry_va - VIRT_BASE
+    w0, w1, w2, w3 = struct.unpack_from("<IIII", raw, off)
+    if (w0, w1, w2) != (0x528000E2, 0x52800063, 0x52800004) or (w3 & 0xFC000000) != 0x14000000:
+        raise RuntimeError(
+            f"Unexpected _ml_io_map wrapper at {entry_va:#x}: {w0:#x} {w1:#x} {w2:#x} {w3:#x}"
+        )
+    imm = w3 & 0x3FFFFFF
+    if imm & (1 << 25):
+        imm -= 1 << 26
+    target = entry_va + 12 + (imm << 2)
+    prologue = struct.unpack_from("<I", raw, target - VIRT_BASE)[0]
+    if prologue != 0xD503237F:  # pacibsp
+        raise RuntimeError(f"Unexpected io_map prologue at {target:#x}: {prologue:#x}")
+    return target
+
+
 def find_oskext_s_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
     """Resolve XNU's unexported OSKext::sKextLock pointer global dynamically.
 
@@ -891,6 +917,7 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
+        ld_lines.append("PROVIDE(kpi_io_map = 0xfffffe00071f0300);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1046,6 +1073,8 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
     s_kext_lock = find_oskext_s_kext_lock(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
+    io_map_va = find_io_map(raw, syms)
+    ld_lines.append(f"PROVIDE(kpi_io_map = {io_map_va:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

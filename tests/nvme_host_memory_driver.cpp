@@ -23,9 +23,9 @@ using namespace malum::nvme::hmb;
 
 void sizing() {
     constexpr uint64_t mib = uint64_t{1} << 20;
-    // Phison E13 (DRAM-less): HMPRE 69836 pages, capped like Linux at 128 MiB.
+    // Phison E13 (DRAM-less): HMPRE 69836 pages, capped at 64 MiB default (FACT-01).
     auto p = plan(69836, 0, 0, 0, kDefaultCapBytes);
-    CHECK(p.target == 128 * mib && p.minimum == 0 && p.entries == 256);
+    CHECK(p.target == 64 * mib && p.minimum == 0 && p.entries == 256);
     CHECK(p.largest == 4 * mib && p.smallest == 8192);
     CHECK(usable(4096, p) && !usable(0, p));
     // Below the cap the preferred size wins, and chunks shrink to fit it.
