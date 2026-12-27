@@ -1,4 +1,4 @@
-"""The xHCI worker wakes on RP1 MSI-X interrupts, self-tests at startup, and falls back to polling."""
+"""The custom xHCI worker defaults to polling, supports opt-in RP1 MSI-X interrupts, and fails over safely."""
 
 import re
 import shutil
@@ -13,34 +13,36 @@ from test_xhci_commands import KEXT, TESTS, cut
 class TestXhciIrq(unittest.TestCase):
     source = (KEXT / "xhci_rp1.cpp").read_text()
 
-    def test_worker_irq_selftest_failover_and_opt_out(self):
+    def test_xhci_irq_state_machine_and_port_gate(self):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         constants = re.findall(
-            r"^inline constexpr [\w:]+ k(?:NumControllers|MaxSlotsPerHc|MaxPortResetTries|MaxHidDevs|RingTrbs|"
-            r"OpUsbCmd|OpUsbSts|OpPortScBase|IrIman|IrImod|IrErdp|Trb|MsiVec|IrqWatchdog|HubScan|MaxLateIrqs)\w*\s*=[^;]*;",
+            r"^inline constexpr [^;]*k(?:NumControllers|MaxSlotsPerHc|MaxPortResetTries|HubSilentLimit|"
+            r"MaxHidDevs|RingTrbs|OpUsb|IrIman|IrImod|IrErdp|XhciMsi|Irq|Trb|Rp1Dma|OpPortSc)[^;]*;",
             self.source,
             re.M,
         )
         types = "".join("[[maybe_unused]] " + c + "\n" for c in constants)
-        types += cut(self.source, "struct alignas(16) Trb", "\n};\n")
         code = "".join(
             cut(self.source, f)
             for f in [
                 "bool poll_event(",
                 "void flush_erdp(",
+                "bool has_pending_event(",
+                "bool has_pending_hid_output(",
                 "void xhci_interrupt(",
-                "bool has_pending_event_unlocked(",
-                "bool has_pending_hid_out(",
+                "void stop_controller_interrupt(",
+                "void stop_interrupts(",
                 "bool start_controller_interrupt(",
                 "bool start_interrupts(",
-                "bool wait_for_interrupt(",
+                "bool wait_for_xhci_interrupt(",
                 "void xhci_worker_thread(",
+                "void quiesce(",
             ]
         )
         code = re.sub(r"__asm__ volatile\([^;]*\);", ";", code)
-        code = code.replace(" noexcept", "")  # the model ends the worker's endless loop with an exception
+        code = code.replace(" noexcept", "")
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "xhci_irq_types.inc").write_text(types)
             (Path(tmp) / "xhci_irq.inc").write_text(code)
@@ -58,7 +60,7 @@ class TestXhciIrq(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     "-Wno-empty-body",
-                    "-Wno-missing-field-initializers",
+                    "-Wno-unused-function",
                     "-I",
                     tmp,
                     "-I",

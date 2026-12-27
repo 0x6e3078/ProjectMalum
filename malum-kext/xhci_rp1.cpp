@@ -14,6 +14,7 @@
  */
 
 #include "xhci_rp1.hpp"
+#include "boot_device.hpp"
 #include "device_memory.hpp"
 #include "eth_rp1_macb.hpp"
 #include "dwc3_quirks.hpp"
@@ -57,6 +58,7 @@ inline constexpr uint32_t kCapRtsoff = 0x18u;
 
 /* xHCI Operational registers (relative to op_base) */
 inline constexpr uint32_t kOpUsbCmd = 0x00u;
+inline constexpr uint32_t kOpUsbCmdInte = (1u << 2);
 inline constexpr uint32_t kOpUsbSts = 0x04u;
 inline constexpr uint32_t kOpUsbStsEint = (1u << 3);
 inline constexpr uint32_t kOpCrcrLo = 0x18u;
@@ -71,12 +73,13 @@ inline constexpr uint32_t kIrIman = 0x00u;
 inline constexpr uint32_t kIrImanIp = (1u << 0);
 inline constexpr uint32_t kIrImanIe = (1u << 1);
 inline constexpr uint32_t kIrImod = 0x04u;
-inline constexpr uint32_t kIrImodLowLatency = 0x000000A0u; /* 160 * 250 ns = 40 us */
+inline constexpr uint32_t kIrImodDefault = 0x000001F4u; /* 125 us normal runtime moderation */
 inline constexpr uint32_t kIrErstSz = 0x08u;
 inline constexpr uint32_t kIrErstBaLo = 0x10u;
 inline constexpr uint32_t kIrErstBaHi = 0x14u;
 inline constexpr uint32_t kIrErdpLo = 0x18u;
 inline constexpr uint32_t kIrErdpHi = 0x1Cu;
+inline constexpr uint32_t kIrErdpEhb = (1u << 3);
 
 /* xHCI TRB types */
 inline constexpr uint32_t kTrbNormal = 1u;
@@ -93,11 +96,13 @@ inline constexpr uint32_t kTrbCmdCompEvt = 33u;
 inline constexpr uint32_t kTrbPortStatusChgEvt = 34u;
 
 /* RP1 MSI-X -> MIP0 vectors for xHCI0 (RP1 line 31) and xHCI1 (RP1 line 36), indices 7 and 8 in /arm-io/rp1-msi. */
-inline constexpr unsigned kMsiVecUsb0 = 7u;
-inline constexpr unsigned kMsiVecUsb1 = 8u;
-inline constexpr uint64_t kIrqWatchdogUs = 250000ULL; /* 250 ms (4 Hz) hot-plug & lost-IRQ watchdog */
-inline constexpr uint64_t kHubScanUs = 500000ULL;
-inline constexpr uint32_t kMaxLateIrqs = 8u;
+inline constexpr uint32_t kXhciMsiVectorBase = 7u;
+inline constexpr uint32_t kXhciMsiLines[kNumControllers] = {rp1::msi::usb0, rp1::msi::usb1};
+inline constexpr uint64_t kIrqWakeTimeoutUs = 100000ULL; /* 100 ms max idle sleep */
+inline constexpr uint64_t kIrqHotplugScanUs = 250000ULL; /* 250 ms root-port hot-plug scan */
+inline constexpr uint64_t kIrqHubScanUs = 500000ULL;     /* 500 ms hub port scan */
+inline constexpr uint32_t kIrqMissedLimit = 16u;     /* consecutive timed-out waits with undelivered events */
+inline constexpr uint32_t kIrqEmptyStormLimit = 64u; /* consecutive empty ISRs without ring work */
 
 struct alignas(16) Trb {
     volatile uint32_t p0;
@@ -189,11 +194,6 @@ struct XhciController {
     uint8_t cmd_pcs;
     uint32_t evt_deq;
     uint8_t evt_ccs;
-    unsigned msi_line;
-    unsigned msi_vector;
-    bool irq_routed;
-    bool irq_on;
-    uint32_t irq_hits;
     IOLock *lock;
     uint8_t port_enumerated[16];
     uint8_t port_tries[16]; /* root-port resets that left the port disabled since the last connect */
@@ -215,6 +215,14 @@ struct XhciController {
     DmaPage ep0_ring[kMaxSlotsPerHc + 1u];
     uint32_t ep0_enq[kMaxSlotsPerHc + 1u];
     uint8_t ep0_pcs[kMaxSlotsPerHc + 1u];
+
+    bool irq_routed;
+    bool irq_enabled;
+    bool irq_level;
+    IOService *irq_nub;
+    volatile uint32_t irq_hits;
+    volatile uint32_t irq_empty;
+    volatile uint32_t irq_pending;
 };
 
 inline constexpr uint32_t kMaxBulkDevs = 4u;
@@ -260,10 +268,11 @@ struct UsbDriverState {
     uint64_t *hid_vptr;
     bool hid_class_ready;
     uint64_t rp1_bar1_pa;
-    uint32_t irq_hits;
-    uint32_t irq_late;
-    uint64_t wakeups;
+    uint32_t irq_wake;
     bool irq_on;
+    uint32_t irq_wakeups;
+    uint32_t irq_late;
+    uint32_t irq_storms;
 };
 
 UsbDriverState *g_usb = nullptr;
@@ -458,8 +467,8 @@ IOReturn hid_setReport(void *self, IOMemoryDescriptor *report, uint32_t type, ui
     __asm__ volatile("dmb ish" ::: "memory");
     ctx->out_pending = true;
     if (g_usb && __atomic_load_n(&g_usb->irq_on, __ATOMIC_ACQUIRE)) {
-        __atomic_fetch_add(&g_usb->irq_hits, 1u, __ATOMIC_RELEASE);
-        (void)kpi_thread_wakeup_prim(&g_usb->irq_hits, true, kThreadAwakened);
+        __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
+        (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
     }
     return kIOReturnSuccess;
 }
@@ -572,6 +581,9 @@ inline uint32_t op_rd32(const XhciController &hc, uint32_t off) noexcept {
 inline void op_wr32(const XhciController &hc, uint32_t off, uint32_t v) noexcept {
     hc.mmio.wr32(hc.op_off + off, v);
 }
+inline uint32_t ir_rd32(const XhciController &hc, uint32_t off) noexcept {
+    return hc.mmio.rd32(hc.rt_off + 0x20u + off);
+}
 inline void ir_wr32(const XhciController &hc, uint32_t off, uint32_t v) noexcept {
     hc.mmio.wr32(hc.rt_off + 0x20u + off, v);
 }
@@ -637,8 +649,14 @@ bool poll_event(XhciController &hc, Trb &out_evt) noexcept {
 void flush_erdp(XhciController &hc) noexcept {
     const uint64_t erdp = to_rp1_dma(hc.evt_ring.pa + static_cast<uint64_t>(hc.evt_deq) * sizeof(Trb));
     hc.mmio.wr32_relaxed(hc.rt_off + 0x20u + kIrErdpLo,
-                         static_cast<uint32_t>(erdp & 0xFFFFFFFFULL) | (1u << 3) /* EHB */);
+                         static_cast<uint32_t>(erdp & 0xFFFFFFFFULL) | kIrErdpEhb);
     ir_wr32(hc, kIrErdpHi, static_cast<uint32_t>(erdp >> 32));
+}
+
+bool has_pending_event(const XhciController &hc) noexcept {
+    auto *ring = reinterpret_cast<const Trb *>(hc.evt_ring.nc_va);
+    __asm__ volatile("dsb ld" ::: "memory");
+    return (ring[hc.evt_deq].ctrl & 1u) == hc.evt_ccs;
 }
 
 void arm_hid_intr_in(XhciController &hc, HidDeviceCtx &h) noexcept;
@@ -1736,167 +1754,297 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     }
 }
 
-/* Masks IMAN.IE, clears IMAN.IP + USBSTS.EINT, acknowledges RP1 MSI-X, and wakes the worker. */
-void xhci_interrupt(OSObject *, void *arg, IOService *, int) noexcept {
-    auto *hc = static_cast<XhciController *>(arg);
-    if (!hc) return;
-    ir_wr32(*hc, kIrIman, kIrImanIp);
-    op_wr32(*hc, kOpUsbSts, kOpUsbStsEint);
-    rp1::msi::acknowledge(hc->msi_line);
-    __atomic_fetch_add(&hc->irq_hits, 1u, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&g_usb->irq_hits, 1u, __ATOMIC_RELEASE);
-    (void)kpi_thread_wakeup_prim(&g_usb->irq_hits, true, kThreadAwakened);
-}
-
-bool has_pending_event_unlocked(const XhciController &hc) noexcept {
-    if (!hc.online || !hc.evt_ring.nc_va) return false;
-    auto *ring = reinterpret_cast<const Trb *>(hc.evt_ring.nc_va);
-    const uint32_t deq = __atomic_load_n(&hc.evt_deq, __ATOMIC_ACQUIRE);
-    const uint8_t ccs = __atomic_load_n(&hc.evt_ccs, __ATOMIC_ACQUIRE);
-    if (deq >= kRingTrbs) return false;
-    __asm__ volatile("dsb ld" ::: "memory");
-    return (ring[deq].ctrl & 1u) == ccs;
-}
-
-bool has_pending_hid_out() noexcept {
+bool has_pending_hid_output() noexcept {
     for (uint32_t i = 0u; i < kMaxHidDevs; ++i)
         if (g_usb->hid[i].active && g_usb->hid[i].out_pending) return true;
     return false;
 }
 
-/* Registers one xHCI controller's RP1 MSI-X line and proves delivery with a No-Op Command TRB. */
-bool start_controller_interrupt(IOService *nub, XhciController &hc) noexcept {
-    if (!hc.online || hc.irq_on) return true;
-    const int index = static_cast<int>(hc.msi_vector);
-    if (kpi_IOService_registerInterrupt(nub, index, reinterpret_cast<OSObject *>(nub), xhci_interrupt, &hc) !=
-        kIOReturnSuccess)
+/* Masks Interrupter 0, clears USBSTS.EINT before IMAN.IP (xHCI 1.1 §5.4.2), flushes posted MMIO writes
+ * across PCIe2/RP1 AXI before optional level-mode APBS IACK, and wakes the worker thread. */
+void xhci_interrupt(OSObject *, void *refCon, IOService *, int) noexcept {
+    auto *hc = static_cast<XhciController *>(refCon);
+    if (!hc || !hc->online) return;
+    const uint32_t sts = op_rd32(*hc, kOpUsbSts);
+    if ((sts & kOpUsbStsEint) != 0u) op_wr32(*hc, kOpUsbSts, kOpUsbStsEint);
+    const uint32_t iman = ir_rd32(*hc, kIrIman);
+    ir_wr32(*hc, kIrIman, kIrImanIp); /* RW1C IP, IE=0 until worker drains and re-arms */
+    (void)ir_rd32(*hc, kIrIman);      /* flush posted writes before APBS acknowledge */
+    if (hc->irq_level) rp1::msi::acknowledge(kXhciMsiLines[hc->idx]);
+    if ((sts & kOpUsbStsEint) == 0u && (iman & kIrImanIp) == 0u)
+        __atomic_fetch_add(&hc->irq_empty, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&hc->irq_hits, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&hc->irq_pending, 1u, __ATOMIC_RELEASE);
+    if (g_usb) {
+        __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
+        (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
+    }
+}
+
+void stop_controller_interrupt(XhciController &hc) noexcept {
+    if (!hc.irq_enabled) return;
+    if (hc.online) {
+        ir_wr32(hc, kIrIman, kIrImanIp);
+        (void)ir_rd32(hc, kIrIman);
+    }
+    const int vector = static_cast<int>(kXhciMsiVectorBase + hc.idx);
+    if (hc.irq_nub) {
+        (void)kpi_IOService_disableInterrupt(hc.irq_nub, vector);
+        (void)kpi_IOService_unregisterInterrupt(hc.irq_nub, vector);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(hc.irq_nub));
+        hc.irq_nub = nullptr;
+    }
+    hc.irq_enabled = false;
+}
+
+void stop_interrupts() noexcept {
+    __atomic_store_n(&g_usb->irq_on, false, __ATOMIC_RELEASE);
+    for (uint32_t c = 0u; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        platform::ScopedIoLock guard(hc.lock);
+        stop_controller_interrupt(hc);
+    }
+}
+
+/* Capability-gated RP1 MSI-X setup for one xHCI controller:
+ * 1. Check firmware FDT wiring (bootdev::usb_interrupts()).
+ * 2. Mask IMAN, drain stale events, unconditionally clear ERDP.EHB/USBSTS.EINT/IMAN.IP, and set IMOD=0
+ *    BEFORE routing MSI-X so a latched line cannot suppress an edge or stall the self-test.
+ * 3. Route RP1 line (default Trigger::edge matching rp1.dtsi IRQ_TYPE_EDGE_RISING; optional level A/B).
+ * 4. Prove delivery with a No-Op command, restoring IMOD on exit and logging stage+registers on failure. */
+bool start_controller_interrupt(XhciController &hc, uint64_t rp1_bar1, bool use_level,
+                                unsigned fdt_usb_mask) noexcept {
+    const uint32_t line = kXhciMsiLines[hc.idx];
+    const uint32_t vector = kXhciMsiVectorBase + hc.idx;
+    const char *mode_str = use_level ? "level" : "edge";
+    const char *fail_stage = "unknown";
+    uint32_t d_cmd = 0u, d_sts = 0u, d_iman = 0u, d_imod = 0u, d_erdp = 0u;
+    auto snap_regs = [&]() noexcept {
+        if (!hc.online) return;
+        d_cmd = op_rd32(hc, kOpUsbCmd);
+        d_sts = op_rd32(hc, kOpUsbSts);
+        d_iman = ir_rd32(hc, kIrIman);
+        d_imod = ir_rd32(hc, kIrImod);
+        d_erdp = ir_rd32(hc, kIrErdpLo);
+    };
+
+    if ((fdt_usb_mask & (1u << hc.idx)) == 0u) {
+        klog("[MALUM-USB] xHCI%u irq gated off (stage=fdt-gate, mask=0x%x)\n", hc.idx, fdt_usb_mask);
         return false;
-    const bool enabled = kpi_IOService_enableInterrupt(nub, index) == kIOReturnSuccess;
-    if (enabled && hc.irq_routed)
-        rp1::msi::acknowledge(hc.msi_line);
-    else if (enabled)
-        hc.irq_routed = rp1::msi::route(hc.msi_line, hc.msi_vector, rp1::msi::Trigger::level, 1u);
-    if (enabled && hc.irq_routed) {
-        uint32_t hits_before = 0u;
-        bool cmd_ok = false;
+    }
+
+    IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
+    if (!entry) {
+        klog("[MALUM-USB] xHCI%u irq setup failed (stage=no-nub, mode=%s, line=%u, intid=%u)\n", hc.idx,
+             mode_str, line, rp1::msi::intid(vector));
+        return false;
+    }
+    auto *nub = reinterpret_cast<IOService *>(const_cast<OSObject *>(
+        kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(entry), "IOService")));
+    bool registered = false;
+    bool enabled = false;
+    if (!nub) {
+        fail_stage = "nub-cast";
+    } else if (!rp1::msi::prepare(rp1_bar1)) {
+        fail_stage = "msi-prepare";
+    } else {
+        /* Quiesce controller interrupt state BEFORE routing/enabling MSI-X. */
         {
             platform::ScopedIoLock guard(hc.lock);
             if (!hc.online) {
-                (void)kpi_IOService_disableInterrupt(nub, index);
-                (void)kpi_IOService_unregisterInterrupt(nub, index);
-                return false;
+                fail_stage = "offline";
+                goto fail_cleanup;
             }
-            Trb ev{};
-            bool drained = false;
-            while (poll_event(hc, ev)) {
-                drained = true;
-                if (((ev.ctrl >> 10) & 0x3Fu) == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, ev);
-            }
-            if (drained) flush_erdp(hc);
-            op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
-            ir_wr32(hc, kIrIman, kIrImanIp | kIrImanIe);
-            __asm__ volatile("dsb sy" ::: "memory");
-            hits_before = __atomic_load_n(&hc.irq_hits, __ATOMIC_ACQUIRE);
-            Trb comp{};
-            cmd_ok = submit_cmd(hc, 0u, 0u, 0u, (kTrbNoOpCmd << 10), comp);
-        }
-        if (cmd_ok) {
-            for (uint32_t ms = 0u; ms < 20u; ++ms) {
-                if (__atomic_load_n(&hc.irq_hits, __ATOMIC_ACQUIRE) != hits_before) {
-                    hc.irq_on = true;
-                    return true;
-                }
-                kpi_IOSleep(1u);
-            }
-        }
-        ir_wr32(hc, kIrIman, kIrImanIp);
-    }
-    (void)kpi_IOService_disableInterrupt(nub, index);
-    (void)kpi_IOService_unregisterInterrupt(nub, index);
-    return false;
-}
-
-/* Enables MSI-X interrupts for all online RP1 xHCI controllers; rolls back cleanly if any self-test fails. */
-bool start_interrupts() noexcept {
-    IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
-    if (!entry) return false;
-    auto *nub = reinterpret_cast<IOService *>(const_cast<OSObject *>(
-        kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(entry), "IOService")));
-    if (nub && rp1::msi::prepare(g_usb->rp1_bar1_pa)) {
-        bool all_ok = true;
-        bool any_online = false;
-        for (uint32_t c = 0u; c < kNumControllers; ++c) {
-            XhciController &hc = g_usb->hc[c];
-            if (!hc.online) continue;
-            any_online = true;
-            if (!start_controller_interrupt(nub, hc)) {
-                all_ok = false;
-                break;
-            }
-        }
-        if (any_online && all_ok) return true; /* keeps the reference */
-        for (uint32_t c = 0u; c < kNumControllers; ++c) {
-            XhciController &hc = g_usb->hc[c];
-            if (!hc.irq_on) continue;
-            hc.irq_on = false;
             ir_wr32(hc, kIrIman, kIrImanIp);
-            const int index = static_cast<int>(hc.msi_vector);
-            (void)kpi_IOService_disableInterrupt(nub, index);
-            (void)kpi_IOService_unregisterInterrupt(nub, index);
+            Trb stale{};
+            while (poll_event(hc, stale)) {
+                if (((stale.ctrl >> 10) & 0x3Fu) == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, stale);
+            }
+            flush_erdp(hc);
+            op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
+            ir_wr32(hc, kIrIman, kIrImanIp);
+            (void)ir_rd32(hc, kIrIman);
+            ir_wr32(hc, kIrImod, 0u);
+        }
+        hc.irq_level = use_level;
+        if (kpi_IOService_registerInterrupt(nub, static_cast<int>(vector), reinterpret_cast<OSObject *>(nub),
+                                            xhci_interrupt, &hc) != kIOReturnSuccess) {
+            fail_stage = "register-irq";
+        } else {
+            registered = true;
+            if (kpi_IOService_enableInterrupt(nub, static_cast<int>(vector)) != kIOReturnSuccess) {
+                fail_stage = "enable-irq";
+            } else {
+                enabled = true;
+                if (hc.irq_routed) {
+                    if (use_level) rp1::msi::acknowledge(line);
+                } else {
+                    const auto trig = use_level ? rp1::msi::Trigger::level : rp1::msi::Trigger::edge;
+                    hc.irq_routed = rp1::msi::route(line, vector, trig, 1u);
+                }
+                if (!hc.irq_routed) {
+                    fail_stage = "msi-route";
+                } else {
+                    const uint32_t hits_before = __atomic_load_n(&hc.irq_hits, __ATOMIC_ACQUIRE);
+                    bool cmd_ok = false;
+                    {
+                        platform::ScopedIoLock guard(hc.lock);
+                        if (hc.online) {
+                            const uint32_t cmd = op_rd32(hc, kOpUsbCmd);
+                            if ((cmd & kOpUsbCmdInte) == 0u) op_wr32(hc, kOpUsbCmd, cmd | kOpUsbCmdInte);
+                            flush_erdp(hc);
+                            op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
+                            ir_wr32(hc, kIrIman, kIrImanIp | kIrImanIe);
+                            (void)ir_rd32(hc, kIrIman);
+                            Trb comp{};
+                            cmd_ok = submit_cmd(hc, 0u, 0u, 0u, (kTrbNoOpCmd << 10), comp);
+                        }
+                    }
+                    if (!cmd_ok) {
+                        fail_stage = "noop-cmd";
+                    } else {
+                        bool fired = false;
+                        for (uint32_t ms = 0u; ms < 20u; ++ms) {
+                            if (__atomic_load_n(&hc.irq_hits, __ATOMIC_ACQUIRE) > hits_before) {
+                                fired = true;
+                                break;
+                            }
+                            kpi_IOSleep(1u);
+                        }
+                        if (fired) {
+                            platform::ScopedIoLock guard(hc.lock);
+                            if (hc.online) {
+                                ir_wr32(hc, kIrIman, kIrImanIp);
+                                ir_wr32(hc, kIrImod, kIrImodDefault);
+                                (void)ir_rd32(hc, kIrIman);
+                            }
+                            hc.irq_nub = nub;
+                            hc.irq_enabled = true;
+                            return true; /* retains entry/nub reference */
+                        }
+                        fail_stage = "selftest-timeout";
+                    }
+                }
+            }
         }
     }
+
+fail_cleanup:
+    {
+        platform::ScopedIoLock guard(hc.lock);
+        snap_regs();
+        if (hc.online) {
+            ir_wr32(hc, kIrIman, kIrImanIp);
+            ir_wr32(hc, kIrImod, kIrImodDefault);
+            (void)ir_rd32(hc, kIrIman);
+        }
+    }
+    if (enabled) (void)kpi_IOService_disableInterrupt(nub, static_cast<int>(vector));
+    if (registered) (void)kpi_IOService_unregisterInterrupt(nub, static_cast<int>(vector));
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
+    klog("[MALUM-USB] xHCI%u irq setup failed (stage=%s, mode=%s, line=%u, intid=%u, cmd=0x%08x sts=0x%08x "
+         "iman=0x%08x imod=0x%08x erdp=0x%08x)\n",
+         hc.idx, fail_stage, mode_str, line, rp1::msi::intid(vector), d_cmd, d_sts, d_iman, d_imod, d_erdp);
     return false;
 }
 
-/* Sleeps until any online xHCI controller interrupts, or `us` expires. Returns true on timeout. */
-bool wait_for_interrupt(uint64_t us) noexcept {
+bool start_interrupts(uint64_t rp1_bar1, bool use_level, unsigned fdt_usb_mask) noexcept {
+    bool any_online = false;
+    for (uint32_t c = 0u; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        if (!hc.online) continue;
+        any_online = true;
+        if (!start_controller_interrupt(hc, rp1_bar1, use_level, fdt_usb_mask)) {
+            stop_interrupts();
+            return false;
+        }
+    }
+    return any_online;
+}
+
+/* Sleeps until any xHCI controller interrupts, a HID output report is queued, or `us` elapses.
+ * Returns true if the wait timed out. */
+bool wait_for_xhci_interrupt(uint64_t us) noexcept {
     uint64_t at = 0u, delta = 0u;
     kpi_clock_get_uptime(&at);
     kpi_nanoseconds_to_absolutetime(us * 1000ULL, &delta);
-    const uint32_t hits_before = __atomic_load_n(&g_usb->irq_hits, __ATOMIC_ACQUIRE);
-    if (kpi_assert_wait_deadline(&g_usb->irq_hits, kThreadUnint, at + delta) != kThreadWaiting) return false;
+    if (kpi_assert_wait_deadline(&g_usb->irq_wake, kThreadUnint, at + delta) != kThreadWaiting) return false;
+
+    bool wake_now = has_pending_hid_output();
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
-        if (!hc.online || !hc.irq_on) continue;
-        /* Set IE=1 without clearing IP (RW1C) so an event that arrived while masked fires immediately. */
-        ir_wr32(hc, kIrIman, kIrImanIe);
+        if (!hc.online || !hc.irq_enabled) continue;
+        platform::ScopedIoLock guard(hc.lock);
+        if (!hc.online) {
+            wake_now = true;
+            continue;
+        }
+        flush_erdp(hc);
+        const uint32_t sts = op_rd32(hc, kOpUsbSts);
+        if ((sts & kOpUsbStsEint) != 0u) op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
+        ir_wr32(hc, kIrIman, kIrImanIp | kIrImanIe);
+        (void)ir_rd32(hc, kIrIman);
+        if (has_pending_event(hc) || __atomic_load_n(&hc.irq_pending, __ATOMIC_ACQUIRE) != 0u)
+            wake_now = true;
     }
-    __asm__ volatile("dsb sy" ::: "memory");
-    bool pending =
-        (__atomic_load_n(&g_usb->irq_hits, __ATOMIC_ACQUIRE) != hits_before) || has_pending_hid_out();
-    for (uint32_t c = 0u; !pending && c < kNumControllers; ++c)
-        pending = has_pending_event_unlocked(g_usb->hc[c]);
-    if (pending) (void)kpi_thread_wakeup_prim(&g_usb->irq_hits, true, kThreadAwakened);
+    if (wake_now) (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
+
     const bool timed_out = kpi_thread_block(nullptr) == kThreadTimedOut;
     for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
-        if (!hc.online || !hc.irq_on) continue;
-        ir_wr32(hc, kIrIman, 0u);
+        if (!hc.online || !hc.irq_enabled) continue;
+        platform::ScopedIoLock guard(hc.lock);
+        if (hc.online) {
+            ir_wr32(hc, kIrIman, kIrImanIp);
+            (void)ir_rd32(hc, kIrIman);
+        }
     }
-    g_usb->wakeups++;
+    g_usb->irq_wakeups++;
     return timed_out;
 }
 
 void xhci_worker_thread(void *) {
-    uint32_t irq_arg = 1u;
+    /* Default polling (0) until GH MSI-X fix is verified on live Pi 5 hardware; opt in via malum_xhci_irq=1. */
+    uint32_t irq_arg = 0u;
+    uint32_t irq_level_arg = 0u;
     kpi_PE_parse_boot_argn("malum_xhci_irq", &irq_arg, sizeof(irq_arg));
-    if (!irq_arg) klog("[MALUM-USB] malum_xhci_irq=0; polling\n");
-    /* Poll first: early in boot /arm-io/rp1-msi is not published in IORegistry yet. */
-    uint32_t tries = irq_arg ? 5u : 0u;
-    uint64_t last_port_scan_us = 0u, last_hub_scan_us = 0u;
-    uint64_t next_try_us = now_usec() + 3000000ULL;
-    uint32_t late_in_a_row = 0u, hits_then = 0u;
+    kpi_PE_parse_boot_argn("malum_xhci_irq_level", &irq_level_arg, sizeof(irq_level_arg));
+    const bool use_level = irq_level_arg != 0u;
+    const uint64_t rp1_bar1 = g_usb->rp1_bar1_pa;
+    const unsigned fdt_usb_mask = bootdev::usb_interrupts();
+
+    /* Start in polling mode: /arm-io/rp1-msi's driver attaches a few seconds into boot. */
+    uint32_t tries = (irq_arg != 0u && fdt_usb_mask != 0u) ? 5u : 0u;
+    if (irq_arg != 0u && fdt_usb_mask == 0u)
+        klog("[MALUM-USB] xHCI irq gated off by firmware FDT (mask=0x0); polling\n");
+
+    const uint64_t t0 = now_usec();
+    uint64_t next_try_us = t0 + 3000000ULL;
+    uint64_t last_port_scan_us = 0u;
+    uint64_t last_hub_scan_us = 0u;
+    uint32_t late_in_a_row = 0u;
+    uint32_t hits_then = 0u;
+    uint32_t empty_then = 0u;
+    uint32_t empty_in_a_row = 0u;
     bool timed_out = false;
+
     for (;;) {
         const uint64_t loop_now = now_usec();
         const bool do_port_scan =
-            (last_port_scan_us == 0u) || (loop_now - last_port_scan_us >= kIrqWatchdogUs);
-        const bool do_hub_scan = (last_hub_scan_us == 0u) || (loop_now - last_hub_scan_us >= kHubScanUs);
+            (last_port_scan_us == 0u) || (loop_now - last_port_scan_us >= kIrqHotplugScanUs);
+        const bool do_hub_scan = (last_hub_scan_us == 0u) || (loop_now - last_hub_scan_us >= kIrqHubScanUs);
+        if (do_port_scan) last_port_scan_us = loop_now;
+        if (do_hub_scan) last_hub_scan_us = loop_now;
+
         bool any_event = false;
-        for (uint32_t c = 0; c < kNumControllers; ++c) {
+        uint32_t total_hits = 0u;
+        uint32_t total_empty = 0u;
+        for (uint32_t c = 0u; c < kNumControllers; ++c) {
             XhciController &hc = g_usb->hc[c];
             if (!hc.online) continue;
+            __atomic_store_n(&hc.irq_pending, 0u, __ATOMIC_RELAXED);
+            total_hits += __atomic_load_n(&hc.irq_hits, __ATOMIC_RELAXED);
+            total_empty += __atomic_load_n(&hc.irq_empty, __ATOMIC_RELAXED);
 
             platform::ScopedIoLock guard(hc.lock);
             if (!hc.online) continue; /* quiesce() halted it while we waited for the lock */
@@ -1914,13 +2062,7 @@ void xhci_worker_thread(void *) {
                     port_chg = true;
                 }
             }
-            if (drained) {
-                flush_erdp(hc);
-                if (hc.irq_on) {
-                    op_wr32(hc, kOpUsbSts, kOpUsbStsEint);
-                    ir_wr32(hc, kIrIman, kIrImanIp);
-                }
-            }
+            if (drained) flush_erdp(hc);
             recover_hid_eps_locked(hc);
             send_hid_output_reports_locked(hc);
 
@@ -1963,8 +2105,6 @@ void xhci_worker_thread(void *) {
                 if (do_port_scan) hid_watchdog_locked(hc);
             }
         }
-        if (do_port_scan) last_port_scan_us = loop_now;
-        if (do_hub_scan) last_hub_scan_us = loop_now;
 
         /* 3. Resume USB storage units still becoming ready, outside hc.lock (their SCSI commands take it). */
         const uint64_t now = now_usec();
@@ -1976,39 +2116,51 @@ void xhci_worker_thread(void *) {
             release_bulk_memory(b, stop_bulk_locked(hc, b));
         }
 
-        /* 4. Lost-IRQ failover: if repeated watchdog timeouts keep finding undelivered events with no
-         * intervening IRQ hits, fall back cleanly to legacy polling. */
+        /* 4. Runtime IRQ health checks: missed-interrupt failover and empty-ISR storm guard. */
         if (g_usb->irq_on) {
             if (timed_out && any_event) {
                 g_usb->irq_late++;
-                const uint32_t hits = __atomic_load_n(&g_usb->irq_hits, __ATOMIC_RELAXED);
-                late_in_a_row = (hits == hits_then) ? (late_in_a_row + 1u) : 1u;
-                hits_then = hits;
-                if (late_in_a_row >= kMaxLateIrqs) {
-                    __atomic_store_n(&g_usb->irq_on, false, __ATOMIC_RELEASE);
-                    for (uint32_t c = 0u; c < kNumControllers; ++c) {
-                        XhciController &hc = g_usb->hc[c];
-                        if (!hc.online) continue;
-                        hc.irq_on = false;
-                        ir_wr32(hc, kIrIman, kIrImanIp);
-                    }
-                    klog("[MALUM-USB] interrupts have stopped; polling\n");
+                late_in_a_row = (total_hits == hits_then) ? (late_in_a_row + 1u) : 1u;
+                hits_then = total_hits;
+                if (late_in_a_row >= kIrqMissedLimit) {
+                    stop_interrupts();
+                    klog("[MALUM-USB] interrupts stopped (late=%u); falling back to polling\n",
+                         g_usb->irq_late);
                 }
-            } else if (!timed_out && any_event) {
+            } else if (any_event) {
                 late_in_a_row = 0u;
+                empty_in_a_row = 0u;
+                empty_then = total_empty;
+            } else if (total_empty != empty_then) {
+                empty_in_a_row += (total_empty - empty_then);
+                empty_then = total_empty;
+                if (empty_in_a_row >= kIrqEmptyStormLimit) {
+                    g_usb->irq_storms++;
+                    stop_interrupts();
+                    klog("[MALUM-USB] empty interrupt storm (%u empty ISRs); falling back to polling\n",
+                         empty_in_a_row);
+                }
             }
         }
         timed_out = false;
 
-        if (tries && now >= next_try_us) {
+        if (!g_usb->irq_on && tries != 0u && now >= next_try_us) {
             --tries;
             next_try_us = now + 2000000ULL;
-            if (start_interrupts()) {
+            if (start_interrupts(rp1_bar1, use_level, fdt_usb_mask)) {
                 tries = 0u;
+                late_in_a_row = 0u;
+                empty_in_a_row = 0u;
+                hits_then = 0u;
+                empty_then = 0u;
+                for (uint32_t c = 0u; c < kNumControllers; ++c) {
+                    hits_then += __atomic_load_n(&g_usb->hc[c].irq_hits, __ATOMIC_RELAXED);
+                    empty_then += __atomic_load_n(&g_usb->hc[c].irq_empty, __ATOMIC_RELAXED);
+                }
                 __atomic_store_n(&g_usb->irq_on, true, __ATOMIC_RELEASE);
-                klog("[MALUM-USB] interrupt-driven (xHCI0 line %u->INTID %u, xHCI1 line %u->INTID %u)\n",
-                     rp1::msi::usb0, rp1::msi::intid(kMsiVecUsb0), rp1::msi::usb1,
-                     rp1::msi::intid(kMsiVecUsb1));
+                klog("[MALUM-USB] interrupt-driven (%s, RP1 lines %u/%u, INTIDs %u/%u)\n",
+                     use_level ? "level" : "edge", kXhciMsiLines[0], kXhciMsiLines[1],
+                     rp1::msi::intid(kXhciMsiVectorBase), rp1::msi::intid(kXhciMsiVectorBase + 1u));
             } else {
                 klog("[MALUM-USB] no interrupt yet; polling (%u tries left)\n", tries);
             }
@@ -2020,11 +2172,7 @@ void xhci_worker_thread(void *) {
                 __asm__ volatile("yield" ::: "memory");
                 continue;
             }
-            const uint64_t elapsed = now - last_port_scan_us;
-            uint64_t wait_us = (elapsed < kIrqWatchdogUs) ? (kIrqWatchdogUs - elapsed) : 1000ULL;
-            if (late_in_a_row > 0u && wait_us > 50000ULL) wait_us = 50000ULL;
-            if (wait_us > kIrqWatchdogUs) wait_us = kIrqWatchdogUs;
-            timed_out = wait_for_interrupt(wait_us);
+            timed_out = wait_for_xhci_interrupt(kIrqWakeTimeoutUs);
         } else {
             kpi_IOSleep(any_event ? 1u : 4u);
         }
@@ -2033,8 +2181,6 @@ void xhci_worker_thread(void *) {
 
 bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     hc.idx = idx;
-    hc.msi_line = (idx == 0u) ? rp1::msi::usb0 : rp1::msi::usb1;
-    hc.msi_vector = (idx == 0u) ? kMsiVecUsb0 : kMsiVecUsb1;
     hc.lock = kpi_IOLockAlloc();
     if (!hc.lock) return false;
     if (!hc.mmio.map(phys, 0x10000u)) return false;
@@ -2152,8 +2298,8 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     ir_wr32(hc, kIrErdpHi, static_cast<uint32_t>(evt_dma >> 32));
     ir_wr32(hc, kIrErstBaLo, static_cast<uint32_t>(erst_dma & 0xFFFFFFFFULL));
     ir_wr32(hc, kIrErstBaHi, static_cast<uint32_t>(erst_dma >> 32));
-    ir_wr32(hc, kIrImod, kIrImodLowLatency);
-    ir_wr32(hc, kIrIman, kIrImanIe);
+    ir_wr32(hc, kIrImod, kIrImodDefault);
+    ir_wr32(hc, kIrIman, kIrImanIp); /* masked (IE=0) until opt-in IRQ self-test routes and arms it */
 
     /* Start xHCI host controller & power on all root-hub ports */
     op_wr32(hc, kOpUsbCmd, 1u /* RS */ | (1u << 2) /* INTE */);
@@ -2224,13 +2370,12 @@ bool register_usb() noexcept {
 void quiesce() noexcept {
     if (!g_usb) return; /* malum_usb=apple or no controller: nothing of ours to stop */
     __atomic_store_n(&g_usb->irq_on, false, __ATOMIC_RELEASE);
-    for (uint32_t c = 0; c < kNumControllers; ++c) {
+    for (uint32_t c = 0u; c < kNumControllers; ++c) {
         XhciController &hc = g_usb->hc[c];
         if (!hc.online) continue;
         platform::ScopedIoLock guard(hc.lock);
+        stop_controller_interrupt(hc);
         hc.online = false;
-        hc.irq_on = false;
-        ir_wr32(hc, kIrIman, kIrImanIp);
         op_wr32(hc, kOpUsbCmd, quiesce::xhci_cmd_stopped(op_rd32(hc, kOpUsbCmd)));
         const bool halted = platform::wait_us_until(quiesce::kXhciHaltTimeoutUs, 100u, [&]() noexcept {
             return (op_rd32(hc, kOpUsbSts) & quiesce::kXhciStsHch) != 0u;
@@ -2238,6 +2383,8 @@ void quiesce() noexcept {
         klog("[MALUM-USB] xHCI%u quiesce: %s (USBSTS=0x%08x)\n", hc.idx, halted ? "halted" : "HALT TIMED OUT",
              op_rd32(hc, kOpUsbSts));
     }
+    __atomic_fetch_add(&g_usb->irq_wake, 1u, __ATOMIC_RELEASE);
+    (void)kpi_thread_wakeup_prim(&g_usb->irq_wake, true, kThreadAwakened);
 }
 
 } // namespace malum::xhci
