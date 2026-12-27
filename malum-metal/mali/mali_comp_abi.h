@@ -35,6 +35,16 @@ enum MaliQuadFlags {
     MALI_QUAD_F_OP_SPL = 1u << 17,     /* Output col * t.a */
     MALI_QUAD_F_OP_S1A = 1u << 18,     /* Output col * (1 - t.a) */
     MALI_QUAD_F_TF_GAIN = 1u << 19,    /* MFWS_TF_GAIN: clamp(rgb * gain, 0..a) where gain in col.rgb */
+    MALI_Q2_OP_SHIFT = 20u,            /* 3-bit MaliQuad2Op in flags1 bits [22:20] */
+    MALI_Q2_OP_MASK = 0x7u << 20u,
+};
+
+enum MaliQuad2Op {
+    MALI_Q2_OP_MUA = 0u, /* in0 * col * in1.a (with fp16 round on tinted for ADC) */
+    MALI_Q2_OP_M1A = 1u, /* in0 * col * (1 - in1.a) */
+    MALI_Q2_OP_PNC = 2u, /* col * in0.a * (1 - in1.a) */
+    MALI_Q2_OP_ADD = 3u, /* in1 + in0 */
+    MALI_Q2_OP_LRP = 4u, /* mix(in1, in0, col.a) */
 };
 
 enum MaliQuadSwizzle {
@@ -56,6 +66,9 @@ enum MaliQuadBlendMode {
     MALI_BLEND_SOVER = 1u,
     MALI_BLEND_STATE = 2u,
     MALI_BLEND_PLUS_DARKER = 3u,
+    MALI_BLEND_CDG = 4u,
+    MALI_BLEND_DRK = 5u,
+    MALI_BLEND_ADC = 6u,
 };
 
 static inline uint32_t mali_pack_blend_cfg(uint32_t mode, uint32_t srgb, uint32_t drgb, uint32_t oprgb,
@@ -122,6 +135,38 @@ typedef struct {
 } MaliQuadArgs;
 
 typedef struct {
+    uint64_t dst_va;
+    uint64_t src0_va;
+    uint64_t src1_va;
+    uint32_t dst_pitch_px;
+    uint32_t src0_pitch_px;
+    uint32_t src1_pitch_px;
+    uint32_t x0;
+    uint32_t y0;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src0_w;
+    uint32_t src0_h;
+    uint32_t src1_w;
+    uint32_t src1_h;
+    uint32_t flags0;
+    uint32_t flags1;
+    uint32_t blend_cfg;
+    float u0;
+    float v0;
+    float du0_dx;
+    float dv0_dy;
+    float u1;
+    float v1;
+    float du1_dx;
+    float dv1_dy;
+    float col_r;
+    float col_g;
+    float col_b;
+    float col_a;
+} MaliQuad2Args;
+
+typedef struct {
     const char *name;
     const uint64_t *code;
     uint32_t qwords;
@@ -144,8 +189,12 @@ MALI_COMP_CHECK(sizeof(MaliClearBgra8Args) == 32u, "MaliClearBgra8Args size");
 MALI_COMP_CHECK(sizeof(MaliClearRgba16fArgs) == 40u, "MaliClearRgba16fArgs size");
 MALI_COMP_CHECK(sizeof(MaliBlit16fToBgra8Args) == 40u, "MaliBlit16fToBgra8Args size");
 MALI_COMP_CHECK(sizeof(MaliQuadArgs) == 88u, "MaliQuadArgs size");
+MALI_COMP_CHECK(sizeof(MaliQuad2Args) == 128u, "MaliQuad2Args size");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuadArgs, u0) == 56u, "MaliQuadArgs u0 offset");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuadArgs, col_r) == 72u, "MaliQuadArgs col_r offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, u0) == 80u, "MaliQuad2Args u0 offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, u1) == 96u, "MaliQuad2Args u1 offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, col_r) == 112u, "MaliQuad2Args col_r offset");
 #undef MALI_COMP_CHECK
 
 #ifdef __cplusplus

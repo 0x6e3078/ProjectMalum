@@ -291,6 +291,195 @@ nir_def *eval_blend_op(nir_builder *b, nir_def *op, nir_def *s, nir_def *d) {
     return nir_fsat(b, r);
 }
 
+/* f32 -> f16 -> f32 rounding matching malum-metal/compositor/mfws.c:1456-1465. */
+nir_def *round_half(nir_builder *b, nir_def *v) {
+    return nir_channel(b, nir_unpack_half_2x16(b, nir_pack_half_2x16_split(b, v, nir_imm_float(b, 0.0f))), 0);
+}
+
+nir_def *round_rgba(nir_builder *b, nir_def *v) {
+    nir_def *lo = nir_unpack_half_2x16(b, nir_pack_half_2x16(b, nir_channels(b, v, 3)));
+    nir_def *hi = nir_unpack_half_2x16(b, nir_pack_half_2x16(b, nir_channels(b, v, 12)));
+    return nir_vec4(b, nir_channel(b, lo, 0), nir_channel(b, lo, 1), nir_channel(b, hi, 0), nir_channel(b, hi, 1));
+}
+
+nir_def *sample_texture_2d(nir_builder *b, nir_def *src_va, nir_def *src_pitch, nir_def *src_w, nir_def *src_h,
+                           nir_def *flags, nir_def *u, nir_def *v, bool extended) {
+    nir_def *is_bilin = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_BILINEAR), 0u);
+    nir_variable *sampled = nir_local_variable_create(b->impl, glsl_vec4_type(), "sampled");
+    nir_push_if(b, is_bilin);
+    {
+        nir_def *uf = nir_fadd_imm(b, u, -0.5);
+        nir_def *vf = nir_fadd_imm(b, v, -0.5);
+        nir_def *fl_u = nir_ffloor(b, uf);
+        nir_def *fl_v = nir_ffloor(b, vf);
+        nir_def *fx = nir_fsub(b, uf, fl_u);
+        nir_def *fy = nir_fsub(b, vf, fl_v);
+        nir_def *ix0 = nir_f2i32(b, fl_u);
+        nir_def *iy0 = nir_f2i32(b, fl_v);
+        nir_def *ix1 = nir_iadd_imm(b, ix0, 1);
+        nir_def *iy1 = nir_iadd_imm(b, iy0, 1);
+        nir_def *t00 = fetch_texel(b, src_va, src_pitch, ix0, iy0, src_w, src_h, flags, extended);
+        nir_def *t10 = fetch_texel(b, src_va, src_pitch, ix1, iy0, src_w, src_h, flags, extended);
+        nir_def *t01 = fetch_texel(b, src_va, src_pitch, ix0, iy1, src_w, src_h, flags, extended);
+        nir_def *t11 = fetch_texel(b, src_va, src_pitch, ix1, iy1, src_w, src_h, flags, extended);
+        nir_def *top = nir_flrp(b, t00, t10, fx);
+        nir_def *bot = nir_flrp(b, t01, t11, fx);
+        nir_store_var(b, sampled, nir_flrp(b, top, bot, fy), 0xFu);
+    }
+    nir_push_else(b, nullptr);
+    {
+        nir_def *ix = nir_f2i32(b, nir_ffloor(b, u));
+        nir_def *iy = nir_f2i32(b, nir_ffloor(b, v));
+        nir_store_var(b, sampled, fetch_texel(b, src_va, src_pitch, ix, iy, src_w, src_h, flags, extended), 0xFu);
+    }
+    nir_pop_if(b, nullptr);
+    return nir_load_var(b, sampled);
+}
+
+/* Sample stage for quad2: supports SOLID (swiz 0=white, 1=black, 2=zero) or textured + full swizzle. */
+nir_def *eval_quad2_stage(nir_builder *b, nir_def *src_va, nir_def *src_pitch, nir_def *src_w, nir_def *src_h,
+                          nir_def *flags, nir_def *u, nir_def *v) {
+    nir_variable *res = nir_local_variable_create(b->impl, glsl_vec4_type(), "st_res");
+    nir_def *swiz = nir_iand_imm(b, nir_ushr_imm(b, flags, MALI_QUAD_F_SWIZ_SHIFT), 0xFu);
+    nir_def *is_solid = nir_ine_imm(b, nir_iand_imm(b, flags, MALI_QUAD_F_SOLID), 0u);
+    nir_push_if(b, is_solid);
+    {
+        nir_def *c = nir_imm_vec4(b, 1.0f, 1.0f, 1.0f, 1.0f);
+        c = nir_bcsel(b, nir_ieq_imm(b, swiz, 1u), nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 1.0f), c);
+        c = nir_bcsel(b, nir_ieq_imm(b, swiz, 2u), nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 0.0f), c);
+        nir_store_var(b, res, c, 0xFu);
+    }
+    nir_push_else(b, nullptr);
+    {
+        nir_def *t = sample_texture_2d(b, src_va, src_pitch, src_w, src_h, flags, u, v, true);
+        nir_store_var(b, res, apply_swizzle(b, t, swiz), 0xFu);
+    }
+    nir_pop_if(b, nullptr);
+    return nir_load_var(b, res);
+}
+
+/* Extended compositor blend matching mfws.c:1471-1543 (NONE, SOVER, PLUS_DARKER, CDG, DRK, ADC, STATE). */
+void emit_extended_blend(nir_builder *b, nir_def *s, nir_def *daddr, nir_def *blend_cfg, nir_def *dst_swap,
+                         nir_def *is_unbounded, bool dst_is_16f, nir_variable *out_col) {
+    nir_def *bmode = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 22u), 0xFu);
+    nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_NONE));
+    {
+        nir_store_var(b, out_col, s, 0xFu);
+    }
+    nir_push_else(b, nullptr);
+    {
+        nir_def *d = dst_is_16f ? unpack_rgba16f(b, nir_load_global(b, 2, 32, daddr, .align_mul = 8))
+                                : unpack_u8x4(b, nir_load_global(b, 1, 32, daddr, .align_mul = 4), dst_swap);
+        nir_def *sa = nir_channel(b, s, 3);
+        nir_def *da = nir_channel(b, d, 3);
+        nir_def *one = nir_imm_float(b, 1.0f);
+
+        nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_SOVER));
+        {
+            nir_def *inv_a = nir_fsub(b, one, nir_fsat(b, sa));
+            nir_store_var(b, out_col, nir_ffma(b, d, inv_a, s), 0xFu);
+        }
+        nir_push_else(b, nullptr);
+        {
+            nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_ADC));
+            {
+                /* mfws.c:1521-1531: peak-limited addition (Badc, blend_function 61). */
+                nir_def *sum = round_rgba(b, nir_fadd(b, round_rgba(b, s), d));
+                if (dst_is_16f) {
+                    nir_def *peak = nir_fmax(b, nir_channel(b, d, 0),
+                                             nir_fmax(b, nir_channel(b, d, 1), nir_channel(b, d, 2)));
+                    nir_def *limit = nir_fmax(b, nir_imm_float(b, 1.1591796875f),
+                                              round_half(b, nir_fadd_imm(b, peak, 0.1590576171875f)));
+                    nir_def *rgb = nir_fmin(b, nir_channels(b, sum, 0x7u), limit);
+                    nir_def *raw = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1),
+                                            nir_channel(b, rgb, 2), nir_fsat(b, nir_channel(b, sum, 3)));
+                    nir_store_var(b, out_col, nir_bcsel(b, is_unbounded, raw, nir_fsat(b, sum)), 0xFu);
+                } else {
+                    nir_store_var(b, out_col, nir_fsat(b, sum), 0xFu);
+                }
+            }
+            nir_push_else(b, nullptr);
+            {
+                nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_PLUS_DARKER));
+                {
+                    nir_def *sad = nir_fmul(b, d, sa);
+                    nir_def *t = nir_fmax(b, nir_fadd(b, nir_fsub(b, s, nir_vec4(b, sa, sa, sa, sa)), sad),
+                                          nir_imm_float(b, 0.0f));
+                    nir_def *o = nir_fmin(b, nir_fadd(b, nir_fsub(b, d, sad), t), one);
+                    nir_def *oa = nir_fsat(b, nir_fsub(b, nir_fadd(b, sa, da), nir_fmul(b, sa, da)));
+                    nir_def *pd = nir_vec4(b, nir_channel(b, o, 0), nir_channel(b, o, 1), nir_channel(b, o, 2), oa);
+                    nir_store_var(b, out_col, nir_bcsel(b, nir_feq_imm(b, sa, 0.0), d, pd), 0xFu);
+                }
+                nir_push_else(b, nullptr);
+                {
+                    nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_DRK));
+                    {
+                        /* mfws.c:1532-1543: UberShader Darken premultiplied (Bdrk). */
+                        nir_def *srgb = nir_channels(b, s, 0x7u), *drgb = nir_channels(b, d, 0x7u);
+                        nir_def *m = nir_fmin(b, nir_fmul(b, srgb, nir_vec3(b, da, da, da)),
+                                              nir_fmul(b, drgb, nir_vec3(b, sa, sa, sa)));
+                        nir_def *rgb = nir_fadd(b, m,
+                                                nir_fadd(b, nir_fmul(b, srgb, nir_fsub(b, one, da)),
+                                                         nir_fmul(b, drgb, nir_fsub(b, one, sa))));
+                        nir_def *oa = nir_fsat(b, nir_fsub(b, nir_fadd(b, sa, da), nir_fmul(b, sa, da)));
+                        nir_def *rgb_c = dst_is_16f ? nir_bcsel(b, is_unbounded, rgb, nir_fsat(b, rgb)) : nir_fsat(b, rgb);
+                        nir_store_var(b, out_col,
+                                      nir_vec4(b, nir_channel(b, rgb_c, 0), nir_channel(b, rgb_c, 1),
+                                               nir_channel(b, rgb_c, 2), oa),
+                                      0xFu);
+                    }
+                    nir_push_else(b, nullptr);
+                    {
+                        nir_push_if(b, nir_ieq_imm(b, bmode, MALI_BLEND_CDG));
+                        {
+                            /* mfws.c:1509-1520: ColorDodge premultiplied (Bcdg). */
+                            nir_def *inv_s = nir_fsub(b, one, sa), *inv_d = nir_fsub(b, one, da);
+                            nir_def *sa2 = nir_fmul(b, sa, sa);
+                            nir_def *srgb = nir_channels(b, s, 0x7u), *drgb = nir_channels(b, d, 0x7u);
+                            nir_def *base = nir_fadd(b, nir_fmul(b, drgb, inv_s), nir_fmul(b, srgb, inv_d));
+                            nir_def *den = nir_fmax(b, nir_fsub(b, nir_vec3(b, sa, sa, sa), srgb),
+                                                    nir_imm_float(b, 1e-4f));
+                            nir_def *bb = nir_fmin(b, nir_fdiv(b, nir_fmul(b, drgb, sa2), den), sa);
+                            nir_def *rgb = nir_fadd(b, base, bb);
+                            nir_def *oa = nir_fadd(b, nir_fadd(b, nir_fmul(b, da, inv_s), nir_fmul(b, sa, inv_d)),
+                                                   nir_fmul(b, sa, da));
+                            nir_store_var(b, out_col,
+                                          nir_fsat(b, nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1),
+                                                               nir_channel(b, rgb, 2), oa)),
+                                          0xFu);
+                        }
+                        nir_push_else(b, nullptr);
+                        {
+                            /* Full Metal MTLBlendState (src/dst RGB/A factors 0..10 + ops 0..4). */
+                            nir_def *srgb_f = nir_iand_imm(b, blend_cfg, 0xFu);
+                            nir_def *drgb_f = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 4u), 0xFu);
+                            nir_def *oprgb = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 8u), 0x7u);
+                            nir_def *sa_f = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 11u), 0xFu);
+                            nir_def *da_f = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 15u), 0xFu);
+                            nir_def *opa = nir_iand_imm(b, nir_ushr_imm(b, blend_cfg, 19u), 0x7u);
+                            nir_def *ch[4];
+                            for (int i = 0; i < 4; ++i) {
+                                nir_def *sc = nir_channel(b, s, i), *dc = nir_channel(b, d, i);
+                                nir_def *fs = eval_blend_factor(b, i == 3 ? sa_f : srgb_f, sc, dc, sa, da);
+                                nir_def *fd = eval_blend_factor(b, i == 3 ? da_f : drgb_f, sc, dc, sa, da);
+                                ch[i] = eval_blend_op(b, i == 3 ? opa : oprgb, nir_fmul(b, sc, fs),
+                                                      nir_fmul(b, dc, fd));
+                            }
+                            nir_store_var(b, out_col, nir_vec4(b, ch[0], ch[1], ch[2], ch[3]), 0xFu);
+                        }
+                        nir_pop_if(b, nullptr);
+                    }
+                    nir_pop_if(b, nullptr);
+                }
+                nir_pop_if(b, nullptr);
+            }
+            nir_pop_if(b, nullptr);
+        }
+        nir_pop_if(b, nullptr);
+    }
+    nir_pop_if(b, nullptr);
+}
+
 /* Kernel 4..7: mali_quad_{bgra8,rgba16f} (fast 32-reg path) & mali_quad_ext_{bgra8,rgba16f} (full blend/swiz/fmt) */
 nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_options *opts, bool dst_is_16f,
                               bool extended) {
@@ -331,40 +520,7 @@ nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_option
                                   load_pc_f32(&b, offsetof(MaliQuadArgs, u0)));
             nir_def *v = nir_ffma(&b, nir_u2f32(&b, ly), load_pc_f32(&b, offsetof(MaliQuadArgs, dv_dy)),
                                   load_pc_f32(&b, offsetof(MaliQuadArgs, v0)));
-            nir_def *is_bilin = nir_ine_imm(&b, nir_iand_imm(&b, flags, MALI_QUAD_F_BILINEAR), 0u);
-            nir_variable *sampled = nir_local_variable_create(b.impl, glsl_vec4_type(), "sampled");
-
-            nir_push_if(&b, is_bilin);
-            {
-                nir_def *uf = nir_fadd_imm(&b, u, -0.5);
-                nir_def *vf = nir_fadd_imm(&b, v, -0.5);
-                nir_def *fl_u = nir_ffloor(&b, uf);
-                nir_def *fl_v = nir_ffloor(&b, vf);
-                nir_def *fx = nir_fsub(&b, uf, fl_u);
-                nir_def *fy = nir_fsub(&b, vf, fl_v);
-                nir_def *ix0 = nir_f2i32(&b, fl_u);
-                nir_def *iy0 = nir_f2i32(&b, fl_v);
-                nir_def *ix1 = nir_iadd_imm(&b, ix0, 1);
-                nir_def *iy1 = nir_iadd_imm(&b, iy0, 1);
-
-                nir_def *t00 = fetch_texel(&b, src_va, src_pitch, ix0, iy0, src_w, src_h, flags, extended);
-                nir_def *t10 = fetch_texel(&b, src_va, src_pitch, ix1, iy0, src_w, src_h, flags, extended);
-                nir_def *t01 = fetch_texel(&b, src_va, src_pitch, ix0, iy1, src_w, src_h, flags, extended);
-                nir_def *t11 = fetch_texel(&b, src_va, src_pitch, ix1, iy1, src_w, src_h, flags, extended);
-                nir_def *top = nir_flrp(&b, t00, t10, fx);
-                nir_def *bot = nir_flrp(&b, t01, t11, fx);
-                nir_store_var(&b, sampled, nir_flrp(&b, top, bot, fy), 0xFu);
-            }
-            nir_push_else(&b, nullptr);
-            {
-                nir_def *ix = nir_f2i32(&b, nir_ffloor(&b, u));
-                nir_def *iy = nir_f2i32(&b, nir_ffloor(&b, v));
-                nir_store_var(&b, sampled, fetch_texel(&b, src_va, src_pitch, ix, iy, src_w, src_h, flags, extended),
-                              0xFu);
-            }
-            nir_pop_if(&b, nullptr);
-
-            nir_def *t = nir_load_var(&b, sampled);
+            nir_def *t = sample_texture_2d(&b, src_va, src_pitch, src_w, src_h, flags, u, v, extended);
             if (extended) {
                 nir_def *swiz = nir_iand_imm(&b, nir_ushr_imm(&b, flags, MALI_QUAD_F_SWIZ_SHIFT), 0xFu);
                 nir_def *ts = apply_swizzle(&b, t, swiz);
@@ -419,67 +575,100 @@ nir_shader *build_quad_kernel(const char *name, const nir_shader_compiler_option
             }
             nir_pop_if(&b, nullptr);
         } else {
-            nir_def *bmode = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 22u), 0xFu);
-            nir_push_if(&b, nir_ieq_imm(&b, bmode, MALI_BLEND_NONE));
-            {
-                nir_store_var(&b, out_col, s, 0xFu);
-            }
-            nir_push_else(&b, nullptr);
-            {
-                nir_def *d = dst_is_16f ? unpack_rgba16f(&b, nir_load_global(&b, 2, 32, daddr, .align_mul = 8))
-                                        : unpack_u8x4(&b, nir_load_global(&b, 1, 32, daddr, .align_mul = 4), dst_swap);
-                nir_def *sa = nir_channel(&b, s, 3);
-                nir_def *da = nir_channel(&b, d, 3);
-                nir_def *one = nir_imm_float(&b, 1.0f);
-
-                nir_push_if(&b, nir_ieq_imm(&b, bmode, MALI_BLEND_SOVER));
-                {
-                    nir_def *inv_a = nir_fsub(&b, one, nir_fsat(&b, sa));
-                    nir_store_var(&b, out_col, nir_ffma(&b, d, inv_a, s), 0xFu);
-                }
-                nir_push_else(&b, nullptr);
-                {
-                    nir_push_if(&b, nir_ieq_imm(&b, bmode, MALI_BLEND_PLUS_DARKER));
-                    {
-                        /* mfws.c:1322: out = min(1, D*(1-Sa) + max(0, S - Sa + Sa*D)); a = sat(Sa + Da - Sa*Da) */
-                        nir_def *sad = nir_fmul(&b, d, sa);
-                        nir_def *t = nir_fmax(&b, nir_fadd(&b, nir_fsub(&b, s, nir_vec4(&b, sa, sa, sa, sa)), sad),
-                                              nir_imm_float(&b, 0.0f));
-                        nir_def *o = nir_fmin(&b, nir_fadd(&b, nir_fsub(&b, d, sad), t), one);
-                        nir_def *oa = nir_fsat(&b, nir_fsub(&b, nir_fadd(&b, sa, da), nir_fmul(&b, sa, da)));
-                        nir_def *pd = nir_vec4(&b, nir_channel(&b, o, 0), nir_channel(&b, o, 1),
-                                               nir_channel(&b, o, 2), oa);
-                        nir_store_var(&b, out_col, nir_bcsel(&b, nir_feq_imm(&b, sa, 0.0), d, pd), 0xFu);
-                    }
-                    nir_push_else(&b, nullptr);
-                    {
-                        /* Full Metal MTLBlendState (src/dst RGB/A factors 0..10 + ops 0..4). */
-                        nir_def *srgb_f = nir_iand_imm(&b, blend_cfg, 0xFu);
-                        nir_def *drgb_f = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 4u), 0xFu);
-                        nir_def *oprgb = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 8u), 0x7u);
-                        nir_def *sa_f = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 11u), 0xFu);
-                        nir_def *da_f = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 15u), 0xFu);
-                        nir_def *opa = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 19u), 0x7u);
-                        nir_def *ch[4];
-                        for (int i = 0; i < 4; ++i) {
-                            nir_def *sc = nir_channel(&b, s, i), *dc = nir_channel(&b, d, i);
-                            nir_def *fs = eval_blend_factor(&b, i == 3 ? sa_f : srgb_f, sc, dc, sa, da);
-                            nir_def *fd = eval_blend_factor(&b, i == 3 ? da_f : drgb_f, sc, dc, sa, da);
-                            ch[i] = eval_blend_op(&b, i == 3 ? opa : oprgb, nir_fmul(&b, sc, fs),
-                                                  nir_fmul(&b, dc, fd));
-                        }
-                        nir_store_var(&b, out_col, nir_vec4(&b, ch[0], ch[1], ch[2], ch[3]), 0xFu);
-                    }
-                    nir_pop_if(&b, nullptr);
-                }
-                nir_pop_if(&b, nullptr);
-            }
-            nir_pop_if(&b, nullptr);
+            nir_def *is_unbounded =
+                dst_is_16f ? nir_ine_imm(&b, nir_iand_imm(&b, flags, MALI_QUAD_F_UNBOUNDED), 0u) : nullptr;
+            emit_extended_blend(&b, s, daddr, blend_cfg, dst_swap, is_unbounded, dst_is_16f, out_col);
         }
 
         nir_def *final_c = nir_load_var(&b, out_col);
         if (dst_is_16f) {
             nir_def *is_unbounded = nir_ine_imm(&b, nir_iand_imm(&b, flags, MALI_QUAD_F_UNBOUNDED), 0u);
+            nir_def *out16 = nir_bcsel(&b, is_unbounded, final_c, nir_fsat(&b, final_c));
+            nir_store_global(&b, pack_rgba16f(&b, out16), daddr, .align_mul = 8);
+        } else {
+            nir_store_global(&b, pack_u8x4(&b, final_c, dst_swap), daddr, .align_mul = 4);
+        }
+    }
+    nir_pop_if(&b, nullptr);
+    return b.shader;
+}
+
+/* Kernels 8..9: mali_quad2_{bgra8,rgba16f} (2-texture masked quads: MUA, M1A, PNC, ADD, LRP). */
+nir_shader *build_quad2_kernel(const char *name, const nir_shader_compiler_options *opts, bool dst_is_16f) {
+    nir_builder b = make_cs_builder(name, opts);
+    nir_def *gid = nir_load_global_invocation_id(&b, 32);
+    nir_def *lx = nir_channel(&b, gid, 0);
+    nir_def *ly = nir_channel(&b, gid, 1);
+
+    nir_def *w = load_pc_u32(&b, offsetof(MaliQuad2Args, w));
+    nir_def *h = load_pc_u32(&b, offsetof(MaliQuad2Args, h));
+    nir_push_if(&b, nir_iand(&b, nir_ult(&b, lx, w), nir_ult(&b, ly, h)));
+    {
+        nir_def *dst_va = load_pc_u64(&b, offsetof(MaliQuad2Args, dst_va));
+        nir_def *src0_va = load_pc_u64(&b, offsetof(MaliQuad2Args, src0_va));
+        nir_def *src1_va = load_pc_u64(&b, offsetof(MaliQuad2Args, src1_va));
+        nir_def *dst_pitch = load_pc_u32(&b, offsetof(MaliQuad2Args, dst_pitch_px));
+        nir_def *src0_pitch = load_pc_u32(&b, offsetof(MaliQuad2Args, src0_pitch_px));
+        nir_def *src1_pitch = load_pc_u32(&b, offsetof(MaliQuad2Args, src1_pitch_px));
+        nir_def *x = nir_iadd(&b, load_pc_u32(&b, offsetof(MaliQuad2Args, x0)), lx);
+        nir_def *y = nir_iadd(&b, load_pc_u32(&b, offsetof(MaliQuad2Args, y0)), ly);
+        nir_def *src0_w = load_pc_u32(&b, offsetof(MaliQuad2Args, src0_w));
+        nir_def *src0_h = load_pc_u32(&b, offsetof(MaliQuad2Args, src0_h));
+        nir_def *src1_w = load_pc_u32(&b, offsetof(MaliQuad2Args, src1_w));
+        nir_def *src1_h = load_pc_u32(&b, offsetof(MaliQuad2Args, src1_h));
+        nir_def *flags0 = load_pc_u32(&b, offsetof(MaliQuad2Args, flags0));
+        nir_def *flags1 = load_pc_u32(&b, offsetof(MaliQuad2Args, flags1));
+        nir_def *blend_cfg = load_pc_u32(&b, offsetof(MaliQuad2Args, blend_cfg));
+
+        nir_def *flx = nir_u2f32(&b, lx);
+        nir_def *fly = nir_u2f32(&b, ly);
+        nir_def *u0 = nir_ffma(&b, flx, load_pc_f32(&b, offsetof(MaliQuad2Args, du0_dx)),
+                               load_pc_f32(&b, offsetof(MaliQuad2Args, u0)));
+        nir_def *v0 = nir_ffma(&b, fly, load_pc_f32(&b, offsetof(MaliQuad2Args, dv0_dy)),
+                               load_pc_f32(&b, offsetof(MaliQuad2Args, v0)));
+        nir_def *u1 = nir_ffma(&b, flx, load_pc_f32(&b, offsetof(MaliQuad2Args, du1_dx)),
+                               load_pc_f32(&b, offsetof(MaliQuad2Args, u1)));
+        nir_def *v1 = nir_ffma(&b, fly, load_pc_f32(&b, offsetof(MaliQuad2Args, dv1_dy)),
+                               load_pc_f32(&b, offsetof(MaliQuad2Args, v1)));
+
+        nir_def *in0 = eval_quad2_stage(&b, src0_va, src0_pitch, src0_w, src0_h, flags0, u0, v0);
+        nir_def *in1 = eval_quad2_stage(&b, src1_va, src1_pitch, src1_w, src1_h, flags1, u1, v1);
+
+        nir_def *col = nir_vec4(&b, load_pc_f32(&b, offsetof(MaliQuad2Args, col_r)),
+                                load_pc_f32(&b, offsetof(MaliQuad2Args, col_g)),
+                                load_pc_f32(&b, offsetof(MaliQuad2Args, col_b)),
+                                load_pc_f32(&b, offsetof(MaliQuad2Args, col_a)));
+        nir_def *one = nir_imm_float(&b, 1.0f);
+        nir_def *a0 = nir_channel(&b, in0, 3);
+        nir_def *a1 = nir_channel(&b, in1, 3);
+        nir_def *oma1 = nir_fsub(&b, one, a1);
+        nir_def *op2 = nir_iand_imm(&b, nir_ushr_imm(&b, flags1, MALI_Q2_OP_SHIFT), 0x7u);
+        nir_def *bmode = nir_iand_imm(&b, nir_ushr_imm(&b, blend_cfg, 22u), 0xFu);
+
+        /* MUA / M1A: tinted = in0 * col (rounded to fp16 when blend==ADC, mfws.c:1716) * (a1 or 1-a1). */
+        nir_def *tinted = nir_fmul(&b, in0, col);
+        nir_def *tinted_q = nir_bcsel(&b, nir_ieq_imm(&b, bmode, MALI_BLEND_ADC), round_rgba(&b, tinted), tinted);
+        nir_def *m_mask = nir_bcsel(&b, nir_ieq_imm(&b, op2, MALI_Q2_OP_M1A), oma1, a1);
+        nir_def *s = nir_fmul(&b, tinted_q, nir_vec4(&b, m_mask, m_mask, m_mask, m_mask));
+
+        /* PNC: col * a0 * (1 - a1). */
+        nir_def *pnc_m = nir_fmul(&b, a0, oma1);
+        s = nir_bcsel(&b, nir_ieq_imm(&b, op2, MALI_Q2_OP_PNC),
+                      nir_fmul(&b, col, nir_vec4(&b, pnc_m, pnc_m, pnc_m, pnc_m)), s);
+        /* ADD: in1 + in0. */
+        s = nir_bcsel(&b, nir_ieq_imm(&b, op2, MALI_Q2_OP_ADD), nir_fadd(&b, in1, in0), s);
+        /* LRP: mix(in1, in0, col.a). */
+        s = nir_bcsel(&b, nir_ieq_imm(&b, op2, MALI_Q2_OP_LRP), nir_flrp(&b, in1, in0, nir_channel(&b, col, 3)), s);
+
+        nir_def *daddr = pixel_addr(&b, dst_va, dst_pitch, x, y, dst_is_16f ? 8u : 4u);
+        nir_def *dst_swap = nir_ine_imm(&b, nir_iand_imm(&b, flags0, MALI_QUAD_F_DST_SWAP_RB), 0u);
+        nir_def *is_unbounded =
+            dst_is_16f ? nir_ine_imm(&b, nir_iand_imm(&b, flags0, MALI_QUAD_F_UNBOUNDED), 0u) : nullptr;
+        nir_variable *out_col = nir_local_variable_create(b.impl, glsl_vec4_type(), "out_col");
+        emit_extended_blend(&b, s, daddr, blend_cfg, dst_swap, is_unbounded, dst_is_16f, out_col);
+
+        nir_def *final_c = nir_load_var(&b, out_col);
+        if (dst_is_16f) {
             nir_def *out16 = nir_bcsel(&b, is_unbounded, final_c, nir_fsat(&b, final_c));
             nir_store_global(&b, pack_rgba16f(&b, out16), daddr, .align_mul = 8);
         } else {
@@ -569,6 +758,8 @@ int main(int argc, char **argv) {
     progs.push_back(compile_one(model, build_quad_kernel("mali_quad_rgba16f", opts, true, false), sizeof(MaliQuadArgs)));
     progs.push_back(compile_one(model, build_quad_kernel("mali_quad_ext_bgra8", opts, false, true), sizeof(MaliQuadArgs)));
     progs.push_back(compile_one(model, build_quad_kernel("mali_quad_ext_rgba16f", opts, true, true), sizeof(MaliQuadArgs)));
+    progs.push_back(compile_one(model, build_quad2_kernel("mali_quad2_bgra8", opts, false), sizeof(MaliQuad2Args)));
+    progs.push_back(compile_one(model, build_quad2_kernel("mali_quad2_rgba16f", opts, true), sizeof(MaliQuad2Args)));
 
     FILE *fp = std::fopen(argv[1], "w");
     if (!fp) {

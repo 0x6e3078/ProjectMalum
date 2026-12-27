@@ -383,7 +383,7 @@ int main() {
 """
             + (
                 r"""
-    const MaliCompiledProgram *progs[7] = {
+    const MaliCompiledProgram *progs[9] = {
         &k_mali_clear_bgra8_prog,
         &k_mali_clear_rgba16f_prog,
         &k_mali_blit_16f_to_bgra8_prog,
@@ -391,8 +391,10 @@ int main() {
         &k_mali_quad_rgba16f_prog,
         &k_mali_quad_ext_bgra8_prog,
         &k_mali_quad_ext_rgba16f_prog,
+        &k_mali_quad2_bgra8_prog,
+        &k_mali_quad2_rgba16f_prog,
     };
-    const uint32_t exp_fau[7] = {
+    const uint32_t exp_fau[9] = {
         sizeof(MaliClearBgra8Args) / 8u,
         sizeof(MaliClearRgba16fArgs) / 8u,
         sizeof(MaliBlit16fToBgra8Args) / 8u,
@@ -400,15 +402,20 @@ int main() {
         sizeof(MaliQuadArgs) / 8u,
         sizeof(MaliQuadArgs) / 8u,
         sizeof(MaliQuadArgs) / 8u,
+        sizeof(MaliQuad2Args) / 8u,
+        sizeof(MaliQuad2Args) / 8u,
     };
-    for (int i = 0; i < 7; ++i) {
+    uint32_t total_code_bytes = 0u;
+    for (int i = 0; i < 9; ++i) {
         CHECK(progs[i]->code != nullptr && progs[i]->qwords >= 16u);
         CHECK(progs[i]->tls_size == 0u);
         CHECK(progs[i]->preload == 0x3000u);
         CHECK(progs[i]->reg_alloc == 0u || progs[i]->reg_alloc == 2u);
         CHECK(progs[i]->fau_slots == exp_fau[i]);
         CHECK(progs[i]->wg_x == 16u && progs[i]->wg_y == 8u && progs[i]->wg_z == 1u);
+        total_code_bytes = (total_code_bytes + progs[i]->qwords * 8u + 63u) & ~63u;
     }
+    CHECK(total_code_bytes <= 131072u);
 """
                 if has_gen
                 else ""
@@ -471,7 +478,22 @@ int main() {
     };
     CHECK(mfws_mali_extract_quad(rot, nullptr, 4u, 1, 1, 10u, 10u, 1, 100u, 100u, 0, 0, 100, 100, &q) == 0);
 
-    // 5. Negative: per-vertex color gradient MUST be rejected (returns 0)
+    // 5. Dual-UV extraction (normalized tex0 + pixel-coord tex1 mask) & rotated u1 rejection
+    struct mfws_vertex dual[4] = {
+        {10.0f, 20.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1, 1, 1, 1},
+        {110.0f, 20.0f, 1.0f, 0.0f, 50.0f, 0.0f, 1, 1, 1, 1},
+        {10.0f, 70.0f, 0.0f, 1.0f, 0.0f, 25.0f, 1, 1, 1, 1},
+        {110.0f, 70.0f, 1.0f, 1.0f, 50.0f, 25.0f, 1, 1, 1, 1},
+    };
+    CHECK(mfws_mali_extract_quad2(dual, nullptr, 4u, 1, 1, 200u, 100u, 1, 1, 50u, 25u, 0,
+                                  1920u, 1080u, 20, 30, 100, 60, &q) == 1);
+    CHECK(nearf(q.du1_dx, 0.5f) && nearf(q.dv1_dy, 0.5f));
+    CHECK(nearf(q.u1, 5.25f) && nearf(q.v1, 5.25f));
+    dual[1].u1 = 0.0f; /* mismatched right-edge u1 must fail closed */
+    CHECK(mfws_mali_extract_quad2(dual, nullptr, 4u, 1, 1, 200u, 100u, 1, 1, 50u, 25u, 0,
+                                  1920u, 1080u, 20, 30, 100, 60, &q) == 0);
+
+    // 6. Negative: per-vertex color gradient MUST be rejected (returns 0)
     strip[1].r = 0.0f;
     CHECK(mfws_mali_extract_quad(strip, nullptr, 4u, 1, 0, 0u, 0u, 0, 1920u, 1080u, 0, 0, 1920, 1080, &q) == 0);
     return 0;
