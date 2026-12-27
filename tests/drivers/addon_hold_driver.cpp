@@ -3,6 +3,7 @@
 // or write of the HVS while no output has run yet ends the test: on the Pi such a store never completes.
 #include "addon_slot.h"
 #include "display_bcm2712.hpp"
+#include "display_frame_info.hpp"
 #include "display_hotplug.hpp"
 #include "display_scanout.hpp"
 #include "display_scanout_ring.hpp"
@@ -122,14 +123,7 @@ struct DisplayState {
     uintptr_t scan_owner = 0u;
     ScanoutStats scan_stats{};
     void *mfb_instance = nullptr;
-    struct {
-        struct {
-            void flipped_to(uint32_t, uint64_t) noexcept {}
-        } queue;
-        struct {
-            uint64_t frame = 0ULL;
-        } clock;
-    } info;
+    frameinfo::Display info{};
 };
 DisplayState g_primary, g_secondary;
 
