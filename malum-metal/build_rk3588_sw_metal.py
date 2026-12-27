@@ -154,38 +154,43 @@ def main() -> None:
 
     obj = WORK / "device.arm64.o"
     mfws_mali_obj = WORK / "mfws_mali.arm64.o"
+    mfws_mali_fx_obj = WORK / "mfws_mali_effects.arm64.o"
     mfcs_mali_obj = WORK / "mfcs_mali.arm64.o"
     mfcs_rt_obj = WORK / "mfcs_mali_rt.arm64.o"
     arm64_bin = WORK / "device.arm64"
 
-    subprocess.run(
-        [
-            base.CLANG,
-            "-arch",
-            "arm64",
-            "-mmacosx-version-min=15.0",
-            "-mcpu=cortex-a76",
-            "-isysroot",
-            sdk,
-            "-O2",
-            "-std=c11",
-            "-fno-stack-protector",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-I",
-            str(base.GRAPHICS / "compositor"),
-            "-I",
-            str(base.GRAPHICS / "mali"),
-            "-I",
-            str(mali_gen),
-            "-c",
-            str(base.GRAPHICS / "mali" / "mfws_mali.c"),
-            "-o",
-            str(mfws_mali_obj),
-        ],
-        check=True,
-    )
+    for c_src, c_obj in (
+        (base.GRAPHICS / "mali" / "mfws_mali.c", mfws_mali_obj),
+        (base.GRAPHICS / "mali" / "mfws_mali_effects.c", mfws_mali_fx_obj),
+    ):
+        subprocess.run(
+            [
+                base.CLANG,
+                "-arch",
+                "arm64",
+                "-mmacosx-version-min=15.0",
+                "-mcpu=cortex-a76",
+                "-isysroot",
+                sdk,
+                "-O2",
+                "-std=c11",
+                "-fno-stack-protector",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(base.GRAPHICS / "compositor"),
+                "-I",
+                str(base.GRAPHICS / "mali"),
+                "-I",
+                str(mali_gen),
+                "-c",
+                str(c_src),
+                "-o",
+                str(c_obj),
+            ],
+            check=True,
+        )
 
     cxx = subprocess.check_output(["xcrun", "-f", "clang++"], text=True).strip()
     subprocess.run(
@@ -324,7 +329,7 @@ def main() -> None:
     ]
     mfcs_libs = air_objs + ["-L" + llvm_libdir] + base.MFCS_LLVM_LIST.read_text().split()
     link_libs = (
-        [str(mfws_mali_obj), str(mfcs_mali_obj), str(mfcs_rt_obj), str(pan_only_lib)]
+        [str(mfws_mali_obj), str(mfws_mali_fx_obj), str(mfcs_mali_obj), str(mfcs_rt_obj), str(pan_only_lib)]
         + mfcs_libs
         + [str(p) for p in base.MFWS_LIBS]
         + [str(tbd / name) for name in base.TBDS]

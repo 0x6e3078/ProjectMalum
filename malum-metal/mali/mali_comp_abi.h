@@ -71,6 +71,28 @@ enum MaliQuadBlendMode {
     MALI_BLEND_ADC = 6u,
 };
 
+enum MaliGlassFlags {
+    MALI_GLASS_F_HAS_T0 = 1u << 0,   /* MFWS_OP_GLASS_TEX has blurred backdrop texture tex[0] */
+    MALI_GLASS_F_CM_OK = 1u << 1,    /* GlassBackgroundUniforms face_cm0..2 valid */
+    MALI_GLASS_F_ANALYTIC = 1u << 2, /* Analytic rounded-rect platter (MFWS_OP_GLASS) */
+    MALI_GLASS_F_OK = 1u << 3,       /* MFWS_OP_GLASS glass_ok != 0 */
+};
+
+enum MaliVcmCfg {
+    MALI_VCM_MODE_MASK = 0x7u,
+    MALI_VCM_MODE_OP_VCM = 0u,       /* MFWS_OP_VCM: vcm(dst, in0.a * sat(col.a), clamp_rgb=true) */
+    MALI_VCM_MODE_OP_BVC = 1u,       /* MFWS_OP_BVC: vcm(in1, in0.a * sat(col.a), clamp_rgb=true) */
+    MALI_VCM_MODE_BLEND_SINGLE = 2u, /* MFWS_BLEND_VCM on single-stage draw */
+    MALI_VCM_MODE_BLEND_QUAD2 = 3u,  /* MFWS_BLEND_VCM on 2-stage quad2 draw */
+    MALI_VCM_F_OK = 1u << 3,         /* vcm_ok / bvcm_ok != 0 */
+};
+
+enum MaliBlurFlags {
+    MALI_BLUR_F_DIV_A = 1u << 0,     /* Divide RGBA by max(a, 0.001) before edr */
+    MALI_BLUR_F_SYM_SHIFT = 1u,      /* 2-bit sym mode (0=as-given, 1=+-off, 2=(+-du,+-dv)) */
+    MALI_BLUR_F_SYM_MASK = 0x3u << 1u,
+};
+
 static inline uint32_t mali_pack_blend_cfg(uint32_t mode, uint32_t srgb, uint32_t drgb, uint32_t oprgb,
                                            uint32_t sa, uint32_t da, uint32_t opa) {
     return (srgb & 0xFu) | ((drgb & 0xFu) << 4u) | ((oprgb & 0x7u) << 8u) |
@@ -167,6 +189,100 @@ typedef struct {
 } MaliQuad2Args;
 
 typedef struct {
+    uint64_t dst_va;
+    uint64_t src0_va;
+    uint64_t src1_va;
+    uint32_t dst_pitch_px;
+    uint32_t src0_pitch_px;
+    uint32_t src1_pitch_px;
+    uint32_t x0;
+    uint32_t y0;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src0_w;
+    uint32_t src0_h;
+    uint32_t src1_w;
+    uint32_t src1_h;
+    uint32_t flags0;
+    uint32_t flags1;
+    uint32_t blend_cfg;
+    uint32_t glass_flags;
+    float u0;
+    float v0;
+    float du0_dx;
+    float dv0_dy;
+    float u1;
+    float v1;
+    float du1_dx;
+    float dv1_dy;
+    float aa;
+    float glass_op;
+    float glass_mlc;
+    float glass_cm[12]; /* GLASS_TEX: 3x4 rows; ANALYTIC GLASS: [0..2] = (hx, hy, r) */
+} MaliGlassArgs;
+
+typedef struct {
+    uint64_t dst_va;
+    uint64_t src0_va;
+    uint64_t src1_va;
+    uint32_t dst_pitch_px;
+    uint32_t src0_pitch_px;
+    uint32_t src1_pitch_px;
+    uint32_t x0;
+    uint32_t y0;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src0_w;
+    uint32_t src0_h;
+    uint32_t src1_w;
+    uint32_t src1_h;
+    uint32_t flags0;
+    uint32_t flags1;
+    uint32_t blend_cfg;
+    uint32_t vcm_cfg;
+    float u0;
+    float v0;
+    float du0_dx;
+    float dv0_dy;
+    float u1;
+    float v1;
+    float du1_dx;
+    float dv1_dy;
+    float col_r;
+    float col_g;
+    float col_b;
+    float col_a;
+    float vcm[20]; /* 5 float4 columns: c0, c1, c2, c3, bias */
+    float vcm_p[2];
+    uint32_t pad0;
+} MaliVcmArgs;
+
+typedef struct {
+    uint64_t dst_va;
+    uint64_t src_va;
+    uint32_t dst_pitch_px;
+    uint32_t src_pitch_px;
+    uint32_t x0;
+    uint32_t y0;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src_w;
+    uint32_t src_h;
+    uint32_t flags;
+    uint32_t blend_cfg;
+    float u0;
+    float v0;
+    float du_dx;
+    float dv_dy;
+    uint32_t taps;
+    uint32_t blur_flags;
+    float edr;
+    uint32_t pad0;
+    float off[16]; /* 8 x (du, dv) in texels */
+    float weight[8];
+} MaliBlurArgs;
+
+typedef struct {
     const char *name;
     const uint64_t *code;
     uint32_t qwords;
@@ -190,11 +306,17 @@ MALI_COMP_CHECK(sizeof(MaliClearRgba16fArgs) == 40u, "MaliClearRgba16fArgs size"
 MALI_COMP_CHECK(sizeof(MaliBlit16fToBgra8Args) == 40u, "MaliBlit16fToBgra8Args size");
 MALI_COMP_CHECK(sizeof(MaliQuadArgs) == 88u, "MaliQuadArgs size");
 MALI_COMP_CHECK(sizeof(MaliQuad2Args) == 128u, "MaliQuad2Args size");
+MALI_COMP_CHECK(sizeof(MaliGlassArgs) == 176u, "MaliGlassArgs size");
+MALI_COMP_CHECK(sizeof(MaliVcmArgs) == 224u, "MaliVcmArgs size");
+MALI_COMP_CHECK(sizeof(MaliBlurArgs) == 184u, "MaliBlurArgs size");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuadArgs, u0) == 56u, "MaliQuadArgs u0 offset");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuadArgs, col_r) == 72u, "MaliQuadArgs col_r offset");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, u0) == 80u, "MaliQuad2Args u0 offset");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, u1) == 96u, "MaliQuad2Args u1 offset");
 MALI_COMP_CHECK(__builtin_offsetof(MaliQuad2Args, col_r) == 112u, "MaliQuad2Args col_r offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliGlassArgs, glass_cm) == 128u, "MaliGlassArgs glass_cm offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliVcmArgs, vcm) == 132u, "MaliVcmArgs vcm offset");
+MALI_COMP_CHECK(__builtin_offsetof(MaliBlurArgs, off) == 88u, "MaliBlurArgs off offset");
 #undef MALI_COMP_CHECK
 
 #ifdef __cplusplus

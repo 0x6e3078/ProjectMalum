@@ -377,13 +377,17 @@ int main() {
     CHECK(sizeof(MaliClearRgba16fArgs) % 8u == 0u);
     CHECK(sizeof(MaliBlit16fToBgra8Args) % 8u == 0u);
     CHECK(sizeof(MaliQuadArgs) % 8u == 0u);
+    CHECK(sizeof(MaliQuad2Args) % 8u == 0u);
+    CHECK(sizeof(MaliGlassArgs) % 8u == 0u && sizeof(MaliGlassArgs) <= 256u);
+    CHECK(sizeof(MaliVcmArgs) % 8u == 0u && sizeof(MaliVcmArgs) <= 256u);
+    CHECK(sizeof(MaliBlurArgs) % 8u == 0u && sizeof(MaliBlurArgs) <= 256u);
     const uint32_t bcfg = mali_pack_blend_cfg(MALI_BLEND_STATE, 4u, 5u, 0u, 1u, 5u, 0u);
     CHECK(((bcfg >> 22u) & 0xFu) == MALI_BLEND_STATE);
     CHECK((bcfg & 0xFu) == 4u && ((bcfg >> 4u) & 0xFu) == 5u && ((bcfg >> 11u) & 0xFu) == 1u);
 """
             + (
                 r"""
-    const MaliCompiledProgram *progs[9] = {
+    const MaliCompiledProgram *progs[15] = {
         &k_mali_clear_bgra8_prog,
         &k_mali_clear_rgba16f_prog,
         &k_mali_blit_16f_to_bgra8_prog,
@@ -393,8 +397,14 @@ int main() {
         &k_mali_quad_ext_rgba16f_prog,
         &k_mali_quad2_bgra8_prog,
         &k_mali_quad2_rgba16f_prog,
+        &k_mali_glass_bgra8_prog,
+        &k_mali_glass_rgba16f_prog,
+        &k_mali_vcm_bgra8_prog,
+        &k_mali_vcm_rgba16f_prog,
+        &k_mali_blur_bgra8_prog,
+        &k_mali_blur_rgba16f_prog,
     };
-    const uint32_t exp_fau[9] = {
+    const uint32_t exp_fau[15] = {
         sizeof(MaliClearBgra8Args) / 8u,
         sizeof(MaliClearRgba16fArgs) / 8u,
         sizeof(MaliBlit16fToBgra8Args) / 8u,
@@ -404,9 +414,15 @@ int main() {
         sizeof(MaliQuadArgs) / 8u,
         sizeof(MaliQuad2Args) / 8u,
         sizeof(MaliQuad2Args) / 8u,
+        sizeof(MaliGlassArgs) / 8u,
+        sizeof(MaliGlassArgs) / 8u,
+        sizeof(MaliVcmArgs) / 8u,
+        sizeof(MaliVcmArgs) / 8u,
+        sizeof(MaliBlurArgs) / 8u,
+        sizeof(MaliBlurArgs) / 8u,
     };
     uint32_t total_code_bytes = 0u;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 15; ++i) {
         CHECK(progs[i]->code != nullptr && progs[i]->qwords >= 16u);
         CHECK(progs[i]->tls_size == 0u);
         CHECK(progs[i]->preload == 0x3000u);
@@ -415,7 +431,7 @@ int main() {
         CHECK(progs[i]->wg_x == 16u && progs[i]->wg_y == 8u && progs[i]->wg_z == 1u);
         total_code_bytes = (total_code_bytes + progs[i]->qwords * 8u + 63u) & ~63u;
     }
-    CHECK(total_code_bytes <= 131072u);
+    CHECK(total_code_bytes <= 262144u);
 """
                 if has_gen
                 else ""

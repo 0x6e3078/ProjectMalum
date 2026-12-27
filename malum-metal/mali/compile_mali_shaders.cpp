@@ -14,9 +14,8 @@
 #include <vector>
 
 #include "mali_comp_abi.h"
+#include "mali_shader_builders.hpp"
 
-#include "compiler/nir/nir.h"
-#include "compiler/nir/nir_builder.h"
 #include "util/ralloc.h"
 #include "util/u_dynarray.h"
 extern "C" {
@@ -24,7 +23,7 @@ extern "C" {
 #include "panfrost/model/pan_model.h"
 }
 
-namespace {
+namespace malum_mali_nir {
 
 constexpr uint64_t kMaliG610GpuId = 0xA8670005ULL;
 constexpr unsigned kMaliG610Arch = 10u;
@@ -734,9 +733,10 @@ EmittedProgram compile_one(const struct pan_model *model, nir_shader *nir, uint3
     return out;
 }
 
-} // namespace
+} // namespace malum_mali_nir
 
 int main(int argc, char **argv) {
+    using namespace malum_mali_nir;
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <out_header.h>\n", argv[0]);
         return 1;
@@ -760,6 +760,12 @@ int main(int argc, char **argv) {
     progs.push_back(compile_one(model, build_quad_kernel("mali_quad_ext_rgba16f", opts, true, true), sizeof(MaliQuadArgs)));
     progs.push_back(compile_one(model, build_quad2_kernel("mali_quad2_bgra8", opts, false), sizeof(MaliQuad2Args)));
     progs.push_back(compile_one(model, build_quad2_kernel("mali_quad2_rgba16f", opts, true), sizeof(MaliQuad2Args)));
+    progs.push_back(compile_one(model, build_glass_kernel("mali_glass_bgra8", opts, false), sizeof(MaliGlassArgs)));
+    progs.push_back(compile_one(model, build_glass_kernel("mali_glass_rgba16f", opts, true), sizeof(MaliGlassArgs)));
+    progs.push_back(compile_one(model, build_vcm_kernel("mali_vcm_bgra8", opts, false), sizeof(MaliVcmArgs)));
+    progs.push_back(compile_one(model, build_vcm_kernel("mali_vcm_rgba16f", opts, true), sizeof(MaliVcmArgs)));
+    progs.push_back(compile_one(model, build_blur_kernel("mali_blur_bgra8", opts, false), sizeof(MaliBlurArgs)));
+    progs.push_back(compile_one(model, build_blur_kernel("mali_blur_rgba16f", opts, true), sizeof(MaliBlurArgs)));
 
     FILE *fp = std::fopen(argv[1], "w");
     if (!fp) {

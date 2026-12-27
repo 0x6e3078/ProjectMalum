@@ -20,24 +20,7 @@
 #include "malum_mali_programs.h"
 #include "mfws.h"
 #include "mfws_mali.h"
-
-enum {
-    MALI_PROG_CLEAR_BGRA8 = 0,
-    MALI_PROG_CLEAR_RGBA16F = 1,
-    MALI_PROG_BLIT_16F_TO_BGRA8 = 2,
-    MALI_PROG_QUAD_BGRA8 = 3,
-    MALI_PROG_QUAD_RGBA16F = 4,
-    MALI_PROG_QUAD_EXT_BGRA8 = 5,
-    MALI_PROG_QUAD_EXT_RGBA16F = 6,
-    MALI_PROG_QUAD2_BGRA8 = 7,
-    MALI_PROG_QUAD2_RGBA16F = 8,
-    MALI_PROG_COUNT = 9,
-
-    MALI_MAX_BATCH_DRAWS = 32,
-    MALI_MAX_MULTI_QUADS = 32,
-    MALI_FAU_STRIDE = 128u, /* 128 B per draw FAU slot (64 B aligned) */
-    MALI_STAGE_BYTES = 8u * 1024u * 1024u,
-};
+#include "mfws_mali_internal.h"
 
 static inline uint64_t cs_move48(uint8_t dst, uint64_t imm) {
     return (1ULL << 56) | ((uint64_t)dst << 48) | (imm & 0x0000FFFFFFFFFFFFULL);
@@ -183,7 +166,7 @@ static int mali_ensure_init(uint32_t conn_u32) {
         return 0;
     }
 
-    if (!mali_alloc_bo(conn_u32, 131072u, MALUM_MALI_BO_EXEC, &g_mali.shader_bo) ||
+    if (!mali_alloc_bo(conn_u32, 262144u, MALUM_MALI_BO_EXEC, &g_mali.shader_bo) ||
         !mali_alloc_bo(conn_u32, 16384u, 0u, &g_mali.desc_bo) ||
         !mali_alloc_bo(conn_u32, MALI_STAGE_BYTES, 0u, &g_mali.stage_bo)) {
         mfws_log("[mfws-mali] BO allocation failed; disabling Mali GPU compositor");
@@ -200,6 +183,12 @@ static int mali_ensure_init(uint32_t conn_u32) {
     g_mali.progs[MALI_PROG_QUAD_EXT_RGBA16F] = &k_mali_quad_ext_rgba16f_prog;
     g_mali.progs[MALI_PROG_QUAD2_BGRA8] = &k_mali_quad2_bgra8_prog;
     g_mali.progs[MALI_PROG_QUAD2_RGBA16F] = &k_mali_quad2_rgba16f_prog;
+    g_mali.progs[MALI_PROG_GLASS_BGRA8] = &k_mali_glass_bgra8_prog;
+    g_mali.progs[MALI_PROG_GLASS_RGBA16F] = &k_mali_glass_rgba16f_prog;
+    g_mali.progs[MALI_PROG_VCM_BGRA8] = &k_mali_vcm_bgra8_prog;
+    g_mali.progs[MALI_PROG_VCM_RGBA16F] = &k_mali_vcm_rgba16f_prog;
+    g_mali.progs[MALI_PROG_BLUR_BGRA8] = &k_mali_blur_bgra8_prog;
+    g_mali.progs[MALI_PROG_BLUR_RGBA16F] = &k_mali_blur_rgba16f_prog;
 
     memset(g_mali.desc_bo.cpu, 0, (size_t)g_mali.desc_bo.size);
     uint32_t code_off = 0u;
@@ -263,8 +252,8 @@ static void mali_flush_batch(void) {
     mali_reset_batch();
 }
 
-static int mali_queue_dispatch(int prog_idx, const void *args, size_t args_bytes, uint32_t w, uint32_t h,
-                               uint32_t h0, uint32_t h1, uint32_t h2) {
+int mali_queue_dispatch(int prog_idx, const void *args, size_t args_bytes, uint32_t w, uint32_t h,
+                        uint32_t h0, uint32_t h1, uint32_t h2) {
     if (g_mali.state != 1 || w == 0u || h == 0u) return 0;
     const MaliCompiledProgram *p = g_mali.progs[prog_idx];
     const uint32_t need_cmds = (g_mali.batch_draws == 0u) ? 16u : 7u; /* 10+6 initial, WAIT+6 subsequent */
@@ -317,8 +306,27 @@ static int mali_queue_dispatch(int prog_idx, const void *args, size_t args_bytes
     return 1;
 }
 
-static int mali_stage_surface(const struct mfws_surface *s, uint64_t *out_va, uint32_t *out_handle,
-                              uint32_t *out_pitch_px) {
+int mali_reserve_batch(uint32_t nquads, uint32_t need_bos) {
+    const uint32_t need_c = (g_mali.batch_draws == 0u) ? (10u + 7u * nquads) : (7u * nquads);
+    if (g_mali.batch_draws + nquads > MALI_MAX_BATCH_DRAWS ||
+        g_mali.req.cmd_count + need_c > MALUM_MALI_MAX_SUBMIT_CMDS ||
+        g_mali.req.bo_count + need_bos > MALUM_MALI_MAX_SUBMIT_BOS) {
+        mali_flush_batch();
+        if (g_mali.state != 1) return 0;
+    }
+    return 1;
+}
+
+void mali_record_draw(void) { ++g_mali.total_draws; }
+
+void mali_record_op_decline(int op, uint32_t sig) {
+    if (op >= 0 && op < MFWS_OP_COUNT) ++g_mali.dec_op[op];
+    else ++g_mali.dec_other;
+    g_mali.last_dec_op_sig = sig;
+}
+
+int mali_stage_surface(const struct mfws_surface *s, uint64_t *out_va, uint32_t *out_handle,
+                       uint32_t *out_pitch_px) {
     if (!s || s->bpp == 0u || (s->pitch % s->bpp) != 0u) return 0;
     *out_pitch_px = s->pitch / s->bpp;
     if (s->handle && s->va) {
@@ -442,7 +450,64 @@ static int mali_tex_flags(const struct mfws_surface *t, uint32_t *flags_io, int 
     return 1;
 }
 
-static int mali_map_quad2_input(int in_kind, uint32_t *flags_out, int *need_tex_out) {
+int mali_tex_flags_basic(const struct mfws_surface *t, uint32_t *flags_io) {
+    if (!t->width || !t->height) { ++g_mali.dec_other; return 0; }
+    if (t->cprog != 0u) { ++g_mali.dec_cprog; return 0; }
+    if (t->fmt == MFWS_FMT_BGRA8) {
+    } else if (t->fmt == MFWS_FMT_RGBA8) {
+        *flags_io |= MALI_QUAD_F_SWAP_RB;
+    } else if (t->fmt == MFWS_FMT_R8) {
+        *flags_io |= MALI_QUAD_F_SRC_R8;
+    } else if (t->fmt == MFWS_FMT_RGBA16F) {
+        *flags_io |= MALI_QUAD_F_SRC_16F;
+    } else if (t->fmt == MFWS_FMT_RGBA16F_RAW) {
+        *flags_io |= MALI_QUAD_F_SRC_16F | MALI_QUAD_F_SRC_RAW;
+    } else {
+        ++g_mali.dec_fmt;
+        g_mali.last_dec_fmt = (uint32_t)(t->fmt & 0xFF);
+        return 0;
+    }
+    if (t->linear) *flags_io |= MALI_QUAD_F_BILINEAR;
+    return 1;
+}
+
+int mali_extract_draw_quads(const struct mfws_draw *d, int need_uv0, uint32_t tex0_w, uint32_t tex0_h, int norm0,
+                            int need_uv1, uint32_t tex1_w, uint32_t tex1_h, int norm1, MaliRectQuad *quads,
+                            uint32_t *out_nquads) {
+    uint32_t nquads = 0u;
+    if (d->strip) {
+        if (d->count != 4u) {
+            ++g_mali.dec_quad;
+            g_mali.last_dec_qcnt = 0x80000000u | d->count;
+            return 0;
+        }
+        const int qrc = mfws_mali_extract_quad2(d->verts, d->vok, 4u, 1, need_uv0, tex0_w, tex0_h, norm0,
+                                                need_uv1, tex1_w, tex1_h, norm1, d->dst.width, d->dst.height,
+                                                d->clip_x0, d->clip_y0, d->clip_x1, d->clip_y1, &quads[0]);
+        if (qrc == 0) { ++g_mali.dec_quad; g_mali.last_dec_qcnt = 0x80000004u; return 0; }
+        if (qrc == 1) nquads = 1u;
+    } else {
+        if (d->count < 6u || (d->count % 6u) != 0u || (d->count / 6u) > MALI_MAX_MULTI_QUADS) {
+            ++g_mali.dec_quad;
+            g_mali.last_dec_qcnt = d->count;
+            return 0;
+        }
+        const uint32_t total_q = d->count / 6u;
+        for (uint32_t qi = 0u; qi < total_q; ++qi) {
+            const uint32_t base = qi * 6u;
+            const int qrc = mfws_mali_extract_quad2(
+                d->verts + base, d->vok ? (d->vok + base) : NULL, 6u, 0, need_uv0, tex0_w, tex0_h, norm0,
+                need_uv1, tex1_w, tex1_h, norm1, d->dst.width, d->dst.height, d->clip_x0, d->clip_y0,
+                d->clip_x1, d->clip_y1, &quads[nquads]);
+            if (qrc == 0) { ++g_mali.dec_quad; g_mali.last_dec_qcnt = d->count; return 0; }
+            if (qrc == 1) ++nquads;
+        }
+    }
+    *out_nquads = nquads;
+    return nquads ? 1 : 2;
+}
+
+int mali_map_quad2_input(int in_kind, uint32_t *flags_out, int *need_tex_out) {
     uint32_t swiz = 0u;
     if (in_kind == MFWS_IN_WHT) {
         *flags_out |= MALI_QUAD_F_SOLID | (0u << MALI_QUAD_F_SWIZ_SHIFT);
@@ -528,10 +593,30 @@ static int mfws_draw_locked(uint32_t conn, const struct mfws_draw *d) {
     } else if (d->blend == MFWS_BLEND_ADC) {
         use_ext = 1;
         blend_cfg = mali_pack_blend_cfg(MALI_BLEND_ADC, 1, 5, 0, 1, 5, 0);
+    } else if (d->blend == MFWS_BLEND_VCM) {
+        if (mfws_mali_draw_vcm(d, dst_16f, dst_rgba8, 0u, 1)) return 1;
+        ++g_mali.dec_blend;
+        g_mali.last_dec_blend_sig = (uint32_t)d->blend;
+        goto decline;
     } else {
         ++g_mali.dec_blend;
         g_mali.last_dec_blend_sig = (uint32_t)d->blend;
         goto decline;
+    }
+
+    if (d->fs == 0) {
+        if (d->op == MFWS_OP_GLASS_TEX || d->op == MFWS_OP_GLASS) {
+            if (mfws_mali_draw_glass(d, dst_16f, dst_rgba8, blend_cfg)) return 1;
+            goto decline;
+        }
+        if (d->op == MFWS_OP_VCM || d->op == MFWS_OP_BVC) {
+            if (mfws_mali_draw_vcm(d, dst_16f, dst_rgba8, blend_cfg, 0)) return 1;
+            goto decline;
+        }
+        if (d->op == MFWS_OP_BLUR) {
+            if (mfws_mali_draw_blur(d, dst_16f, dst_rgba8, blend_cfg)) return 1;
+            goto decline;
+        }
     }
 
     /* Decode fragment kind / QuartzCore stage into single-texture or 2-texture masked quad. */
@@ -675,46 +760,14 @@ static int mfws_draw_locked(uint32_t conn, const struct mfws_draw *d) {
     /* Extract 1 quad (strip count==4) or N axis-aligned quads (tri-list count==6*N, N<=32). */
     MaliRectQuad quads[MALI_MAX_MULTI_QUADS];
     uint32_t nquads = 0u;
-    if (d->strip) {
-        if (d->count != 4u) {
-            ++g_mali.dec_quad;
-            g_mali.last_dec_qcnt = 0x80000000u | d->count;
-            goto decline;
-        }
-        const int qrc = mfws_mali_extract_quad2(d->verts, d->vok, 4u, 1, need_tex, src_w, src_h,
-                                                need_tex ? d->tex[0].normalized : 0, need_tex1, src1_w, src1_h,
-                                                need_tex1 ? d->tex[1].normalized : 0, d->dst.width, d->dst.height,
-                                                d->clip_x0, d->clip_y0, d->clip_x1, d->clip_y1, &quads[0]);
-        if (qrc == 0) { ++g_mali.dec_quad; g_mali.last_dec_qcnt = 0x80000004u; goto decline; }
-        if (qrc == 1) nquads = 1u;
-    } else {
-        if (d->count < 6u || (d->count % 6u) != 0u || (d->count / 6u) > MALI_MAX_MULTI_QUADS) {
-            ++g_mali.dec_quad;
-            g_mali.last_dec_qcnt = d->count;
-            goto decline;
-        }
-        const uint32_t total_q = d->count / 6u;
-        for (uint32_t qi = 0u; qi < total_q; ++qi) {
-            const uint32_t base = qi * 6u;
-            const int qrc = mfws_mali_extract_quad2(
-                d->verts + base, d->vok ? (d->vok + base) : NULL, 6u, 0, need_tex, src_w, src_h,
-                need_tex ? d->tex[0].normalized : 0, need_tex1, src1_w, src1_h, need_tex1 ? d->tex[1].normalized : 0,
-                d->dst.width, d->dst.height, d->clip_x0, d->clip_y0, d->clip_x1, d->clip_y1, &quads[nquads]);
-            if (qrc == 0) { ++g_mali.dec_quad; g_mali.last_dec_qcnt = d->count; goto decline; }
-            if (qrc == 1) ++nquads;
-        }
-    }
-    if (nquads == 0u) return 1; /* all valid quads clipped -> no-op */
+    const int qrc = mali_extract_draw_quads(d, need_tex, src_w, src_h, need_tex ? d->tex[0].normalized : 0,
+                                            need_tex1, src1_w, src1_h, need_tex1 ? d->tex[1].normalized : 0,
+                                            quads, &nquads);
+    if (qrc == 0) goto decline;
+    if (qrc == 2 || nquads == 0u) return 1; /* all valid quads clipped -> no-op */
 
     if (need_tex || need_tex1) {
-        const uint32_t need_c = (g_mali.batch_draws == 0u) ? (10u + 7u * nquads) : (7u * nquads);
-        const uint32_t need_b = 1u + (uint32_t)need_tex + (uint32_t)need_tex1;
-        if (g_mali.batch_draws + nquads > MALI_MAX_BATCH_DRAWS ||
-            g_mali.req.cmd_count + need_c > MALUM_MALI_MAX_SUBMIT_CMDS ||
-            g_mali.req.bo_count + need_b > MALUM_MALI_MAX_SUBMIT_BOS) {
-            mali_flush_batch();
-            if (g_mali.state != 1) goto decline;
-        }
+        if (!mali_reserve_batch(nquads, 1u + (uint32_t)need_tex + (uint32_t)need_tex1)) goto decline;
         if (need_tex && !mali_stage_surface(&d->tex[0], &src_va, &src_handle, &src_pitch_px)) goto decline;
         if (need_tex1 && !mali_stage_surface(&d->tex[1], &src1_va, &src1_handle, &src1_pitch_px)) goto decline;
     }
