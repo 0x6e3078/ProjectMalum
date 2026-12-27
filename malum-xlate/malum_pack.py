@@ -689,8 +689,9 @@ def main():
     add_sd_card_node(dt)
     add_nvme_msi_node(dt)
 
-    # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 7 edge-triggered GIC-400 SPIs
-    # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's. Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
+    # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 9 edge-triggered GIC-400 SPIs
+    # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's,
+    # 7 is xHCI0's (RP1 line 31), 8 is xHCI1's (RP1 line 36). Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
     gic_phandle = dt.nodes["/device-tree/arm-io/gic"]["AAPL,phandle"].value
     rp1_msi_path = "/device-tree/arm-io/rp1-msi"
     dt.nodes[rp1_msi_path] = {
@@ -698,7 +699,7 @@ def main():
         "compatible": Property("compatible", b"brcm,bcm2712-mip\x00"),
         "reg": Property("reg", struct.pack("<QQ", 0x130000, 0xc0)),
         "interrupt-parent": Property("interrupt-parent", gic_phandle),
-        "interrupts": Property("interrupts", struct.pack("<14I", *(x for n in range(160, 167) for x in (n, 0)))),
+        "interrupts": Property("interrupts", struct.pack("<18I", *(x for n in range(160, 169) for x in (n, 0)))),
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(rp1_msi_path)
     dt.children[rp1_msi_path] = []

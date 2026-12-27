@@ -102,7 +102,7 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
         src = PACK_PATH.read_text(encoding="utf-8")
         self.assertIn("/device-tree/arm-io/rp1-msi", src)
         self.assertIn("brcm,bcm2712-mip", src)
-        self.assertIn("for n in range(160, 167) for x in (n, 0)", src)  # the last one is Ethernet
+        self.assertIn('struct.pack("<18I", *(x for n in range(160, 169) for x in (n, 0)))', src)
 
     def test_packer_bluetooth_hcd_helper(self):
         import struct
