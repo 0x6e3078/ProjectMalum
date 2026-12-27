@@ -137,6 +137,7 @@ extern int snprintf(char *str, size_t size, const char *fmt, ...);
 extern int open(const char *path, int oflag, ...);
 extern long write(int fd, const void *buf, size_t count);
 extern int close(int fd);
+extern int access(const char *path, int mode);
 extern int mkdir(const char *path, unsigned short mode);
 extern int getpid(void);
 extern uint64_t clock_gettime_nsec_np(int clock_id);

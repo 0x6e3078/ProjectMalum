@@ -62,10 +62,10 @@ static id rv_sim_retagged_library_data(id data) {
     return dd;
 }
 
-/* An add-on's device for WindowServer (kernel hook: addon_slot.h). Nil without one, or when it declines. */
-static id rv_addon_desktop_device(mach_port_t port) {
+/* An add-on's device for WindowServer or an app (kernel hook: addon_slot.h). Nil without one, or when it declines. */
+static id rv_addon_device(const char *symbol, mach_port_t port) {
     void *bundle = dlopen(ADDON_DESKTOP_BUNDLE, 5 /* RTLD_LAZY | RTLD_LOCAL */);
-    id (*make)(uint32_t) = bundle ? (id(*)(uint32_t))dlsym(bundle, ADDON_DESKTOP_SYMBOL) : NULL;
+    id (*make)(uint32_t) = bundle ? (id(*)(uint32_t))dlsym(bundle, symbol) : NULL;
     return make ? make(port) : nil;
 }
 
@@ -112,7 +112,7 @@ static void rv_hdr_videos_on_gpu(void) {
         if (getenv("MALUM_NO_METAL_WS")) {
             return nil;
         }
-        id addon = rv_addon_desktop_device(port);
+        id addon = rv_addon_device(ADDON_DESKTOP_SYMBOL, port);
         if (addon) return addon;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
@@ -128,6 +128,8 @@ static void rv_hdr_videos_on_gpu(void) {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
+        id addon = access(ADDON_APPS_LIST, 0 /* F_OK */) == 0 ? rv_addon_device(ADDON_APP_SYMBOL, port) : nil;
+        if (addon) return addon;
     }
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
     self = [super init];
