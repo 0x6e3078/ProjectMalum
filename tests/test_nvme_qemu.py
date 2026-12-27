@@ -206,7 +206,7 @@ class TestNvmeQemu(unittest.TestCase):
                 [("    const bool stopped = static_cast<bool>(stop_controller_dma(d));\n",
                   "    const bool stopped = true;\n")]),
             "requests that end while the drive still has the bus": (
-                STUBBORN, r"FAIL line \d+: g_nvme->io\.in_flight\(\) == held",
+                STUBBORN, r"FAIL line \d+: still_waits",
                 [("    if (!stopped) return false;\n", "")]),
             "requests of a dead drive that never end": (
                 DEAD, never_ended, [("    d.io.fail_issued();\n    wake_done_locked(d);\n    return true;\n",

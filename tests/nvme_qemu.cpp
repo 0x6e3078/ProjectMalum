@@ -1003,7 +1003,7 @@ struct Worker {
                 const auto count = static_cast<uint32_t>(extents[e].blockCount * per);
                 if (count && !settle(unit, count, 0u)) return false;
             }
-        } else {
+        } else if (g_config.scenario != Stubborn) { /* see disturb() */
             bool on = false;
             const IOReturn st = blk_getWriteCache(nullptr, &on); /* an admin command in between */
             /* The driver doesn't repeat a question that the drive never heard; macOS gets an error. */
@@ -1062,6 +1062,47 @@ void work(uint32_t id) {
     if (is_online()) me.verify_all();
 }
 
+/* The commands in flight, looked at without the lock while the drive is online. */
+struct InFlight {
+    uint64_t mask;
+    uint16_t cid[kIoSlots];
+    static InFlight now() {
+        InFlight f{};
+        f.mask = __atomic_load_n(&g_nvme->io.issued_mask, __ATOMIC_ACQUIRE);
+        for (uint32_t i = 0; i < kIoSlots; ++i)
+            f.cid[i] = __atomic_load_n(&g_nvme->io.slots[i].cid, __ATOMIC_ACQUIRE);
+        return f;
+    }
+};
+
+/* Whether the drive itself said that this command is done. IDs repeat only after 1024 commands, and the queue
+ * doesn't hold that many. */
+bool answered(uint16_t cid) {
+    const auto *cq = g_nvme->io_q.cq_dma.as<const volatile NvmeCqe>();
+    for (uint32_t i = 0; i < g_nvme->io_q.depth; ++i)
+        if (cq[i].cid == cid) return true;
+    return false;
+}
+
+/* The drive is offline but can still write to memory. What it has answered may end, even if the driver reads the
+ * answer only now. Nothing else may. */
+void only_answered_ones_end(const InFlight &before) {
+    wait_ms(1000u);
+    platform::ScopedIoLock guard(g_nvme->lock);
+    uint32_t waiting = 0u;
+    for (uint64_t m = before.mask; m; m &= m - 1u) {
+        const auto i = static_cast<uint32_t>(__builtin_ctzll(m));
+        if (answered(before.cid[i])) continue;
+        const auto &s = g_nvme->io.slots[i];
+        const bool still_waits =
+            s.state == slots::kIssued && s.cid == before.cid[i] && !g_nvme->io.done(static_cast<int>(i));
+        CHECK(still_waits, i, s.state, s.status);
+        ++waiting;
+    }
+    CHECK(waiting > 0u, before.mask, 0ULL, 0ULL); /* or this has shown nothing */
+    CHECK((reg(kEcamDrive + 4u) & 4u) != 0u, FAIL0);
+}
+
 /* CPU 0 breaks the drive while the others work. */
 void disturb() {
     const uint32_t scenario = g_config.scenario;
@@ -1090,16 +1131,19 @@ void disturb() {
             doorbells(false);
         else
             allow(scenario == Gone ? 0u : 2u);
+        /* A setting that the drive never hears of keeps every other CPU at the lock until the driver gives up. So
+         * that commands are certainly lost, nobody asks for one in Stubborn. */
+        InFlight before{};
         const uint64_t start = now_usec();
-        while (is_online() && now_usec() - start < 60000000u)
+        while (is_online() && now_usec() - start < 60000000u) {
+            const InFlight f = InFlight::now();
+            if (is_online()) before = f; /* it goes offline before any command may end */
             wait_ms(1u);
+        }
         klog("offline after %llu ms\n", (now_usec() - start) / 1000u);
         CHECK(!is_online(), FAIL0);
         if (scenario == Stubborn) {
-            const uint32_t held = g_nvme->io.in_flight();
-            wait_ms(1000u);
-            CHECK(held > 0u && (reg(kEcamDrive + 4u) & 4u) != 0u, held, 0ULL, 0ULL);
-            CHECK(g_nvme->io.in_flight() == held, g_nvme->io.in_flight(), held, 0ULL);
+            only_answered_ones_end(before);
             __atomic_store_n(&g_stubborn, false, __ATOMIC_RELEASE);
         }
     }
