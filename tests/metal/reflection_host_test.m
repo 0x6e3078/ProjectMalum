@@ -159,6 +159,27 @@ static __attribute__((ns_returns_retained)) id made(id self, SEL cmd, id what, N
     return [NSObject new];
 }
 
+static NSString *load_metal_source(NSString *path, NSError **err) {
+    NSString *src = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:err];
+    if (!src) return nil;
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *line in [src componentsSeparatedByString:@"\n"]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([trimmed hasPrefix:@"#include \""] && [trimmed hasSuffix:@"\""] && trimmed.length > 11) {
+            NSString *rel = [trimmed substringWithRange:NSMakeRange(10, trimmed.length - 11)];
+            NSString *inc = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:rel]
+                                                      encoding:NSUTF8StringEncoding
+                                                         error:err];
+            if (!inc) return nil;
+            [out addObject:inc];
+        } else {
+            [out addObject:line];
+        }
+    }
+    return [out componentsJoinedByString:@"\n"];
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     @autoreleasepool {
@@ -265,10 +286,7 @@ int main(int argc, char **argv) {
                 NSString *path = @(argv[i]);
                 id<MTLLibrary> library =
                     [path hasSuffix:@".metal"]
-                        ? [apple newLibraryWithSource:[NSString stringWithContentsOfFile:path
-                                                                                encoding:NSUTF8StringEncoding
-                                                                                   error:&e]
-                                                          ?: @"?"
+                        ? [apple newLibraryWithSource:load_metal_source(path, &e) ?: @"?"
                                               options:nil
                                                 error:&e]
                         : [apple newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];

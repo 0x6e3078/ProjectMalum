@@ -1304,6 +1304,9 @@ struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *d, const struct 
         __atomic_sub_fetch(&ps->ticket->kept, 1u, __ATOMIC_RELEASE);
         ps->part++;
         ps->old_shadows = ps->nshadow;
+        ps->param_ubo_dirty = true;
+        ps->last_param_ubo_bo = NULL;
+        memset(ps->setbytes_cache, 0, sizeof(ps->setbytes_cache));
         struct mf_bo *bo = ps->rts[0].surf.bo;
         rp_wrap_used(ps, bo, false);
         mf_job_new_part(&ps->job);

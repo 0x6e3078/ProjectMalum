@@ -181,7 +181,7 @@
     else if (rv_swz_norm(sw) == 0xffffffffu)
         why = "swizzle channel value above 5 (not a MTLTextureSwizzle)";
     else if (malum_block_side(pf) != malum_block_side(root->_pixelFormat) ||
-             (malum_block_side(pf) > 1 && vk != RV_TEX_2D))
+             (malum_block_side(pf) > 1 && (!malum_compressed_supported(pf) || vk != RV_TEX_2D)))
         why = "incompatible compressed texture view";
     else if (pf != 261u ? malum_bpp(pf) != malum_bpp(root->_pixelFormat) /* X32_Stencil8: its stencil */
                         : root->_pixelFormat != 260u)

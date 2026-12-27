@@ -373,6 +373,8 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         b->queue_behind = [self rvFlushForDispatch] ? 1 : 0;
         if (b->queue_behind && _cb && rv_ws_cs_async()) b->ticket = &_cb->_renderTicket;
     }
+    /* Non-queued v1 MALUM_SUBMIT_CSD overtakes the v2 FIFO queue; drain pending async TFU2 first. */
+    if (!b->queue_behind) rv_cb_wait_tfu(_cb);
     for (int i = 0; i < 31; ++i) {
         if (_csBytesLen[i]) {
             b->buffers[i].bytes = _csBytes[i];

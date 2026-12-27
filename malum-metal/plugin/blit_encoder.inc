@@ -163,13 +163,16 @@ MALUM_COMMAND_ERRORS("blit command encoder")
              * (rv_buf_cpu), so they safely skip post-TFU invalidation and queue asynchronously via TFU2. */
             const BOOL dstGpuOnly = (dst->_rvNoMap && !dst->_contents) ? YES : NO;
             rv_set_cleaning();
+            const BOOL cleanSrc = (tfuTakes || rv_off_word("cleanonce")) ? YES : NO;
+            const BOOL cleanDst = ((!tfuTakes && rv_off_word("cleanonce")) || (tfuTakes && !dstGpuOnly)) ? YES : NO;
+            /* Flush passmerge-kept passes before queueing TFU2, and retire any in-flight pass on a BO
+             * we are about to clean in userspace so mfcs_clean cannot race an active GPU write. */
+            mfrp_wait_queued_access(src->_boHandle, 0u, cleanSrc ? 1 : 0);
+            mfrp_wait_queued_access(dst->_boHandle, 0u, cleanDst ? 1 : 0);
             /* The kernel copy below cleans what it uses itself, right before its job ("cleanonce": here as well, all
              * of both buffers, as before). */
-            if (tfuTakes || rv_off_word("cleanonce")) {
-                mfcs_clean(_cb->_conn, src->_boHandle, from, tfuTakes ? (uint32_t)size : 0, 0);
-                if (!tfuTakes || !dstGpuOnly)
-                    mfcs_clean(_cb->_conn, dst->_boHandle, to, tfuTakes ? (uint32_t)size : 0, 0);
-            }
+            if (cleanSrc) mfcs_clean(_cb->_conn, src->_boHandle, from, tfuTakes ? (uint32_t)size : 0, 0);
+            if (cleanDst) mfcs_clean(_cb->_conn, dst->_boHandle, to, tfuTakes ? (uint32_t)size : 0, 0);
             if (tfuTakes) {
                 MalumTfuJob tfu;
                 memset(&tfu, 0, sizeof(tfu));
@@ -278,13 +281,21 @@ MALUM_COMMAND_ERRORS("blit command encoder")
             const uint64_t dstSpan64 = (h > 0) ? ((uint64_t)(h - 1) * tdst.pitch + (uint64_t)w * 4u) : 0ULL;
             const uint32_t srcSpan = (srcSpan64 > 0 && srcSpan64 <= UINT32_MAX) ? (uint32_t)srcSpan64 : 0u;
             const uint32_t dstSpan = (dstSpan64 > 0 && dstSpan64 <= UINT32_MAX) ? (uint32_t)dstSpan64 : 0u;
-            if (srcRoot->_cpuDirty || srcRoot->_parentBuf) {
+            const BOOL cleanSrc = (srcRoot->_cpuDirty || srcRoot->_parentBuf) ? YES : NO;
+            const BOOL cleanDst = (dstRoot->_cpuDirty || dstRoot->_parentBuf) ? YES : NO;
+            /* Flush passmerge-kept passes before queueing TFU2, and retire any in-flight pass on a BO
+             * we are about to clean in userspace so mfcs_clean cannot race an active GPU write. */
+            mfrp_wait_queued_access((uint32_t)sh1, src->_iosurface ? IOSurfaceGetID(src->_iosurface) : 0u,
+                                    cleanSrc ? 1 : 0);
+            mfrp_wait_queued_access((uint32_t)sh2, dst->_iosurface ? IOSurfaceGetID(dst->_iosurface) : 0u,
+                                    cleanDst ? 1 : 0);
+            if (cleanSrc) {
                 mfcs_clean(_cb->_conn, (uint32_t)sh1, srcSpan ? plan.iia : 0u, srcSpan, 0);
                 if (!srcRoot->_parentBuf && srcSpan && plan.iia == srcRoot->_gpuVa &&
                     srcSpan64 >= srcRoot->_bytesLen)
                     srcRoot->_cpuDirty = 0;
             }
-            if (dstRoot->_cpuDirty || dstRoot->_parentBuf) {
+            if (cleanDst) {
                 mfcs_clean(_cb->_conn, (uint32_t)sh2, dstSpan ? plan.ioa : 0u, dstSpan, 0);
             }
             MalumTfuJob tfu;

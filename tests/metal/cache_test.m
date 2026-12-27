@@ -80,13 +80,26 @@ static void gpu_copy(uint32_t to, uint32_t from, uint32_t bytes, uint8_t fill) {
         memset(gCache[d].ram + (to - gBuf[d].va), fill, bytes);
     evict(rnd(4));
 }
-static void run_ops(uint32_t job) {
+static bool handle_writable(uint32_t h, const uint32_t *handles, uint32_t n, uint32_t flags) {
+    if (!handles) return true;
+    for (uint32_t i = 0; i < n; i++)
+        if ((handles[i] & ~MALUM_JOB_READS) == h &&
+            !((flags & MALUM_JOB_MARKS_READS) && (handles[i] & MALUM_JOB_READS)))
+            return true;
+    return false;
+}
+static void run_ops(uint32_t job, const uint32_t *handles, uint32_t n, uint32_t flags, bool one) {
     uint32_t left = 0;
-    for (uint32_t i = 0; i < gNops; i++)
-        if (gOps[i].job == job)
+    bool ran = false;
+    for (uint32_t i = 0; i < gNops; i++) {
+        const uint32_t d = gOps[i].job == job ? find(gOps[i].to) : 0;
+        if (gOps[i].job == job && !(one && ran) && (!one || (d && handle_writable(d, handles, n, flags)))) {
             gpu_copy(gOps[i].to, gOps[i].from, gOps[i].bytes, gOps[i].fill), ++gRan;
-        else
+            ran = true;
+        } else {
             gOps[left++] = gOps[i];
+        }
+    }
     gNops = left;
 }
 static void model_job(uint32_t method, const void *rec) {
@@ -101,12 +114,12 @@ static void model_job(uint32_t method, const void *rec) {
     if (method == MALUM_SUBMIT_TFU || tfu) {
         const MalumTfuJob *j = method == MALUM_SUBMIT_TFU ? rec : &t->tfu;
         /* rows without a gap, as the blit encoder copies buffers; texture copies are for the picture model */
-        if (method == MALUM_SUBMIT_TFU && (j->ios & 0xffff) == j->iis && (j->ioc >> 16) == j->iis)
+        if ((j->ios & 0xffff) == j->iis && (j->ioc >> 16) == j->iis)
             gpu_copy(j->ioa, j->iia, (j->ios >> 16) * j->iis * 4, 0), ++gCopies;
     } else if (method == MALUM_SUBMIT_CSD || method == MALUM_SUBMIT_CSD2) {
-        run_ops(2);
+        run_ops(2, NULL, 0, 0, false);
     } else {
-        run_ops(0);
+        run_ops(0, cl ? handles : NULL, n, flags, cl);
     }
     if ((flags & MALUM_JOB_CACHE_SYNC) && !(gMutant == 2 && cl))
         for (uint32_t i = 0; i < n; i++)

@@ -20,13 +20,21 @@ static inline void malum_block_dims(size_t format, size_t *bw, size_t *bh) {
         /* PVRTC 2bpp (even: 8x4) and 4bpp (odd: 4x4) */
         *bw = (format & 1u) ? 4 : 8; *bh = 4; return;
     }
-    if (format >= 186 && format <= 199) {
-        *bw = astc[format - 186][0]; *bh = astc[format - 186][1]; return;
+    if (format >= 186 && format <= 200 && format != 191) {
+        const size_t idx = (format < 191) ? (format - 186) : (format - 187);
+        *bw = astc[idx][0]; *bh = astc[idx][1]; return;
     }
-    if (format >= 204 && format <= 217) {
-        *bw = astc[format - 204][0]; *bh = astc[format - 204][1]; return;
+    if (format >= 204 && format <= 218 && format != 209) {
+        const size_t idx = (format < 209) ? (format - 204) : (format - 205);
+        *bw = astc[idx][0]; *bh = astc[idx][1]; return;
     }
     *bw = 1; *bh = 1;
+}
+
+/* Compressed pixel formats wired end-to-end through mfcs/formats.inc, texture_tmu.inc, and mfv3d_job.c.
+ * Currently only MTLPixelFormatASTC_8x8_sRGB (194) and MTLPixelFormatASTC_8x8_LDR (212). */
+static inline bool malum_compressed_supported(size_t format) {
+    return format == 194 || format == 212;
 }
 
 static inline size_t malum_block_side(size_t format) {

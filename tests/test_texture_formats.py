@@ -56,15 +56,33 @@ int main(void) {
     assert(bw == 4 && bh == 4 && malum_bpp(180) == 8);
     malum_block_dims(178, &bw, &bh);
     assert(bw == 4 && bh == 4 && malum_bpp(178) == 16);
-    /* ASTC 4x4, 8x8, 12x12 */
+    /* ASTC sRGB (186..190, gap 191, 192..200) and LDR (204..208, gap 209, 210..218) */
     malum_block_dims(186, &bw, &bh);
     assert(bw == 4 && bh == 4 && malum_bpp(186) == 16);
+    malum_block_dims(190, &bw, &bh);
+    assert(bw == 6 && bh == 6 && malum_bpp(190) == 16);
+    malum_block_dims(191, &bw, &bh);
+    assert(bw == 1 && bh == 1);
+    malum_block_dims(192, &bw, &bh);
+    assert(bw == 8 && bh == 5 && malum_bpp(192) == 16);
     malum_block_dims(193, &bw, &bh);
-    assert(bw == 8 && bh == 8 && malum_bpp(193) == 16);
-    malum_block_dims(199, &bw, &bh);
-    assert(bw == 12 && bh == 12 && malum_bpp(199) == 16);
-    malum_block_dims(217, &bw, &bh);
-    assert(bw == 12 && bh == 12 && malum_bpp(217) == 16);
+    assert(bw == 8 && bh == 6 && malum_bpp(193) == 16);
+    malum_block_dims(194, &bw, &bh);
+    assert(bw == 8 && bh == 8 && malum_block_side(194) == 8 && malum_bpp(194) == 16);
+    malum_block_dims(200, &bw, &bh);
+    assert(bw == 12 && bh == 12 && malum_bpp(200) == 16);
+    malum_block_dims(209, &bw, &bh);
+    assert(bw == 1 && bh == 1);
+    malum_block_dims(212, &bw, &bh);
+    assert(bw == 8 && bh == 8 && malum_block_side(212) == 8 && malum_bpp(212) == 16);
+    malum_block_dims(218, &bw, &bh);
+    assert(bw == 12 && bh == 12 && malum_bpp(218) == 16);
+    /* Truthful compressed format support: only end-to-end wired ASTC 8x8 (194, 212) */
+    assert(malum_compressed_supported(194) && malum_compressed_supported(212));
+    assert(!malum_compressed_supported(130) && !malum_compressed_supported(134));
+    assert(!malum_compressed_supported(152) && !malum_compressed_supported(160));
+    assert(!malum_compressed_supported(170) && !malum_compressed_supported(180));
+    assert(!malum_compressed_supported(186) && !malum_compressed_supported(192));
     printf("pixels_ok\n");
     return 0;
 }

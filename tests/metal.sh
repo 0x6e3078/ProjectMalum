@@ -33,7 +33,6 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Found
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/pi/clip_distances.m" libwebglhost.dylib -o clip_distances
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/pi/stage_values.m" libwebglhost.dylib -o stage_values
 mkdir -p owner; cp libwebglhost.dylib owner/; cp buffer_owner_test owner/WindowServer
-xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/queue_order_test.m" libwebglhost.dylib -o queue_order_test
 # Cache maintenance, on a stand-in whose CPU cache the GPU does not see
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libcachetest.dylib -I"$ROOT/malum-kext" -fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/cache_test.m" -o libcachetest.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -O2 -framework Foundation -framework Metal "$ROOT/tests/metal/cache_test.m" libcachetest.dylib -o cache_test
@@ -56,6 +55,7 @@ model=(-I"$ROOT/malum-kext" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestand
 frameworks=(-fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit)
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebjobs.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" -o libwebjobs.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" libwebjobs.dylib -o web_jobs_test
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface "$ROOT/tests/metal/queue_order_test.m" libwebjobs.dylib -o queue_order_test
 # A pass on two planes, as WindowServer records the screen
 mkdir -p targets; cp libwebjobs.dylib targets/
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/two_targets_test.m" libwebjobs.dylib -o targets/WindowServer
@@ -65,14 +65,32 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants "-I$R
 # Depth and stencil textures filled, copied and read, against what a pass loads from them
 xcrun clang -DSTENCIL_ACCESS_STANDIN -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libstencil.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" -o libstencil.dylib
 xcrun clang -DSTENCIL_ACCESS_HOST "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" libstencil.dylib -o stencil_access_test
-web_jobs() { # the words only switch anything off in a diagnostics build
-    local w
+web_jobs_async_vs_sync() { # always-on: real pixel determinism and async == sync equivalence
     # the sibling textures alone, also where a surface's seed does not move and so gives nothing away
     WEB_JOBS_OFF=seedbump ./web_jobs_test "$B" 0 0 2>/dev/null > web_jobs_seedbump.txt || { tail -5 web_jobs_seedbump.txt; return 1; }
-    for w in passmerge mergestore asyncpass none; do WEB_JOBS_OFF=$w ./web_jobs_test "$B" 60 150 2>/dev/null > "web_jobs_$w.txt" || { tail -3 "web_jobs_$w.txt"; return 1; }; tail -1 "web_jobs_$w.txt"; done
-    for w in mergestore asyncpass none; do cmp <(grep ^pixels web_jobs_passmerge.txt) <(grep ^pixels "web_jobs_$w.txt") || return 1; done
-    [ "$(grep -o '^total: [0-9]* jobs' web_jobs_passmerge.txt)" != "$(grep -o '^total: [0-9]* jobs' web_jobs_none.txt)" ] ||
-        echo "merging cannot be switched off in this build: only the model's checks counted, no pixels were compared"
+    MALUM_SYNC_COMMIT=1 WEB_JOBS_OFF=none ./web_jobs_test "$B" 60 150 2>/dev/null > web_jobs_sync.txt || { tail -3 web_jobs_sync.txt; return 1; }
+    echo "sync:   $(tail -1 web_jobs_sync.txt)"
+    WEB_JOBS_OFF=none ./web_jobs_test "$B" 60 150 2>/dev/null > web_jobs_async1.txt || { tail -3 web_jobs_async1.txt; return 1; }
+    echo "async1: $(tail -1 web_jobs_async1.txt)"
+    WEB_JOBS_OFF=none ./web_jobs_test "$B" 60 150 2>/dev/null > web_jobs_async2.txt || { tail -3 web_jobs_async2.txt; return 1; }
+    echo "async2: $(tail -1 web_jobs_async2.txt)"
+    cmp <(grep ^pixels web_jobs_async1.txt) <(grep ^pixels web_jobs_async2.txt) || { echo "FAIL async non-determinism (async1 != async2)"; return 1; }
+    cmp <(grep ^pixels web_jobs_sync.txt) <(grep ^pixels web_jobs_async1.txt) || { echo "FAIL async vs sync pixel mismatch"; return 1; }
+    echo PASSED
+}
+web_jobs_merge_equiv() { # diagnostics-only: pass-merge toggles must actually alter job count and match pixels
+    local w
+    for w in passmerge mergestore asyncpass none; do
+        WEB_JOBS_OFF=$w ./web_jobs_test "$B" 60 150 2>/dev/null > "web_jobs_$w.txt" || { tail -3 "web_jobs_$w.txt"; return 1; }
+        echo "$w: $(tail -1 "web_jobs_$w.txt")"
+    done
+    for w in mergestore asyncpass none; do
+        cmp <(grep ^pixels web_jobs_passmerge.txt) <(grep ^pixels "web_jobs_$w.txt") || { echo "FAIL passmerge vs $w pixel mismatch"; return 1; }
+    done
+    if [ "$(grep -o '^total: [0-9]* jobs' web_jobs_passmerge.txt)" = "$(grep -o '^total: [0-9]* jobs' web_jobs_none.txt)" ]; then
+        echo "FAIL passmerge toggle had no effect (jobs equal to none)"
+        return 1
+    fi
     echo PASSED
 }
 cp caps_host_test caps/WindowServer; cp caps_host_test caps/iconservicesagent
@@ -104,7 +122,12 @@ run caps_ws ./caps/WindowServer "$B"
 run caps_isa ./caps/iconservicesagent "$B"
 run sim_metal_host "./$SIMHOST" "$B"
 run webgl ./webgl_host_test "$B"
-run web_jobs web_jobs
+run web_jobs_async_vs_sync web_jobs_async_vs_sync
+if [[ "${MALUM_GRAPHICS_DIAGNOSTICS:-0}" == "1" ]]; then
+    run web_jobs_merge_equiv web_jobs_merge_equiv
+else
+    echo "SKIP web_jobs_merge_equiv: MALUM_GRAPHICS_DIAGNOSTICS=0 (malum_off compiled out; no pass-merge toggle to compare)"
+fi
 run two_targets ./targets/WindowServer "$B"
 run ycbcr_targets ./ycbcr/WindowServer "$B" "$ROOT/malum-air2v3d/runtime/mfcs_ycbcr.metal"
 run cache cache
@@ -116,6 +139,7 @@ run surface_seed ./surface_seed_test "$B"
 run buffer_owner ./buffer_owner_test "$B"
 run buffer_owner_ws ./owner/WindowServer "$B"
 run queue_order ./queue_order_test "$B"
+run queue_order_sync env MALUM_SYNC_COMMIT=1 ./queue_order_test "$B"
 run clip_distances bash -c './clip_distances "$1" && echo PASSED' clip "$B"
 run stage_values bash -c './stage_values "$1" && echo PASSED' values "$B"
 run reflection ./reflection_host_test "$B" "$ROOT"/malum-air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal

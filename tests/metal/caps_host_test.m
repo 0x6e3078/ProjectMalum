@@ -101,7 +101,7 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   /* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
   CHECK([dev maxColorAttachments] == 8, "colour attachments %lu", (unsigned long)[dev maxColorAttachments]);
   CHECK([dev maxFragmentTextures] == 16 && [dev maxFragmentSamplers] == 16 &&
-        [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == 512 &&
+        [dev maxVertexAttributes] == 16 && [dev maxFramebufferStorageBits] == 1024 &&
         [dev maxFunctionConstantIndices] == 128 && [dev maxTotalComputeThreadsPerThreadgroup] == 1024,
         "render/compute limits (fragment textures %lu, samplers %lu, attributes %lu, framebuffer bits %lu)",
         (unsigned long)[dev maxFragmentTextures],

@@ -498,6 +498,87 @@ static void siblings(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q,
     NEED(!t[5] && !t[6]);
 }
 
+/* Regression test for pass-merge (mfrp_pass_resume) stale setbytes_cache across encoders:
+ * Encoder 1 draws with setFragmentBytes(colorA) and deallocates (freeing its 16-byte copy);
+ * Encoder 2 resumes the kept mfrp_pass on the same target with _bytesGen reset to 0 and calls
+ * setFragmentBytes(colorB). If mfrp_pass_resume leaves setbytes_cache populated and malloc reuses
+ * Encoder 1's 16-byte buffer address, Encoder 2 silently draws colorA instead of colorB, so the
+ * merged passes diverge from the identical two passes separated by a commit. */
+static uint64_t draw_two_passes(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q,
+                                id<MTLTexture> rt, const float first_color[4],
+                                const float second_color[4], BOOL commit_between) {
+    static const float quad_v[6][4] = {{-1, -1, 0, 0}, {1, -1, 1, 0}, {1, 1, 1, 1},
+                                       {-1, -1, 0, 0}, {1, 1, 1, 1},  {-1, 1, 0, 1}};
+    id<MTLRenderPipelineState> pso = pipeline(d, l, 0, KINDS, 0, 0);
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    @autoreleasepool {
+        MTLRenderPassDescriptor *p1 = [MTLRenderPassDescriptor renderPassDescriptor];
+        p1.colorAttachments[0].texture = rt;
+        p1.colorAttachments[0].loadAction = MTLLoadActionClear;
+        p1.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> e1 = [cb renderCommandEncoderWithDescriptor:p1];
+        NEED(e1);
+        [e1 setRenderPipelineState:pso];
+        [e1 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+        [e1 setFragmentBytes:first_color length:16 atIndex:0];
+        [e1 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [e1 endEncoding];
+    }
+    if (commit_between) {
+        [cb commit];
+        [cb waitUntilCompleted];
+        NEED(cb.status == MTLCommandBufferStatusCompleted);
+        cb = [q commandBuffer];
+    }
+    @autoreleasepool {
+        MTLRenderPassDescriptor *p2 = [MTLRenderPassDescriptor renderPassDescriptor];
+        p2.colorAttachments[0].texture = rt;
+        p2.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        p2.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> e2 = [cb renderCommandEncoderWithDescriptor:p2];
+        NEED(e2);
+        [e2 setRenderPipelineState:pso];
+        [e2 setVertexBytes:quad_v length:sizeof(quad_v) atIndex:0];
+        [e2 setFragmentBytes:second_color length:16 atIndex:0];
+        [e2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+        [e2 endEncoding];
+    }
+    [cb commit];
+    [cb waitUntilCompleted];
+    NEED(cb.status == MTLCommandBufferStatusCompleted);
+    static uint8_t bytes[64 * 64 * 4];
+    [rt getBytes:bytes bytesPerRow:64 * 4 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+    return hash(0xcbf29ce484222325ull, bytes, sizeof(bytes));
+}
+static void passmerge_setbytes_isolation(id<MTLDevice> d, id<MTLLibrary> l, id<MTLCommandQueue> q) {
+    static const float colorA[4] = {0.875f, 0.125f, 0.5f, 1.0f};
+    static const float colorB[4] = {0.25f, 0.75f, 0.125f, 1.0f};
+    MTLTextureDescriptor *td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                           width:64
+                                                          height:64
+                                                       mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> rt = [d newTextureWithDescriptor:td];
+    NEED(rt);
+    const uint64_t refAB = draw_two_passes(d, l, q, rt, colorA, colorB, YES);
+    const uint64_t refAA = draw_two_passes(d, l, q, rt, colorA, colorA, YES);
+    NEED(refAB != refAA);
+    int bad = 0;
+    for (int i = 0; i < 4; i++) {
+        const uint64_t got = draw_two_passes(d, l, q, rt, colorA, colorB, NO);
+        if (got != refAB) {
+            printf("passmerge setFragmentBytes stale cache iter %d: got %016llx, want %016llx (stale_AA=%016llx)\n",
+                   i, (unsigned long long)got, (unsigned long long)refAB, (unsigned long long)refAA);
+            bad++;
+        }
+    }
+    NEED(!bad);
+    uint64_t t[8];
+    web_jobs_totals(t);
+    NEED(!t[5] && !t[6]);
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     gSay = getenv("WEB_JOBS_SAY") != NULL;
@@ -523,6 +604,7 @@ int main(int argc, char **argv) {
         gCloser = [d newDepthStencilStateWithDescriptor:closer];
         alarm(600); /* somebody waits for what never comes */
         siblings(d, l, q, count);
+        passmerge_setbytes_isolation(d, l, q);
         const uint32_t first = getenv("WEB_JOBS_SEED") ? (uint32_t)atoi(getenv("WEB_JOBS_SEED")) : 1;
         for (uint32_t seed = first; seed < first + seeds; seed++)
             @autoreleasepool {
@@ -592,9 +674,14 @@ int main(int argc, char **argv) {
                     if (what < 31) {
                         pass(d, l, cb);
                     } else if (what < 33) {
-                        /* before the commit: the passes so far keep what they sampled, the next ones see this */
+                        /* before the commit: synchronize only CPU mutation against an unawaited in-flight cb */
                         const uint32_t t = any(TEXTURES);
                         SAY(" write to %u\n", t);
+                        if (last) {
+                            [last waitUntilCompleted];
+                            NEED(last.status == MTLCommandBufferStatusCompleted);
+                            last = nil;
+                        }
                         poke(t);
                     } else if (what < 35) {
                         copies(cb);
@@ -613,6 +700,7 @@ int main(int argc, char **argv) {
                         if (what == 39) { /* then the CPU looks, and writes */
                             [last waitUntilCompleted];
                             NEED(last.status == MTLCommandBufferStatusCompleted);
+                            last = nil;
                             const uint32_t t = any(TEXTURES);
                             h = look(h, t);
                             poke(t);
@@ -621,6 +709,10 @@ int main(int argc, char **argv) {
                     }
                 }
                 [cb commit];
+                if (last) {
+                    [last waitUntilCompleted];
+                    NEED(last.status == MTLCommandBufferStatusCompleted);
+                }
                 [cb waitUntilCompleted];
                 NEED(cb.status == MTLCommandBufferStatusCompleted);
                 for (uint32_t i = 0; i < TEXTURES; i++) {

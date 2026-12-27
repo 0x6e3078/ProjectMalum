@@ -479,7 +479,7 @@ static void rv_iosurface_refused(uint32_t sid, const char *why) {
 }
 static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     /* 2-plane formats: only over an IOSurface, whose planes they read */
-    if (malum_block_side(pf) > 1) return !iosurface;
+    if (malum_block_side(pf) > 1) return !iosurface && malum_compressed_supported(pf);
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
     if (pf == 543u) return iosurface; /* 'x420', raw values: for compute (HDRProcessing) */
     if (pf == 500u || pf == 502u || pf == 503u || pf == 550u || pf == 551u) return iosurface;
@@ -1806,7 +1806,7 @@ static void malum_warn_stub_library(void) {
 - (NSUInteger)maxVertexAttributes {
     return MFRP_MAX_ATTRS;
 }
-/* per pixel, all colour attachments: 4 render targets of up to 128 bits (RGBA32) in the tile buffer */
+/* per pixel, all colour attachments: 8 render targets of up to 128 bits (RGBA32) in the V3D 7.1 tile buffer */
 - (NSUInteger)maxFramebufferStorageBits {
     return MFRP_MAX_RTS * 128u;
 }
