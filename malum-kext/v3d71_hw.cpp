@@ -3312,7 +3312,7 @@ void worker_thread(void *) noexcept {
             v3d_svc::charge_client(job.owner, busy_locked() - busy);
             kpi_IOLockUnlock(g.hw_lock);
         } else {
-            retire_tiles(cur_bcl, true);
+            retire_tiles(cur_bcl, !g.recovery.blocked());
         }
         if (soft_faults) remember_soft_fault(job, soft_address, soft_phase);
         const bool failed = !ok && !job.cancelled;

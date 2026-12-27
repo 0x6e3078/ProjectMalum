@@ -532,13 +532,91 @@ static void recovery() {
     };
     for (unsigned i = 0; i < TileOverflow::limit; ++i)
         first.handles[first.count++] = 10 + i;
-    assert(first.regions() == 5 && !first.retire(pool, true, release));
-    assert(!first.regions() && freed == 4 && second.borrow(pool));
+    assert(first.regions() == TileOverflow::limit + 1 && !first.retire(pool, true, release));
+    assert(!first.regions() && freed == TileOverflow::limit && second.borrow(pool));
     assert(!first.retire(pool, true, release) && !first.borrow(pool));
     second.handles[second.count++] = 82;
     assert(second.retire(pool, false, release) == 1 && !second.regions());
-    assert(!second.retire(pool, true, release) && freed == 4);
+    assert(!second.retire(pool, true, release) && freed == TileOverflow::limit);
     assert(pool.state == TileReserve::State::Quarantined && !first.borrow(pool));
+}
+
+static void tile_overflow_capacity() {
+    using namespace malum::v3d;
+    static_assert(TileOverflow::limit == 16 && TileOverflow::chunk == 2u * 1024u * 1024u);
+
+    // Model a 1920x1080 1000-draw TLB-DB (64x32 tiles -> 30x34 = 1020 tiles) binner demand:
+    // initial tile_alloc = align(tiles * 64, 4096) + 8192 + 512 KiB = 598016 B (~0.57 MiB).
+    constexpr uint64_t tiles_1080p_db = ((1920u + 63u) / 64u) * ((1080u + 31u) / 32u);
+    static_assert(tiles_1080p_db == 1020u);
+    constexpr uint64_t init_alloc = (((tiles_1080p_db * 64u) + 4095u) & ~4095ull) + 8192u + 512u * 1024u;
+    static_assert(init_alloc == 598016u);
+
+    auto run_binner_demand = [](uint64_t demand_bytes, unsigned max_dyn, TileReserve &pool, TileOverflow &ov,
+                                uint32_t &next_handle, unsigned &dyn_allocs) -> bool {
+        uint64_t capacity = init_alloc;
+        while (capacity < demand_bytes) {
+            if (ov.borrow(pool)) {
+                capacity += pool.bytes;
+                continue;
+            }
+            if (ov.count >= max_dyn || ov.count >= TileOverflow::limit) return false;
+            ov.handles[ov.count++] = next_handle++;
+            ++dyn_allocs;
+            capacity += TileOverflow::chunk;
+        }
+        return true;
+    };
+
+    // Under the legacy 4-chunk cap (10.57 MiB total), 1080p 1000-draw (12..20 B/draw/tile -> 12.24..20.4 MiB)
+    // hits BCL OOM, whereas with TileOverflow::limit == 16 (34.57 MiB total) all loads succeed and retire cleanly.
+    const uint64_t demands[] = {
+        tiles_1080p_db * 1000u * 12u, // 12.24 MiB
+        tiles_1080p_db * 1000u * 16u, // 16.32 MiB
+        tiles_1080p_db * 1000u * 20u, // 20.40 MiB
+        tiles_1080p_db * 1600u * 20u, // 32.64 MiB (headroom stress)
+    };
+    uint32_t next_h = 1000u;
+    for (uint64_t demand : demands) {
+        TileReserve legacy_pool{TileReserve::State::Free, 0x100000u, TileOverflow::chunk};
+        TileOverflow legacy_ov{};
+        unsigned legacy_allocs = 0;
+        assert(!run_binner_demand(demand, 4u, legacy_pool, legacy_ov, next_h, legacy_allocs));
+        unsigned legacy_freed = 0;
+        assert(
+            !legacy_ov.retire(legacy_pool, true, [&](const uint32_t *, unsigned n) { legacy_freed += n; }));
+        assert(legacy_freed == 4u && legacy_pool.state == TileReserve::State::Free);
+
+        TileReserve pool{TileReserve::State::Free, 0x100000u, TileOverflow::chunk};
+        TileOverflow ov{};
+        unsigned allocs = 0;
+        assert(run_binner_demand(demand, TileOverflow::limit, pool, ov, next_h, allocs));
+        assert(ov.borrowed && ov.count == allocs && ov.regions() == allocs + 1u);
+        unsigned freed = 0;
+        assert(!ov.retire(pool, true, [&](const uint32_t *, unsigned n) { freed += n; }));
+        assert(freed == allocs && !ov.regions() && pool.state == TileReserve::State::Free);
+    }
+
+    // Stress full capacity + failed reset quarantine + cancelled-while-blocked ownership.
+    TileReserve pool{TileReserve::State::Free, 0x200000u, TileOverflow::chunk};
+    TileOverflow job{};
+    assert(job.borrow(pool));
+    for (unsigned i = 0; i < TileOverflow::limit; ++i)
+        job.handles[job.count++] = 500u + i;
+    assert(job.regions() == TileOverflow::limit + 1u);
+
+    Recovery rec{};
+    uint64_t now = 100u;
+    assert(!rec.attempt([] { return false; }, [] { return true; }, [&] { return now; }));
+    assert(rec.blocked());
+
+    unsigned freed = 0;
+    auto release = [&](const uint32_t *, unsigned n) { freed += n; };
+    const unsigned retained = job.retire(pool, !rec.blocked(), release);
+    assert(retained == TileOverflow::limit && freed == 0u && !job.regions());
+    assert(pool.state == TileReserve::State::Quarantined && !job.borrow(pool));
+    // Repeated retire after quarantine must be idempotent and never double-free.
+    assert(job.retire(pool, true, release) == 0u && freed == 0u);
 }
 
 static void converted_sources() {
@@ -658,6 +736,7 @@ int main() {
     completions();
     coherency();
     recovery();
+    tile_overflow_capacity();
     displays();
     jobs();
     page_table();

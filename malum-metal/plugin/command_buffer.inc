@@ -425,7 +425,7 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
 - (void)addScheduledHandler:(void (^)(id))block {
     MALUM_TRACE("cb addSched blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
-    while (rv_overlap_job_runs(&_rvOverlap))
+    while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 3 && rv_overlap_job_runs(&_rvOverlap))
         usleep(100u);
     if (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 3) {
         malum_invoke_block1((id)block, self);
@@ -436,9 +436,9 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
 - (void)addCompletedHandler:(void (^)(id))block {
     MALUM_TRACE("cb addDone blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
-    while (rv_overlap_job_runs(&_rvOverlap))
-        usleep(100u); /* committed, its GPU job still runs */
-    if (_status >= 4) {
+    while (rv_overlap_before_completed(&_rvOverlap, t_rvOverlapHandlers == self))
+        usleep(100u); /* committed, its GPU job or scheduled handlers still run */
+    if (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 4) {
         malum_invoke_block1((id)block, self);
         return;
     }
@@ -823,6 +823,7 @@ struct rv_app_overlap {
     MalumV3DCommandBuffer *cb;
     struct rv_handlers scheduled;
     struct rv_handlers completed;
+    struct rv_handlers lateCompleted;
     int tookSlot;
 };
 
@@ -855,32 +856,91 @@ static void rv_app_overlap_drain(void) {
         usleep(100u);
 }
 
+static void rv_app_overlap_render_barrier(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_render_barrier(o->cb);
+}
+
+static void rv_app_overlap_send_signals(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_send_signals(o->cb);
+}
+
+static void rv_app_overlap_mark_scheduled(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    __atomic_store_n(&o->cb->_status, (NSUInteger)3, __ATOMIC_RELEASE);
+}
+
+static void rv_app_overlap_present(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    if (rv_cb_present(o->cb) && MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
+}
+
+static void rv_app_overlap_scheduled(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    const void *prev = t_rvOverlapHandlers;
+    t_rvOverlapHandlers = o->cb;
+    rv_handlers_run(o->scheduled, o->cb, malum_invoke_block1);
+    rv_cb_await_over(o->cb, 0);
+    t_rvOverlapHandlers = prev;
+}
+
+static void rv_app_overlap_unuse(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_unuse(o->cb);
+}
+
+static void rv_app_overlap_take_late_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    o->lateCompleted = rv_handlers_take(&o->cb->_completed);
+}
+
+static void rv_app_overlap_mark_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    __atomic_store_n(&o->cb->_status, (NSUInteger)(o->cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
+}
+
+static void rv_app_overlap_release_slot(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    /* Release backpressure slot after GPU completion, drawable present, scheduled handlers,
+     * and rv_cb_unuse, before completed handlers run, so a handler committing cannot deadlock. */
+    __atomic_sub_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
+    if (o->tookSlot && gAppOverlapSem) dispatch_semaphore_signal(gAppOverlapSem);
+}
+
 static void rv_app_overlap_handlers(void *ctx) {
     struct rv_app_overlap *o = ctx;
+    const void *prev = t_rvOverlapHandlers;
     t_rvOverlapHandlers = o->cb;
     rv_handlers_run(o->completed, o->cb, malum_invoke_block1);
-    t_rvOverlapHandlers = NULL;
+    rv_handlers_run(o->lateCompleted, o->cb, malum_invoke_block1);
+    t_rvOverlapHandlers = prev;
+}
+
+static void rv_app_overlap_await_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_await_over(o->cb, 1);
 }
 
 static void rv_app_overlap_finish(void *ctx) {
     struct rv_app_overlap *o = ctx;
     MalumV3DCommandBuffer *cb = o->cb;
+    static const struct rv_overlap_app_ops kOps = {
+        .render_barrier = rv_app_overlap_render_barrier,
+        .send_signals = rv_app_overlap_send_signals,
+        .mark_scheduled = rv_app_overlap_mark_scheduled,
+        .present = rv_app_overlap_present,
+        .run_scheduled = rv_app_overlap_scheduled,
+        .unuse = rv_app_overlap_unuse,
+        .take_late_completed = rv_app_overlap_take_late_completed,
+        .mark_completed = rv_app_overlap_mark_completed,
+        .release_slot = rv_app_overlap_release_slot,
+        .run_completed = rv_app_overlap_handlers,
+        .await_completed = rv_app_overlap_await_completed,
+    };
     t_rvAppOverlapThread = 1;
     @autoreleasepool {
-        rv_render_barrier(cb);
-        rv_cb_unuse(cb);
-        rv_cb_send_signals(cb);
-        __atomic_store_n(&cb->_status, (NSUInteger)3, __ATOMIC_RELEASE);
-        if (rv_cb_present(cb) && MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
-        rv_handlers_run(o->scheduled, cb, malum_invoke_block1);
-        rv_cb_await_over(cb, 0);
-        __atomic_store_n(&cb->_status, (NSUInteger)(cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
-        /* Release backpressure slot after GPU completion and drawable present, before
-         * completed handlers run, so a handler committing the next frame cannot deadlock. */
-        __atomic_sub_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
-        if (o->tookSlot && gAppOverlapSem) dispatch_semaphore_signal(gAppOverlapSem);
-        rv_overlap_complete(&cb->_rvOverlap, rv_app_overlap_handlers, o);
-        rv_cb_await_over(cb, 1);
+        rv_overlap_run_app_finish(&cb->_rvOverlap, &kOps, o);
         [cb release];
     }
     t_rvAppOverlapThread = 0;
@@ -1252,7 +1312,7 @@ static int malum_present_timing_fd(void) {
     const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
     const BOOL appAsync =
-        !gIsWindowServer && !rv_app_sync_commit() && !rv_cb_defers(self) &&
+        !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() && !rv_cb_defers(self) &&
         !_cpuWrotePresent && !gDisplay.cpu[0] &&
         (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
          __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
@@ -1444,6 +1504,7 @@ static int malum_present_timing_fd(void) {
             return;
         }
         rv_render_barrier(self);
+        rv_app_overlap_drain();
     } else if (!gIsWindowServer) {
         /* Keep strict FIFO ordering for presents, events, and handlers behind earlier async commits. */
         rv_app_overlap_drain();
@@ -1755,8 +1816,10 @@ static int malum_present_timing_fd(void) {
         dispatch_group_wait(_rvScheduledGroup, ~(uint64_t)0);
         return;
     }
-    while (rv_overlap_job_runs(&_rvOverlap))
+    while (rv_overlap_waits_scheduled(&_rvOverlap, t_rvOverlapHandlers == self)) {
+        if (gIsWindowServer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 3) break;
         usleep(100u);
+    }
     while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
         usleep(100u);
 }

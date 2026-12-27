@@ -81,8 +81,9 @@ struct Recovery {
     }
 };
 
-// The binner can consume one preallocated region and up to four temporary
-// allocations. A job owns these through rendering, even across a queue handoff.
+// The binner can consume one preallocated region and up to sixteen temporary
+// allocations (34 MiB total overflow, covering high-draw 1080p/4K frames).
+// A job owns these through rendering, even across a queue handoff.
 struct TileReserve {
     enum class State : uint8_t { Free, InUse, Quarantined };
     State state;
@@ -90,7 +91,7 @@ struct TileReserve {
 };
 
 struct TileOverflow {
-    static constexpr unsigned limit = 4;
+    static constexpr unsigned limit = 16;
     static constexpr unsigned chunk = 2 * 1024 * 1024;
     uint32_t handles[limit];
     unsigned count;

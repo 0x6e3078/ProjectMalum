@@ -1,4 +1,4 @@
-"""The waits of a command buffer that -commit did not wait for (malum-metal/rv_overlap.h)."""
+"""The waits, lifecycle ordering, and sanitizer checks of malum-metal/rv_overlap.h."""
 
 import shutil
 import subprocess
@@ -10,16 +10,39 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class OverlapTest(unittest.TestCase):
-    def test_waits(self):
+    def _run_driver(self, extra_flags):
         compiler = shutil.which("clang") or shutil.which("cc")
         if not compiler:
             self.skipTest("needs a C compiler")
         with tempfile.TemporaryDirectory() as tmp:
             out = f"{tmp}/overlap"
-            command = [compiler, "-std=gnu11", "-Wall", "-Werror", "-pthread", "-I", str(ROOT / "malum-metal")]
-            subprocess.run([*command, str(ROOT / "tests" / "overlap_driver.c"), "-o", out], check=True)
-            run = subprocess.run([out], capture_output=True, text=True, timeout=60)
+            command = [
+                compiler,
+                "-std=gnu11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pthread",
+                *extra_flags,
+                "-I",
+                str(ROOT / "malum-metal"),
+                str(ROOT / "tests" / "overlap_driver.c"),
+                "-o",
+                out,
+            ]
+            build = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([out], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_waits_and_lifecycle(self):
+        self._run_driver([])
+
+    def test_asan_ubsan(self):
+        self._run_driver(["-fsanitize=address,undefined", "-fno-omit-frame-pointer"])
+
+    def test_tsan(self):
+        self._run_driver(["-fsanitize=thread", "-fno-omit-frame-pointer"])
 
 
 if __name__ == "__main__":
