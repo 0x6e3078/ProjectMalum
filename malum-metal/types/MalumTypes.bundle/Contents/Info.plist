@@ -37,6 +37,74 @@
 				<key>com.apple.device-model-code</key>
 				<array>
 					<string>VirtualMac2,1</string>
+					<string>VirtualMac2,1@ECOLOR=23</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.cam396.malum.raspberry-pi-cm5</string>
+			<key>UTTypeDescription</key>
+			<string>Raspberry Pi Compute Module 5</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.mac</string>
+			</array>
+			<key>UTTypeIcons</key>
+			<dict>
+				<key>UTTypeIconFile</key>
+				<string>RaspberryPiCM5.icns</string>
+			</dict>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>com.apple.device-model-code</key>
+				<array>
+					<string>VirtualMac2,1@ECOLOR=24</string>
+					<string>VirtualMac2,1@ECOLOR=26</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.cam396.malum.raspberry-pi-500</string>
+			<key>UTTypeDescription</key>
+			<string>Raspberry Pi 500</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.mac</string>
+			</array>
+			<key>UTTypeIcons</key>
+			<dict>
+				<key>UTTypeIconFile</key>
+				<string>RaspberryPi500.icns</string>
+			</dict>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>com.apple.device-model-code</key>
+				<array>
+					<string>VirtualMac2,1@ECOLOR=25</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.cam396.malum.raspberry-pi-500-plus</string>
+			<key>UTTypeDescription</key>
+			<string>Raspberry Pi 500+</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.mac</string>
+			</array>
+			<key>UTTypeIcons</key>
+			<dict>
+				<key>UTTypeIconFile</key>
+				<string>RaspberryPi500Plus.icns</string>
+			</dict>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>com.apple.device-model-code</key>
+				<array>
+					<string>VirtualMac2,1@ECOLOR=281</string>
 				</array>
 			</dict>
 		</dict>

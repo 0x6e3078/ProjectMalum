@@ -106,11 +106,15 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
-## Raspberry Pi 5 icon
+## Raspberry Pi icons
 
 `malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a
 render made for this project from Raspberry Pi's 3D model of the Raspberry Pi 5,
 Copyright (c) 2026 Raspberry Pi Ltd, under the [MIT license](licenses/raspberry-pi.txt).
+The other icons in that folder (`RaspberryPiCM5.icns`, `RaspberryPi500.icns` and
+`RaspberryPi500Plus.icns`) are renders of our own models, built from Raspberry Pi's
+published dimensions. The idea to pick one by board comes from
+[Pectin](https://github.com/Cosmo/pectin) (MIT, by Cosmo).
 Raspberry Pi is a trademark of Raspberry Pi Ltd.
 
 ## HakiOS / DarwinTV AIR front end (host tool, fetched)

@@ -32,6 +32,9 @@ NEEDED = (
     "LICENSE",
     "malum-metal/types/MalumTypes.bundle/Contents/Info.plist",
     "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPiCM5.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500Plus.icns",
 )
 
 
