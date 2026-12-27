@@ -25,6 +25,9 @@ static inline int current_thread_translated(void) {
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
 #ifndef VMA2_PHYSTOKV_VA /* tests/lse2_qemu.c has its own */
 #define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
+/* gPhysBase and real_phys_size, as phystokv reads them */
+#define VMA2_GPHYS_BASE_VA 0xfffffe000796d210ULL
+#define VMA2_REAL_PHYS_SIZE_VA 0xfffffe00078a51d0ULL
 #endif
 
 /* Raw PAR_EL1 after an EL0 read lookup of va (bit 0 set: the lookup faulted, FST in bits 6:1). */
@@ -60,7 +63,11 @@ static inline uint64_t translate_el0_write(uint64_t va) {
     return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
 }
 
-static inline uint64_t call_phystokv(uint64_t pa) {
+/* The kernel's alias of pa, or 0. phystokv panics for anything that is not RAM, and programs can map such memory: a
+ * graphics card's registers or VRAM, for example. */
+static __attribute__((noinline)) uint64_t call_phystokv(uint64_t pa) {
+    const uint64_t base = *(const volatile uint64_t *)VMA2_GPHYS_BASE_VA;
+    if (pa - base >= *(const volatile uint64_t *)VMA2_REAL_PHYS_SIZE_VA) return 0ULL;
     phystokv_fn_t fn = (phystokv_fn_t)VMA2_PHYSTOKV_VA;
     return fn(pa);
 }
@@ -90,7 +97,7 @@ static int raise_el0_dabt(arm_saved_state64_t *ss, uint64_t va, uint64_t par, ui
 
 /* Resolve n bytes at EL0 va (may span two pages) to kernel direct-map aliases.
  * kva[0] covers the first chunk (len0 bytes), kva[1] the rest. Returns 0 on success,
- * SHIM_DATA_ABORT after filling ss->esr/far, or SHIM_UNHANDLED if phystokv fails. */
+ * SHIM_DATA_ABORT after filling ss->esr/far, or SHIM_UNHANDLED (SIGILL) if it is not RAM. */
 static int el0_resolve(arm_saved_state64_t *ss, uint64_t va, uint32_t n, int write, uint64_t kva[2],
                        uint32_t *len0) {
     uint32_t first = 0x1000u - (uint32_t)(va & 0xfffULL);

@@ -13,6 +13,9 @@ void before_store(uint64_t va);
 extern uint64_t fake_abi[];
 #define TRAP_ABI_VA (&fake_abi[0])
 #define VMA2_PHYSTOKV_VA ((uint64_t) & fake_phystokv)
+extern const uint64_t fake_phys_base, fake_phys_size;
+#define VMA2_GPHYS_BASE_VA (&fake_phys_base)
+#define VMA2_REAL_PHYS_SIZE_VA (&fake_phys_size)
 #define VMA2_COPYIN_VA ((uint64_t) & fake_copyin)
 #define VMA2_USER_ABORT_VA ((uint64_t) & fake_user_abort)
 #define VMA2_ALIGN_FAULT_VA ((uint64_t) & fake_align_fault)
@@ -116,7 +119,12 @@ static void tables(void) {
 }
 
 /* XNU's part. */
+#define RAM 0x40000000ull
+#define FLASH 0x04000000ull /* the machine's second flash bank: memory for a program, but not RAM */
+const uint64_t fake_phys_base = RAM, fake_phys_size = 256ull << 20;
+static uint64_t illegal; /* phystokv panics */
 uint64_t fake_phystokv(uint64_t pa) {
+    if (pa - fake_phys_base >= fake_phys_size) illegal = pa;
     return pa;
 }
 int fake_copyin(uint64_t user, void *kernel, uint64_t bytes) {
@@ -445,6 +453,27 @@ static void test_pages(void) {
     fresh(RW, SEGV);
 }
 
+/* An aligned LDAPUR or STLUR is emulated through the kernel's alias of the page. A device has none. */
+static void test_device(void) {
+    static arm_saved_state64_t ss;
+    fresh(RW, SEGV);
+    for (uint32_t i = 0; i < form_count; ++i) {
+        if (!unscaled(&forms[i])) continue;
+        map(DATA, phys[DATA], RW);
+        check(one(&forms[i], USER + DATA * PAGE, &ss) == DONE && !illegal, "LDAPUR or STLUR in RAM");
+        map(DATA, (const void *)FLASH, UNCACHED);
+        check(one(&forms[i], USER + DATA * PAGE, &ss) == SIG_ILL && ss.pc == USER && !illegal,
+              "device memory");
+        /* the last bytes of RAM, then a device */
+        map(DATA, (const void *)(RAM + fake_phys_size - PAGE), RW);
+        map(DATA + 1u, (const void *)FLASH, UNCACHED);
+        check(one(&forms[i], USER + (DATA + 1u) * PAGE - 1u, &ss) == SIG_ILL && !illegal,
+              "RAM, then a device");
+        illegal = 0;
+    }
+    fresh(RW, SEGV);
+}
+
 /* What has to go to XNU's own helper, untouched. */
 static void test_passed_on(void) {
     static arm_saved_state64_t ss;
@@ -615,6 +644,7 @@ void test_main(void) {
     print("forms\n");
     test_pages();
     print("pages\n");
+    test_device();
     test_passed_on();
     print("passed on\n");
     for (uint64_t c = 1; c < CPUS; ++c) {
