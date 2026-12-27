@@ -570,10 +570,17 @@ void describe_gpu(IOService *svc, const v3d::DeviceInfo &gpu) noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelV3DUserClient");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "MalumV3DMetal");
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "MalumV3DMTLDevice");
-    /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license.
-     * OpenGL and OpenCL ask the accelerator for their renderer. AppleMetalOpenGLRenderer
-     * translates both to Metal, as on Apple's GPUs. */
-    kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
+    /* No IOGLBundleName / IOGLESBundleName until MalumV3DMetal implements the full paired
+     * Pectin 0235b232 OpenGL/OpenCL Metal support (supportsFamily: Apple7 for
+     * AppleMetalOpenGLRenderer, wired rv_function_air, removal of dummy newFunctionWithGL*IR:
+     * stubs, texture isComplete/isWriteComplete/waitUntilComplete, and OpenGL/OpenCL encoder
+     * state). Publishing IOGLBundleName without that Metal-plugin support causes
+     * AppleMetalOpenGLRenderer GLDDeviceRec::initWithDisplayMask to hit
+     * MTLReleaseAssertionFailure ("Unknown GPU!!") -> SIGABRT during CGLQueryRendererInfo
+     * (e.g. Safari/WebKit startup prewarm, Photo Booth, ImageKit). Metal, CoreAnimation, and
+     * WindowServer remain hardware-accelerated via MetalPluginName="MalumV3DMetal"; ordinary 2D
+     * Safari web rendering works when kern.hv_vmm_present is truthful (WebGL/WebGPU are not
+     * claimed). OpenGL uses Apple's software renderer cleanly. */
     const char *model = "Broadcom VideoCore VII";
     if (gpu.ver == 71u && gpu.iprev == 7u) model = "Broadcom VideoCore VII (V3D 7.1.7)";
     if (gpu.ver == 71u && gpu.iprev == 10u) model = "Broadcom VideoCore VII (V3D 7.1.10)";

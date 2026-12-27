@@ -1,4 +1,4 @@
-"""Host unit tests for EDID-gated HDR10, SDR safety and Feature 3 (Safari WebGPU)."""
+"""Host unit tests for EDID-gated HDR10, SDR safety and truthful kern.hv_vmm_present behavior."""
 import pathlib
 import subprocess
 import tempfile
@@ -135,9 +135,15 @@ int main() {
     _compile_and_run_cpp(code)
 
 
-def test_safari_webgpu_hv_vmm_present_hook():
+def test_safari_truthful_hv_vmm_present_hook():
     bt_src = (REPO / "malum-kext/bluetooth_cyw43455.cpp").read_text()
-    start = bt_src.index("namespace malum::vmm {")
+    # Browser-specific VM hide must be removed; Safari/WebKit receive truthful kern.hv_vmm_present
+    # so ordinary 2D page rendering works (WebGL/WebGPU are not claimed).
+    assert "malum_webgpu" not in bt_src
+    assert "is_safari_webgpu_process" not in bt_src
+    assert "webgpu_vmm_hide_enabled" not in bt_src
+
+    start = bt_src.index('extern "C" int malum_hv_vmm_present_hook(')
     hook_code = bt_src[start:]
     code = f"""
 #include <cassert>
@@ -145,8 +151,6 @@ def test_safari_webgpu_hv_vmm_present_hook():
 #include <cstring>
 
 static const char *g_test_pname = "";
-static bool g_bootarg_present = false;
-static uint32_t g_bootarg_val = 1u;
 static uint32_t g_default_vmm = 1u;
 static int g_last_sysctl_val = -1;
 
@@ -162,13 +166,6 @@ static void kpi_proc_selfname(char *buf, int size) {{
     if (size <= 0) return;
     std::strncpy(buf, g_test_pname, static_cast<size_t>(size - 1));
     buf[size - 1] = '\\0';
-}}
-static int kpi_PE_parse_boot_argn(const char *name, void *argptr, int max_len) {{
-    if (std::strcmp(name, "malum_webgpu") == 0 && g_bootarg_present && max_len >= 4) {{
-        std::memcpy(argptr, &g_bootarg_val, 4);
-        return 1;
-    }}
-    return 0;
 }}
 static int kpi_PE_get_default(const char *name, void *buf, uint32_t size) {{
     if (std::strcmp(name, "vmm-present") == 0 && size >= 4) {{
@@ -192,33 +189,31 @@ static int query_as(const char *pname) {{
 }}
 
 int main() {{
-    // Default (no malum_webgpu=0): Safari + WebKit GPU/WebContent get 0; Networking & others get 1.
-    assert(query_as("Safari") == 0);
-    assert(query_as("com.apple.WebKit.GPU") == 0);
-    assert(query_as("com.apple.WebKit.GPU.Development") == 0);
-    assert(query_as("com.apple.WebKit.WebContent") == 0);
+    // With /defaults vmm-present == 1: only corebrightnessd and active bluetoothd get 0.
+    // Safari and all WebKit processes get truthful 1 (ordinary 2D web works; WebGL/WebGPU not claimed).
     assert(query_as("corebrightnessd") == 0);
     assert(query_as("bluetoothd") == 0);
+    assert(query_as("Safari") == 1);
+    assert(query_as("com.apple.WebKit.GPU") == 1);
+    assert(query_as("com.apple.WebKit.GPU.Development") == 1);
+    assert(query_as("com.apple.WebKit.WebContent") == 1);
     assert(query_as("com.apple.WebKit.Networking") == 1);
     assert(query_as("WindowServer") == 1);
     assert(query_as("sysctl") == 1);
+
+    // When bluetooth controller is absent (g_vmm_hide_for_bluetoothd == false), bluetoothd gets 1;
+    // corebrightnessd still gets 0.
+    malum::bt::g_vmm_hide_for_bluetoothd = false;
+    assert(query_as("bluetoothd") == 1);
+    assert(query_as("corebrightnessd") == 0);
+    assert(query_as("Safari") == 1);
+
+    // When /defaults vmm-present == 0, every process sees truthful 0.
+    g_default_vmm = 0u;
+    assert(query_as("Safari") == 0);
+    assert(query_as("com.apple.WebKit.GPU") == 0);
+    assert(query_as("WindowServer") == 0);
     return 0;
 }}
 """
     _compile_and_run_cpp(code)
-
-    # Second run with malum_webgpu=0 boot-arg opt-out
-    code_optout = code.replace(
-        "static bool g_bootarg_present = false;\nstatic uint32_t g_bootarg_val = 1u;",
-        "static bool g_bootarg_present = true;\nstatic uint32_t g_bootarg_val = 0u;",
-    ).replace(
-        '    assert(query_as("Safari") == 0);\n'
-        '    assert(query_as("com.apple.WebKit.GPU") == 0);\n'
-        '    assert(query_as("com.apple.WebKit.GPU.Development") == 0);\n'
-        '    assert(query_as("com.apple.WebKit.WebContent") == 0);',
-        '    assert(query_as("Safari") == 1);\n'
-        '    assert(query_as("com.apple.WebKit.GPU") == 1);\n'
-        '    assert(query_as("com.apple.WebKit.GPU.Development") == 1);\n'
-        '    assert(query_as("com.apple.WebKit.WebContent") == 1);',
-    )
-    _compile_and_run_cpp(code_optout)

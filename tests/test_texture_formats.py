@@ -76,10 +76,21 @@ int main(void) {
         assert "pixels_ok" in out
 
 
-def test_eight_color_targets_and_opengl_bundle():
+def test_eight_color_targets_and_opengl_bundle_gate():
     mfv3d = (REPO / "malum-metal/v3d/mfv3d.h").read_text(encoding="utf-8")
     mfcs = (REPO / "malum-air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
     v3d_svc = (REPO / "malum-kext/malum_v3d_service.cpp").read_text(encoding="utf-8")
+    dev_inc = (REPO / "malum-metal/plugin/device.inc").read_text(encoding="utf-8")
     assert "#define MF_MAX_RTS 8" in mfv3d
     assert "#define MFRP_MAX_RTS 8" in mfcs
-    assert '"IOGLBundleName", "AppleMetalOpenGLRenderer"' in v3d_svc
+    assert '"MetalPluginName", "MalumV3DMetal"' in v3d_svc
+    assert '"MetalPluginClassName", "MalumV3DMTLDevice"' in v3d_svc
+    # Safety gate: never publish IOGLBundleName="AppleMetalOpenGLRenderer" unless
+    # MalumV3DMTLDevice also implements supportsFamily: Apple7 for AppleMetalOpenGLRenderer
+    # and wires up rv_function_air; otherwise CGLQueryRendererInfo aborts in
+    # GLDDeviceRec::initWithDisplayMask (MTLReleaseAssertionFailure "Unknown GPU!!").
+    publishes_gl = 'setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer")' in v3d_svc
+    metal_supports_gl = '"AppleMetalOpenGLRenderer"' in dev_inc and 'rv_function_air(' in dev_inc
+    assert not publishes_gl or metal_supports_gl, (
+        "IOGLBundleName=AppleMetalOpenGLRenderer requires paired MalumV3DMetal support"
+    )

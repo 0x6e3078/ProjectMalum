@@ -1722,50 +1722,15 @@ bool register_bluetooth() noexcept {
 
 } // namespace malum::bt
 
-namespace malum::vmm {
-
-/* Prefix match for XNU proc_selfname() (which copies proc->p_name, up to 2*MAXCOMLEN = 32 chars). */
-inline bool str_starts_with(const char *s, const char *prefix) noexcept {
-    if (!s || !prefix) return false;
-    while (*prefix != '\0') {
-        if (*s != *prefix) return false;
-        ++s;
-        ++prefix;
-    }
-    return true;
-}
-
-/* Clean-room Safari WebGPU enablement (MIT):
- * WebKit's WebGPU path checks sysctl kern.hv_vmm_present and disables WebGPU when nonzero.
- * proc_selfname() reads XNU's 32-char p_name (not 16-char p_comm), so "com.apple.WebKit.GPU" (20 chars)
- * and "com.apple.WebKit.WebContent" (27 chars) match verbatim without affecting WebKit.Networking.
- * Opt out via boot-arg: malum_webgpu=0. */
-inline bool is_safari_webgpu_process(const char *pname) noexcept {
-    return malum::bt::str_eq(pname, "Safari") || str_starts_with(pname, "com.apple.WebKit.GPU") ||
-           str_starts_with(pname, "com.apple.WebKit.WebContent");
-}
-
-inline bool webgpu_vmm_hide_enabled() noexcept {
-    static int s_cached = -1;
-    int enabled = __atomic_load_n(&s_cached, __ATOMIC_RELAXED);
-    if (enabled < 0) {
-        uint32_t val = 1u;
-        const bool present = kpi_PE_parse_boot_argn("malum_webgpu", &val, sizeof(val)) != 0;
-        enabled = (present && val == 0u) ? 0 : 1;
-        __atomic_store_n(&s_cached, enabled, __ATOMIC_RELAXED);
-    }
-    return enabled != 0;
-}
-
-} // namespace malum::vmm
-
 /* Hooked at sysctl_hv_vmm_present (resolved dynamically from the kernelcache by
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
  * Returns 0 only for:
  *  - corebrightnessd (HDR brightness control),
- *  - /usr/sbin/bluetoothd while a controller is present (H4BC UART transport),
- *  - Safari / WebKit GPU & WebContent processes for WebGPU (unless boot-arg malum_webgpu=0).
- * Every other process continues to see the global /defaults vmm-present value unchanged. */
+ *  - /usr/sbin/bluetoothd while a controller is present (H4BC UART transport).
+ * Safari and WebKit processes receive the truthful /defaults vmm-present value: hiding the VM
+ * from browsers corrupts ordinary 2D page rendering, and WebGL/WebGPU are not claimed (true
+ * WebGPU Tier2/Mac2 is unsupported on VideoCore VII). Every other process also sees /defaults
+ * vmm-present unchanged. */
 extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {
     (void)arg1;
     (void)arg2;
@@ -1774,8 +1739,7 @@ extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void 
     malum::mem_zero(pname, sizeof(pname));
     kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
     const bool hide = malum::bt::str_eq(pname, "corebrightnessd") ||
-                      (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd")) ||
-                      (malum::vmm::webgpu_vmm_hide_enabled() && malum::vmm::is_safari_webgpu_process(pname));
+                      (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd"));
     if (!hide) {
         uint32_t def_val = 0u;
         (void)kpi_PE_get_default("vmm-present", &def_val, sizeof(def_val));
