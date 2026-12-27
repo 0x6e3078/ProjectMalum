@@ -42,28 +42,33 @@ uint8_t *buffer_address(const IOSkywalkPacketBuffer *buffer) noexcept {
     return base ? base + kpi_SkywalkBuffer_getMemorySegmentOffset(buffer) : nullptr;
 }
 
-ByteView copy_tx_frame(const ::IOSkywalkPacket &packet, uint8_t (&frame)[kStationFrameMax]) noexcept {
+unsigned copy_tx_into(const ::IOSkywalkPacket &packet, uint8_t *dst, unsigned dst_cap) noexcept {
     const unsigned count = kpi_SkywalkPacket_getPacketBufferCount(&packet);
     IOSkywalkPacketBuffer *buffers[kTxFragments];
     if (!count || count > kTxFragments ||
         kpi_SkywalkPacket_getPacketBuffers(&packet, buffers, count) != count)
-        return {};
+        return 0;
 
     unsigned copied = 0;
     for (unsigned index = 0; index < count; ++index) {
         const auto *buffer = buffers[index];
-        if (!buffer) return {};
+        if (!buffer) return 0;
         const unsigned length = kpi_SkywalkBuffer_getDataLength(buffer);
         const unsigned offset = kpi_SkywalkBuffer_getDataOffset(buffer);
         const unsigned capacity = kpi_SkywalkBuffer_getBufferSize(buffer);
-        if (offset > capacity || length > capacity - offset || length > sizeof(frame) - copied) return {};
+        if (offset > capacity || length > capacity - offset || length > dst_cap - copied) return 0;
         if (!length) continue;
         const auto *bytes = buffer_address(buffer);
-        if (!bytes) return {};
-        wifi_perf::fast_copy(frame + copied, bytes + offset, length);
+        if (!bytes) return 0;
+        wifi_perf::fast_copy(dst + copied, bytes + offset, length);
         copied += length;
     }
-    return copied >= kEthernetHeaderBytes ? ByteView{frame, copied} : ByteView{};
+    return copied >= kEthernetHeaderBytes ? copied : 0;
+}
+
+ByteView copy_tx_frame(const ::IOSkywalkPacket &packet, uint8_t (&frame)[kStationFrameMax]) noexcept {
+    const unsigned copied = copy_tx_into(packet, frame, sizeof(frame));
+    return copied ? ByteView{frame, copied} : ByteView{};
 }
 
 } // namespace
@@ -107,6 +112,17 @@ PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &queue, 
             kpi_SkywalkTxQueue_completePackets(&queue, &completed, 1);
     }
     return result;
+}
+
+unsigned copy_skywalk_tx_payload(const ::IOSkywalkPacket &packet, uint8_t *dst, unsigned capacity) noexcept {
+    return copy_tx_into(packet, dst, capacity);
+}
+
+void complete_skywalk_tx_packets(::IOSkywalkTxCompletionQueue &queue, ::IOSkywalkPacket **packets,
+                                 unsigned count) noexcept {
+    if (!count) return;
+    if (kpi_SkywalkTxQueue_enqueuePackets(&queue, packets, count, 0))
+        kpi_SkywalkTxQueue_completePackets(&queue, packets, count);
 }
 
 } // namespace malum::wifi_native::native

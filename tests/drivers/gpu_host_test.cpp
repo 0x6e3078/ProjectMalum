@@ -51,9 +51,9 @@ static void transfer() {
 static void dispatch() {
     uint64_t program[compute::words]{};
     compute::prepare(program);
-    const uint64_t banks[] = {0x5400008005083001, 0x5400018405187105,
-                              0x540002880528b209, 0x5400038c0538f30d};
-    for (unsigned i = 0; i < 512; ++i) assert(program[i] == banks[i % 4]);
+    const uint64_t banks[] = {0x5400008005083001, 0x5400018405187105, 0x540002880528b209, 0x5400038c0538f30d};
+    for (unsigned i = 0; i < 512; ++i)
+        assert(program[i] == banks[i % 4]);
     for (unsigned i = 512; i < 518; ++i)
         assert(program[i] == (i < 513 ? 0x38200000bb03f000ull : 0x38000000bb03f000ull));
     constexpr auto old = compute::request(5, 0, 0);
@@ -76,7 +76,10 @@ static void page_table() {
     const auto untouched = [&] {
         assert(values[0] == 99 && !values[1] && !values[2] && !values[3] && values[4] == 77);
     };
-    const auto empty = [](uint64_t) -> PhysicalRun { assert(false); return {}; };
+    const auto empty = [](uint64_t) -> PhysicalRun {
+        assert(false);
+        return {};
+    };
     assert(!table.populate(span, 0, empty));
     assert(!table.populate(span, 12289, empty));
     assert(!table.populate({}, 4096, empty));
@@ -95,21 +98,17 @@ static void page_table() {
         table.clear(1, 3);
         untouched();
     }
-    const PhysicalRun invalid[] = {{0, 4096}, {0x8000, 0}, {0x8001, 16},
-                                   {PageTable::limit, 4096}, {PageTable::limit - 4096, 4097}};
+    const PhysicalRun invalid[] = {
+        {0, 4096}, {0x8000, 0}, {0x8001, 16}, {PageTable::limit, 4096}, {PageTable::limit - 4096, 4097}};
     for (auto run : invalid) {
-        assert(!table.populate(span, 8193, [=](uint64_t at) {
-            return at ? run : PhysicalRun{4096, 4096};
-        }));
+        assert(!table.populate(span, 8193, [=](uint64_t at) { return at ? run : PhysicalRun{4096, 4096}; }));
         untouched();
     }
-    assert(!table.populate(span, 4096, [](uint64_t at) -> PhysicalRun {
-        return {at ? 0x20800u : 0x10000u, 2048};
-    }));
+    assert(!table.populate(span, 4096,
+                           [](uint64_t at) -> PhysicalRun { return {at ? 0x20800u : 0x10000u, 2048}; }));
     untouched();
-    assert(table.populate(span, 6144, [](uint64_t at) -> PhysicalRun {
-        return {at ? 0x8000u : 0x1000u, 4096};
-    }));
+    assert(table.populate(span, 6144,
+                          [](uint64_t at) -> PhysicalRun { return {at ? 0x8000u : 0x1000u, 4096}; }));
     assert(values[1] == 0x30000001 && values[2] == 0x30000008 && values[3] == 0);
     // valid, not writable
     table.guard(3, 0x06001000);
@@ -123,7 +122,10 @@ static void addresses() {
     using Arena = PageArena<1u << 20, 512>;
     static AddressIndex<Arena, 8192> index{};
     static_assert(sizeof(index) == 128 * 1024);
-    struct Allocation { bool used; uint32_t gpu_va, size_bytes, owner; };
+    struct Allocation {
+        bool used;
+        uint32_t gpu_va, size_bytes, owner;
+    };
     static Allocation buffers[8192]{};
     PageRange holes[512];
     Arena arena{};
@@ -348,11 +350,13 @@ static void jobs() {
     request.scalarOutput = nullptr;
     assert(submit(request, 93, enqueue) == kIOReturnBadArgument && calls == 3);
     request.scalarOutput = output;
-    const struct { Status result; IOReturn code; } failures[] = {
-        {Status::kRejected, static_cast<IOReturn>(0xe00002e2u)},
-        {Status::kQueueFull, kIOReturnBusy}, {Status::kOffline, kIOReturnNotReady},
-        {Status::kBadArgs, kIOReturnBadArgument}
-    };
+    const struct {
+        Status result;
+        IOReturn code;
+    } failures[] = {{Status::kRejected, static_cast<IOReturn>(0xe00002e2u)},
+                    {Status::kQueueFull, kIOReturnBusy},
+                    {Status::kOffline, kIOReturnNotReady},
+                    {Status::kBadArgs, kIOReturnBadArgument}};
     for (auto failure : failures) {
         queued = failure.result;
         assert(submit(request, 93, enqueue) == failure.code);
@@ -380,7 +384,10 @@ static void displays() {
     using namespace malum::v3d;
     DisplayMapping front{}, back{};
     BoCreateResult out{};
-    struct Page { uint32_t handle, gpu_va; size_t size_bytes; } page{};
+    struct Page {
+        uint32_t handle, gpu_va;
+        size_t size_bytes;
+    } page{};
     unsigned calls = 0;
     auto map = [&](uint64_t base, size_t size) -> Page * {
         ++calls;
@@ -411,7 +418,8 @@ static void completions() {
     history.retire(1, false, false);
     history.retire(2, false, false);
     history.retire(3, true, true);
-    for (unsigned i = 4; i < 1000; ++i) history.retire(i, true, false);
+    for (unsigned i = 4; i < 1000; ++i)
+        history.retire(i, true, false);
     assert(history.result(1) == JobOutcome::Failed);
     assert(history.result(2) == JobOutcome::Failed);
     assert(history.result(3) == JobOutcome::Cancelled);
@@ -428,12 +436,18 @@ static void completions() {
 static void coherency() {
     malum::v3d::MappingChanges changes{};
     unsigned attempts = 0;
-    auto fail = [&] { ++attempts; return false; };
+    auto fail = [&] {
+        ++attempts;
+        return false;
+    };
     assert(changes.synchronize(fail) && !attempts);
     changes.publish();
     changes.publish();
     assert(!changes.synchronize(fail) && !changes.idle() && attempts == 1);
-    assert(changes.synchronize([&] { changes.publish(); return true; }));
+    assert(changes.synchronize([&] {
+        changes.publish();
+        return true;
+    }));
     assert(!changes.idle());
     assert(changes.synchronize([] { return true; }) && changes.idle());
     assert(!changes.synchronize(fail, true) && attempts == 2 && !changes.idle());
@@ -468,7 +482,10 @@ static void recovery() {
         }
     } sms{};
     unsigned waits = 0;
-    auto delay = [&](unsigned us) { assert(us == 1); ++waits; };
+    auto delay = [&](unsigned us) {
+        assert(us == 1);
+        ++waits;
+    };
     assert(transition(sms, Transition::Power, delay));
     assert(sms.port == 0x400 && sms.command == (1u << 29) && waits == 2);
     Recovery state{};
@@ -476,8 +493,14 @@ static void recovery() {
     bool mmu = false;
     uint64_t now = 15;
     auto clock = [&] { return now; };
-    auto reset = [&] { ++attempts; return transition(sms, Transition::Reset, delay); };
-    auto restore = [&] { ++restores; return mmu; };
+    auto reset = [&] {
+        ++attempts;
+        return transition(sms, Transition::Reset, delay);
+    };
+    auto restore = [&] {
+        ++restores;
+        return mmu;
+    };
     auto retry = [&] { return state.attempt(reset, restore, clock); };
     assert(state.ready(clock, retry) && !attempts);
     sms.stalled = true;
@@ -503,10 +526,12 @@ static void recovery() {
     unsigned freed = 0;
     auto release = [&](const uint32_t *ids, unsigned n) {
         assert(n == TileOverflow::limit);
-        for (unsigned i = 0; i < n; ++i) assert(ids[i] == 10 + i);
+        for (unsigned i = 0; i < n; ++i)
+            assert(ids[i] == 10 + i);
         freed += n;
     };
-    for (unsigned i = 0; i < TileOverflow::limit; ++i) first.handles[first.count++] = 10 + i;
+    for (unsigned i = 0; i < TileOverflow::limit; ++i)
+        first.handles[first.count++] = 10 + i;
     assert(first.regions() == 5 && !first.retire(pool, true, release));
     assert(!first.regions() && freed == 4 && second.borrow(pool));
     assert(!first.retire(pool, true, release) && !first.borrow(pool));
@@ -528,9 +553,8 @@ static void converted_sources() {
         uintptr_t owner;
         uint32_t scanout_pitch;
         uint64_t size_bytes;
-    } slots[] = {{false, &a, 7, 64, 256}, {true, &b, 7, 64, 256},
-                 {true, &a, 8, 64, 256}, {true, &a, 7, 63, 256},
-                 {true, &a, 7, 64, 255}, {true, &a, 7, 64, 256}};
+    } slots[] = {{false, &a, 7, 64, 256}, {true, &b, 7, 64, 256}, {true, &a, 8, 64, 256},
+                 {true, &a, 7, 63, 256},  {true, &a, 7, 64, 255}, {true, &a, 7, 64, 256}};
     assert(!find_conversion(slots, 5, &a, 7, 16, 4));
     assert(find_conversion(slots, 6, &a, 7, 16, 4) == &slots[5]);
     assert(find_conversion(slots, 6, &b, 7, 16, 4) == &slots[1]);
@@ -553,12 +577,21 @@ static void independence() {
     assert(!malum_disjoint_jobs(a, n + 1, b, n));
     assert(!malum_disjoint_jobs(a, n, b, n + 1));
     assert(malum_disjoint_jobs(a, n, b, n));
-    a[0] = b[n-1];
+    a[0] = b[n - 1];
     assert(!malum_disjoint_jobs(a, n, b, n));
     assert(!malum_disjoint_jobs(b, n, a, n));
     assert(malum_disjoint_jobs(a, n, b, n - 1));
-    a[n-1] = b[0];
+    a[n - 1] = b[0];
     assert(!malum_disjoint_jobs(a, n, b, 1));
+
+    /* malum_can_overlap_cache_sync: safe when cur does not write any BO in cand */
+    uint32_t cur_bos[3] = {10u, 20u, 30u};
+    uint32_t cand_bos[2] = {20u, 40u};
+    assert(malum_can_overlap_cache_sync(cur_bos, 3u, 0b010ULL, cand_bos, 2u));  /* 20 is read-only in cur */
+    assert(!malum_can_overlap_cache_sync(cur_bos, 3u, 0b001ULL, cand_bos, 2u)); /* 20 is written by cur */
+    assert(malum_can_overlap_cache_sync(cur_bos, 3u, 0ULL, b + 1, 2u));         /* disjoint */
+    assert(!malum_can_overlap_cache_sync(cur_bos, n + 1, 0ULL, cand_bos, 2u));  /* out-of-range */
+    assert(!malum_can_overlap_cache_sync(cur_bos, 3u, 0ULL, cand_bos, n + 1));  /* out-of-range */
 }
 
 static void scanout_requests() {
@@ -634,5 +667,6 @@ int main() {
     timing();
     transfer();
     dispatch();
-    puts("PASS GPU reset, tile retirement, job replies, display mappings, page reuse, copy, QPU instruction stream, job layouts and timing");
+    puts("PASS GPU reset, tile retirement, job replies, display mappings, page reuse, copy, QPU instruction "
+         "stream, job layouts and timing");
 }

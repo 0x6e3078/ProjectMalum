@@ -164,7 +164,10 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             const uint64_t t_boot = malum::now_usec();
             malum::klog("[MALUM-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
             malum::bootdev::init();
-            malum::status::Stages stages{};
+            static malum::status::Stages stages{};
+            static uint32_t s_async_pending = 0u;
+            int sync_boot = 0;
+            (void)kpi_PE_parse_boot_argn("malum_sync_boot", &sync_boot, sizeof(sync_boot));
 
             uint64_t t0 = malum::now_usec();
             malum::klog("[MALUM-PI5] Stage 1: VideoCore Property Mailbox...\n");
@@ -193,12 +196,6 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             stages.nvme = malum::nvme::register_nvme();
             const uint32_t ms_nvme = elapsed_ms(t0);
             start_addon();
-
-            t0 = malum::now_usec();
-            malum::klog("[MALUM-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
-            stages.v3d = malum::v3d::init();
-            if (stages.v3d) stages.accelerator = malum::v3d_svc::register_service();
-            const uint32_t ms_v3d = elapsed_ms(t0);
             (void)malum::sdhci::enable_interrupt();
             (void)malum::nvme::enable_interrupt();
 
@@ -211,44 +208,114 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             /* Read-only PCIe2 (RP1 link) state as firmware left it, before the RP1 drivers start. */
             malum::pcie2diag::log_state("before RP1 drivers");
 
-            t0 = malum::now_usec();
-            malum::klog("[MALUM-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
-            stages.ethernet = malum::eth::register_ethernet();
-            malum::netdisk::start();
-            const uint32_t ms_eth = elapsed_ms(t0);
-
-            t0 = malum::now_usec();
-            malum::klog("[MALUM-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
-            stages.fan = malum::fan::init();
-            const uint32_t ms_fan = elapsed_ms(t0);
-
-            t0 = malum::now_usec();
+            uint32_t ms_v3d = 0u, ms_eth = 0u, ms_fan = 0u, ms_usb = 0u, ms_wifi = 0u;
             stages.apple_usb = malum::apple_usb::selected();
-            if (stages.apple_usb) {
-                malum::klog("[MALUM-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple*)\n");
-            } else {
-                malum::klog("[MALUM-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
-                stages.usb = malum::xhci::register_usb();
-            }
-            const uint32_t ms_usb = elapsed_ms(t0);
 
-            t0 = malum::now_usec();
-            const auto wifi_mode = malum::wifi_native::requested_mode();
-            if (wifi_mode == malum::radio::WifiMode::Legacy) {
-                malum::klog(
-                    "[MALUM-PI5] Stage 7: CYW43455 Wi-Fi, legacy en1 driver (malum_wifi=legacy)...\n");
-                stages.wifi = malum::wifi::register_wifi();
-            } else if (wifi_mode == malum::radio::WifiMode::Off) {
-                malum::klog("[MALUM-PI5] Stage 7: Wi-Fi off (malum_wifi=off)\n");
-            } else {
-                malum::klog("[MALUM-PI5] Stage 7: CYW43455 Wi-Fi...\n");
-                stages.wifi = malum::wifi_native::register_wifi();
-            }
-            const uint32_t ms_wifi = elapsed_ms(t0);
+            auto run_v3d = [&]() noexcept {
+                const uint64_t ts = malum::now_usec();
+                malum::klog("[MALUM-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
+                stages.v3d = malum::v3d::init();
+                if (stages.v3d) stages.accelerator = malum::v3d_svc::register_service();
+                ms_v3d = elapsed_ms(ts);
+            };
+            auto run_rp1 = [&]() noexcept {
+                uint64_t ts = malum::now_usec();
+                malum::klog("[MALUM-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
+                stages.ethernet = malum::eth::register_ethernet();
+                malum::netdisk::start();
+                ms_eth = elapsed_ms(ts);
 
-            if (malum::bt::enabled()) {
-                malum::klog("[MALUM-PI5] Stage 7b: CYW43455 Bluetooth...\n");
-                stages.bluetooth = malum::bt::register_bluetooth();
+                ts = malum::now_usec();
+                malum::klog("[MALUM-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
+                stages.fan = malum::fan::init();
+                ms_fan = elapsed_ms(ts);
+
+                ts = malum::now_usec();
+                if (stages.apple_usb) {
+                    malum::klog("[MALUM-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple*)\n");
+                } else {
+                    malum::klog("[MALUM-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
+                    stages.usb = malum::xhci::register_usb();
+                }
+                ms_usb = elapsed_ms(ts);
+
+                malum::klog("[MALUM-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
+                stages.header = malum::header::start();
+                /* Same registers again: anything latched during RP1 bring-up shows up here. */
+                malum::pcie2diag::log_state("after RP1 drivers");
+            };
+            auto run_wifi_bt = [&]() noexcept {
+                const uint64_t ts = malum::now_usec();
+                const auto wifi_mode = malum::wifi_native::requested_mode();
+                if (wifi_mode == malum::radio::WifiMode::Legacy) {
+                    malum::klog(
+                        "[MALUM-PI5] Stage 7: CYW43455 Wi-Fi, legacy en1 driver (malum_wifi=legacy)...\n");
+                    stages.wifi = malum::wifi::register_wifi();
+                } else if (wifi_mode == malum::radio::WifiMode::Off) {
+                    malum::klog("[MALUM-PI5] Stage 7: Wi-Fi off (malum_wifi=off)\n");
+                } else {
+                    malum::klog("[MALUM-PI5] Stage 7: CYW43455 Wi-Fi...\n");
+                    stages.wifi = malum::wifi_native::register_wifi();
+                }
+                ms_wifi = elapsed_ms(ts);
+
+                if (malum::bt::enabled()) {
+                    malum::klog("[MALUM-PI5] Stage 7b: CYW43455 Bluetooth...\n");
+                    stages.bluetooth = malum::bt::register_bluetooth();
+                }
+            };
+
+            if (sync_boot != 0) {
+                run_v3d();
+                run_rp1();
+                run_wifi_bt();
+            } else {
+                /* Overlap non-root peripheral bring-up (V3D, RP1 Eth/Fan/Header/USB, Wi-Fi/BT) with
+                 * IOFindBSDRoot; shutdown::register_quiesce() checks live per-driver state on halt. */
+                __atomic_store_n(&s_async_pending, 3u, __ATOMIC_RELEASE);
+                kpi_IOCreateThread(
+                    [](void *) {
+                        malum::klog("[MALUM-PI5] Stage 3 (async): Broadcom VideoCore VII V3D 7.1.7...\n");
+                        stages.v3d = malum::v3d::init();
+                        if (stages.v3d) stages.accelerator = malum::v3d_svc::register_service();
+                        if (__atomic_sub_fetch(&s_async_pending, 1u, __ATOMIC_ACQ_REL) == 0u)
+                            (void)malum::status::publish(stages);
+                        kpi_IOExitThread();
+                    },
+                    nullptr);
+                kpi_IOCreateThread(
+                    [](void *) {
+                        malum::klog("[MALUM-PI5] Stage 5 (async): RP1 Ethernet, fan, USB & header...\n");
+                        stages.ethernet = malum::eth::register_ethernet();
+                        malum::netdisk::start();
+                        stages.fan = malum::fan::init();
+                        if (!stages.apple_usb) stages.usb = malum::xhci::register_usb();
+                        stages.header = malum::header::start();
+                        if (__atomic_sub_fetch(&s_async_pending, 1u, __ATOMIC_ACQ_REL) == 0u)
+                            (void)malum::status::publish(stages);
+                        kpi_IOExitThread();
+                    },
+                    nullptr);
+                kpi_IOCreateThread(
+                    [](void *) {
+                        const auto wifi_mode = malum::wifi_native::requested_mode();
+                        if (wifi_mode == malum::radio::WifiMode::Legacy) {
+                            malum::klog(
+                                "[MALUM-PI5] Stage 7 (async): CYW43455 Wi-Fi, legacy en1 driver...\n");
+                            stages.wifi = malum::wifi::register_wifi();
+                        } else if (wifi_mode != malum::radio::WifiMode::Off) {
+                            malum::klog("[MALUM-PI5] Stage 7 (async): CYW43455 Wi-Fi...\n");
+                            stages.wifi = malum::wifi_native::register_wifi();
+                        }
+                        if (malum::bt::enabled()) {
+                            malum::klog("[MALUM-PI5] Stage 7b (async): CYW43455 Bluetooth...\n");
+                            stages.bluetooth = malum::bt::register_bluetooth();
+                        }
+                        if (__atomic_sub_fetch(&s_async_pending, 1u, __ATOMIC_ACQ_REL) == 0u)
+                            (void)malum::status::publish(stages);
+                        kpi_IOExitThread();
+                    },
+                    nullptr);
             }
 
             t0 = malum::now_usec();
@@ -258,8 +325,6 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 
             malum::klog("[MALUM-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
             stages.smc = malum::smc::start();
-            malum::klog("[MALUM-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
-            stages.header = malum::header::start();
             /* Opt-in (malum_hdmi_audio=1): clean-room HDMI audio, see docs/CLEANROOM-HDMI-AUDIO.md. */
             if (malum::hdmi_audio::enabled()) {
                 malum::klog("[MALUM-PI5] Stage 8d: BCM2712 HDMI audio (IOAudioFamily)...\n");
@@ -268,9 +333,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
                     malum::klog("[MALUM-PI5] Stage 8d: HDMI audio not registered (reason in the "
                                 "[MALUM-AUDIO] lines above); booting without it\n");
             }
-            /* Same registers again: anything latched during RP1 bring-up shows up here. */
-            malum::pcie2diag::log_state("after RP1 drivers");
-            /* Last, so every driver it quiesces at halt/restart already exists. */
+            /* Shutdown handler inspects live driver pointers, safe with async non-root workers. */
             malum::shutdown::register_quiesce();
             /* Opt-in (malum_hb=1): read-only GIC/timer heartbeat thread for silent freezes. */
             (void)malum::freeze_probe::start();

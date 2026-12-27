@@ -569,9 +569,10 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     const uint32_t slot = dlist_slot & 0xFFFu;
     const uint32_t list_off = calc::hvs_list_word_offset(slot);
     for (uint32_t i = 0; i < 8u; ++i)
-        g_shared_hvs.wr32(list_off + 4u * i, plane.words[i]);
-    g_shared_hvs.wr32(list_off + 32u, 0x80000000u); /* word 8: end marker, counted in the plane length */
-    g_shared_hvs.wr32(list_off + 36u, 0x80000000u); /* word 9: terminates the list */
+        g_shared_hvs.wr32_relaxed(list_off + 4u * i, plane.words[i]);
+    g_shared_hvs.wr32_relaxed(list_off + 32u,
+                              0x80000000u); /* word 8: end marker, counted in the plane length */
+    g_shared_hvs.wr32_relaxed(list_off + 36u, 0x80000000u); /* word 9: terminates the list */
     /* Step 11: full-system memory barrier before the head pointer is armed. */
     full_system_barrier();
     /* Step 12: arm the channel's list head pointer (12-bit word index). */
@@ -600,11 +601,11 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     /* Step 18: scheduler -- manual format, ignore vsync predictions. */
     rmw(pr.hdmi_core, kCoreSchedulerControl, (1u << 15) | (1u << 5), 0u);
     /* Step 19: timing words, in this order (spec 6.7). */
-    pr.hdmi_core.wr32(kCoreHorza, calc::hdmi_horza(t));
-    pr.hdmi_core.wr32(kCoreHorzb, calc::hdmi_horzb(t));
-    pr.hdmi_core.wr32(kCoreVerta0, calc::hdmi_verta(t));
-    pr.hdmi_core.wr32(kCoreVerta1, calc::hdmi_verta(t)); /* the same value goes to both fields */
-    pr.hdmi_core.wr32(kCoreVertb0, calc::hdmi_vertb0(t));
+    pr.hdmi_core.wr32_relaxed(kCoreHorza, calc::hdmi_horza(t));
+    pr.hdmi_core.wr32_relaxed(kCoreHorzb, calc::hdmi_horzb(t));
+    pr.hdmi_core.wr32_relaxed(kCoreVerta0, calc::hdmi_verta(t));
+    pr.hdmi_core.wr32_relaxed(kCoreVerta1, calc::hdmi_verta(t)); /* the same value goes to both fields */
+    pr.hdmi_core.wr32_relaxed(kCoreVertb0, calc::hdmi_vertb0(t));
     pr.hdmi_core.wr32(kCoreVertb1, calc::hdmi_vertb1(t));
     /* Step 20: deep colour -- initial pack phase 2; depth 0 (8 bpc SDR) or 5 (10 bpc HDR10). */
     const uint32_t depth = ten_bits ? 5u : 0u;

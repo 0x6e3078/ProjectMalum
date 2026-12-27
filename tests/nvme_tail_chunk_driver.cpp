@@ -516,13 +516,17 @@ void test_policy_unit() {
     st.fg_reads_in_flight = 0u;
     CHECK(!tail::fg_read_active(cfg, st));
 
-    /* FG small read active -> write splits to 256 KiB (512 blks), large read stays 1 MiB (2048 blks) */
+    /* Quiet sequential read (no FG small read active) keeps full 1 MiB MDTS and full window */
+    CHECK(tail::effective_cmd_max_blocks(cfg, st, false, 512u, 1048576u) == 2048u);
+    CHECK(tail::effective_window(cfg, st, false, 16u) == 16u);
+
+    /* FG small read active -> both BG write and large BG read split to 256 KiB (512 blks), window 1 */
     st.fg_reads_in_flight = 1u;
     CHECK(tail::fg_read_active(cfg, st));
     CHECK(tail::effective_cmd_max_blocks(cfg, st, true, 512u, 1048576u) == 512u);
-    CHECK(tail::effective_cmd_max_blocks(cfg, st, false, 512u, 1048576u) == 2048u);
+    CHECK(tail::effective_cmd_max_blocks(cfg, st, false, 512u, 1048576u) == 512u);
     CHECK(tail::effective_window(cfg, st, true, 16u) == 1u);
-    CHECK(tail::effective_window(cfg, st, false, 16u) == 16u);
+    CHECK(tail::effective_window(cfg, st, false, 16u) == 1u);
 
     /* Grace boundary */
     st.fg_reads_in_flight = 0u;
@@ -656,16 +660,36 @@ void test_driver_scenarios() {
     TailStats ts5 = tail_stats();
     CHECK(ts5.split_reqs == 1u && ts5.split_chunks == 4u && ts5.fg_read_signals == 1u);
 
-    /* Large read while FG is active must STILL remain unsplit */
+    /* Large BG read (512 KiB and 1 MiB) while FG is active splits into exact 256 KiB chunks */
     d.history.clear();
     auto [ret_rlg2, c_rlg2] = run_rw(false, false, 4096u, r512k);
-    CHECK(ret_rlg2 == kIOReturnSuccess && d.history.size() == 1u && d.history[0].nblocks == 1024u);
+    CHECK(ret_rlg2 == kIOReturnSuccess && std::get<2>(c_rlg2) == 524288ULL);
+    CHECK(d.history.size() == 2u && d.history[0].opc == kIoRead && d.history[0].lba == 4096ULL &&
+          d.history[0].nblocks == 512u && d.history[1].lba == 4608ULL && d.history[1].nblocks == 512u);
+    CHECK(std::memcmp(r512k.data(), w1m.data(), r512k.size()) == 0);
 
-    /* Advance past 50 ms grace -> next 1 MiB write returns to 1 single 1 MiB command */
+    std::vector<uint8_t> r1m(1048576u, 0u);
+    d.history.clear();
+    auto [ret_r1m, c_r1m] = run_rw(false, false, 4096u, r1m);
+    CHECK(ret_r1m == kIOReturnSuccess && std::get<2>(c_r1m) == 1048576ULL);
+    CHECK(d.history.size() == 4u);
+    for (uint32_t c = 0; c < 4u; ++c) {
+        CHECK(d.history[c].opc == kIoRead);
+        CHECK(d.history[c].lba == 4096ULL + c * 512ULL);
+        CHECK(d.history[c].nblocks == 512u);
+    }
+    CHECK(std::memcmp(r1m.data(), w1m.data(), r1m.size()) == 0);
+    TailStats ts5_bgread = tail_stats();
+    CHECK(ts5_bgread.split_reqs == 3u && ts5_bgread.split_chunks == 10u);
+
+    /* Advance past 50 ms grace -> next 1 MiB write and 1 MiB read return to 1 single 1 MiB command */
     g_fake_now_us.fetch_add(60000ULL);
     d.history.clear();
     auto [ret_wexp, c_wexp] = run_rw(true, false, 6144u, w1m);
     CHECK(ret_wexp == kIOReturnSuccess && d.history.size() == 1u && d.history[0].nblocks == 2048u);
+    d.history.clear();
+    auto [ret_rexp, c_rexp] = run_rw(false, false, 6144u, r1m);
+    CHECK(ret_rexp == kIOReturnSuccess && d.history.size() == 1u && d.history[0].nblocks == 2048u);
 
     /* Scenario 6: Odd non-multiple size (513 sectors = 256.5 KiB) & sub-page 512B-aligned PA */
     (void)run_rw(false, false, 0u, r4k); /* refresh FG */

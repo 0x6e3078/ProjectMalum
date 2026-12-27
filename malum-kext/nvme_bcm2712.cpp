@@ -312,7 +312,6 @@ inline void ring_sq_doorbell(NvmeDriver &d, const QueuePair &q) noexcept {
     }(d);
     if (posted) return;
     d.bar0.wr32(off, q.sq_tail);
-    platform::dsb_st();
 }
 
 inline void ring_cq_doorbell(NvmeDriver &d, const QueuePair &q) noexcept {
@@ -335,7 +334,6 @@ inline void ring_cq_doorbell(NvmeDriver &d, const QueuePair &q) noexcept {
     }(d);
     if (posted) return;
     d.bar0.wr32(off, q.cq_head);
-    platform::dsb_st();
 }
 
 void reset_queue_indices(QueuePair &q) noexcept {
@@ -901,7 +899,7 @@ tail::State tail_state_locked(const NvmeDriver &d, uint64_t now) noexcept {
 void tail_limits(NvmeDriver &d, bool is_write, uint32_t hw_window, uint32_t &max_blks_out,
                  uint32_t &win_out) noexcept {
     const uint32_t hw_max = d.info.max_transfer_bytes / d.info.sector_bytes;
-    if (!d.tail_cfg.enabled() || !is_write) {
+    if (!d.tail_cfg.enabled()) {
         max_blks_out = hw_max;
         win_out = hw_window;
         return;
@@ -909,9 +907,9 @@ void tail_limits(NvmeDriver &d, bool is_write, uint32_t hw_window, uint32_t &max
     platform::ScopedIoLock guard(d.lock);
     const uint64_t now = now_usec();
     const tail::State st = tail_state_locked(d, now);
-    max_blks_out =
-        tail::effective_cmd_max_blocks(d.tail_cfg, st, true, d.info.sector_bytes, d.info.max_transfer_bytes);
-    win_out = tail::effective_window(d.tail_cfg, st, true, hw_window);
+    max_blks_out = tail::effective_cmd_max_blocks(d.tail_cfg, st, is_write, d.info.sector_bytes,
+                                                  d.info.max_transfer_bytes);
+    win_out = tail::effective_window(d.tail_cfg, st, is_write, hw_window);
 }
 
 int try_acquire_slot_locked(NvmeDriver &d, tail::SlotClass cls, bool is_bg_write, uint64_t wait_start_us,
@@ -2028,6 +2026,7 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     const uint64_t classify_bytes = req_total_bytes != 0ULL ? req_total_bytes : (nblks * sb);
     const tail::SlotClass slot_cls = tail::classify_rw(is_write, fua, classify_bytes);
     const bool is_bg_write = tail::is_bg_write_class(slot_cls);
+    const bool is_bg_chunkable = is_bg_write || (!is_write && slot_cls == tail::SlotClass::Bulk);
     bool use_zeromap = d.zeromap_enabled;
     BufferMapping mapping;
     uint64_t first_pa = 0ULL, first_seg_len = 0ULL;
@@ -2141,14 +2140,14 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
     bool req_was_split = false;
     while (next < nblks && good_until == nblks) {
         uint32_t max_blks_per_cmd = hw_max_blks, win_limit = kWindow;
-        if (used > 0u && is_bg_write && d.tail_cfg.enabled())
-            tail_limits(d, true, kWindow, max_blks_per_cmd, win_limit);
+        if (used > 0u && is_bg_chunkable && d.tail_cfg.enabled())
+            tail_limits(d, is_write, kWindow, max_blks_per_cmd, win_limit);
         while (used >= win_limit)
             finish_oldest();
         if (good_until != nblks) break;
         bool fg_active_at_grant = false;
         bool congested_at_grant = false;
-        bool *fg_active_ptr = (is_bg_write && d.tail_cfg.enabled()) ? &fg_active_at_grant : nullptr;
+        bool *fg_active_ptr = (is_bg_chunkable && d.tail_cfg.enabled()) ? &fg_active_at_grant : nullptr;
         bool *congested_ptr = (is_bg_write && d.tail_cfg.pace_enabled()) ? &congested_at_grant : nullptr;
         int i = try_acquire_slot(d, slot_cls, is_bg_write, fg_active_ptr, congested_ptr);
         if (i == -1) { /* none free or bulk throttled: finish one of ours, or wait for others */
@@ -2158,16 +2157,18 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
             }
             i = acquire_slot(d, slot_cls, is_bg_write, fg_active_ptr, congested_ptr);
         }
-        if (is_bg_write && d.tail_cfg.enabled()) {
+        if (is_bg_chunkable && d.tail_cfg.enabled()) {
             max_blks_per_cmd =
                 fg_active_at_grant
-                    ? tail::adaptive_chunk_blocks(d.tail_cfg, d.info.sector_bytes, d.info.max_transfer_bytes,
-                                                  congested_at_grant)
+                    ? (is_bg_write
+                           ? tail::adaptive_chunk_blocks(d.tail_cfg, d.info.sector_bytes,
+                                                         d.info.max_transfer_bytes, congested_at_grant)
+                           : tail::chunk_blocks(d.tail_cfg, d.info.sector_bytes, d.info.max_transfer_bytes))
                     : hw_max_blks;
         }
         const uint64_t rem = nblks - next;
         const uint64_t cnt = rem > max_blks_per_cmd ? max_blks_per_cmd : rem;
-        const bool chunked_now = is_bg_write && (max_blks_per_cmd < hw_max_blks);
+        const bool chunked_now = is_bg_chunkable && (max_blks_per_cmd < hw_max_blks);
         const uint64_t hint_pa = (next == 0ULL) ? first_pa : 0ULL;
         const uint64_t hint_len = (next == 0ULL) ? first_seg_len : 0ULL;
         uint64_t contig_pa = 0ULL;
@@ -2655,9 +2656,16 @@ bool register_nvme() noexcept {
 
     const uint32_t id = pcie::ep_rd32(rc, 0x00u);
     const uint32_t cls = pcie::ep_rd32(rc, 0x08u);
-    if (id == 0xFFFFFFFFu || id == 0u || ((cls >> 8) & 0xFFFFFFu) != 0x010802u) {
-        klog("[PI5-NVME] PCIe1 Gen%u x%u endpoint id=0x%08x class=0x%06x is not NVMe\n", link_gen, link_width,
-             id, (cls >> 8) & 0xFFFFFFu);
+    const uint32_t class_code = (cls >> 8) & 0xFFFFFFu;
+    if (id == 0xFFFFFFFFu || id == 0u || class_code != 0x010802u) {
+        if ((class_code >> 8) == 0x0604u) {
+            klog("[PI5-NVME] PCIe1 Gen%u x%u has a PCIe switch/bridge at 01:00.0 (id=0x%08x class=0x%06x); "
+                 "NVMe behind PCIe switches is not yet supported\n",
+                 link_gen, link_width, id, class_code);
+        } else {
+            klog("[PI5-NVME] PCIe1 Gen%u x%u endpoint id=0x%08x class=0x%06x is not NVMe\n", link_gen,
+                 link_width, id, class_code);
+        }
         return false;
     }
 

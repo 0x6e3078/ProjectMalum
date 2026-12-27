@@ -13,7 +13,7 @@
 
 /* Must be the first thing in the RW region: build_malum_kext.py places this section there and checks it. */
 __attribute__((used, section(".data.malum_trap_abi"))) malum::trap_census::Abi malum_trap_census_abi = {
-    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, {}, 0u, {}, {}};
+    malum::trap_census::kAbiMagic, nullptr, 0u, nullptr, 0u, {}, 0u, {}, {}};
 
 namespace malum::trap_census {
 

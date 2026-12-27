@@ -121,7 +121,7 @@ void publish_interrupts(const Tracker &t) noexcept {
     st.uptime_us = now_usec();
     for (uint32_t i = 0u; i < InterruptStats::kCpus; ++i) {
         read_el2(i, st.cpu[i]);
-        st.cpu[i].irqs = __atomic_load_n(&malum_trap_census_abi.irqs[i], __ATOMIC_RELAXED);
+        st.cpu[i].irqs = __atomic_load_n(&malum_trap_census_abi.irqs[i][0], __ATOMIC_RELAXED);
     }
     st.usb_lost[0] = apple_usb::lost_interrupts(0u);
     st.usb_lost[1] = apple_usb::lost_interrupts(1u);

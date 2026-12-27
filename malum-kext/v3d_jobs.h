@@ -117,6 +117,20 @@ static inline int malum_disjoint_jobs(const uint32_t *a, uint32_t na, const uint
     return 1;
 }
 
+// True when cand can safely pre-clean its BOs while cur's RCL is about to run:
+// no BO written by cur (bit clear in cur_reads) may appear in cand's BO list.
+// Callers must also require private_memory on both jobs so handles uniquely identify storage.
+static inline int malum_can_overlap_cache_sync(const uint32_t *cur, uint32_t ncur, uint64_t cur_reads,
+                                               const uint32_t *cand, uint32_t ncand) {
+    if (ncur > MALUM_JOB_BUFFERS || ncand > MALUM_JOB_BUFFERS) return 0;
+    for (uint32_t i = 0; i < ncur; ++i) {
+        if ((cur_reads >> i) & 1ULL) continue;
+        for (uint32_t j = 0; j < ncand; ++j)
+            if (cur[i] == cand[j]) return 0;
+    }
+    return 1;
+}
+
 // GET_INFO returns 26 words followed by four 64-bit counters.
 typedef struct {
     uint32_t hub_ident0, hub_ident1, hub_ident2, hub_ident3;

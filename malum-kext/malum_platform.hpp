@@ -315,7 +315,6 @@ struct DeviceDmaRegion {
         }
         ram_zero(cached_va, bytes);
         cpu_cache_clean_inv(cached_va, bytes);
-        dsb_sy();
         phys = pa;
         size_bytes = bytes;
         return true;
@@ -327,7 +326,6 @@ struct DeviceDmaRegion {
         if (!cached_va) return;
         ram_zero(cached_va, size_bytes);
         cpu_cache_clean_inv(cached_va, size_bytes);
-        dsb_sy();
     }
 };
 

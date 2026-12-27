@@ -23,6 +23,7 @@
 #include "usb_bulk_storage.hpp"
 #include "usb_config.hpp"
 #include "hid_report_fixup.hpp"
+#include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::xhci {
@@ -602,10 +603,14 @@ bool poll_event(XhciController &hc, Trb &out_evt) noexcept {
         hc.evt_deq = 0u;
         hc.evt_ccs ^= 1u;
     }
-    const uint64_t erdp = to_rp1_dma(hc.evt_ring.pa + static_cast<uint64_t>(hc.evt_deq) * sizeof(Trb));
-    ir_wr32(hc, kIrErdpLo, static_cast<uint32_t>(erdp & 0xFFFFFFFFULL) | (1u << 3) /* EHB */);
-    ir_wr32(hc, kIrErdpHi, static_cast<uint32_t>(erdp >> 32));
     return true;
+}
+
+void flush_erdp(XhciController &hc) noexcept {
+    const uint64_t erdp = to_rp1_dma(hc.evt_ring.pa + static_cast<uint64_t>(hc.evt_deq) * sizeof(Trb));
+    hc.mmio.wr32_relaxed(hc.rt_off + 0x20u + kIrErdpLo,
+                         static_cast<uint32_t>(erdp & 0xFFFFFFFFULL) | (1u << 3) /* EHB */);
+    ir_wr32(hc, kIrErdpHi, static_cast<uint32_t>(erdp >> 32));
 }
 
 void arm_hid_intr_in(XhciController &hc, HidDeviceCtx &h) noexcept;
@@ -629,6 +634,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
                 if (h.iohid_obj && h.report_md) {
                     __asm__ volatile("dsb ld" ::: "memory");
                     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.report_md, 0u, 0u);
+                    mbox::notify_hid_input();
                 }
             } else {
                 ++h.errors;
@@ -796,22 +802,29 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
                      uint8_t match_slot = 0u, uint8_t match_ep = 0u) noexcept {
     const uint64_t start = now_usec();
     const uint64_t deadline = start + static_cast<uint64_t>(timeout_ms) * 1000ULL;
+    bool erdp_dirty = false;
     for (;;) {
         const uint64_t now = now_usec();
         if (now >= deadline) break;
         Trb ev{};
         if (poll_event(hc, ev)) {
+            erdp_dirty = true;
             const uint32_t etype = (ev.ctrl >> 10) & 0x3Fu;
             if (etype == want_type) {
                 const uint8_t ev_slot = static_cast<uint8_t>((ev.ctrl >> 24) & 0xFFu);
                 const uint8_t ev_ep = static_cast<uint8_t>((ev.ctrl >> 16) & 0x1Fu);
                 if ((match_slot == 0u || ev_slot == match_slot) && (match_ep == 0u || ev_ep == match_ep)) {
+                    flush_erdp(hc);
                     out_evt = ev;
                     return true;
                 }
             }
             if (etype == kTrbXferEvt) dispatch_hid_xfer_event_locked(hc, ev);
         } else {
+            if (erdp_dirty) {
+                flush_erdp(hc);
+                erdp_dirty = false;
+            }
             const uint64_t elapsed = now - start;
             if (elapsed < 250ULL) {
                 __asm__ volatile("yield" ::: "memory");
@@ -822,6 +835,7 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
             }
         }
     }
+    if (erdp_dirty) flush_erdp(hc);
     return false;
 }
 
@@ -991,9 +1005,12 @@ bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *b
     const uint32_t mps = dir_in ? (b->in_mps ? b->in_mps : 512u) : (b->out_mps ? b->out_mps : 512u);
 
     if (len > 0u) {
-        if (!dir_in && buf) mem_copy(b->xfer_buf.va, buf, len);
-        /* Clean (TX) or clean+invalidate (RX, preventing dirty writeback over incoming DMA). */
-        cpu_cache_clean_inv(b->xfer_buf.va, len);
+        if (!dir_in) {
+            if (buf) mem_copy(b->xfer_buf.va, buf, len);
+            cpu_cache_clean(b->xfer_buf.va, len);
+        } else {
+            cpu_cache_clean_inv(b->xfer_buf.va, len);
+        }
     }
 
     /* Build a multi-TRB chained TD honoring xHCI 1.1 §4.11.2.1 (never cross a 64 KiB boundary). */
@@ -1703,13 +1720,16 @@ void xhci_worker_thread(void *) {
             if (!hc.online) continue; /* quiesce() halted it while we waited for the lock */
             /* 1. Drain live Interrupt-IN HID transfer events */
             Trb ev{};
+            bool drained = false;
             while (poll_event(hc, ev)) {
+                drained = true;
                 const uint32_t etype = (ev.ctrl >> 10) & 0x3Fu;
                 if (etype == kTrbXferEvt) {
                     dispatch_hid_xfer_event_locked(hc, ev);
                     any_event = true;
                 }
             }
+            if (drained) flush_erdp(hc);
             recover_hid_eps_locked(hc);
             send_hid_output_reports_locked(hc);
 

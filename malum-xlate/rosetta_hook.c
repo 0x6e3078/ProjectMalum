@@ -197,6 +197,37 @@ void hook(struct code *code, uint32_t w) {
         append(code, 0xba427bc5u); /* CCMN X30, #2, #5, VC */
         return;
     }
+    /* CFINV (FEAT_FlagM): invert PSTATE.C (bit 29) using scratch X30. */
+    if (w == 0xd500401fu) {
+        append(code, 0xd53b421eu); /* MRS X30, NZCV */
+        append(code, 0xd26303deu); /* EOR X30, X30, #(1 << 29) */
+        append(code, 0xd51b421eu); /* MSR NZCV, X30 */
+        return;
+    }
+    /* XAFLAG (FEAT_FlagM2): x86 FP flags -> Arm flags using scratch W30. */
+    if (w == 0xd500403fu) {
+        append(code, 0x1a9f07feu); /* CSET W30, NE */
+        append(code, 0x54000062u); /* B.HS +12 */
+        append(code, 0x7a411be3u); /* CCMP WZR, #1, #3, NE */
+        append(code, 0x14000002u); /* B +8 */
+        append(code, 0x710003dfu); /* CMP W30, #0 */
+        return;
+    }
+    /* SETF8 / SETF16 Wn (FEAT_FlagM): N=Wn<7/15>, Z=(Wn<7/15:0>==0), V=Wn<8/16>^Wn<7/15>, C unchanged. */
+    if ((w & 0xffffbc1fu) == 0x3a00080du) {
+        const uint32_t lsl = (w & (1u << 14)) ? 0x5311401eu : 0x5309201eu; /* LSL W30, Wn, #15 or #23 */
+        append(code, lsl | (n << 5));
+        append(code, 0x540000a3u); /* B.CC +20 */
+        append(code, 0x2b1e03dfu); /* ADDS WZR, W30, W30 */
+        append(code, 0xd53b421eu); /* MRS X30, NZCV */
+        append(code, 0xb26303deu); /* ORR X30, X30, #(1 << 29) */
+        append(code, 0x14000004u); /* B +16 */
+        append(code, 0x2b1e03dfu); /* ADDS WZR, W30, W30 */
+        append(code, 0xd53b421eu); /* MRS X30, NZCV */
+        append(code, 0x9262fbdeu); /* AND X30, X30, #~(1 << 29) */
+        append(code, 0xd51b421eu); /* MSR NZCV, X30 */
+        return;
+    }
     if ((w & 0x3fbffc00u) == 0x131a6800u) w = with_parity(code, w);
     append(code, w);
 }

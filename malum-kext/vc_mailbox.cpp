@@ -21,27 +21,27 @@ namespace {
 /* Verified BCM2712 physical addresses (bcm2712-rpi-5-b.dtb).
  * Low-RAM DMA arena at 0x06000000 is clear of EEPROM image (<0x05000000),
  * optional initramfs (0x08000000), and XNU RAM (0x40000000+). */
-inline constexpr uint64_t kVcMboxPhys  = 0x107c013880ULL;
+inline constexpr uint64_t kVcMboxPhys = 0x107c013880ULL;
 inline constexpr uint64_t kMboxDmaPhys = 0x06000000ULL;
 
 inline constexpr uint32_t kTagGetFirmwareRev = 0x00000001u;
-inline constexpr uint32_t kTagGetBoardRev      = 0x00010002u;
+inline constexpr uint32_t kTagGetBoardRev = 0x00010002u;
 inline constexpr uint32_t kTagGetBoardMac = 0x00010003u;
 inline constexpr uint32_t kTagGetBoardSerial = 0x00010004u;
-inline constexpr uint32_t kTagGetClockRate     = 0x00030002u;
+inline constexpr uint32_t kTagGetClockRate = 0x00030002u;
 inline constexpr uint32_t kTagGetVoltage = 0x00030003u;
-inline constexpr uint32_t kTagGetMaxClockRate  = 0x00030004u;
-inline constexpr uint32_t kTagGetTemperature   = 0x00030006u;
-inline constexpr uint32_t kTagGetMinClockRate  = 0x00030007u;
+inline constexpr uint32_t kTagGetMaxClockRate = 0x00030004u;
+inline constexpr uint32_t kTagGetTemperature = 0x00030006u;
+inline constexpr uint32_t kTagGetMinClockRate = 0x00030007u;
 inline constexpr uint32_t kTagGetTurbo = 0x00030009u;
-inline constexpr uint32_t kTagGetMaxTemp       = 0x0003000au;
-inline constexpr uint32_t kTagGetThrottled     = 0x00030046u;
+inline constexpr uint32_t kTagGetMaxTemp = 0x0003000au;
+inline constexpr uint32_t kTagGetThrottled = 0x00030046u;
 inline constexpr uint32_t kTagGetClockMeasured = 0x00030047u;
 inline constexpr uint32_t kGencmdMaxString = board::kGencmdMaxString;
 inline constexpr uint32_t kTagGetRtcReg = 0x00030087u;
 inline constexpr uint32_t kTagSetRtcReg = 0x00038087u;
-inline constexpr uint32_t kTagSetClockState    = 0x00038001u;
-inline constexpr uint32_t kTagSetClockRate     = 0x00038002u;
+inline constexpr uint32_t kTagSetClockState = 0x00038001u;
+inline constexpr uint32_t kTagSetClockRate = 0x00038002u;
 
 struct State {
     bool ready;
@@ -303,7 +303,7 @@ void thermal_watchdog_thread(void *) {
     }
 }
 
-}  // namespace
+} // namespace
 
 bool init() noexcept {
     if (g.ready) return true;
@@ -368,7 +368,9 @@ bool init() noexcept {
     return true;
 }
 
-bool is_ready() noexcept { return g.ready; }
+bool is_ready() noexcept {
+    return g.ready;
+}
 uint32_t board_revision() noexcept {
     return g.board_rev;
 }
@@ -384,8 +386,7 @@ bool set_clock_state(uint32_t clk_id, uint32_t state) noexcept {
     return call_property(req, 8u) && board::tag_reply(req[4], 8u, kTagSetClockState, req[2], 8u, req[3]);
 }
 
-bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo,
-                    uint32_t *actual_hz) noexcept {
+bool set_clock_rate(uint32_t clk_id, uint32_t rate_hz, uint32_t skip_turbo, uint32_t *actual_hz) noexcept {
     uint32_t req[9] = {36u, 0u, kTagSetClockRate, 12u, 12u, clk_id, rate_hz, skip_turbo, 0u};
     if (!call_property(req, 9u) || !board::tag_reply(req[4], 8u, kTagSetClockRate, req[2], 12u, req[3]))
         return false;
@@ -467,21 +468,19 @@ bool get_display_settings(uint32_t index, DisplaySettings &settings) noexcept {
     return true;
 }
 
-bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
-                       FramebufferInfo &out, bool double_buffer) noexcept {
+bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth, FramebufferInfo &out,
+                       bool double_buffer) noexcept {
     if (!g.ready) return false;
     const uint32_t req_vh = double_buffer ? (height * 2u) : height;
     uint32_t req[36] = {
-        36u * 4u, 0u,
-        0x00048003u, 8u, 8u, width, height,    /* Set physical WH */
-        0x00048004u, 8u, 8u, width, req_vh,    /* Set virtual WH (2x height -> tear-free double buffer) */
-        0x00048009u, 8u, 8u, 0u, 0u,           /* Set virtual offset (0,0) */
-        0x00048005u, 4u, 4u, depth,            /* Set depth (32 bpp) */
-        0x00048006u, 4u, 4u, 0u,               /* Set pixel order (0 = BGR -> BGRA) */
-        0x00040001u, 8u, 4u, 4096u, 0u,        /* Allocate framebuffer (4K aligned) */
-        0x00040008u, 4u, 4u, 0u,               /* Get pitch */
-        0u, 0u
-    };
+        36u * 4u,    0u, 0x00048003u, 8u,    8u,     width, height, /* Set physical WH */
+        0x00048004u, 8u, 8u,          width, req_vh, /* Set virtual WH (2x height -> tear-free double buffer) */
+        0x00048009u, 8u, 8u,          0u,    0u,     /* Set virtual offset (0,0) */
+        0x00048005u, 4u, 4u,          depth,         /* Set depth (32 bpp) */
+        0x00048006u, 4u, 4u,          0u,            /* Set pixel order (0 = BGR -> BGRA) */
+        0x00040001u, 8u, 4u,          4096u, 0u,     /* Allocate framebuffer (4K aligned) */
+        0x00040008u, 4u, 4u,          0u,            /* Get pitch */
+        0u,          0u};
     /* RPi firmware wiki Mailbox-property-interface frame buffer tags: every reply echoes
      * tag and buffer size and sets the success bit with the documented payload length. */
     const bool ok = call_property(req, 36u) &&
@@ -501,9 +500,9 @@ bool alloc_framebuffer(uint32_t width, uint32_t height, uint32_t depth,
         return false;
     }
     const uint32_t bus_addr = req[28];
-    const uint32_t fb_size  = req[29];
-    const uint32_t pitch    = req[33];
-    const uint64_t pa       = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
+    const uint32_t fb_size = req[29];
+    const uint32_t pitch = req[33];
+    const uint64_t pa = static_cast<uint64_t>(bus_addr & 0x3FFFFFFFu);
     const uint32_t w = req[5] ? req[5] : width;
     const uint32_t h = req[6] ? req[6] : height;
     /* A Pi 500+ at 1080p echoed depth 32 with a 16-bit pitch (Pectin 6c8b2e9): check the echoed
@@ -787,6 +786,7 @@ constexpr uint32_t kDvfsBootHoldMs = 60000u;
 constexpr uint32_t kDvfsPublishMs = 2000u;
 constexpr uint32_t kDvfsSummaryMs = 60000u;
 constexpr uint32_t kDvfsHoldCheckMs = 200u;
+constexpr uint32_t kDvfsDefaultBoostMs = 350u;
 constexpr uint32_t kDvfsMaxCpus = 8u;
 constexpr uint32_t kDvfsMaxFailures = 20u;
 constexpr uint32_t kDvfsSkipTurbo = 0u; /* let firmware follow with turbo */
@@ -828,6 +828,10 @@ struct DvfsState {
     char state[48];
     char selftest[256];
     MmioRegion systimer;
+    IOLock *wake_lock;
+    uint32_t boost_ms;
+    uint64_t boost_until_ns;
+    bool boost_wake_pending;
 };
 
 DvfsState gd{};
@@ -1197,9 +1201,24 @@ void cpu_dvfs_thread(void *) {
     for (;;) {
         const uint32_t mult = gd.enabled ? (gd.st.rate_mult ? gd.st.rate_mult : 1u) : 1u;
         uint32_t rem_ms = gd.enabled ? gd.sample_ms * mult : kDvfsPublishMs;
+        bool boost_woke = false;
         while (rem_ms > 0u) {
             const uint32_t chunk = rem_ms > kDvfsHoldCheckMs ? kDvfsHoldCheckMs : rem_ms;
-            kpi_IOSleep(chunk);
+            if (gd.enabled && gd.wake_lock) {
+                kpi_IOLockLock(gd.wake_lock);
+                if (!__atomic_load_n(&gd.boost_wake_pending, __ATOMIC_ACQUIRE)) {
+                    uint64_t now_abs = 0u, delta = 0u;
+                    kpi_clock_get_uptime(&now_abs);
+                    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(chunk) * 1000000ull, &delta);
+                    (void)kpi_IOLockSleepDeadline(gd.wake_lock, &gd.boost_wake_pending, now_abs + delta,
+                                                  kThreadUnint);
+                }
+                boost_woke = __atomic_exchange_n(&gd.boost_wake_pending, false, __ATOMIC_ACQ_REL);
+                kpi_IOLockUnlock(gd.wake_lock);
+            } else {
+                kpi_IOSleep(chunk);
+            }
+            if (boost_woke) break;
             rem_ms -= chunk;
             if (gd.enabled) {
                 /* Wake immediately if thermal watchdog (82 C) or SET_CLOCKS lowered the ceiling. */
@@ -1212,7 +1231,15 @@ void cpu_dvfs_thread(void *) {
 
         if (gd.enabled) {
             const uint32_t busiest = dvfs_sample_busiest(now);
-            const uint32_t next = dv::evaluate(gd.table, gd.params, gd.st, busiest, dvfs_ceiling_hz());
+            const uint32_t ceil = dvfs_ceiling_hz();
+            const uint64_t boost_until = __atomic_load_n(&gd.boost_until_ns, __ATOMIC_ACQUIRE);
+            uint32_t next = gd.st.idx;
+            if (boost_until != 0u && now < boost_until) {
+                next = dv::cap_index(gd.table, ceil);
+                gd.st.rate_mult = 1u;
+            } else {
+                next = dv::evaluate(gd.table, gd.params, gd.st, busiest, ceil);
+            }
             if (next != gd.st.idx) {
                 dvfs_set_hz(gd.table.hz[next], kDvfsSkipTurbo, nullptr);
                 (void)dvfs_keep_v3d(nullptr);
@@ -1235,10 +1262,13 @@ void cpu_dvfs_thread(void *) {
 void cpu_dvfs_start() noexcept {
     uint32_t on = 0u, ms = dv::kDefaultSampleMs, up = dv::kDefaultUpPermille / 10u;
     uint32_t down = dv::kDefaultDownFactor;
+    uint32_t boost_ms = kDvfsDefaultBoostMs;
     kpi_PE_parse_boot_argn("malum_dvfs", &on, sizeof(on));
     kpi_PE_parse_boot_argn("malum_dvfs_ms", &ms, sizeof(ms));
     kpi_PE_parse_boot_argn("malum_dvfs_up", &up, sizeof(up));
     kpi_PE_parse_boot_argn("malum_dvfs_down", &down, sizeof(down));
+    kpi_PE_parse_boot_argn("malum_dvfs_boost_ms", &boost_ms, sizeof(boost_ms));
+    if (boost_ms > 2000u) boost_ms = 2000u;
     if (ms < 20u) ms = 20u;
     if (ms > 1000u) ms = 1000u;
     if (up < 10u) up = 10u;
@@ -1287,12 +1317,49 @@ void cpu_dvfs_start() noexcept {
         why = "kernel hz unavailable";
     else if (dv::cap_index(gd.table, dvfs_ceiling_hz()) == 0u)
         why = "configured ARM target leaves only one level";
-    gd.enabled = (why == nullptr);
+    gd.boost_ms = boost_ms;
+    gd.boost_until_ns = 0u;
+    gd.boost_wake_pending = false;
+    if (why == nullptr) gd.wake_lock = kpi_IOLockAlloc();
+    __atomic_store_n(&gd.enabled, why == nullptr, __ATOMIC_RELEASE);
     dvfs_set_state_text(gd.enabled ? "starting (boot clock for 60 s)" : "off");
     klog("[MALUM-DVFS] ARM %u..%u MHz (target %u MHz), %u CPUs, hz=%d: governor %s%s%s\n",
          g.clocks.arm.low / 1000000u, g.clocks.arm.high / 1000000u, dvfs_ceiling_hz() / 1000000u, gd.ncpu, hz,
          gd.enabled ? "starts after the 60 s boot hold" : "off", why ? " - " : "", why ? why : "");
     if (gd.enabled) kpi_IOCreateThread(cpu_dvfs_thread, nullptr);
+}
+
+void notify_hid_input() noexcept {
+    if (!__atomic_load_n(&gd.enabled, __ATOMIC_ACQUIRE)) return;
+    const uint32_t boost_ms = gd.boost_ms;
+    if (boost_ms == 0u || !gd.wake_lock) return;
+    const uint64_t until = dvfs_now_nsec() + static_cast<uint64_t>(boost_ms) * 1000000ull;
+    __atomic_store_n(&gd.boost_until_ns, until, __ATOMIC_RELEASE);
+    const uint32_t ceil = dvfs_ceiling_hz();
+    if (ceil != 0u && __atomic_load_n(&gd.cur_hz, __ATOMIC_ACQUIRE) < ceil) {
+        if (!__atomic_exchange_n(&gd.boost_wake_pending, true, __ATOMIC_ACQ_REL)) {
+            kpi_IOLockLock(gd.wake_lock);
+            kpi_IOLockWakeup(gd.wake_lock, &gd.boost_wake_pending, true);
+            kpi_IOLockUnlock(gd.wake_lock);
+        }
+    }
+}
+
+void query_telemetry_cached(Telemetry &out) noexcept {
+    mem_zero(&out, sizeof(out));
+    out.board_rev = g.board_rev;
+    out.arm_max_hz = g.clocks.arm.high;
+    out.v3d_max_hz = g.clocks.v3d.high;
+    if (!g.ready) return;
+    const uint32_t dvfs_hz = __atomic_load_n(&gd.cur_hz, __ATOMIC_ACQUIRE);
+    const uint32_t arm_hz = dvfs_hz != 0u ? dvfs_hz : arm_target_hz();
+    const uint32_t v3d_hz = v3d_target_hz();
+    out.arm_cur_hz = arm_hz;
+    out.arm_meas_hz = arm_hz;
+    out.v3d_cur_hz = v3d_hz;
+    out.v3d_meas_hz = v3d_hz;
+    out.temp_millic = __atomic_load_n(&g.last_temp_millic, __ATOMIC_ACQUIRE);
+    out.throttled = __atomic_load_n(&g.throttle.raw, __ATOMIC_ACQUIRE);
 }
 
 } // namespace malum::mbox

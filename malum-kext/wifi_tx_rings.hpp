@@ -33,6 +33,25 @@ template <typename Packet, unsigned Rings, unsigned Size> class TxRings {
         --count_;
         turn_ = (turn_ + 1) % Rings;
     }
+    unsigned pop_batch(Packet **out, uint8_t *out_ring, unsigned max_count) noexcept {
+        unsigned n = 0;
+        while (n < max_count && count_) {
+            Packet *pkt = front();
+            out[n] = pkt;
+            out_ring[n] = static_cast<uint8_t>(turn_);
+            pop();
+            ++n;
+        }
+        return n;
+    }
+    void push_front(unsigned ring, Packet *packet) noexcept {
+        if (ring >= Rings || rings_[ring].count == Size) return;
+        auto &r = rings_[ring];
+        r.head = (r.head + Size - 1) % Size;
+        r.packets[r.head] = packet;
+        ++r.count;
+        ++count_;
+    }
     unsigned count() const noexcept { return count_; }
 
   private:

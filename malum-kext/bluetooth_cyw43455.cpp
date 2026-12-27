@@ -973,6 +973,7 @@ void bt_io_worker(void *arg) {
             interrupts = port.interrupts;
         }
         const bool received = move_rx_locked(s);
+        if (received && s->acquired && !s->is_bluetool) mbox::notify_hid_input();
         const bool sent = move_tx_locked(s);
         {
             UartGuard hold(s);

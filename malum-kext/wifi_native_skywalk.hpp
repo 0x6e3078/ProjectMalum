@@ -31,5 +31,10 @@ PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &queue, 
                                            SendFrame send, void *context) noexcept;
 PacketTransmission transmit_skywalk_packet(ControlLink &radio, ::IOSkywalkTxCompletionQueue &queue,
                                            ::IOSkywalkPacket &packet) noexcept;
+// Copy packet payload directly into caller-provided buffer (up to kStationFrameMax). Returns 0 on failure.
+unsigned copy_skywalk_tx_payload(const ::IOSkywalkPacket &packet, uint8_t *dst, unsigned capacity) noexcept;
+// Batch-complete Sent/Dropped TX packets with a single Skywalk queue KPI call.
+void complete_skywalk_tx_packets(::IOSkywalkTxCompletionQueue &queue, ::IOSkywalkPacket **packets,
+                                 unsigned count) noexcept;
 
 } // namespace malum::wifi_native::native

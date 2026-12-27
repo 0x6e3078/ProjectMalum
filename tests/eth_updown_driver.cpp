@@ -44,6 +44,7 @@ struct IOLock {
 void kpi_IOLockLock(IOLock *l) {
     CHECK(l->held++ == 0);
 }
+void kpi_IOLockWakeup(IOLock *, void *, bool) {}
 void kpi_IOLockUnlock(IOLock *l) {
     --l->held;
 }
@@ -80,6 +81,8 @@ struct MmioRegion {
 };
 
 struct DriverState {
+    uint32_t tx_wait = 0u;
+    uint32_t tx_waiters = 0u;
     MmioRegion mmio;
     IOLock *tx_lock;
     GemDesc64 *tx_ring;

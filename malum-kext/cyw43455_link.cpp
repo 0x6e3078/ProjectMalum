@@ -1063,10 +1063,12 @@ bool ControlLink::service() noexcept {
     return true;
 }
 
-ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
+ControlLink::Tx ControlLink::send_data_in_place(uint8_t *frame, size_t payload_bytes) noexcept {
+    const ByteView packet{frame + kStationFrameHead, payload_bytes};
     const bool eapol_ok =
         (station_ == Station::Joining || station_ == Station::Associated) && eapol_frame(packet);
-    if ((station_ != Station::Connected && !eapol_ok) || packet.count < 14 || packet.count > kStationFrameMax)
+    if ((station_ != Station::Connected && !eapol_ok) || payload_bytes < 14 ||
+        payload_bytes > kStationFrameMax)
         return Tx::Failed;
     const auto credit = static_cast<uint8_t>(credit_ - sequence_);
     const uint8_t priority = fast_ & kFastPriority ? frame_priority(packet) : 0;
@@ -1075,16 +1077,21 @@ ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
         ++counters_->tx_blocked;
         return Tx::Blocked;
     }
-    alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
-    const unsigned size = static_cast<unsigned>(kStationFrameHead + packet.count);
+    const unsigned size = static_cast<unsigned>(kStationFrameHead + payload_bytes);
     const unsigned padded = sdpcm_tx_padded(size, (fast_ & kFastBusy) != 0);
     pack_station_data(frame, static_cast<uint16_t>(size), sequence_);
     frame[13] = priority;
-    mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
     mem_zero(frame + size, padded - size);
     if (!bus_.fifo(Direction::Write, frame, padded)) return Tx::Failed;
     ++sequence_;
     return Tx::Sent;
+}
+
+ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
+    if (packet.count < 14 || packet.count > kStationFrameMax) return Tx::Failed;
+    alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
+    mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
+    return send_data_in_place(frame, packet.count);
 }
 
 } // namespace malum::wifi_native

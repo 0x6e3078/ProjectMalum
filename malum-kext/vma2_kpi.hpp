@@ -1009,6 +1009,13 @@ class MmioRegion {
 #endif
     }
 
+    /* Relaxed 32-bit MMIO write for non-triggering register setup within a single Device region.
+     * Relies on ARMv8 in-region Device write ordering; caller must terminate the batch with wr32()
+     * (or an explicit barrier) on the triggering/doorbell register. */
+    void wr32_relaxed(uint32_t off, uint32_t val) const noexcept {
+        *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
+    }
+
     /* Posted Device-nGnRE 32-bit write for NVMe SQ/CQ doorbells where the caller has already
      * emitted the required ordering barrier (dsb oshst before SQ/CQ DB). Avoids stalling the CPU
      * core on a trailing dsb sy waiting for AXI BVALID while holding the queue lock. */

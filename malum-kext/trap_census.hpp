@@ -56,15 +56,17 @@ inline constexpr uint32_t kFlagmKeptSlots = 16384u;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
 struct Abi {
     uint64_t magic;
-    RecordFn record; /* nullptr until start() has enabled the census */
-    uint64_t flags;  /* set once by configure_shim(), before userland runs */
+    RecordFn record;      /* nullptr until start() has enabled the census */
+    uint64_t flags;       /* set once by configure_shim(), before userland runs */
     uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
-    uint64_t reserved[4];
+    uint64_t t1_hvc_logs; /* EL1 gate for MALUM_HVC_EL0_TIER1 (capped at 12 boot logs) */
+    uint64_t reserved[3];
     /* Interrupts. EL2 writes no_relay before XNU starts (and clears it if a later CPU needs the relay), so it
-     * has a cache line that nothing in EL1 writes. sleh_irq counts every interrupt entry in irqs. */
+     * has a cache line that nothing in EL1 writes. sleh_irq counts every interrupt entry in irqs, with one
+     * 64-byte cache line per CPU to avoid 4-core false sharing. */
     uint64_t no_relay;
     uint64_t no_relay_line[7];
-    uint64_t irqs[4]; /* TRAP_ABI_IRQ_CPUS */
+    uint64_t irqs[4][8]; /* TRAP_ABI_IRQ_CPUS x TRAP_ABI_IRQ_STRIDE (64B per CPU) */
 };
 
 /* Trap fast-path policy from malum_flagm_patch, a bit mask; absent = kFlagmPatchDefault, 0 = all off:

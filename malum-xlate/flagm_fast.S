@@ -312,9 +312,11 @@ flagm_fast_entry:
     ands    w5, w0, #0xff
     b.eq    .Lfp_xnu                        // a reserved form
     ubfx    w6, w0, #8, #8
+    cbz     w6, 1f                          // common case: no new FP exception flags
     mrs     x7, fpsr
     orr     x7, x7, x6
     msr     fpsr, x7
+1:
     mrs     x1, spsr_el1
     mrs     x2, elr_el1
     cmp     w5, #FP_FAST_WREG

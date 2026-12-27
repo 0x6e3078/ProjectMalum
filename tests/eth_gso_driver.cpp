@@ -92,7 +92,7 @@ void kpi_ifnet_stat_increment_out(ifnet_t, uint64_t p, uint64_t b, uint64_t e) {
     g_out_bytes += b;
     g_out_errors += e;
 }
-void cpu_cache_clean_inv(void *, size_t) {}
+void cpu_cache_clean(void *, size_t) {}
 uint64_t now_usec() {
     return 0;
 }
@@ -171,6 +171,7 @@ struct MmioRegion {
 };
 
 struct DriverState {
+    uint32_t tx_waiters = 0u;
     MmioRegion mmio;
     IOLock *tx_lock;
     GemDesc64 *tx_ring;
@@ -189,6 +190,7 @@ DriverState g_state, *g_drv = &g_state;
 void kpi_IOLockLock(IOLock *l) {
     CHECK(l->held++ == 0);
 }
+void kpi_IOLockWakeup(IOLock *, void *, bool) {}
 void kpi_IOLockUnlock(IOLock *l) {
     CHECK(--l->held == 0);
 }
@@ -210,7 +212,8 @@ int kpi_IOLockSleepDeadline(IOLock *l, void *, uint64_t, uint32_t) {
 #include "eth_gso.inc"
 
 ifnet g_if;
-alignas(16384) uint8_t g_headers[kTxRingSize * eth_gso::kMaxHeader], g_bounce[16384];
+alignas(16384) uint8_t g_headers[kTxRingSize * eth_gso::kMaxHeader],
+    g_bounce[eth_tx::kTxLinSlots * eth_tx::kTxLinSlotSize];
 IOBufferMemoryDescriptor g_headers_md{g_headers};
 std::mt19937 g_random(1);
 uint32_t pick(uint32_t lo, uint32_t hi) {

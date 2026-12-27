@@ -19,7 +19,7 @@ void fake_rtclock_intr(void);
 static uint32_t gicd[0x1000 / 4], gicc[0x1000 / 4];
 static uint64_t passthru[32], thread[64], cpu_data[80];
 static unsigned timer_calls;
-uint64_t fake_gicd_va, fake_gicc_va, fake_int_ctrl, fake_abi[32];
+uint64_t fake_gicd_va, fake_gicc_va, fake_int_ctrl, fake_abi[64];
 
 void fake_rtclock_intr(void) {
     timer_calls++;

@@ -257,6 +257,15 @@ def quiet_patch_offset(cmdline: bytes) -> int | None:
     return digit_patch_offset(cmdline, SERIAL_ARG)
 
 
+def verbose_patch_offset(cmdline: bytes) -> int | None:
+    """Offset of the packer's '-v' flag inside boot_args, blanked to spaces when BOOT/cmdline.txt says quiet."""
+    hits = [m.start() for m in re.finditer(rb"(?:^| )(-v)(?:$| )", cmdline)]
+    if len(hits) != 1:
+        return None
+    pos = cmdline.find(b"-v", hits[0])
+    return 0x6C + pos if pos >= 0 else None
+
+
 def digit_patch_asm(bit: int, offset: int | None, name: str) -> str:
     """Stage-1 code that writes '0' over one boot_args digit when bit `bit` of malum_stage1_words() is set."""
     if offset is None:
@@ -267,6 +276,19 @@ def digit_patch_asm(bit: int, offset: int | None, name: str) -> str:
     strb    w1, [x0]
     adr     x0, msg_{name}
     bl      puts
+{name}_done:
+"""
+
+
+def verbose_patch_asm(bit: int, offset: int | None, name: str) -> str:
+    """Stage-1 code that blanks '-v' with spaces when bit `bit` of malum_stage1_words() is set."""
+    if offset is None:
+        return ""
+    return f"""    tbz     x15, #{bit}, {name}_done
+    ldr     x0, ={hex(BA_PA + offset)}
+    mov     w1, #0x20
+    strb    w1, [x0]
+    strb    w1, [x0, #1]
 {name}_done:
 """
 
@@ -755,10 +777,14 @@ def main():
     radio_off = kc_off + align64(len(kc_blob)) + radio_firmware.HEADER_BYTES
     total_sz = radio_off + radio_firmware.SLOT_BYTES
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
-    # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console).
+    # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 and '-v' -> spaces (quiet console).
     # It said malum_native_irq=0: malum_native_irq=1 -> 0, so EL2 relays interrupts.
-    words_asm = digit_patch_asm(0, quiet_off, "quiet") + digit_patch_asm(
-        1, digit_patch_offset(cmdline, NATIVE_IRQ_ARG), "relay")
+    verbose_off = verbose_patch_offset(cmdline)
+    words_asm = (
+        digit_patch_asm(0, quiet_off, "quiet")
+        + verbose_patch_asm(0, verbose_off, "quiet_v")
+        + digit_patch_asm(1, digit_patch_offset(cmdline, NATIVE_IRQ_ARG), "relay")
+    )
 
     ram_asm, ram_table = ram_detect_asm([
         DT_PA, BA_PA, *ram_offs, PHYS_BASE, mem_size, fb_reserve, PANIC_SIZE, top_kd + 0x1000000,
@@ -1011,13 +1037,8 @@ fl_radio:
     cmp     x0, x1
     b.lo    fl_radio
 
-    ldr     x0, ={hex(PHYS_BASE)}
-    ldr     x1, ={hex(top_kd)}
-fl_kc:
-    dc      cvac, x0
-    add     x0, x0, #64
-    cmp     x0, x1
-    b.lo    fl_kc
+    /* Stage-1 runs with SCTLR_EL2.M = 0 (D-cache off), so copy64 writes go straight to PoC/DRAM;
+     * skip the ~1.38M redundant dc cvac loop over [PHYS_BASE, top_kd) and just sync + invalidate I-cache. */
     dsb     sy
     ic      iallu
     dsb     sy

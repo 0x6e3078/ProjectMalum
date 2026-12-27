@@ -20,8 +20,9 @@ using Identify = bool (*)(sdio::Bcm2712Host &, Backplane &, WlanCores &, bool) n
 
 // Queries that fill the values macOS shows. One at a time, so they never hold up traffic together.
 enum class Telemetry : uint8_t { Rssi, Noise, Rate, RateWord, TxPower, Count };
-constexpr uint64_t kTelemetryUs = 200000; // Each value is refreshed once a second.
-constexpr unsigned kRxGroup = 32;         // Must stay below the receive queue's capacity.
+constexpr uint64_t kTelemetryUs = 200000;      // Each value is refreshed once a second when idle.
+constexpr uint64_t kTelemetryBusyUs = 1000000; // Throttle synchronous iovars during active traffic.
+constexpr unsigned kRxGroup = 32;              // Must stay below the receive queue's capacity.
 constexpr unsigned kTxPerPass = 64;
 
 struct NativeStation {
@@ -59,6 +60,7 @@ struct NativeStation {
     LinkReporter reporter;
     uint8_t reports_logged{}; // The first few of each connection are shown.
     uint64_t published_us{};
+    uint64_t last_traffic_us{};
     StationEndpoint endpoint;
 };
 
@@ -755,26 +757,41 @@ void service_station_state(NativeStation &station, ControlLink::Station &prev_st
 bool service_tx_ring(NativeStation &station) noexcept {
     auto &endpoint = station.endpoint;
     if (!endpoint.tx) return false;
-    bool more = false;
-    for (unsigned n = 0; n < kTxPerPass; ++n) {
-        kpi_IOLockLock(endpoint.lock);
-        auto *packet = endpoint.tx_waiting.front();
-        kpi_IOLockUnlock(endpoint.lock);
-        if (!packet) break;
-        const auto tx = transmit_skywalk_packet(station.radio, *endpoint.tx, *packet);
-        if (tx == PacketTransmission::Retry) {
+    ::IOSkywalkPacket *batch[kTxPerPass];
+    uint8_t rings[kTxPerPass];
+    kpi_IOLockLock(endpoint.lock);
+    const unsigned count = endpoint.tx_waiting.pop_batch(batch, rings, kTxPerPass);
+    bool more = endpoint.tx_waiting.count() != 0;
+    kpi_IOLockUnlock(endpoint.lock);
+    if (!count) return false;
+
+    ::IOSkywalkPacket *done[kTxPerPass];
+    unsigned done_count = 0;
+    unsigned retry_from = count;
+    alignas(8) uint8_t sdpcm_buf[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned payload_len =
+            copy_skywalk_tx_payload(*batch[i], sdpcm_buf + kStationFrameHead, kStationFrameMax);
+        const auto tx =
+            payload_len ? station.radio.send_data_in_place(sdpcm_buf, payload_len) : ControlLink::Tx::Failed;
+        if (tx == ControlLink::Tx::Blocked) {
+            retry_from = i;
             more = true;
             break;
         }
-        if (tx == PacketTransmission::Sent) {
+        if (tx == ControlLink::Tx::Sent) {
             ++station.tx_ok;
             endpoint.tx_packets = station.tx_ok;
         } else {
             ++station.counters.tx_dropped;
         }
+        done[done_count++] = batch[i];
+    }
+    if (done_count) complete_skywalk_tx_packets(*endpoint.tx, done, done_count);
+    if (retry_from < count) {
         kpi_IOLockLock(endpoint.lock);
-        endpoint.tx_waiting.pop();
-        more = endpoint.tx_waiting.count() != 0;
+        for (unsigned j = count; j > retry_from; --j)
+            endpoint.tx_waiting.push_front(rings[j - 1], batch[j - 1]);
         kpi_IOLockUnlock(endpoint.lock);
     }
     return more;
@@ -814,9 +831,11 @@ bool rest(NativeStation &station, bool active, bool moved) noexcept {
         return true;
     }
     if (!dat1->rearm_after_drain((station.fast & kFastBusy) ? 8u : 0u)) return false;
+    const unsigned wait_ms =
+        active ? 5u : (station.radio.station() == ControlLink::Station::Connected ? 100u : idle_ms);
     uint64_t now = 0, delta = 0;
     kpi_clock_get_uptime(&now);
-    kpi_nanoseconds_to_absolutetime((active ? 5u : idle_ms) * 1000000ull, &delta);
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(wait_ms) * 1000000ull, &delta);
     (void)dat1->wait(now + delta);
     return true;
 }
@@ -843,9 +862,10 @@ bool during_scan(void *context) noexcept {
     return true;
 }
 
-void service_telemetry(NativeStation &station) noexcept {
+void service_telemetry(NativeStation &station, bool busy) noexcept {
     const uint64_t now = now_usec();
-    if (now - station.telemetry_us < kTelemetryUs) return;
+    const uint64_t interval = busy ? kTelemetryBusyUs : kTelemetryUs;
+    if (now - station.telemetry_us < interval) return;
     station.telemetry_us = now;
     const auto step = static_cast<Telemetry>(station.telemetry_step);
     const auto bit = static_cast<uint8_t>(1u << station.telemetry_step);
@@ -1065,17 +1085,22 @@ void worker(void *context) noexcept {
         }
 
         const auto st = station->radio.station();
+        const bool pass_busy =
+            tx_busy || station->radio.frames_received() != received || station->tx_ok != sent;
         if (st == ControlLink::Station::Connected) {
-            service_telemetry(*station);
+            service_telemetry(*station, pass_busy);
             service_link_report(*station);
         } else if (st != ControlLink::Station::Roaming) {
             station->reporter.stop();
         }
         publish_counters(*station);
         deliver_received(*station); // Frames that arrived while the firmware was answering a query.
-        const bool active = tx_busy || st == ControlLink::Station::Joining ||
-                            st == ControlLink::Station::Associated || st == ControlLink::Station::Connected;
         const bool moved = station->radio.frames_received() != received || station->tx_ok != sent;
+        const uint64_t now_us = now_usec();
+        if (moved || tx_busy) station->last_traffic_us = now_us;
+        const bool recent_io = station->last_traffic_us != 0u && (now_us - station->last_traffic_us) < 50000u;
+        const bool active = tx_busy || moved || recent_io || st == ControlLink::Station::Joining ||
+                            st == ControlLink::Station::Associated;
         // A failed rearm is an SDIO error; service() meets it again on the next pass and restarts the radio.
         if (!rest(*station, active, moved)) kpi_IOSleep(1);
     }

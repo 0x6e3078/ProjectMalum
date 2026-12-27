@@ -96,8 +96,13 @@ class TestTrapCensus(unittest.TestCase):
 
         # Interrupt words: the shim uses word indices, EL2 a physical address.
         self.assertEqual(_define(shim, "TRAP_ABI_NO_RELAY"), 64 // 8)
+        self.assertEqual(_define(shim, "TRAP_ABI_T1_LOGS"), 32 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_IRQS"), 128 // 8)
-        self.assertIn(f"uint64_t irqs[{_define(shim, 'TRAP_ABI_IRQ_CPUS')}];", header)
+        self.assertEqual(_define(shim, "TRAP_ABI_IRQ_STRIDE"), 64 // 8)
+        self.assertIn(
+            f"uint64_t irqs[{_define(shim, 'TRAP_ABI_IRQ_CPUS')}][{_define(shim, 'TRAP_ABI_IRQ_STRIDE')}];",
+            header,
+        )
         el2 = (REPO / "malum-xlate" / "malum_el2.c").read_text()
         self.assertIn(f"(0x43004000ULL + (0x{build.KEXT_RW_VA & 0xffffffff:08x}ULL - 0x07004000ULL))", el2)
         self.assertRegex(el2, rf"#define SHIM_ABI_MAGIC +{magic:#x}ULL")

@@ -11,8 +11,8 @@ namespace malum::eth_tx {
 inline constexpr uint32_t kTxRingSize = 1024u;
 inline constexpr uint32_t kTxMaxSegs = 24u;
 
-/* Full 16 KiB ARM64 page holds 8 x 2 KiB contiguous TX linearize bounce slots. */
-inline constexpr uint32_t kTxLinSlots = 8u;
+/* 64 KiB (4 x 16 KiB contiguous pages) holds 32 x 2 KiB TX linearize bounce slots. */
+inline constexpr uint32_t kTxLinSlots = 32u;
 inline constexpr uint32_t kTxLinSlotSize = 2048u;
 inline constexpr uint8_t kTxLinNoSlot = 0xFFu;
 /* The frame lies in the raw transmit pool (raw_tx, for the network disk). The ring completes in
@@ -110,13 +110,16 @@ struct Counters {
 };
 
 struct BouncePool {
-    uint8_t used_mask = 0u;
+    static_assert(kTxLinSlots <= 32u, "BouncePool bitmask holds up to 32 slots");
+    static constexpr uint32_t kFullMask =
+        (kTxLinSlots == 32u) ? ~0u : static_cast<uint32_t>((1ULL << kTxLinSlots) - 1ULL);
+    uint32_t used_mask = 0u;
 
     constexpr uint8_t alloc() noexcept {
         for (uint8_t i = 0u; i < kTxLinSlots; ++i) {
-            const uint8_t bit = static_cast<uint8_t>(1u << i);
+            const uint32_t bit = 1u << i;
             if ((used_mask & bit) == 0u) {
-                used_mask = static_cast<uint8_t>(used_mask | bit);
+                used_mask |= bit;
                 return i;
             }
         }
@@ -125,21 +128,19 @@ struct BouncePool {
 
     constexpr void free(uint8_t slot) noexcept {
         if (slot < kTxLinSlots) {
-            used_mask = static_cast<uint8_t>(used_mask & ~static_cast<uint8_t>(1u << slot));
+            used_mask &= ~(1u << slot);
         }
     }
 
     constexpr uint32_t in_use() const noexcept {
         uint32_t n = 0u;
         for (uint8_t i = 0u; i < kTxLinSlots; ++i) {
-            if ((used_mask & static_cast<uint8_t>(1u << i)) != 0u) n++;
+            if ((used_mask & (1u << i)) != 0u) n++;
         }
         return n;
     }
 
-    constexpr bool has_free() const noexcept {
-        return used_mask != static_cast<uint8_t>((1u << kTxLinSlots) - 1u);
-    }
+    constexpr bool has_free() const noexcept { return used_mask != kFullMask; }
 };
 
 constexpr uint32_t ring_used(uint32_t head, uint32_t tail, uint32_t ring_size = kTxRingSize) noexcept {

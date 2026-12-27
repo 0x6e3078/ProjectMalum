@@ -331,8 +331,8 @@ constexpr bool is_congested(const Config &cfg, const State &st, const PaceState 
 }
 
 /* Effective per-command block limit for a request.
- * Only background writes under recent FG small-read pressure chunk to bg_chunk_bytes.
- * Quiet writes and all reads use full hardware MDTS. */
+ * Background writes and large background reads (> 16 KiB, SlotClass::Bulk) under recent FG
+ * small-read pressure chunk to bg_chunk_bytes. Quiet sequential ops and small FG reads use full MDTS. */
 constexpr uint32_t chunk_blocks(const Config &cfg, uint32_t sector_bytes,
                                 uint32_t max_transfer_bytes) noexcept {
     if (sector_bytes == 0u) return 1u;
@@ -367,15 +367,16 @@ constexpr uint32_t effective_cmd_max_blocks(const Config &cfg, const State &st, 
                                             uint32_t sector_bytes, uint32_t max_transfer_bytes) noexcept {
     if (sector_bytes == 0u) return 1u;
     const uint32_t hw_max = max_transfer_bytes >= sector_bytes ? (max_transfer_bytes / sector_bytes) : 1u;
-    if (!cfg.enabled() || !is_write || !fg_read_active(cfg, st)) return hw_max;
+    if (!cfg.enabled() || !fg_read_active(cfg, st)) return hw_max;
+    if (!is_write) return chunk_blocks(cfg, sector_bytes, max_transfer_bytes);
     return adaptive_chunk_blocks(cfg, sector_bytes, max_transfer_bytes, st.congested);
 }
 
 /* Effective in-flight chunk window inside direct_rw(). */
-constexpr uint32_t effective_window(const Config &cfg, const State &st, bool is_write,
+constexpr uint32_t effective_window(const Config &cfg, const State &st, bool /*is_write*/,
                                     uint32_t hw_window) noexcept {
     if (hw_window < 1u) return 1u;
-    if (!cfg.enabled() || !is_write || !fg_read_active(cfg, st)) return hw_window;
+    if (!cfg.enabled() || !fg_read_active(cfg, st)) return hw_window;
     const uint32_t cap = cfg.bg_fg_window < 1u ? 1u : cfg.bg_fg_window;
     return cap < hw_window ? cap : hw_window;
 }

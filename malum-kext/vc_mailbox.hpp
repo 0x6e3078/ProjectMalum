@@ -123,11 +123,15 @@ bool gencmd(const char *cmd, char *out, uint32_t out_len, uint32_t *out_status =
 uint32_t v3d_target_hz() noexcept;
 uint32_t arm_target_hz() noexcept;
 void query_telemetry(Telemetry &out) noexcept;
+/* Lock-free cached telemetry snapshot (zero mailbox RPCs; updated by watchdog/DVFS). */
+void query_telemetry_cached(Telemetry &out) noexcept;
 bool set_target_clocks(uint32_t arm_mhz, uint32_t v3d_mhz, uint32_t *actual_arm_mhz,
                        uint32_t *actual_v3d_mhz) noexcept;
 
 /* Cortex-A76 idle <-> boost governor (cpu_dvfs_governor.hpp). Default OFF;
  * enabled via boot-arg malum_dvfs=1. */
 void cpu_dvfs_start() noexcept;
+/* Lock-free decaying HID input boost hook (no-op unless malum_dvfs=1). */
+void notify_hid_input() noexcept;
 
 } // namespace malum::mbox

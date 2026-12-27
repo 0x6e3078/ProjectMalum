@@ -123,6 +123,7 @@ void ring_db(XhciController &, uint32_t slot, uint32_t) {
                         {static_cast<uint32_t>(g_pushed_at), static_cast<uint32_t>(g_pushed_at >> 32),
                          1u << 24, (kTrbCmdCompEvt << 10) | (id << 24) | 1u}});
 }
+void flush_erdp(XhciController &) noexcept {}
 bool poll_event(XhciController &, Trb &out) {
     if (g_events.empty() || g_events.front().at > g_now) return false;
     out = g_events.front().trb;

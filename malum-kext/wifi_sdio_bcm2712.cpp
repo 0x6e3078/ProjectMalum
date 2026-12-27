@@ -227,9 +227,13 @@ bool Bcm2712Host::dma_transfer(bool reading, uint32_t argument, uint16_t mode, u
     if (!count) return false;
     /* Ordinary cached memory on both sides: dma_data_ has default caching, data is heap or stack. */
     if (!reading) ram_copy(dma_data_, data, size);
-    cpu_cache_clean_inv(dma_table_, count * sizeof(AdmaDescriptor));
-    cpu_cache_clean_inv(dma_data_, size);
-    host_.wr32(kAdmaTable, static_cast<uint32_t>(dma_table_pa_));
+    cpu_cache_clean(dma_table_, count * sizeof(AdmaDescriptor));
+    if (reading) {
+        cpu_cache_clean_inv(dma_data_, size);
+    } else {
+        cpu_cache_clean(dma_data_, size);
+    }
+    host_.wr32_relaxed(kAdmaTable, static_cast<uint32_t>(dma_table_pa_));
     host_.wr32(kAdmaTable + 4u, static_cast<uint32_t>(dma_table_pa_ >> 32));
     uint32_t r5 = 0;
     if (!command(53, argument, kRespShort | 0x20u, r5, mode | 1u)) return false;

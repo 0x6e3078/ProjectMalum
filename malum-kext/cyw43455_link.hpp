@@ -114,6 +114,9 @@ class ControlLink {
         during_scan_context_ = context;
     }
     Tx send_data(ByteView packet) noexcept;
+    // Zero-extra-copy path: `frame` must hold at least sdpcm_round_block(kStationFrameHead + kStationFrameMax)
+    // bytes with the Ethernet payload already placed at `frame + kStationFrameHead`.
+    Tx send_data_in_place(uint8_t *frame, size_t payload_bytes) noexcept;
     Station station() const noexcept { return station_; }
     bool iovar(uint32_t command, const char *name, uint8_t *data, uint32_t bytes,
                bool allow_short = false) noexcept {
