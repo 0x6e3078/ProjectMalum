@@ -133,7 +133,10 @@ def run(*cmd: str) -> str:
 
 
 def plist(*cmd: str) -> dict:
-    return plistlib.loads(subprocess.run(cmd, check=True, capture_output=True).stdout)
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode:
+        sys.exit(f"{' '.join(cmd)} failed ({r.returncode}):\n{r.stderr.decode(errors='replace')}")
+    return plistlib.loads(r.stdout)
 
 
 def attach(path: Path, *opts: str) -> list[dict]:
@@ -487,13 +490,18 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
 
 
 def copy_cryptex(dmg: Path, dest: Path) -> None:
-    ents = attach(dmg, "-readonly")
+    # Mounting is a step of its own: on a Pi, hdiutil says "no mountable file systems" about the larger one.
+    disk = whole_disk(attach(dmg, "-readonly", "-nomount"))
     try:
-        mnt = next(e["mount-point"] for e in ents if "mount-point" in e)
+        volumes = container_for_store(apfs_partition(disk))["Volumes"]
+        if len(volumes) != 1:
+            sys.exit(f"expected one volume in {dmg}, got {len(volumes)}")
+        dev = "/dev/" + volumes[0]["DeviceIdentifier"]
+        run("diskutil", "mount", "readOnly", dev)
         dest.mkdir(parents=True, exist_ok=True)
-        run("ditto", mnt, str(dest))
+        run("ditto", plist("diskutil", "info", "-plist", dev)["MountPoint"], str(dest))
     finally:
-        detach(whole_disk(ents))
+        detach(disk)
 
 
 def read_public_key(path: Path) -> str:

@@ -573,5 +573,62 @@ class TestInstallTypesBundle(unittest.TestCase):
         shutil.rmtree(self.types_parent() / bni.TYPES_NAME)
 
 
+class TestCopyCryptex(unittest.TestCase):
+    """Apple's two extra system images are opened without mounting them, then mounted, copied and closed."""
+
+    def copied(self, volumes: int = 1, fails: str = "") -> tuple[list[str], str | int | None]:
+        said: list[str] = []
+
+        def plist(*cmd: str) -> dict:
+            said.append(" ".join(cmd))
+            return {
+                "hdiutil attach": {"system-entities": [
+                    {"dev-entry": "/dev/disk11", "content-hint": bni.APFS_CONTAINER_HINT},
+                    {"dev-entry": "/dev/disk11s1"}, {"dev-entry": "/dev/disk10"}]},
+                "diskutil list": {"AllDisksAndPartitions": [{"DeviceIdentifier": "disk10"}]},
+                "diskutil apfs": {"Containers": [
+                    {"PhysicalStores": [{"DeviceIdentifier": "disk0s4"}], "Volumes": [{"DeviceIdentifier": "disk1s1"}]},
+                    {"PhysicalStores": [{"DeviceIdentifier": "disk10"}],
+                     "Volumes": [{"DeviceIdentifier": f"disk11s{i + 1}"} for i in range(volumes)]}]},
+                "diskutil info": {"MountPoint": "/Volumes/System 2"},
+            }[" ".join(cmd[:2])]
+
+        def run(*cmd: str) -> str:
+            said.append(" ".join(cmd))
+            if fails and fails in said[-1]:
+                sys.exit(f"{fails} failed")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bni, "plist", plist), \
+                mock.patch.object(bni, "run", run):
+            self.dest = Path(tmp) / "Cryptexes/OS"
+            try:
+                bni.copy_cryptex(Path("/images/os.dmg"), self.dest)
+            except SystemExit as error:
+                return said, error.code
+        return said, None
+
+    def test_mounts_in_a_step_of_its_own(self) -> None:
+        said, error = self.copied()
+        self.assertIsNone(error)
+        self.assertEqual(said[0], "hdiutil attach -plist -nobrowse -readonly -nomount /images/os.dmg")
+        self.assertEqual([c for c in said if c.split()[1] in ("mount", "/Volumes/System", "detach")],
+                         ["diskutil mount readOnly /dev/disk11s1", f"ditto /Volumes/System 2 {self.dest}",
+                          "hdiutil detach /dev/disk10"])
+
+    def test_always_closes_the_image(self) -> None:
+        for kw, why in (({"fails": "diskutil mount"}, "diskutil mount failed"), ({"fails": "ditto"}, "ditto failed"),
+                        ({"volumes": 0}, "expected one volume"), ({"volumes": 2}, "expected one volume")):
+            with self.subTest(kw):
+                said, error = self.copied(**kw)
+                self.assertIn(why, str(error))
+                self.assertEqual(said[-1], "hdiutil detach /dev/disk10")
+
+    def test_failed_question_says_why(self) -> None:
+        with self.assertRaises(SystemExit) as failed:
+            bni.plist("sh", "-c", "echo no mountable file systems >&2; exit 3")
+        self.assertRegex(str(failed.exception.code), r"failed \(3\):\nno mountable file systems")
+
+
 if __name__ == "__main__":
     unittest.main()
