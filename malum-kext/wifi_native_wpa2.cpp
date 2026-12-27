@@ -403,6 +403,7 @@ void Wpa2Supplicant::reset() noexcept {
     erase_secret(&pending_, sizeof(pending_));
     zero_b(aa_, sizeof(aa_));
     zero_b(spa_, sizeof(spa_));
+    zero_b(message1_replay_, sizeof(message1_replay_));
     zero_b(last_replay_, sizeof(last_replay_));
     zero_b(assoc_rsn_, sizeof(assoc_rsn_));
     assoc_rsn_len_ = 0;
@@ -410,7 +411,8 @@ void Wpa2Supplicant::reset() noexcept {
 
 bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, const uint8_t spa[6],
                              ByteView assoc_ies, uint64_t entropy_seed) noexcept {
-    if (!arm(pmk, peer.bssid, spa, assoc_ies, entropy_seed)) return false;
+    reset();
+    if (!assoc_ies.count || !arm(pmk, peer.bssid, spa, assoc_ies, entropy_seed)) return false;
     sae_ = true;
     peer_rsn_len_ = peer.rsn_bytes;
     peer_rsnxe_len_ = peer.rsnxe_bytes;
@@ -422,7 +424,7 @@ bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, cons
 bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6], ByteView assoc_rsn,
                          uint64_t entropy_seed) noexcept {
     reset();
-    if (!pmk || !aa || !spa || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > sizeof(assoc_rsn_))
+    if (!pmk || !aa || !spa || (!assoc_rsn.bytes && assoc_rsn.count) || assoc_rsn.count > sizeof(assoc_rsn_))
         return false;
     copy_b(pmk_, pmk, 32);
     copy_b(aa_, aa, 6);
@@ -448,6 +450,21 @@ bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8
     erase_secret(h2, sizeof(h2));
     armed_ = true;
     return true;
+}
+
+void Wpa2Supplicant::answer_message1(Result &out) const noexcept {
+    out.reply_len = build_reply(pending_.kck, out.reply, message1_version_, 0x0108u, message1_replay_,
+                                snonce_, {assoc_rsn_, assoc_rsn_len_});
+    out.action = Action::SendM2;
+}
+
+void Wpa2Supplicant::set_assoc_rsn(ByteView assoc_rsn, Result &out) noexcept {
+    out.action = Action::None;
+    if (!needs_assoc_rsn() || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > sizeof(assoc_rsn_))
+        return;
+    copy_b(assoc_rsn_, assoc_rsn.bytes, assoc_rsn.count);
+    assoc_rsn_len_ = assoc_rsn.count;
+    if (have_pending_) answer_message1(out);
 }
 
 void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Result &out) noexcept {
@@ -502,10 +519,9 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
         copy_b(pending_.tk, ptk + 32, 16);
         erase_secret(ptk, sizeof(ptk));
         have_pending_ = true;
-
-        out.reply_len = build_reply(pending_.kck, out.reply, eapol_ver, 0x0108u, replay, snonce_,
-                                    {assoc_rsn_, assoc_rsn_len_});
-        out.action = Action::SendM2;
+        copy_b(message1_replay_, replay, 8);
+        message1_version_ = eapol_ver;
+        if (assoc_rsn_len_) answer_message1(out);
         return;
     }
 

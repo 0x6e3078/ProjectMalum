@@ -68,7 +68,8 @@ struct Firmware {
     Bytes counters; // The answer to "counters". Empty: refused.
     Bytes ies{kRsn, kRsn + sizeof(kRsn)};
     uint8_t ap[6]{kAp[0], kAp[1], kAp[2], kAp[3], kAp[4], kAp[5]}; // Its address.
-    Bytes asked_ies; // What the last association request held. Empty: the WPA3 ones.
+    Bytes asked_ies;           // What the last association request held. Empty: the WPA3 ones.
+    uint32_t answered_ies = 0; // How long the access point's answer to it was.
     std::map<std::string, uint32_t> values;
     uint32_t tries[2]{7, 6}; // The firmware's retry limits, short and long.
     // WPA3: the other end of the exchange, and what goes wrong.
@@ -260,6 +261,7 @@ struct Firmware {
             store_le32(reply.data() + 16, values["extsae_pwe"]);
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info") && !asked_ies.empty()) {
             store_le32(reply.data() + 16, static_cast<uint32_t>(asked_ies.size()));
+            store_le32(reply.data() + 20, answered_ies);
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_req_ies") && !asked_ies.empty()) {
             std::memcpy(reply.data() + 16, asked_ies.data(), asked_ies.size());
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info")) {
@@ -838,6 +840,138 @@ void test_roam(ControlLink &radio) {
     chip.asked_ies.clear();
 }
 
+// Ported from Pectin (github.com/Cosmo/pectin, dbb7979b) by Cosmo; MIT license.
+// The firmware may send other RSN capabilities than it was asked for. Message 2 repeats what it sent.
+constexpr uint8_t kRsnSent[]{48,   20,   1, 0, 0, 0x0f, 0xac, 4,    1, 0,    0,
+                             0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2, 0x0c, 0};
+
+struct KeyFrame {
+    uint8_t bytes[113]{};
+    KeyFrame(uint16_t info, uint8_t replay, uint8_t nonce) {
+        std::memcpy(bytes, kOwn, 6);
+        std::memcpy(bytes + 6, kAp, 6);
+        const uint8_t head[]{0x88, 0x8e, 2, 3, 0, 95, 2, uint8_t(info >> 8), uint8_t(info), 0, 16};
+        std::memcpy(bytes + 12, head, sizeof(head));
+        bytes[30] = replay;
+        std::memset(bytes + 31, nonce, 32);
+    }
+};
+
+using Handshake = Wpa2Supplicant::Action;
+
+Wpa2Supplicant::Result receive(Wpa2Supplicant &wpa2, const KeyFrame &frame) {
+    Wpa2Supplicant::Result res{};
+    wpa2.process_eapol({frame.bytes, sizeof(frame.bytes)}, aes128_decrypt_block, res);
+    return res;
+}
+
+void check_mic(const uint8_t *kck, const uint8_t *frame, size_t bytes, uint8_t *out) {
+    Bytes covered(frame + 14, frame + bytes);
+    std::fill(covered.begin() + 81, covered.begin() + 97, 0);
+    uint8_t mic[20];
+    Wpa2Supplicant::hmac_sha1(kck, 16, covered.data(), covered.size(), mic);
+    std::memcpy(out, mic, 16);
+}
+
+// `res` is message 2: the right element, the counter of the message it answers, and a MIC that fits.
+void check_message2(const Wpa2Supplicant::Result &res, const KeyFrame &message1, ByteView element,
+                    uint8_t (&ptk)[48]) {
+    CHECK(res.action == Handshake::SendM2 && res.reply_len == 113 + element.count);
+    CHECK(res.reply[112] == element.count && !std::memcmp(res.reply + 113, element.bytes, element.count));
+    CHECK(!std::memcmp(res.reply + 23, message1.bytes + 23, 8));
+    uint8_t mic[16];
+    Wpa2Supplicant::derive_ptk(kPmk, kAp, kOwn, message1.bytes + 31, res.reply + 31, ptk);
+    check_mic(ptk, res.reply, res.reply_len, mic);
+    CHECK(!std::memcmp(mic, res.reply + 95, 16));
+}
+
+void test_message2_element(ControlLink &radio) {
+    constexpr ByteView sent{kRsnSent, sizeof(kRsnSent)}, asked{kRsn, sizeof(kRsn)};
+    static Wpa2Supplicant wpa2;
+    uint8_t ptk[48];
+    const auto start = [&] {
+        StationBss bss{};
+        CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+        CHECK(wpa2.arm(kPmk, kAp, kOwn, {}, clock_ns) && wpa2.needs_assoc_rsn());
+    };
+    const auto associate = [&] {
+        chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+        CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
+    };
+    chip.asked_ies = {0, 3, 'P', 'i', '5'};
+    chip.asked_ies.insert(chip.asked_ies.end(), kRsnSent, kRsnSent + sizeof(kRsnSent));
+
+    // Message 1 comes first, twice, and before the firmware reports the association. The last one is answered.
+    start();
+    const KeyFrame first(0x008a, 1, 1), second(0x008a, 2, 2), third(0x008a, 3, 3);
+    CHECK(receive(wpa2, first).action == Handshake::None && receive(wpa2, second).action == Handshake::None);
+    Wpa2Supplicant::Result res{};
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done && res.action == Handshake::None);
+    associate();
+    auto step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && step.changed);
+    check_message2(res, second, sent, ptk);
+    // Message 3 fits the keys that waited, and nothing is read a second time.
+    KeyFrame message3(0x01ca, 3, 2);
+    check_mic(ptk, message3.bytes, sizeof(message3.bytes), message3.bytes + 95);
+    const auto finished = receive(wpa2, message3);
+    CHECK(finished.action == Handshake::InstallPtkGtkAndSendM4 && !std::memcmp(finished.tk, ptk + 32, 16));
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done);
+
+    // Message 1 comes after it. The access point's answer does not fit the buffer, which does not matter.
+    chip.answered_ies = 900;
+    start();
+    associate();
+    res = {};
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && step.changed && res.action == Handshake::None);
+    check_message2(receive(wpa2, first), first, sent, ptk);
+    check_message2(receive(wpa2, third), third, sent, ptk);
+    chip.answered_ies = 0;
+
+    // A new join forgets a message 1 that still waits.
+    start();
+    CHECK(receive(wpa2, first).action == Handshake::None && wpa2.message1_waits());
+    start();
+    associate();
+    CHECK(!wpa2.message1_waits() && confirm_assoc_rsn(wpa2, radio, res).done &&
+          res.action == Handshake::None);
+
+    // Later requests hold what was asked for.
+    chip.asked_ies.assign(kRsn, kRsn + sizeof(kRsn));
+    start();
+    associate();
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && !step.changed);
+    check_message2(receive(wpa2, first), first, asked, ptk);
+
+    // The firmware does not say: what was asked for is the best guess.
+    chip.asked_ies = {0, 0};
+    start();
+    CHECK(receive(wpa2, first).action == Handshake::None);
+    associate();
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && !step.read && !step.changed);
+    check_message2(res, first, asked, ptk);
+
+    // After a roam and with WPA3 the element is known from the start. It stays, and message 1 does not wait.
+    CHECK(wpa2.arm(kPmk, kAp, kOwn, sent, clock_ns) && !confirm_assoc_rsn(wpa2, radio, res).done);
+    check_message2(receive(wpa2, first), first, sent, ptk);
+    StationBss peer{};
+    std::memcpy(peer.bssid, kAp, 6);
+    Bytes sae_ies(kRsnSae, kRsnSae + sizeof(kRsnSae));
+    sae_ies.insert(sae_ies.end(), kRsnxe, kRsnxe + sizeof(kRsnxe));
+    CHECK(!wpa2.arm_sae(kPmk, peer, kOwn, {}, clock_ns) && !wpa2.armed());
+    CHECK(wpa2.arm_sae(kPmk, peer, kOwn, {sae_ies.data(), sae_ies.size()}, clock_ns));
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done);
+    res = receive(wpa2, KeyFrame(0x0088, 1, 1));
+    CHECK(res.action == Handshake::SendM2 && res.reply_len == 113 + sae_ies.size() &&
+          !std::memcmp(res.reply + 113, sae_ies.data(), sae_ies.size()));
+    wpa2.reset();
+    CHECK(!wpa2.needs_assoc_rsn() && radio.disconnect());
+    chip.asked_ies.clear();
+}
+
 // Message 4 leaves before its keys are used, a repeated message 3 is answered the same way, and a key in use is never
 // installed again.
 void test_key_order(ControlLink &radio) {
@@ -958,6 +1092,7 @@ int main() {
     test_link_reports(radio);
     test_join_retries(radio, counters);
     test_wpa2_key(radio);
+    test_message2_element(radio);
     test_key_order(radio);
     test_roam(radio);
     test_wpa3(radio, sae);

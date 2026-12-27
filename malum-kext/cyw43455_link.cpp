@@ -725,7 +725,7 @@ unsigned ControlLink::association_rsn(uint8_t *out, uint8_t *rsnxe, unsigned &rs
         return 0;
     const unsigned req = load_le32(ies);
     const unsigned resp = load_le32(ies + 4);
-    if (!req || req > sizeof(ies) || resp > sizeof(ies)) return 0;
+    if (!req || req > sizeof(ies)) return 0;
     mem_zero(ies, sizeof(ies));
     if (!exchange(kGetIovar, false, "assoc_req_ies", ies, sizeof(ies), true, {}, &returned) || returned < req)
         return 0;

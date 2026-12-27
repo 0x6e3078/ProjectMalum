@@ -259,6 +259,8 @@ void receive_frame(void *context, ByteView frame) noexcept {
             (void)stage_pending_eapol(station.pending_eapol, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
             klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
+        } else if (station.wpa2.message1_waits()) {
+            klog("[MALUM-WIFI-NATIVE] native WPA2 M1 waits for the association request\n");
         } else {
             klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL ignored (info=%02x%02x bytes=%zu)\n",
                  frame.count > 20 ? frame.bytes[19] : 0u, frame.count > 20 ? frame.bytes[20] : 0u,
@@ -606,8 +608,8 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
                 (void)station.radio.disconnect();
             }
         } else if (station.radio.fw_supplicant()) {
-            (void)station.wpa2.arm(secret.bytes, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
-                                   now_usec());
+            // service_wpa2() finds out what the association request really held.
+            (void)station.wpa2.arm(secret.bytes, selected.bssid, active_mac, {}, now_usec());
         }
     }
     erase_secret(&secret, sizeof(secret));
@@ -638,6 +640,19 @@ void service_join(NativeStation &station, ControlLink::Station &prev_state) noex
     station.telemetry_refused = 0;
     kpi_IOLockUnlock(endpoint.lock);
     prev_state = ControlLink::Station::Joining;
+}
+
+void service_wpa2(NativeStation &station) noexcept {
+    if (!station.wpa2.needs_assoc_rsn()) return;
+    Wpa2Supplicant::Result res{};
+    const auto step = confirm_assoc_rsn(station.wpa2, station.radio, res);
+    if (step.done) {
+        const bool waited = res.action == Wpa2Supplicant::Action::SendM2;
+        if (waited) (void)stage_pending_eapol(station.pending_eapol, res);
+        klog("[MALUM-WIFI-NATIVE] WPA2 association request read=%u changed=%u m1_waited=%u\n", step.read,
+             step.changed, waited);
+    }
+    erase_secret(&res, sizeof(res));
 }
 
 void service_sae(NativeStation &station) noexcept {
@@ -1073,6 +1088,7 @@ void worker(void *context) noexcept {
         }
         deliver_received(*station);
         service_sae(*station);
+        service_wpa2(*station);
         flush_pending_eapol(*station);
         service_roam(*station, prev_state);
         service_station_state(*station, prev_state);

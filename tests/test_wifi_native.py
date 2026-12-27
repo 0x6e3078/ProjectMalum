@@ -129,6 +129,7 @@ class TestWifiNative(unittest.TestCase):
                     str(TESTS / "wifi_link_driver.cpp"),
                     str(KEXT / "wifi_native_sae.cpp"),
                     str(KEXT / "wifi_native_sae_join.cpp"),
+                    str(KEXT / "wifi_native_wpa2.cpp"),
                     str(KEXT / "cyw43455_link.cpp"),
                     str(KEXT / "wifi_native_join_worker.cpp"),
                     str(KEXT / "wifi_native_wcl_join.cpp"),

@@ -46,6 +46,7 @@ class Wpa2Supplicant {
     using Aes128DecryptFn = bool (*)(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
 
     void reset() noexcept;
+    // Without `assoc_rsn`, message 1 waits until set_assoc_rsn() tells what the association request held.
     bool arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6], ByteView assoc_rsn,
              uint64_t entropy_seed) noexcept;
     // WPA3: `pmk` comes from SAE, `assoc_ies` are the RSNE and RSNXE of our association request, `peer` holds
@@ -54,8 +55,12 @@ class Wpa2Supplicant {
                  uint64_t entropy_seed) noexcept;
     bool armed() const noexcept { return armed_; }
     bool ptk_installed() const noexcept { return ptk_installed_; }
+    bool needs_assoc_rsn() const noexcept { return armed_ && !assoc_rsn_len_; }
+    bool message1_waits() const noexcept { return needs_assoc_rsn() && have_pending_; }
 
     void process_eapol(ByteView ethernet_frame, Aes128DecryptFn aes_dec, Result &out) noexcept;
+    // Answers a message 1 that waited.
+    void set_assoc_rsn(ByteView assoc_rsn, Result &out) noexcept;
 
     // Crypto primitives exposed for host self-testing.
     static void sha1(const uint8_t *data, size_t len, uint8_t out[20]) noexcept;
@@ -83,6 +88,7 @@ class Wpa2Supplicant {
                        const uint8_t *replay, const uint8_t *nonce, ByteView key_data) const noexcept;
     bool read_group_keys(const uint8_t kek[16], ByteView key_data, Aes128DecryptFn aes_dec, bool message3,
                          Result &out) noexcept;
+    void answer_message1(Result &out) const noexcept;
 
     bool sae_ = false;
     uint8_t peer_ies_[kRsnIeMax + kRsnxeMax]{};
@@ -98,6 +104,8 @@ class Wpa2Supplicant {
     // Anybody can send message 1, so what it leads to waits until a message 3 proves it (802.11 12.7.6.3, TPTK).
     Ptk current_{};
     Ptk pending_{};
+    uint8_t message1_replay_[8]{}; // Of the message 1 that pending_ was made from.
+    uint8_t message1_version_ = 0;
     uint8_t last_replay_[8]{};
     uint8_t assoc_rsn_[kRsnIeMax + kRsnxeMax]{};
     size_t assoc_rsn_len_ = 0;
@@ -236,6 +244,25 @@ EapolStep service_pending_eapol(PendingEapolReply &p, InstalledKey &key, Link &l
          (!p.have_igtk || install_group_key(key, link, p.igtk_index, p.igtk, p.ipn));
     step.installed = ok && (!pairwise || link.authorize());
     return step;
+}
+
+struct AssocRsnStep {
+    bool done, read, changed;
+};
+
+// Ported from Pectin (github.com/Cosmo/pectin, dbb7979b) by Cosmo; MIT license.
+// The access point accepts message 2 only if it repeats the RSN element of the association request bit for bit. In
+// the first request after it starts, the firmware announces other replay counters than it was asked for. So read back
+// what it sent. If it does not say, what was asked for has to do.
+template <typename Link>
+AssocRsnStep confirm_assoc_rsn(Wpa2Supplicant &wpa2, Link &link, Wpa2Supplicant::Result &res) noexcept {
+    if (!wpa2.needs_assoc_rsn() || link.station() != Link::Station::Associated) return {};
+    uint8_t rsn[kRsnIeMax], rsnxe[kRsnxeMax];
+    unsigned rsnxe_bytes = 0;
+    const unsigned bytes = link.association_rsn(rsn, rsnxe, rsnxe_bytes);
+    const ByteView asked = link.last_assoc_rsn();
+    wpa2.set_assoc_rsn(bytes ? ByteView{rsn, bytes} : asked, res);
+    return {true, bytes != 0, bytes && (bytes != asked.count || !same_bytes(rsn, asked.bytes, bytes))};
 }
 
 bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
