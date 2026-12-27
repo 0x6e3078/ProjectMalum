@@ -151,6 +151,15 @@ void test_product_name() {
     check_name(0xd041b2u, "Raspberry Pi (Board 0x1b, Rev 1.2)");
 
     char tiny[16]{};
+    static constexpr uint32_t kColors[][2] = {
+        {0xe04171u, 23u}, {0xe04180u, 24u}, {0xd04190u, 25u}, {0xe04190u, 281u}, {0xe041a0u, 26u}}; // MalumTypes.bundle
+    for (const auto &[revision, expected] : kColors) {
+        uint32_t color[4];
+        CHECK(malum::sysinfo::format_housing_color(revision, color));
+        CHECK(color[0] == 0u && color[1] == 0u && color[2] == 0u && color[3] == expected);
+    }
+    uint32_t unknown[4];
+    CHECK(!malum::sysinfo::format_housing_color(0x000010u, unknown));
     CHECK(!malum::sysinfo::format_product_name(0xd04170u, tiny, sizeof(tiny)));
     CHECK(!malum::sysinfo::format_product_name(0x000010u, tiny, sizeof(tiny))); // old-style rev
 

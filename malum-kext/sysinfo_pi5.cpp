@@ -91,6 +91,12 @@ void publish_cpu_cluster(const IORegistryPlane *plane) noexcept {
     kpi_OSObject_release(reinterpret_cast<OSObject *>(cpus));
 }
 
+void publish_housing_color(IORegistryEntry *chosen) noexcept {
+    uint32_t color[4];
+    if (format_housing_color(mbox::board_revision(), color))
+        set_data(chosen, "housing-color", color, sizeof(color));
+}
+
 void publish_product_name(const IORegistryPlane *dt_plane) noexcept {
     if (!dt_plane) return;
     const uint32_t rev = mbox::board_revision();
@@ -166,6 +172,7 @@ void publish() noexcept {
          dram_vendor ? dram_vendor : (have_mr5 ? "unlisted JEDEC ID" : "readmr unavailable"), ver);
 
     publish_production_status(chosen);
+    publish_housing_color(chosen);
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
     publish_product_name(dt_plane);
 }

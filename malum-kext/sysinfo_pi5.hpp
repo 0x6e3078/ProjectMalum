@@ -124,6 +124,22 @@ inline void append_u32(char *dst, uint32_t cap, uint32_t &pos, uint32_t v) noexc
     dst[pos] = '\0';
 }
 
+/* Both keyboard models share type 0x19. The factory memory field (bits 22:20) distinguishes the 16 GB 500+ from the
+ * 8 GB 500. */
+inline bool is_500_plus(uint32_t rev) noexcept {
+    return ((rev >> 4) & 0xFFu) == 0x19u && ((rev >> 20) & 7u) == 6u;
+}
+
+/* macOS picks the picture in About This Mac by model and colour. The board type stands in for the colour
+ * (MalumTypes.bundle), bit 8 marks the 500+. MobileGestalt reads the last of four words. From Pectin 13973282. */
+inline bool format_housing_color(uint32_t rev, uint32_t (&out)[4]) noexcept {
+    if ((rev & (1u << 23)) == 0u) return false;
+    out[0] = out[1] = out[2] = 0u;
+    out[3] = (rev >> 4) & 0xFFu;
+    if (is_500_plus(rev)) out[3] |= 0x100u;
+    return true;
+}
+
 // About This Mac displays the model and the parenthesized revision separately.
 inline bool format_product_name(uint32_t rev, char *out, uint32_t cap) noexcept {
     if ((rev & (1u << 23)) == 0u || !out || cap < 32u) return false;
@@ -139,13 +155,10 @@ inline bool format_product_name(uint32_t rev, char *out, uint32_t cap) noexcept 
     case 0x18u:
         append_cstr(out, cap, pos, "Raspberry Pi CM5 (eMMC, Rev 1.");
         break;
-    case 0x19u: {
-        // Both keyboard models share type 0x19. The factory memory field
-        // (bits 22:20) distinguishes the 16 GB 500+ from the 8 GB 500.
-        const auto memory = (rev >> 20) & 7u;
-        append_cstr(out, cap, pos, memory == 6u ? "Raspberry Pi 500+ (Rev 1." : "Raspberry Pi 500 (Rev 1.");
+    case 0x19u:
+        append_cstr(out, cap, pos,
+                    is_500_plus(rev) ? "Raspberry Pi 500+ (Rev 1." : "Raspberry Pi 500 (Rev 1.");
         break;
-    }
     case 0x1au:
         append_cstr(out, cap, pos, "Raspberry Pi CM5 (Lite, Rev 1.");
         break;
