@@ -133,6 +133,34 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `fips_mode` | Unset | corecrypto's own flags, passed on by `cc_fips_test`; the integration boot-args set `4`, which skips the userspace self-test. The kext only reads it for `malum_pacrw`. |
 | `malum_devfused` | `0` | At `0`, Malum sets `effective-production-status-ap` in `IODeviceTree:/chosen` to `1`: a Pi 5 is shipping silicon, while the Apple VM device tree says dev-fused prototype, which apps like Geekbench read. `1` keeps the booted value. Geekbench also reads `hw.engineering_sample`; `malum_pack.py` boots XNU with `-engineering_sample_hide_status`, so it reads 0. |
 | `pi5_res` | Unset | Optional `WxH` override for the framebuffer resolution, e.g. `1920x1080` or `1280x720`. |
+| `malum_dvfs_boost_ms` | `350` | Input/activity DVFS boost duration in milliseconds (`0` to `2000`) when `malum_dvfs` is enabled. |
+| `malum_nvme_hmb_mb` | `64` | Caps NVMe Host Memory Buffer allocation in MiB (up to `256`; `0` disables HMB). Alias: `pi5_nvme_hmb_mb`. |
+| `malum_nvme_zeromap` | `1` | Enables zero-map DMA for NVMe I/O buffers. `0` disables zero-map DMA. |
+| `malum_nvme_vptr_cache` | `1` | Enables virtual-to-physical translation caching for NVMe transfers (`0` disables). |
+| `malum_nvme_posted_db` | `1` | Maps NVMe doorbell registers as posted Device-GRE memory (`0` falls back to Device-nGnRnE BAR0). |
+| `malum_nvme_fast_barriers` | `1` | Uses lightweight barriers on the NVMe submission/completion fast path (`0` uses full barriers). |
+| `malum_nvme_fast_4k` | `1` | Enables the 4 KiB single-page fast path in the NVMe driver (`0` disables). |
+| `malum_nvme_dc_ivac` | `0` | Cache-invalidation mode for NVMe reads (`0` to `2`; `2` uses targeted `dc ivac` invalidation). |
+| `malum_nvme_mdts_kb` | `1024` | Caps maximum NVMe data transfer size in KiB (`256` to `2048`). |
+| `malum_nvme_apst` | `0` | `0` disables NVMe Autonomous Power State Transitions for lower latency; `1` keeps the drive default. |
+| `malum_nvme_unmap` | `1` | Enables NVMe Dataset Management (TRIM/UNMAP) support (`0` disables). |
+| `malum_nvme_lowqd_spin_us` | `0` | Low-QD foreground read spin window in microseconds (`0` = early-yield only; non-zero enables predictive adaptive spin). |
+| `malum_nvme_bg_chunk_kb` | `0` | Enables adaptive NVMe background write chunking with the given chunk size in KiB (`0` disables). |
+| `malum_nvme_bg_fg_window` | Default | Foreground activity window size (`1` to `4`) for NVMe adaptive background write chunking. |
+| `malum_nvme_fg_reserve` | Default | Hardware I/O slots reserved for foreground traffic (`0` to `15`) during adaptive background chunking. |
+| `malum_nvme_fg_grace_us` | Default | Foreground grace window in microseconds before background writes resume full throughput. |
+| `malum_nvme_bg_starve_us` | Default | Maximum background write starvation threshold in microseconds (`1000` to `250000`). |
+| `malum_nvme_bg_pace_us` | `0` | Base inter-chunk pacing delay in microseconds for NVMe background writes (`0` disables pacing). |
+| `malum_nvme_bg_credit_kb` | Default | Background write burst credit in KiB when pacing is enabled (`0`, or `256` to `8192`). |
+| `malum_nvme_bg_credit_min_kb` | Default | Minimum background write chunk size in KiB under credit pressure. |
+| `malum_nvme_fg_target_us` | Default | Target foreground read latency in microseconds (`100` to `2000`) for adaptive background pacing. |
+| `malum_nvme_bg_debt_max_us` | Default | Maximum pacing debt cap in microseconds (`malum_nvme_bg_pace_us` to `2000`). |
+| `malum_pcie_aspm` | `0` | `1` allows PCIe Active State Power Management; `0` keeps ASPM disabled for lower NVMe latency. |
+| `malum_pcie_mps` | Auto | Overrides PCIe Max Payload Size in bytes (`128`, `256`, or `512`, clamped to common link capability). |
+| `malum_pcie_exttag` | `1` | Enables PCIe 8-bit Extended Tag Field when supported by the endpoint (`0` disables). |
+| `malum_pcie_mrrs` | Auto | Overrides PCIe Max Read Request Size in bytes (`128` to `4096`, at least `MPS`). |
+| `malum_sync_boot` | `0` | `1` forces synchronous driver initialization during boot instead of overlapping independent stages asynchronously. |
+| `malum_webgpu` | `1` | Hides `kern.hv_vmm_present` from Safari/WebKit GPU and WebContent processes so WebGPU is enabled (`0` disables). |
 
 > [!WARNING]
 > RTC charging needs a compatible rechargeable cell. Check the cell's rated charge voltage first, because the
