@@ -166,9 +166,12 @@ class StopTest(unittest.TestCase):
             while not self.closed.is_set():
                 if select.select([master], [], [], 0.05)[0]:
                     try:
-                        self.text += os.read(master.fileno(), 65536)
-                    except OSError:
+                        data = os.read(master.fileno(), 65536)
+                    except OSError:  # Linux, once the installer has closed its end
                         return
+                    if not data:  # macOS
+                        return
+                    self.text += data
 
     def wait_for(self, name: str) -> None:
         end = time.monotonic() + 30
