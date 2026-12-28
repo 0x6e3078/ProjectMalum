@@ -1,6 +1,7 @@
 /* The order of merged compositor jobs, without a GPU: tests/pi/merge_sequence.h frames run on a
- * recording back end. Every draw is found again in the command lists by its clip window, and two that
- * touch the same memory (one of them writing) must be there in the order they were asked for. */
+ * recording back end. Every draw is found again in the command lists by the clip window that applies
+ * to it (a draw with the same one as the draw before doesn't set it again), and two that touch the same
+ * memory (one of them writing) must be there in the order they were asked for. */
 #include "../pi/merge_sequence.h"
 
 #include "mfv3d_offline.h"
@@ -177,6 +178,59 @@ static uint32_t packet_length(uint8_t op) {
     return 0;
 }
 
+/* the same for a binning list */
+static uint32_t bin_packet_length(uint8_t op) {
+#define P(n)                                                                                                 \
+    case V3D71_##n##_opcode:                                                                                 \
+        return V3D71_##n##_length
+    switch (op) {
+        P(START_TILE_BINNING);
+        P(TILE_BINNING_MODE_CFG);
+        P(NUMBER_OF_LAYERS);
+        P(FLUSH);
+        P(FLUSH_VCD_CACHE);
+        P(VCM_CACHE_SIZE);
+        P(OCCLUSION_QUERY_COUNTER);
+        P(CLIP_WINDOW);
+        P(VIEWPORT_OFFSET);
+        P(CLIPPER_XY_SCALING);
+        P(CLIPPER_Z_SCALE_AND_OFFSET);
+        P(CLIPPER_Z_MIN_MAX_CLIPPING_PLANES);
+        P(CFG_BITS);
+        P(SAMPLE_STATE);
+        P(POINT_SIZE);
+        P(LINE_WIDTH);
+        P(DEPTH_OFFSET);
+        P(DEPTH_BOUNDS_TEST_LIMITS);
+        P(STENCIL_CFG);
+        P(BLEND_ENABLES);
+        P(BLEND_CFG);
+        P(BLEND_CONSTANT_COLOR);
+        P(COLOR_WRITE_MASKS);
+        P(FLAT_SHADE_FLAGS);
+        P(NON_PERSPECTIVE_FLAGS);
+        P(CENTROID_FLAGS);
+        P(ZERO_ALL_FLAT_SHADE_FLAGS);
+        P(ZERO_ALL_NON_PERSPECTIVE_FLAGS);
+        P(ZERO_ALL_CENTROID_FLAGS);
+        P(GL_SHADER_STATE);
+        P(GL_SHADER_STATE_INCLUDING_GS);
+        P(BASE_VERTEX_BASE_INSTANCE);
+        P(INDEX_BUFFER_SETUP);
+        P(VERTEX_ARRAY_PRIMS);
+        P(VERTEX_ARRAY_INSTANCED_PRIMS);
+        P(INDEXED_PRIM_LIST);
+        P(INDEXED_INSTANCED_PRIM_LIST);
+    }
+#undef P
+    return 0;
+}
+
+static bool is_draw(uint8_t op) {
+    return op == V3D71_VERTEX_ARRAY_PRIMS_opcode || op == V3D71_VERTEX_ARRAY_INSTANCED_PRIMS_opcode ||
+           op == V3D71_INDEXED_PRIM_LIST_opcode || op == V3D71_INDEXED_INSTANCED_PRIM_LIST_opcode;
+}
+
 static uint32_t word(const uint8_t *p) {
     uint32_t v;
     memcpy(&v, p, sizeof(v));
@@ -295,10 +349,14 @@ static bool submit_cl(void *ctx, const struct mf_submit_cl *s) {
     const struct mf_bo *bo = bo_at(s->bcl_start);
     const uint8_t *p = bo ? (const uint8_t *)bo->map + (s->bcl_start - bo->offset) : NULL;
     const uint32_t n = s->bcl_end - s->bcl_start;
-    for (uint32_t i = 0; p && i + 9 <= n; i++) {
-        uint16_t c[4];
-        if (p[i] != 107) continue; /* CLIP_WINDOW: left, bottom, width, height */
-        memcpy(c, p + i + 1, sizeof(c));
+    uint16_t c[4] = {0}; /* the clip window: left, bottom, width, height */
+    for (uint32_t i = 0, len; p && i < n; i += len) {
+        if (!(len = bin_packet_length(p[i]))) {
+            FAIL("binning list: opcode %u", p[i]);
+            break;
+        }
+        if (p[i] == V3D71_CLIP_WINDOW_opcode) memcpy(c, p + i + 1, sizeof(c));
+        if (!is_draw(p[i])) continue;
         for (unsigned tag = 0; tag < g_scene.nop; tag++) {
             const struct ms_op *op = &g_scene.op[tag];
             if (op->dst < 0 || op->clear || g_done[tag] || seen[tag] || op->x0 != c[0] || op->y0 != c[1] ||
