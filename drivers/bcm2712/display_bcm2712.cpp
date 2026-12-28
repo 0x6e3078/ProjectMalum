@@ -221,7 +221,9 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
 /* The displays that surfaces were swapped to. Never held while something waits. */
 IOLock *g_swaps_lock = nullptr;
 bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays too */
-bool g_hdr = true;         /* malum_hdr=2: SDR also on displays that show HDR */
+/* malum_hdr=1. Where a resolution lists SDR and HDR10, macOS takes HDR10 by itself, and none of its settings
+ * turn it off again (issue #69). */
+bool g_hdr = false;
 SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
