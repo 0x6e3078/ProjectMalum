@@ -143,6 +143,14 @@ and the fallback under QEMU.
 
 The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7) by Cosmo.
 
+## Loads with pointer authentication
+
+`LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and
+data between the code could match. So each one is replaced when it traps for the first time (`ldraa_site_rewrite()`), by the `LDR` or `LDUR` that
+does the same without the authentication (`ldraa_plain()`). Offsets that do not fit into those stay emulated on every
+execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
+time of SuperTuxKart with OpenGL.
+
 ## Preserving the userspace corecrypto self-test on 26B131
 
 With the original `cc_fips_test` on an SD install, rewriting instructions in `libcorecrypto.dylib` changes

@@ -519,6 +519,29 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
 /* The caller supplies the aligned 16 KiB direct-map alias containing the fault.
  * FNV-1a over bytes inside __text even on the two partial pages. A match only
  * vetoes writes to this page, regardless of the fault offset or dyld slide. */
+/* LDRAA/LDRAB (1111_1000_0M1S_iiii_iiii_iW10_nnnn_tttt) as the plain load that does the same without FEAT_PAuth: 1 and the
+ * instruction, or 0 when the offset does not fit into one. With write-back that is LDR Xt, [Xn, #imm]!, else LDR
+ * Xt, [Xn, #imm] or LDUR. Not part of tier1_rewrite_word(): the pattern is 8 bits wide, too few to look for in a whole page
+ * that may hold data as well. */
+static inline int ldraa_plain(uint32_t w, uint32_t *out) {
+    if ((w & 0xff200400u) != 0xf8200400u) return 0;
+    const uint32_t rt = w & 31u, rn = (w >> 5) & 31u;
+    int32_t offset = (int32_t)(((w >> 13) & 0x200u) | ((w >> 12) & 0x1ffu));
+    if (offset & 0x200) offset -= 0x400;
+    offset *= 8;
+    const uint32_t unscaled = ((uint32_t)offset & 0x1ffu) << 12, registers = rn << 5 | rt;
+    if (w & (1u << 11)) {
+        if (offset < -256 || offset > 255 || (rn == rt && rn != 31u)) return 0;
+        *out = 0xf8400c00u | unscaled | registers;
+    } else if (offset >= 0) {
+        *out = 0xf9400000u | (uint32_t)(offset / 8) << 10 | registers;
+    } else {
+        if (offset < -256) return 0;
+        *out = 0xf8400000u | unscaled | registers;
+    }
+    return 1;
+}
+
 static inline int corecrypto_page(const volatile uint32_t *page) {
     const volatile uint8_t *sample = (const volatile uint8_t *)page + CORECRYPTO_SAMPLE_OFFSET;
     uint64_t hash = 0xcbf29ce484222325ULL;
@@ -541,6 +564,11 @@ static inline int arm64e_page(const volatile uint32_t *page) {
             return 1;
     }
     return 0;
+}
+
+/* The dyld shared cache of arm64 programs (XNU: SHARED_REGION_BASE_ARM64, _SIZE_ARM64), where only Apple's libraries are */
+static inline int in_shared_region(uint64_t pc) {
+    return pc - 0x180000000ULL < 0x100000000ULL;
 }
 
 /* Must the page around a trapped word stay as it is? A rewrite changes the copy of the file in memory that every
