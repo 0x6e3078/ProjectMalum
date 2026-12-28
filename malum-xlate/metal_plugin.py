@@ -21,7 +21,7 @@ from pathlib import Path
 
 NAME = "MalumV3DMetal.bundle"
 # malum-metal/release_plugin.py builds the bundle and writes the three pins. Set the tag in the URL by hand.
-URL = "https://github.com/Cam396/ProjectMalum/releases/download/v0.3.4/MalumV3DMetal.bundle.tar.gz"
+URL = "https://github.com/Cam396/ProjectMalum/releases/download/v0.3.5/MalumV3DMetal.bundle.tar.gz"
 BYTES = 19128184
 SHA256 = "5333e362ab602c0dc439b792d5e7d93579c9d359e118a0fa05ec097d18cb2c49"
 CDHASHES = ("7381f7cb8f252b32ce6af74f9fdecc7938f7ca9d", "9bf8c1cee9343d64ac6e88f499c862d4148ea79a")  # arm64, arm64e

@@ -122,9 +122,9 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 ## Install
 
-**One command on a Mac. That's the whole setup.**
+**One command on a Mac or a Linux computer. That's the whole setup.**
 
-1. Open Terminal on a Mac and paste this:
+1. Open Terminal on a Mac (Apple silicon or Intel) or on Linux and paste this:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
@@ -139,9 +139,12 @@ It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB downl
 from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
+**Intel Macs and Linux are the newest part.** An image made only on Linux reached the desktop on our Pi. On an Intel
+laptop that runs macOS (not one of Apple's) the installer made a complete image, but we haven't started a Pi from that one yet.
+
 No Xcode, no Homebrew. macOS comes straight from Apple: there are no macOS files and no Apple binaries in this repo.
 
-You need a Mac (Apple silicon or Intel) with about 100 GB free or a Linux computer with Debian 13 or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
+You need a Mac with about 100 GB free or a Linux computer with Debian 13, Raspberry Pi OS from October 2025, or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
 

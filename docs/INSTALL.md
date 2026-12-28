@@ -178,8 +178,10 @@ On the Mac:
   then started from that card alone and reached the desktop. Its NVMe drive has Malum on it too, so we switched that off
   in software first ([why](STATUS.md#known-problems)).
 - Apple silicon or an Intel processor. Everything for the Pi is compiled for the Pi's processor, so the steps are the
-  same on both; an Intel Mac only gets its own copy of the small program that groups System and Data. **Nobody has
-  tried a real Intel Mac yet.** If its built-in card slot isn't offered, use a USB card reader.
+  same on both; an Intel Mac only gets its own copy of the small program that groups System and Data. On an Intel
+  laptop with macOS 26.7.3 (not one of Apple's) the installer ran completely, onto a disk image. **No Pi has started from
+  an image made on Intel yet, and nobody has tried one of Apple's Intel Macs.** If its built-in card slot isn't offered,
+  use a USB card reader.
 - About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
   30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
@@ -545,7 +547,7 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 ## Not covered or not tried
 
-- Starting a Pi from a drive that a real Mac built and wrote, or from a card or drive written on Linux. (An image made on Linux
+- Starting a Pi from a drive that a real Mac built and wrote, from an image made on an Intel Mac, or from a card or drive written on Linux. (An image made on Linux
   has started, with the kernel coming over the network.)
 - Starting from a USB stick or USB SSD, and from an NVMe drive alone. In our tests the kernel came over the network and
   macOS from the drive ([what we know](STATUS.md#nvme)).

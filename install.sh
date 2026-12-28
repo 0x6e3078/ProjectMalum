@@ -82,7 +82,7 @@ check_mac() {
         stop "Please run this as yourself, without sudo. It asks for your password when it needs it."
     fi
     if ! apple_silicon; then
-        say "This Mac has an Intel processor. Malum isn't tested on one yet, so this may stop somewhere."
+        say "This Mac has an Intel processor. Malum is new on these: one Intel laptop has made a complete image so far."
         say "Please tell us how it goes: https://github.com/Cam396/ProjectMalum/issues"
     fi
     # The first run needs about 96 GB. With options, or when something is there already, malum-install knows better.
