@@ -79,7 +79,7 @@ On Linux, build a base image on a Mac first, then copy it and its `.json` manife
 gzip -1 -k ~/malum-base.img          # optional; the installer unpacks .gz and .xz
 
 # on Linux
-./malum-install doctor --base-image ~/malum-base.img.gz
+./malum-install doctor --base-image ~/malum-base.img.gz --boot-from-base
 ./malum-install list-drives
 ./malum-install --base-image ~/malum-base.img.gz --disk sdb --boot-from-base
 ```
@@ -369,9 +369,9 @@ stay. Without a target, `--clean` (or `malum-install clean`) cleans and stops. I
 Run `doctor` first, then the install with `--json --non-interactive`:
 
 ```bash
-./malum-install doctor --json --base-image base.img.gz
-./malum-install --json --non-interactive --base-image base.img.gz --disk sdb --dry-run
-./malum-install --json --non-interactive --base-image base.img.gz --disk sdb --confirm-erase sdb
+./malum-install doctor --json --base-image base.img.gz --boot-from-base
+./malum-install --json --non-interactive --base-image base.img.gz --disk sdb --boot-from-base --dry-run
+./malum-install --json --non-interactive --base-image base.img.gz --disk sdb --boot-from-base --confirm-erase sdb
 ```
 
 - `--non-interactive` never prompts. It's implied by `--json` and when stdin isn't a terminal. A

@@ -234,7 +234,6 @@ patch's context lines do not change the result. Summary:
 | `arm64/docs/hfsprogs-host-source.patch` | `APSL-2.0` |
 | `patches/efi-native-nvram-20261025.patch` | `BSD-2-Clause-Patent` |
 | `patches/efiloader-vmware.patch` | `BSD-2-Clause-Patent AND MIT` |
-| `patches/recovery-disk-root.patch` (Apple `rc.cdrom` from Catalina recovery media; upstream terms not yet verified) | `LicenseRef-Apple-rc-cdrom-unverified` |
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |

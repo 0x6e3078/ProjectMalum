@@ -69,13 +69,6 @@ precedence = "override"
 SPDX-FileCopyrightText = ["TianoCore EDK2 contributors", "2026 ravynOS Project", "2026 cam396"]
 SPDX-License-Identifier = "BSD-2-Clause-Patent AND MIT"
 
-# Apple rc.cdrom from Catalina recovery media; upstream licence not yet verified.
-[[annotations]]
-path = "patches/recovery-disk-root.patch"
-precedence = "override"
-SPDX-FileCopyrightText = ["Apple Inc.", "2026 cam396"]
-SPDX-License-Identifier = "LicenseRef-Apple-rc-cdrom-unverified"
-
 # Patches to this lab's own code (RavynMacPolicyProbe kext, tools/, arm64/tools/): MIT.
 # The two host-source placeholders are empty files.
 [[annotations]]

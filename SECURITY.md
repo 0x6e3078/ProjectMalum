@@ -21,6 +21,16 @@ Known gaps:
    an isolated local bench network. They aren't authenticated well enough to face an untrusted one.
 4. Destructive storage operations. Any SD/NVMe flashing tool must make you pick the target explicitly, check
    that it's the right device, and run preflight checks first.
+5. Code signing. AMFI still checks a program's signature when it starts. Three things around it are changed:
+   - `cs_validate_page` never marks a changed code page as tainted. We rewrite instructions in place, and that would fail the
+     check. It also hides any other change to those pages.
+   - The launch constraints in the trust cache are cleared, so system programs can be started from places Apple doesn't allow.
+   - Rosetta's translated files no longer need a trust cache entry in `supplementalVnodeCheckSignature`. They still need
+     AMFI's own local signature ([docs/ROSETTA.md](docs/ROSETTA.md)).
+6. Keychain and saved passwords. A Pi has no Secure Enclave and no hardware key. The AES step of the key store
+   (`malum-xlate/hw_crypt.S`) uses one fixed key that's the same in every install and public in this repo, and the xART
+   seeds are kept in memory only, with an all-zero key. Nothing ties the keychain to your board: somebody with a copy of the drive only has
+   your password left to guess.
 
 ## Reporting a vulnerability
 

@@ -84,7 +84,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Xcode | Write a SwiftUI app, press Run, and it runs. |
 | iPhone Simulator | Boots iOS 27.3 and runs apps. It takes its time, and many of its background services have to be off. |
 | Metal apps | SpriteKit and SceneKit draw. Other apps are hit and miss, and Weather still crashes. |
-| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Google Maps' controls don't always appear. |
+| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Videos with sound need [HDMI sound turned on](docs/STATUS.md#known-problems). Google Maps' controls don't always appear. |
 | Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
 | Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
 | Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
@@ -93,7 +93,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
-| Storage | macOS starts from an SD card or an NVMe drive. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
+| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone isn't tested yet. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
 | Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
@@ -137,7 +137,7 @@ It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB downl
 from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
-No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
+No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple: there are no macOS files and no Apple binaries in this repo.
 
 You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
 
@@ -190,9 +190,12 @@ A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693).
   crypto library.
 - **Missing:** pointer authentication, which the Pi's processor doesn't have, and separate GPU memory for each program.
   They all share one address space.
-- **Still on:** Apple's code signing check (AMFI).
+- **Partly on:** Apple's code signing check (AMFI). It still checks the signature of a program when it starts. It no
+  longer notices code that's changed in memory afterwards, and two smaller checks are looser.
+- **Same for everyone:** the key that stands in for the Secure Enclave, which a Pi doesn't have. It's in our source code, so
+  don't count on the keychain to protect a password.
 
-[SECURITY.md](SECURITY.md) and [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) say exactly what is off and why.
+[SECURITY.md](SECURITY.md) and [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) say what is off and why.
 
 ## Malum and Pectin
 
