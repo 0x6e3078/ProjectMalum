@@ -600,6 +600,14 @@ void ring_wrap(Trb *ring, uint64_t ring_dma, uint32_t &enq, uint8_t &pcs) noexce
     lnk.p0 = static_cast<uint32_t>(ring_dma & 0xFFFFFFFFULL);
     lnk.p1 = static_cast<uint32_t>(ring_dma >> 32);
     lnk.status = 0u;
+    /* The skipped slots get this lap's cycle bit. Otherwise they keep the one from two laps back, which is also
+     * the next lap's, and the controller would run them again as soon as it got past enq. */
+    for (uint32_t i = enq + 1u; i < kRingTrbs; ++i) {
+        ring[i].p0 = 0u;
+        ring[i].p1 = 0u;
+        ring[i].status = 0u;
+        ring[i].ctrl = pcs & 1u;
+    }
     __asm__ volatile("dsb st" ::: "memory");
     lnk.ctrl = (kTrbLink << 10) | (1u << 1) /* Toggle Cycle */ | (pcs & 1u);
     enq = 0u;
