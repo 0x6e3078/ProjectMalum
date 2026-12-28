@@ -221,9 +221,11 @@ class Resume:
         part = self.path.with_name(self.path.name + ".part")
         with part.open("w") as f:
             json.dump(self.data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        part.replace(self.path)
+        keep(part, self.path)
+
+    def start(self, target: str) -> None:
+        """Nothing is finished on this target yet."""
+        self.data = {"target": target}
 
     def forget(self) -> None:
         self.data = {"target": self.data["target"]}

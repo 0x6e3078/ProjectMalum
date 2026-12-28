@@ -50,6 +50,8 @@ CRYPTEXES = (("Cryptex1,SystemOS", "OS"), ("Cryptex1,AppOS", "App"))  # and thei
 TEMPLATE = "System/Library/Templates/Data"
 VERSION_PLIST = "System/Library/CoreServices/SystemVersion.plist"
 USER_TEMPLATE = "System/Library/User Template/Non_localized"
+MARK, MARK_AT = b"Malum run ", 34 * gpt.SECTOR  # see new_mark()
+PROBE_AT = 128 << 20  # in BOOT, where nothing is yet
 
 
 def partitions(size: int) -> list:
@@ -157,6 +159,38 @@ def write_isc(file, isc: dict) -> None:
     writer.read_back()
 
 
+def mark_of(file) -> str | None:
+    """What new_mark() put on this drive."""
+    data = os.pread(file.fileno(), gpt.SECTOR, MARK_AT)
+    return data[len(MARK):len(MARK) + 16].hex() if data.startswith(MARK) else None
+
+
+def new_mark(file) -> str:
+    """A number that tells this drive from every other one, so that only its own note counts for it. It lies between
+    the partition table and BOOT, where nothing else is, and stays when the old partition table goes."""
+    mark = os.urandom(16)
+    aw.write_all(file.fileno(), (MARK + mark).ljust(gpt.SECTOR, b"\0"), MARK_AT)
+    ipsw_stream.drop_cache(file.fileno())
+    if mark_of(file) != mark.hex():
+        raise media.MediaError("the drive doesn't keep what is written to it. Please use another one", events.WRITE)
+    return mark.hex()
+
+
+def check_size(file, size: int) -> None:
+    """Forged cards and sticks say they're bigger than they are, and put what is behind their end over their start.
+
+    They count in powers of two, so a write at each power of two would come back at the first place."""
+    behind = [PROBE_AT + (1 << n) for n in range(30, 60) if PROBE_AT + (1 << n) + BLOCK <= size]
+    places = {at: os.urandom(16) * (BLOCK // 16) for at in (PROBE_AT, *behind, size // BLOCK * BLOCK - 32 * BLOCK)}
+    for at, data in places.items():
+        aw.write_all(file.fileno(), data, at)
+    ipsw_stream.drop_cache(file.fileno())
+    for at, data in places.items():
+        if os.pread(file.fileno(), BLOCK, at) != data:
+            raise media.MediaError("this drive is smaller than it says, so it would lose what is written to it. It's "
+                                   "probably a forgery. Please use another one", events.WRITE)
+
+
 def clear_tables(file, size: int) -> None:
     aw.write_all(file.fileno(), bytes(install_drive.HEAD), 0)
     aw.write_all(file.fileno(), bytes(install_drive.TAIL), size - install_drive.TAIL)
@@ -172,6 +206,9 @@ def build(file, size: int, ipsw, boot_files: dict, options: dict, receipt: dict,
     if apfs["last_lba"] + compose.ALIGN < isc["first_lba"]:
         rep.warning("write", f"macOS gets {span(apfs)[1] * BLOCK / 1e12:.1f} TB of this drive; the rest stays empty")
     clear_tables(file, size)
+    if not resume.data.get("target") or resume.data["target"] != mark_of(file):
+        check_size(file, size)
+        resume.start(new_mark(file))
     media.STEP = "macos"
     rep.start("macos", "Getting macOS from Apple and writing it")
     places = write_images(ipsw, file, span(apfs)[0], resume)
@@ -202,22 +239,22 @@ def build(file, size: int, ipsw, boot_files: dict, options: dict, receipt: dict,
 
 @contextlib.contextmanager
 def target(spec: dict):
-    """(open file, size, its identity for Resume) of the image file or drive in spec."""
+    """(open file, size) of the image file or drive in spec."""
     if spec.get("out"):
         path = Path(spec["out"])
         with path.open("r+b" if path.exists() else "x+b") as file:
             file.truncate(spec["size"])
-            yield file, spec["size"], f"{path} {os.fstat(file.fileno()).st_ino} {spec['size']}"
+            yield file, spec["size"]
         return
     drive = spec["drive"]
     with install_drive.opened(drive["name"], drive["size"], drive["fingerprint"],
                               [Path(p) for p in spec["protect"]]) as fd, open(fd, "r+b", closefd=False) as file:
-        yield file, drive["size"], f"{drive['name']} {drive['fingerprint']} {drive['size']}"
+        yield file, drive["size"]
 
 
 def run(spec: dict) -> dict:
-    with target(spec) as (file, size, identity):
-        resume = ipsw_stream.Resume(Path(spec["resume"]), identity)
+    with target(spec) as (file, size):
+        resume = ipsw_stream.Resume(Path(spec["resume"]), mark_of(file) or "")
         boot = Path(spec["boot_dir"])
         files = {p.name: p.read_bytes() for p in sorted(boot.iterdir())}
         with ipsw_stream.Ipsw(Path(spec["ipsw"]) if spec.get("ipsw") else None) as ipsw:
