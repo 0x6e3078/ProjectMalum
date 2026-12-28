@@ -15,6 +15,7 @@ import io
 import json
 import os
 import queue
+import ssl
 import struct
 import threading
 import time
@@ -96,7 +97,10 @@ class Remote(io.RawIOBase):
                     raise MediaError(f"{self.url}: HTTP {error.code}") from None
                 reason = f"HTTP {error.code}"
             except (OSError, urllib.error.URLError, ValueError) as error:  # ValueError: http.client on a cut chunk
-                reason = str(getattr(error, "reason", error)) or type(error).__name__
+                cause = getattr(error, "reason", error)
+                reason = str(cause) or type(error).__name__
+                if isinstance(cause, ssl.SSLCertVerificationError):  # goes on by itself once the clock was set
+                    reason = f"no safe connection. Is this computer's clock right? It says {time.strftime('%d %B %Y')}"
             self._hang_up()
             if time.monotonic() - started > self.patience:
                 raise MediaError(f"the download stopped, and there was no connection for "
@@ -241,18 +245,20 @@ class Sink:
             raise MediaError(f"writing failed: {self.error}", events.WRITE)
 
 
-def _open_archive(ipsw: Ipsw, key: str, tries: int = 5) -> aea.Archive:
+def _open_archive(ipsw: Ipsw, key: str) -> aea.Archive:
     size = ipsw.info(key).file_size
     head = ipsw.reader(key, 0)(min(size, 1 << 16))
-    for attempt in range(tries):
+    started, pause = time.monotonic(), 1
+    while True:
         try:
             return aea.Archive(head, media.aea_key(head), size)
         except OSError as error:  # the key is on another server of Apple's
-            if attempt == tries - 1:
+            if time.monotonic() - started > PATIENCE:
                 raise MediaError(f"the key for {ipsw.info(key).filename} couldn't be fetched ({error}). Run the same "
                                  "command to resume") from None
-            time.sleep(2 ** attempt)
-    raise AssertionError
+            events.CURRENT.info(media.STEP, f"No answer from Apple's key server ({error}), trying again in {pause} s")
+        time.sleep(pause)
+        pause = min(2 * pause, 30)
 
 
 def image_size(ipsw: Ipsw, key: str) -> int:
