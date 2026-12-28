@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_tree  # noqa: E402,F401
 
 import build_nvme_image as bni  # noqa: E402
+import macos_account  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey jeff@macmini"
 
@@ -319,6 +320,66 @@ class TestStoppedBuild(unittest.TestCase):
                     mock.patch.object(os, "chown") as chown, self.assertRaises(Stop):
                 bni.main()
             chown.assert_called_once_with(top / "tools", 501, 20)
+
+
+class TestUmask(unittest.TestCase):
+    """The caller's umask must not decide who can read the volumes."""
+
+    def modes(self, umask: int) -> dict:
+        """Runs main() under umask, with the steps that fill the volumes on folders; returns {path: mode}."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            data, system, preboot = top / "Data", top / "System", top / "Preboot"
+            db = data / "private/var/db/dslocal/nodes/Default"
+            template = system / "System/Library/User Template/Non_localized"
+            version = system / "System/Library/CoreServices/SystemVersion.plist"
+            for folder in (db / "users", db / "groups", template, version.parent, preboot):
+                folder.mkdir(parents=True)
+            (db / "users").chmod(0o700)  # as in Apple's template
+            for group in ("admin", "staff"):
+                (db / "groups" / f"{group}.plist").write_bytes(plistlib.dumps({"users": ["root"]}))
+            version.write_bytes(plistlib.dumps({"ProductVersion": "27.2.1", "ProductBuildVersion": "26B131"}))
+            account, login = top / "account.plist", top / "kcpassword"
+            macos_account.write_private(account, plistlib.dumps(macos_account.record("cam", "secret")))
+            macos_account.write_private(login, macos_account.kcpassword("secret"))
+            before = set(top.rglob("*"))
+
+            def build(made: list) -> None:
+                bni.provision_data(data, KEY, None)
+                macos_account.install(data, system, account, login, KEY)
+                for name in ("OS", "App"):
+                    bni.copy_cryptex(Path("/images/x.dmg"), preboot / "Cryptexes" / name)
+
+            old = os.umask(umask)
+            try:
+                with mock.patch.object(bni, "build", build), mock.patch("os.lchown"), \
+                        mock.patch.object(bni, "attach"), mock.patch.object(bni, "detach"), \
+                        mock.patch.object(bni, "whole_disk"), mock.patch.object(bni, "apfs_partition"), \
+                        mock.patch.object(bni, "container_for_store",
+                                          return_value={"Volumes": [{"DeviceIdentifier": "disk11s1"}]}), \
+                        mock.patch.object(bni, "plist", return_value={"MountPoint": "/Volumes/x"}), \
+                        mock.patch.object(bni, "run"):
+                    bni.main()
+            finally:
+                os.umask(old)
+            return {str(p.relative_to(top)): p.stat().st_mode & 0o777 for p in set(top.rglob("*")) - before}
+
+    def test_a_strict_umask_changes_nothing(self) -> None:
+        strict = self.modes(0o077)
+        self.assertEqual(strict, self.modes(0o022))
+        for folder in ("Preboot/Cryptexes", "Preboot/Cryptexes/OS", "Preboot/Cryptexes/App",
+                       "Data/Library/Application Support/com.apple.wallpaper", "Data/Library/LaunchDaemons"):
+            self.assertEqual(strict[folder], 0o755, folder)
+
+    def test_secrets_stay_with_their_owner(self) -> None:
+        modes = self.modes(0o077)
+        for path, mode in (("Data/private/var/db/dslocal/nodes/Default/users/cam.plist", 0o600),
+                           ("Data/private/etc/kcpassword", 0o600),
+                           ("Data/private/var/root/.ssh", 0o700),
+                           ("Data/private/var/root/.ssh/authorized_keys", 0o600),
+                           ("Data/Users/cam/.ssh", 0o700),
+                           ("Data/Users/cam/.ssh/authorized_keys", 0o600)):
+            self.assertEqual(modes[path], mode, path)
 
 
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")

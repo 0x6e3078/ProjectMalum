@@ -111,6 +111,8 @@ def load_record(path: Path) -> dict:
 
 def _root_file(path: Path, data: bytes, mode: int, owner: tuple[int, int] = (0, 0)) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(path, Path):
+        path.touch(mode=mode)  # a secret is private before it's written, not only after chmod
     path.write_bytes(data)
     set_owner(path, *owner)
     path.chmod(mode)

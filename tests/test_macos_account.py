@@ -101,6 +101,19 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(login, {"SHOWFULLNAME": True})
         self.assertFalse((self.data / "private/etc/kcpassword").exists())
 
+    def test_secrets_are_private_before_they_are_written(self) -> None:
+        modes = {}
+        write = Path.write_bytes
+
+        def write_bytes(path: Path, data: bytes) -> int:
+            modes[path.name] = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+            return write(path, data)
+
+        self.addCleanup(os.umask, os.umask(0o022))
+        with mock.patch.object(Path, "write_bytes", write_bytes):
+            self.install(kcpassword_file=self.kc)
+        self.assertEqual((modes["cam.plist"], modes["kcpassword"]), (0o600, 0o600))
+
     def test_setup_assistant_has_nothing_left_to_show(self) -> None:
         self.install()
         path = self.data / "Users/cam/Library/Preferences/com.apple.SetupAssistant.plist"

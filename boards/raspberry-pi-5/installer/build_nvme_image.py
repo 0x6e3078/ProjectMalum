@@ -559,6 +559,9 @@ def to_caller(*paths: Path) -> None:
 
 
 def main() -> None:
+    # Folders made on the volumes must open for every user: with umask 077, only root could read the dyld cache.
+    # Files with secrets set their own mode, and mkfile makes the image 0600 under any umask.
+    os.umask(0o022)
     made = []
     try:
         build(made)
