@@ -353,7 +353,6 @@ class TestComposeRuns(Contract):
             sys.path.insert(0, {str(Path(mi.__file__).parent)!r})
             import build_nvme_image as b
             b.handle_stops()
-            print("[NVME-IMG] ready", flush=True)
             try:
                 print("[NVME-IMG] ready", flush=True)
                 time.sleep(30)
