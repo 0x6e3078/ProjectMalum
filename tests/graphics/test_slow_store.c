@@ -184,11 +184,14 @@ static struct mf_perf_counters perf(void)
    return c;
 }
 
+static const char *const kernels[] = { "grid", "group", "nominal", "index" };
+/* The store also holds each kernel as it is before it's compiled for one group size. Those aren't counted as stored. */
+enum { translated = sizeof(kernels) / sizeof(kernels[0]) };
+
 /* Every kernel in groups of three sizes. */
 static void dispatch_all(void)
 {
-   static const char *const kernels[] = { "grid", "group", "nominal", "index" };
-   for (unsigned k = 0; k < 4; ++k) {
+   for (unsigned k = 0; k < translated; ++k) {
       char err[512] = "";
       struct mfcs_pipeline *p =
          mfcs_pipeline_create(module, module_size, kernels[k], NULL, err, sizeof(err));
@@ -263,7 +266,7 @@ static void check_missing(const char *path, unsigned built)
    set_stuck(false);
    mf_shader_cache_flush(&g_dev);
    count_in(path, &entries, &unfinished);
-   CHECK(entries == built && !unfinished && mkdirs == 1 && !missed && perf().stored == built);
+   CHECK(entries == built + translated && !unfinished && mkdirs == 1 && !missed && perf().stored == built);
    CHECK(lstat(path, &st) == 0 && (st.st_mode & 0777) == 0700);
 }
 
@@ -282,7 +285,7 @@ static void check_removed(const char *path)
    mf_air_cache_write(&g_dev, after, "after", 5);
    mf_shader_cache_flush(&g_dev);
    count_in(path, &entries, &unfinished);
-   CHECK(entries == 1 && !unfinished && mkdirs == 1);
+   CHECK(entries == 1 + translated && !unfinished && mkdirs == 1);
    void *back = mf_air_cache_read(&g_dev, after, &n);
    CHECK(back && n == 5 && !memcmp(back, "after", 5));
    free(back);
@@ -335,7 +338,7 @@ static void check_two(const char *self, const char *path, unsigned built)
    }
    unsigned entries, unfinished;
    count_in(path, &entries, &unfinished);
-   CHECK(entries == built && !unfinished);
+   CHECK(entries == built + translated && !unfinished);
    for (unsigned i = 0; i < 2; ++i) close(ready[i]), close(go[i]);
    remove_store(path);
 }
@@ -397,7 +400,7 @@ int main(int argc, char **argv)
    set_stuck(false);
    mf_shader_cache_flush(&g_dev);
    count_files(&entries, &unfinished);
-   CHECK(entries == built && unfinished == 1 && perf().stored == built);
+   CHECK(entries == built + translated && unfinished == 1 && perf().stored == built);
 
    /* what this process stored it finds again */
    uint8_t digest[32] = { 0, 1 };
