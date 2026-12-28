@@ -509,11 +509,19 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
         return false;
     }
     struct mf_zs_target *t = &ps->zs[stencil];
+#ifdef MALUM_MALI_COMPUTE
+    if (stencil)
+        mf_surface_init_raster(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
+                               combined ? pitch : a->pitch, MF_FORMAT_S8);
+    else
+        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, ps->zs_fmt);
+#else
     if (stencil)
         mf_surface_init_uif(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
                             MF_FORMAT_S8);
     else
         mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
+#endif
     t->load = a->load == 1;
     t->store = a->store != 0;
     t->layer_stride = a->layer_stride;
@@ -1039,9 +1047,10 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
 struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
     err[0] = 0;
 #ifdef MALUM_MALI_COMPUTE
-    (void)d;
-    snprintf(err, err_size, "V3D 3D render pass unavailable on Mali-G610 compute backend");
-    return NULL;
+    if (d->samples > 1 || d->layers > 1) {
+        snprintf(err, err_size, "Mali-G610 3D render pass requires single-sampled non-layered attachments");
+        return NULL;
+    }
 #endif
     if (!g_ok) {
         snprintf(err, err_size, "GPU back end not initialised");
@@ -1093,7 +1102,11 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
             goto fail;
         }
         const uint32_t cpp = mf_format_cpp(f);
+#ifdef MALUM_MALI_COMPUTE
+        if (a->pitch % cpp || a->offset % cpp || a->pitch < sf * a->width * cpp) {
+#else
         if (a->pitch % 16 || a->offset % 16 || a->pitch < sf * a->width * cpp) {
+#endif
             snprintf(err, err_size,
                      "colour attachment %u is misaligned for the tile buffer (offset %u, pitch %u)", i,
                      a->offset, a->pitch);

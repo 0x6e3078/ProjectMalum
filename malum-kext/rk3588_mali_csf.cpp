@@ -248,10 +248,16 @@ uint64_t g_active_as1_l0_pa = 0ULL;
 uint32_t g_as1_pt_dirty = 0u;
 ClientAsEntry *g_client_as = nullptr;
 MmioRegion g_gpu_mmio{};
+volatile GlbInputIface *g_glb_in = nullptr;
+const volatile GlbOutputIface *g_glb_out = nullptr;
+volatile CsgInputIface *g_csg0_in = nullptr;
 const volatile CsgOutputIface *g_csg0_out = nullptr;
+volatile CsInputIface *g_cs0_in = nullptr;
 const volatile CsOutputIface *g_cs0_out = nullptr;
 volatile RingbufInputIface *g_rb_in = nullptr;
 const volatile RingbufOutputIface *g_rb_out = nullptr;
+uint64_t g_shader_present = 0ULL;
+uint64_t g_tiler_present = 0ULL;
 IOLock *g_cs0_lock = nullptr;
 uint64_t g_ring_insert = 0ULL;
 uint64_t g_sync_seq = 0ULL;
@@ -324,6 +330,15 @@ bool wait_sync_seq_locked(uint64_t target_seq, uint32_t timeout_us, uint32_t &ou
             out_elapsed_us = (dt <= 0xFFFFFFFFULL) ? static_cast<uint32_t>(dt) : 0xFFFFFFFFu;
             return true;
         }
+        /* Fail fast if hardware reported an AS1 page fault (bit 1) or CS0 fatal error so recovery runs immediately.
+         * Note: on Mali-G610 (arch 10.8) silicon, enable_as(0/1) sets MMU_INT_RAWSTAT bits 16/17 (0x30000) with
+         * AS1_FAULTSTATUS=0, so bits 16..31 must NOT be treated as an AS1 fault trigger. */
+        if ((g_gpu_mmio.rd32(kMmuIntRawstat) & (1u << 1)) != 0u ||
+            (g_cs0_out && nc_rd32(&g_cs0_out->fatal) != 0u)) {
+            const uint64_t dt = now_us() - t0;
+            out_elapsed_us = (dt <= 0xFFFFFFFFULL) ? static_cast<uint32_t>(dt) : 0xFFFFFFFFu;
+            return false;
+        }
         const uint64_t dt = now_us() - t0;
         if (dt >= timeout_us || waited_fallback >= timeout_us) {
             out_elapsed_us = timeout_us;
@@ -332,6 +347,127 @@ bool wait_sync_seq_locked(uint64_t target_seq, uint32_t timeout_us, uint32_t &ou
         kpi_IODelay(20u);
         waited_fallback += 20u;
     }
+}
+
+bool flush_gpu_caches_locked() noexcept {
+    g_gpu_mmio.wr32(kGpuIntClear, kGpuIrqCleanCachesCompleted);
+    g_gpu_mmio.wr32(kGpuCmd, kGpuCmdCleanInvCaches);
+    for (uint32_t i = 0u; i < 10000u; ++i) {
+        if ((g_gpu_mmio.rd32(kGpuIntRawstat) & kGpuIrqCleanCachesCompleted) != 0u) return true;
+        kpi_IODelay(10u);
+    }
+    return false;
+}
+
+bool wait_as1_idle_locked() noexcept {
+    for (uint32_t i = 0u; i < 10000u; ++i) {
+        if ((g_gpu_mmio.rd32(mmu_as_reg(1u, kAsStatus)) & kAsStatusActive) == 0u) return true;
+        kpi_IODelay(10u);
+    }
+    return false;
+}
+
+/* Recover CS0/CSG0/AS1 after an AS1 MMU fault or CS0 timeout without stalling other GPU clients.
+ * Caller holds g_cs0_lock. Follows Panthor (GPL-2.0 or MIT) fault recovery: unmap AS1 + GPU
+ * L2/LSC cache flush so stalled transactions abort, terminate CSG0, clear AS1 fault IRQ,
+ * reprogram AS1 + cache flush, reset CS0 ring pointers, and restart CS0+CSG0 cleanly. */
+bool recover_cs0_after_fault_locked() noexcept {
+    if (!g_gpu_mmio.valid() || !g_glb_in || !g_glb_out || !g_csg0_in || !g_csg0_out || !g_cs0_in || !g_cs0_out ||
+        !g_rb_in || !g_rb_out || !g_as1_l0_pa) {
+        return false;
+    }
+
+    /* 1. Unmap AS1 (ADRMODE_UNMAPPED=1) + UPDATE + L2/LSC cache flush so stalled cores unblock. */
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabLo), 0u);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabHi), 0u);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsMemattrLo), 0u);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsMemattrHi), 0u);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranscfgLo), 1u /* ADRMODE_UNMAPPED */);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranscfgHi), 0u);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsCommand), kAsCmdUpdate);
+    const bool unmap_ok = wait_as1_idle_locked();
+    const bool flush1_ok = flush_gpu_caches_locked();
+
+    /* 2. Terminate CSG0 while preserving non-state request toggle bits, then stop CS0. */
+    nc_wr32(&g_csg0_in->req, nc_rd32(&g_csg0_in->req) & ~kCsgStateMask /* CSG_STATE_TERMINATE */);
+    nc_wr32(&g_glb_in->doorbell_req, nc_rd32(&g_glb_out->doorbell_ack) ^ 1u);
+    __asm__ volatile("dsb sy" ::: "memory");
+    ring_glb_doorbell();
+
+    bool terminated = false;
+    for (uint32_t i = 0u; i < 5000u; ++i) {
+        if ((nc_rd32(&g_csg0_out->ack) & kCsgStateMask) == 0u) {
+            terminated = true;
+            break;
+        }
+        kpi_IODelay(100u);
+    }
+    nc_wr32(&g_cs0_in->req, nc_rd32(&g_cs0_in->req) & ~kCsStateMask /* CS_STATE_STOP */);
+
+    /* 3. Clear AS1 fault IRQ after terminate, then reprogram boot AS1 + flush GPU caches. */
+    g_gpu_mmio.wr32(kMmuIntClear, 1u << 1);
+    const uint64_t transcfg = make_as_transcfg_aarch64_4k(g_as1_va_bits, false);
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabLo), static_cast<uint32_t>(g_as1_l0_pa & 0xFFFFFFFFULL));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabHi), static_cast<uint32_t>(g_as1_l0_pa >> 32));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsMemattrLo), static_cast<uint32_t>(kAsMemattrNonCoherent & 0xFFFFFFFFULL));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsMemattrHi), static_cast<uint32_t>(kAsMemattrNonCoherent >> 32));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranscfgLo), static_cast<uint32_t>(transcfg & 0xFFFFFFFFULL));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranscfgHi), static_cast<uint32_t>(transcfg >> 32));
+    g_gpu_mmio.wr32(mmu_as_reg(1u, kAsCommand), kAsCmdUpdate);
+    const bool as1_ok = wait_as1_idle_locked();
+    const bool flush2_ok = as1_ok && flush_gpu_caches_locked();
+    if (!as1_ok || !flush2_ok) {
+        klog("[RK3588-MALI] CS0 fault recovery failed (unmap=%u f1=%u term=%u as1=%u f2=%u)\n", unmap_ok ? 1u : 0u,
+             flush1_ok ? 1u : 0u, terminated ? 1u : 0u, as1_ok ? 1u : 0u, flush2_ok ? 1u : 0u);
+        return false;
+    }
+    g_active_as1_l0_pa = g_as1_l0_pa;
+    __atomic_store_n(&g_as1_pt_dirty, 0u, __ATOMIC_RELEASE);
+
+    /* 3. Reset CS0 ring pointers and sync counter baseline, then restart CS0 + CSG0. */
+    g_ring_insert = 0ULL;
+    nc_wr64(&g_rb_in->insert_lo, &g_rb_in->insert_hi, 0ULL);
+    nc_wr64(&g_rb_in->extract_lo, &g_rb_in->extract_hi, 0ULL);
+
+    nc_wr64(&g_cs0_in->ringbuf_base_lo, &g_cs0_in->ringbuf_base_hi, kGpuCs0RingVa);
+    nc_wr32(&g_cs0_in->ringbuf_size, kGpuCs0RingBytes);
+    nc_wr64(&g_cs0_in->ringbuf_input_lo, &g_cs0_in->ringbuf_input_hi, kMcuCs0InputVa);
+    nc_wr64(&g_cs0_in->ringbuf_output_lo, &g_cs0_in->ringbuf_output_hi, kMcuCs0OutputVa);
+    nc_wr32(&g_cs0_in->config, make_cs_config(0u, 1u));
+    nc_wr32(&g_cs0_in->ack_irq_mask, 0xFFFFFFFFu);
+    nc_wr32(&g_cs0_in->req, kCsStateStart | kCsIdleSyncWait | kCsIdleEmpty | kCsExtractEvent);
+
+    const uint32_t core_count = popcount64(g_shader_present);
+    nc_wr64(&g_csg0_in->allow_compute_lo, &g_csg0_in->allow_compute_hi, g_shader_present);
+    nc_wr64(&g_csg0_in->allow_fragment_lo, &g_csg0_in->allow_fragment_hi, g_shader_present);
+    nc_wr32(&g_csg0_in->allow_other, static_cast<uint32_t>(g_tiler_present & 0xFFFFFFFFULL));
+    nc_wr32(&g_csg0_in->endpoint_req, make_csg_ep_req(core_count, core_count, 1u, 0u));
+    nc_wr32(&g_csg0_in->config, 1u);
+    nc_wr64(&g_csg0_in->suspend_buf_lo, &g_csg0_in->suspend_buf_hi, kMcuCsg0SuspendVa);
+    nc_wr64(&g_csg0_in->protm_suspend_buf_lo, &g_csg0_in->protm_suspend_buf_hi, 0ULL);
+    nc_wr32(&g_csg0_in->ack_irq_mask, 0xFFFFFFFFu);
+    nc_wr32(&g_csg0_in->doorbell_req, nc_rd32(&g_csg0_out->doorbell_ack) ^ 1u);
+
+    const uint32_t csg0_ack0 = nc_rd32(&g_csg0_out->ack);
+    const uint32_t csg0_req = kCsgStateStart | ((csg0_ack0 ^ kCsgEndpointConfig) & kCsgEndpointConfig);
+    nc_wr32(&g_csg0_in->req, csg0_req);
+    nc_wr32(&g_glb_in->doorbell_req, nc_rd32(&g_glb_out->doorbell_ack) ^ 1u);
+    ring_glb_doorbell();
+
+    bool restarted = false;
+    for (uint32_t i = 0u; i < 3000u; ++i) {
+        const uint32_t g_ack = nc_rd32(&g_csg0_out->ack);
+        const uint32_t s_ack = nc_rd32(&g_cs0_out->ack);
+        if ((g_ack & kCsgStateMask) == kCsgStateStart && ((g_ack ^ csg0_req) & kCsgEndpointConfig) == 0u &&
+            (s_ack & kCsStateMask) == kCsStateStart) {
+            restarted = true;
+            break;
+        }
+        kpi_IODelay(100u);
+    }
+    klog("[RK3588-MALI] CS0/AS1 fault recovery %s (term=%u restarted=%u)\n", restarted ? "OK" : "FAILED",
+         terminated ? 1u : 0u, restarted ? 1u : 0u);
+    return restarted;
 }
 
 ClientAsEntry *find_client_as(uintptr_t owner) noexcept {
@@ -498,6 +634,7 @@ bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t c
         pos += 8u;
     }
 
+    g_gpu_mmio.wr32(kMmuIntClear, 1u << 1);
     const uint64_t target_seq = g_sync_seq + 1ULL;
     const uint64_t next_insert = g_ring_insert + total_bytes;
 
@@ -521,6 +658,9 @@ bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t c
         klog("[RK3588-MALI] CS0 submit timeout/fault (seq=%llu, cmds=%u, timeout=%uus)\n",
              static_cast<unsigned long long>(target_seq), cmd_count, timeout_us);
         log_cs_diag(g_gpu_mmio, g_csg0_out, g_cs0_out, g_rb_out);
+        if (!recover_cs0_after_fault_locked()) {
+            g_csf_ready = false;
+        }
     }
 
     if (g_cs0_lock) kpi_IOLockUnlock(g_cs0_lock);
@@ -683,10 +823,16 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
 
     /* Persist live CS0 state by value so g_gpu_mmio outlives rk3588_mali::bring_up(). */
     g_gpu_mmio = gpu;
+    g_glb_in = glb_in;
+    g_glb_out = glb_out;
+    g_csg0_in = csg0_in;
     g_csg0_out = csg0_out;
+    g_cs0_in = cs0_in;
     g_cs0_out = cs0_out;
     g_rb_in = rb_in;
     g_rb_out = rb_out;
+    g_shader_present = info.shader_present;
+    g_tiler_present = info.tiler_present;
     g_ring_insert = 0ULL;
     g_sync_seq = 0ULL;
     g_csf_ready = true;

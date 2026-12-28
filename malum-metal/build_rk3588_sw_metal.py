@@ -193,42 +193,51 @@ def main() -> None:
         )
 
     cxx = subprocess.check_output(["xcrun", "-f", "clang++"], text=True).strip()
-    subprocess.run(
-        [
-            cxx,
-            "-arch",
-            "arm64",
-            "-mmacosx-version-min=15.0",
-            "-mcpu=cortex-a76",
-            "-isysroot",
-            sdk,
-            "-O2",
-            "-std=c++20",
-            "-fno-stack-protector",
-            "-fno-rtti",
-            "-fno-exceptions",
-            "-Wall",
-            "-Wextra",
-            "-Wno-c99-designator",
-            "-Wno-missing-field-initializers",
-            "-Wno-missing-designated-field-initializers",
-            "-Wno-unused-parameter",
-            "-D_GNU_SOURCE",
-            *mesa_common_defs,
-            "-I",
-            str(base.GRAPHICS / "mali"),
-            "-I",
-            str(base.GRAPHICS / "v3d"),
-            "-I",
-            str(base.PROJECT / "malum-air2v3d/runtime"),
-            *pan_sys_flags,
-            "-c",
-            str(base.GRAPHICS / "mali" / "mfcs_mali.cpp"),
-            "-o",
-            str(mfcs_mali_obj),
-        ],
-        check=True,
-    )
+    mfrp_fmt_obj = WORK / "mfrp_mali_formats.arm64.o"
+    mfrp_compile_obj = WORK / "mfrp_mali_compile.arm64.o"
+    mfrp_rt_obj = WORK / "mfrp_mali.arm64.o"
+    for cpp_src, cpp_obj in [
+        (base.GRAPHICS / "mali" / "mfcs_mali.cpp", mfcs_mali_obj),
+        (base.GRAPHICS / "mali" / "mfrp_mali_formats.cpp", mfrp_fmt_obj),
+        (base.GRAPHICS / "mali" / "mfrp_mali_compile.cpp", mfrp_compile_obj),
+        (base.GRAPHICS / "mali" / "mfrp_mali.cpp", mfrp_rt_obj),
+    ]:
+        subprocess.run(
+            [
+                cxx,
+                "-arch",
+                "arm64",
+                "-mmacosx-version-min=15.0",
+                "-mcpu=cortex-a76",
+                "-isysroot",
+                sdk,
+                "-O2",
+                "-std=c++20",
+                "-fno-stack-protector",
+                "-fno-rtti",
+                "-fno-exceptions",
+                "-Wall",
+                "-Wextra",
+                "-Wno-c99-designator",
+                "-Wno-missing-field-initializers",
+                "-Wno-missing-designated-field-initializers",
+                "-Wno-unused-parameter",
+                "-D_GNU_SOURCE",
+                *mesa_common_defs,
+                "-I",
+                str(base.GRAPHICS / "mali"),
+                "-I",
+                str(base.GRAPHICS / "v3d"),
+                "-I",
+                str(base.PROJECT / "malum-air2v3d/runtime"),
+                *pan_sys_flags,
+                "-c",
+                str(cpp_src),
+                "-o",
+                str(cpp_obj),
+            ],
+            check=True,
+        )
 
     subprocess.run(
         [
@@ -329,7 +338,16 @@ def main() -> None:
     ]
     mfcs_libs = air_objs + ["-L" + llvm_libdir] + base.MFCS_LLVM_LIST.read_text().split()
     link_libs = (
-        [str(mfws_mali_obj), str(mfws_mali_fx_obj), str(mfcs_mali_obj), str(mfcs_rt_obj), str(pan_only_lib)]
+        [
+            str(mfws_mali_obj),
+            str(mfws_mali_fx_obj),
+            str(mfcs_mali_obj),
+            str(mfrp_fmt_obj),
+            str(mfrp_compile_obj),
+            str(mfrp_rt_obj),
+            str(mfcs_rt_obj),
+            str(pan_only_lib),
+        ]
         + mfcs_libs
         + [str(p) for p in base.MFWS_LIBS]
         + [str(tbd / name) for name in base.TBDS]

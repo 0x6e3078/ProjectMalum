@@ -857,7 +857,9 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
     rp_scan_textures(p->fs.tmpl, &p->fs.tex_mask, &p->fs.smp_mask);
     rp_scan_buffer_bounds(p->vs.tmpl, &p->vs.ptr_ok_mask, p->vs.ptr);
     rp_scan_buffer_bounds(p->fs.tmpl, &p->fs.ptr_ok_mask, p->fs.ptr);
+#ifndef MALUM_MALI_COMPUTE
     rp_scan_tmu(p->fs.tmpl, &p->fs.tmu_tex_mask, &p->fs.tmu_smp_mask, p->fs.tmu_tex_smp);
+#endif
     char own_why[1024];
     p->fs_instrs = rp_count_instrs(p->fs.tmpl);
     p->fs.own_pixel_mask = rp_scan_own_pixel(p->fs.tmpl, own_why, sizeof(own_why));
@@ -897,9 +899,11 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
 struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, char *err, size_t err_size) {
     err[0] = 0;
 #ifdef MALUM_MALI_COMPUTE
-    (void)d;
-    snprintf(err, err_size, "V3D 3D render pipeline unavailable on Mali-G610 compute backend");
-    return NULL;
+    if (d->sample_count > 1) {
+        snprintf(err, err_size, "%u samples per pixel: Mali-G610 3D pipeline currently supports 1x",
+                 d->sample_count);
+        return NULL;
+    }
 #endif
     if (!g_ok) {
         snprintf(err, err_size, "GPU back end not initialised");

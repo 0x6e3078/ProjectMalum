@@ -18,6 +18,7 @@
 #include "../../malum-kext/rk3588_mali_uapi.h"
 #include "mfcs.h"
 #include "mfcs_mali_hooks.h"
+#include "mfrp_mali_internal.h"
 #include "mfv3d.h"
 
 #include "compiler/glsl_types.h"
@@ -220,7 +221,7 @@ const struct mf_backend_ops k_mali_ops = {
     .bo_alloc_ex = mali_ops_bo_alloc_ex,
     .bo_free = mali_ops_bo_free,
     .bo_sync = mali_ops_bo_sync,
-    .submit_cl = nullptr,
+    .submit_cl = mf_mali_submit_cl,
     .submit_tfu = nullptr,
     .submit_csd = nullptr,
     .wait_idle = mali_ops_wait_idle,
@@ -795,6 +796,30 @@ void mf_mali_compute_destroy(struct mf_device *dev, struct mf_compute_pipeline *
     memset(p, 0, sizeof(*p));
 }
 
-uint64_t mf_mali_last_job_us(void) { return g_cs.last_job_us; }
+uint64_t mf_mali_last_job_us(void) {
+    const uint64_t r = mf_mali_last_render_us();
+    return r ? r : g_cs.last_job_us;
+}
+
+uint32_t mf_mali_get_conn(void) { return g_cs.ready ? g_cs.conn : 0u; }
+
+uint32_t mf_mali_get_core_id_range(void) { return g_cs.core_id_range ? g_cs.core_id_range : 19u; }
+
+bool mf_mali_bo_alloc_raw(uint32_t conn, uint64_t bytes, uint32_t flags, bool need_map, Mali3dBo *out) {
+    MaliCsBo bo{};
+    if (!mali_bo_alloc(conn, bytes, flags, need_map, &bo)) return false;
+    out->handle = bo.handle;
+    out->gpu_va = bo.gpu_va;
+    out->cpu = bo.cpu;
+    out->size = bo.size;
+    return true;
+}
+
+void mf_mali_bo_free_raw(uint32_t conn, Mali3dBo *bo) {
+    if (!bo || !bo->handle) return;
+    MaliCsBo tmp = {bo->handle, bo->gpu_va, bo->cpu, bo->size};
+    mali_bo_free(conn, &tmp);
+    memset(bo, 0, sizeof(*bo));
+}
 
 } // extern "C"

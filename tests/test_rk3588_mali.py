@@ -622,6 +622,10 @@ void mfws_flush(void) {}
 int mfcs_init_backend(const struct mf_backend_ops *ops, void *backend) {
     (void)ops; (void)backend; return 1;
 }
+bool mf_mali_submit_cl(void *ctx, const struct mf_submit_cl *sub) {
+    (void)ctx; (void)sub; return false;
+}
+uint64_t mf_mali_last_render_us(void) { return 0ULL; }
 }
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL line %d\n", __LINE__); return __LINE__; } } while (0)
 
@@ -725,20 +729,244 @@ int main() {
             )
             subprocess.run([str(exe)], env=_clean_env(), check=True)
 
-    def test_mfrp_disabled_on_mali_compute_backend(self) -> None:
-        # Regression: enabling mfcs_init() on Mali-G610 must NOT activate V3D's
-        # mfrp 3D render pipeline (whose NULL V3D devinfo crashed WindowServer
-        # in v3d_choose_tile_size and rp_compile_worker -> air_path).
+    def test_mfrp_mali_3d_contract_and_descriptors(self) -> None:
+        # WindowServer keeps its dedicated Valhall compositor (mfws_mali), while application
+        # Metal 3D pipelines route through mfrp_mali (!gIsWindowServer && mfcs_init(conn)).
         metal_src = "".join(
             p.read_text(encoding="utf-8") for p in sorted((ROOT / "malum-metal/plugin").glob("*.inc"))
         )
-        self.assertIn("#define mfrp_backend_available(conn) (0)", metal_src)
+        self.assertIn("#define mfrp_backend_available(conn) (!gIsWindowServer && mfcs_init(conn))", metal_src)
         self.assertEqual(metal_src.count("mfrp_backend_available(gDev.conn)"), 4)
         mfcs_src = "".join(
             p.read_text(encoding="utf-8") for p in sorted((ROOT / "malum-air2v3d/runtime/mfcs").glob("*.inc"))
         )
-        self.assertIn("V3D 3D render pipeline unavailable on Mali-G610 compute backend", mfcs_src)
-        self.assertIn("V3D 3D render pass unavailable on Mali-G610 compute backend", mfcs_src)
+        self.assertIn("mf_mali_render_compile(", mfcs_src)
+        self.assertIn("Mali-G610 3D pipeline currently supports 1x", mfcs_src)
+
+        # Verify pure C/C++ Mali 3D descriptor encoders in Debug and Release (no Mesa needed).
+        cpp_src = r"""
+#include "mali_3d_desc.h"
+#define CHECK(cond) do { if (!(cond)) return __LINE__; } while (0)
+
+int main() {
+    uint32_t spd[8] = {};
+    mali_pack_spd(spd, MALI_STAGE_VERTEX, 0x40001000ULL, mali_preload_r48_63(0x1800000000000000ULL), 0u, false);
+    CHECK((spd[0] & 0xFFu) == (8u | (3u << 4)));
+    CHECK(spd[1] == 0x1800u);
+    CHECK(spd[2] == 0x40001000u && spd[3] == 0u);
+
+    // DCD0 must NEVER set bit 6 (Allow Primitive Reorder) and MUST set bit 23 (Scissor to BBox).
+    const uint32_t dcd0_blend = mali_pack_dcd0(MALI_PIXEL_KILL_FORCE_EARLY, MALI_PIXEL_KILL_FORCE_EARLY,
+                                               false, false, false, true);
+    CHECK((dcd0_blend & (1u << 6)) == 0u);
+    CHECK((dcd0_blend & (1u << 23)) != 0u);
+    CHECK((dcd0_blend & 3u) == 2u); // allow_fpk=0, allow_to_be_killed=1
+    CHECK((dcd0_blend & (1u << 18)) != 0u); // cull_back
+
+    const uint32_t dcd0_op = mali_pack_dcd0(MALI_PIXEL_KILL_FORCE_EARLY, MALI_PIXEL_KILL_FORCE_EARLY,
+                                            true, true, true, false);
+    CHECK((dcd0_op & 3u) == 3u && (dcd0_op & (1u << 16)) != 0u && (dcd0_op & (1u << 17)) != 0u);
+
+    // Tiler hierarchy mask bounds (16x16 -> 1 level, 128x128 -> 4 levels, 1920x1080 -> 8 levels).
+    CHECK(mali_tiler_hierarchy_mask(16u, 16u) == 0x1u);
+    CHECK(mali_tiler_hierarchy_mask(128u, 128u) == 0xFu);
+    CHECK(mali_tiler_hierarchy_mask(1920u, 1080u) == 0xFFu);
+
+    // Depth/Stencil descriptor with 2-sided stencil & depth bias.
+    MaliDepthStencilParams zsp = {};
+    zsp.depth_func = MALI_FUNC_LESS;
+    zsp.depth_write = true;
+    zsp.depth_cull = true;
+    zsp.stencil_enable = true;
+    zsp.front_func = MALI_FUNC_EQUAL;
+    zsp.front_dpass = MALI_STENCIL_REPLACE;
+    zsp.front_ref = 0x5Au;
+    uint32_t zsd[8] = {};
+    mali_pack_depth_stencil_full(zsd, &zsp);
+    CHECK((zsd[0] & 0xFu) == MALI_DESC_DEPTH_STENCIL);
+    CHECK((zsd[0] & (1u << 31)) != 0u);
+    CHECK(((zsd[4] >> 29) & 7u) == MALI_FUNC_LESS);
+    CHECK((zsd[4] & (1u << 27)) != 0u);
+    CHECK((zsd[2] & 0xFFu) == 0x5Au);
+
+    // Verified v10.xml pixel format constants.
+    CHECK(MALI_PIXFMT_R11F_G11F_B10F == 89u);
+    CHECK(MALI_PIXFMT_R16F == 199u && MALI_PIXFMT_RG16F == 207u && MALI_PIXFMT_RGBA16F == 223u);
+    CHECK(MALI_PIXFMT_RGBA8_TB == 237u && MALI_PIXFMT_RGB10_A2_TB == 238u);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_mali_3d_desc.cpp"
+            src.write_text(cpp_src)
+            for tag, flags in (("debug", ["-O0", "-g"]), ("release", ["-O2", "-DNDEBUG"])):
+                exe = Path(td) / f"test_mali_3d_desc_{tag}"
+                subprocess.run(
+                    [
+                        "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags,
+                        f"-I{ROOT / 'malum-metal/mali'}", str(src), "-o", str(exe),
+                    ],
+                    env=_clean_env(),
+                    check=True,
+                )
+                subprocess.run([str(exe)], env=_clean_env(), check=True)
+
+    def test_mfrp_mali_3d_compiler_nir_to_valhall(self) -> None:
+        mali_out = ROOT / "build/graphics/out-mali"
+        pan_lib = mali_out / "lib/libmalum_panfrost.a"
+        if not pan_lib.is_file() or not (mali_out / "panfrost.flags").is_file():
+            self.skipTest("build/graphics/out-mali/lib/libmalum_panfrost.a not built")
+
+        cpp_src = r"""
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "compiler/glsl_types.h"
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+#include "mfrp_mali_internal.h"
+extern "C" {
+#include "panfrost/compiler/pan_compiler.h"
+void mfws_log(const char *fmt, ...) { (void)fmt; }
+uint32_t mf_mali_get_conn(void) { return 0u; }
+uint32_t mf_mali_get_core_id_range(void) { return 19u; }
+bool mf_mali_bo_alloc_raw(uint32_t, uint64_t, uint32_t, bool, Mali3dBo *) { return false; }
+void mf_mali_bo_free_raw(uint32_t, Mali3dBo *) {}
+}
+#define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL line %d\n", __LINE__); return __LINE__; } } while (0)
+
+int main() {
+    glsl_type_singleton_init_or_ref();
+    const nir_shader_compiler_options *vs_opts = pan_get_nir_shader_compiler_options(10, MESA_SHADER_VERTEX, false);
+    const nir_shader_compiler_options *fs_opts = pan_get_nir_shader_compiler_options(10, MESA_SHADER_FRAGMENT, false);
+
+    // 1. Format & clear-color & blend encoder checks
+    {
+        const Mali3dRtFmtInfo bgra = mali_3d_rt_fmt_info(MF_FORMAT_BGRA8_UNORM);
+        CHECK(bgra.supported && bgra.cpp == 4u && bgra.swizzle == MALI_SWIZZLE_BGRA && !bgra.srgb);
+        const Mali3dRtFmtInfo f16 = mali_3d_rt_fmt_info(MF_FORMAT_RGBA16F);
+        CHECK(f16.supported && f16.cpp == 8u && f16.is_float && !f16.is_raw);
+        const Mali3dRtFmtInfo u32 = mali_3d_rt_fmt_info(MF_FORMAT_R32_UINT);
+        CHECK(u32.supported && u32.cpp == 4u && u32.is_raw && u32.is_int);
+
+        const double clr[4] = {1.0, 0.5, 0.0, 1.0};
+        uint32_t cw[4] = {};
+        mali_3d_pack_clear_color(MF_FORMAT_BGRA8_UNORM, clr, cw);
+        CHECK(cw[0] == 0xFF0080FFu);
+
+        // Source-over premultiplied (ONE, INV_SRC_ALPHA, ADD) -> A=SRC, B=DEST, C=SRC_ALPHA, inv_c=1
+        const uint32_t fn = mali_3d_pack_v3d_blend_chan(0u, 1u, 7u, false);
+        CHECK((fn & 3u) == MALI_BLEND_A_SRC);
+        CHECK(((fn >> 4) & 3u) == MALI_BLEND_B_DEST);
+        CHECK(((fn >> 8) & 7u) == MALI_BLEND_C_SRC_ALPHA);
+        CHECK(((fn >> 11) & 1u) == 1u);
+
+        // Regression: FBD with on-chip Depth32Float (store==DontCare) must keep z_write_enable=0
+        // and has_zs_crc_ext=0 while preserving z_internal_fmt=D32 and z_clear=1.0f.
+        MaliFbdParams fbdp = {};
+        fbdp.width = 256u; fbdp.height = 256u;
+        fbdp.bound_max_x = 255u; fbdp.bound_max_y = 255u;
+        fbdp.effective_tile_px = 256u; fbdp.rt_count = 1u; fbdp.color_buf_alloc_B = 1024u;
+        fbdp.has_zs_crc_ext = false; fbdp.z_write_enable = false; fbdp.s_write_enable = false;
+        fbdp.z_internal_fmt = MALI_Z_INT_D32; fbdp.z_clear = 1.0f;
+        uint32_t fbd[32] = {};
+        mali_pack_fbd(fbd, &fbdp);
+        CHECK(((fbd[12] >> 16) & 3u) == MALI_Z_INT_D32);
+        CHECK((fbd[12] & (1u << 18)) == 0u);
+        CHECK((fbd[12] & (1u << 21)) == 0u);
+        CHECK(fbd[13] == 0x3F800000u);
+        CHECK(fbd[14] == 0u && fbd[15] == 0u);
+    }
+
+    // 2. Compile VS ([[stage_in]] float2 pos + ubyte4_norm color + UBO 0) + FS (varying + framebuffer fetch)
+    {
+        nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, vs_opts, "test_3d_vs");
+        nir_variable *in_pos = nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec2_type(), "in_pos");
+        in_pos->data.location = VERT_ATTRIB_GENERIC0;
+        nir_variable *in_col = nir_variable_create(vb.shader, nir_var_shader_in, glsl_vec4_type(), "in_col");
+        in_col->data.location = VERT_ATTRIB_GENERIC1;
+        nir_variable *out_pos = nir_variable_create(vb.shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+        out_pos->data.location = VARYING_SLOT_POS;
+        nir_variable *out_col = nir_variable_create(vb.shader, nir_var_shader_out, glsl_vec4_type(), "v_col");
+        out_col->data.location = VARYING_SLOT_VAR0;
+
+        nir_def *p = nir_load_var(&vb, in_pos);
+        nir_def *scale = nir_load_ubo(&vb, 1, 32, nir_imm_int(&vb, 0), nir_imm_int(&vb, 0),
+                                      .align_mul = 4, .range = ~0u);
+        nir_def *px = nir_fmul(&vb, nir_channel(&vb, p, 0), scale);
+        nir_def *py = nir_fmul(&vb, nir_channel(&vb, p, 1), scale);
+        nir_store_var(&vb, out_pos, nir_vec4(&vb, px, py, nir_imm_float(&vb, 0.5f), nir_imm_float(&vb, 1.0f)), 0xF);
+        nir_store_var(&vb, out_col, nir_load_var(&vb, in_col), 0xF);
+
+        nir_builder fb = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, fs_opts, "test_3d_fs");
+        nir_variable *fi_col = nir_variable_create(fb.shader, nir_var_shader_in, glsl_vec4_type(), "v_col");
+        fi_col->data.location = VARYING_SLOT_VAR0;
+        nir_variable *fo_col = nir_variable_create(fb.shader, nir_var_shader_out, glsl_vec4_type(), "o_col");
+        fo_col->data.location = FRAG_RESULT_DATA0;
+
+        nir_def *c = nir_load_var(&fb, fi_col);
+        nir_def *dst_r = nir_load_tlb_color_brcm(&fb, 1, 32, nir_imm_int(&fb, 0), .base = 0, .component = 0);
+        nir_def *out = nir_vec4(&fb, nir_fadd(&fb, nir_channel(&fb, c, 0), dst_r),
+                                nir_channel(&fb, c, 1), nir_channel(&fb, c, 2), nir_channel(&fb, c, 3));
+        nir_store_var(&fb, fo_col, out, 0xF);
+
+        const uint8_t locs[2] = {0, 1};
+        const uint8_t types[2] = {MF_ATTR_FLOAT, MF_ATTR_UBYTE_NORM};
+        const uint8_t comps[2] = {2, 4};
+        const enum mf_format rts[1] = {MF_FORMAT_BGRA8_UNORM};
+        Mali3dCompileResult res = {};
+        CHECK(mf_mali_render_compile_host(vb.shader, fb.shader, 2u, locs, types, comps, rts, 1u, &res, stderr));
+        CHECK(res.vs_code != nullptr && res.vs_bytes >= 64u && (res.vs_bytes % 8u) == 0u);
+        CHECK(res.fs_code != nullptr && res.fs_bytes >= 64u && (res.fs_bytes % 8u) == 0u);
+        CHECK(res.vs_has_secondary && res.vary_size == 16u);
+        CHECK(res.fs_reads_outputs);
+        free(res.vs_code);
+        free(res.fs_code);
+    }
+
+    glsl_type_singleton_decref();
+    return 0;
+}
+"""
+        sys_flags: list[str] = []
+        for tok in (mali_out / "panfrost.flags").read_text().split():
+            if tok.startswith("-I"):
+                sys_flags.extend(["-isystem", tok[2:]])
+            else:
+                sys_flags.append(tok)
+        libs = (mali_out / "panfrost.libs").read_text().split()
+        mesa_defs = [
+            "-D__STDC_CONSTANT_MACROS", "-D__STDC_FORMAT_MACROS", "-D__STDC_LIMIT_MACROS",
+            "-DMESA_DEBUG=0", "-DNDEBUG", "-DHAVE_GFX_COMPUTE", "-D_GNU_SOURCE",
+            "-DHAVE___BUILTIN_CLZ", "-DHAVE___BUILTIN_CLZLL", "-DHAVE___BUILTIN_CTZ",
+            "-DHAVE___BUILTIN_FFS", "-DHAVE___BUILTIN_FFSLL", "-DHAVE___BUILTIN_POPCOUNT",
+            "-DHAVE___BUILTIN_POPCOUNTLL", "-DHAVE___BUILTIN_EXPECT", "-DHAVE___BUILTIN_UNREACHABLE",
+            "-DHAVE_FUNC_ATTRIBUTE_PACKED", "-DHAVE_FUNC_ATTRIBUTE_UNUSED",
+            "-DUSE_GCC_ATOMIC_BUILTINS", "-DHAVE_STRUCT_TIMESPEC", "-DHAVE_TIMESPEC_GET", "-DHAVE_PTHREAD",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "test_mfrp_mali.cpp"
+            exe = Path(td) / "test_mfrp_mali"
+            src.write_text(cpp_src)
+            subprocess.run(
+                [
+                    "clang++", "-std=c++20", "-O2", "-fno-rtti", "-fno-exceptions",
+                    "-Wno-c99-designator", "-Wno-missing-field-initializers",
+                    "-Wno-missing-designated-field-initializers", "-Wno-unused-parameter",
+                    *mesa_defs,
+                    f"-I{ROOT / 'malum-metal/mali'}", f"-I{ROOT / 'malum-metal/v3d'}",
+                    f"-I{ROOT / 'malum-air2v3d/runtime'}",
+                    *sys_flags,
+                    str(src),
+                    str(ROOT / "malum-metal/mali/mfrp_mali_formats.cpp"),
+                    str(ROOT / "malum-metal/mali/mfrp_mali_compile.cpp"),
+                    str(pan_lib), *libs,
+                    "-o", str(exe),
+                ],
+                env=_clean_env(),
+                check=True,
+            )
+            subprocess.run([str(exe)], env=_clean_env(), check=True)
 
 
 if __name__ == "__main__":

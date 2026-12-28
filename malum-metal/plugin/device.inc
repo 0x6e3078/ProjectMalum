@@ -107,8 +107,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#if defined(MALUM_RK3588_SW_METAL)
     gDev.useHwBo = 0;
+#elif defined(MALUM_RK3588_MALI_METAL)
+    gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
 #endif

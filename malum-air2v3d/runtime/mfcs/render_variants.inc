@@ -283,7 +283,11 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
                            .tex32 = &v->tex32,
                            .mip_used = &v->mip_used,
                            .mip_slot_base = 0,
+#ifdef MALUM_MALI_COMPUTE
+                           .tmu_forbidden_mask = ~0u,
+#else
                            .tmu_forbidden_mask = key->raster_fragment_mask,
+#endif
                            .tex_mem_base = RP_UBO_FS_TEX,
                            .tex_param_base = MFCS_MAX_TEXTURES,
                            .err = err,
@@ -323,6 +327,27 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     vs->info.num_textures = 0;
     vs->info.num_images = 0;
     nir_validate_shader(vs, "mfrp vs");
+#ifdef MALUM_MALI_COMPUTE
+    if (key->layer_prim) {
+        ralloc_free(vs);
+        ralloc_free(fs);
+        snprintf(err, err_size, "%s: layered rendering is not yet supported on Mali-G610", p->name);
+        logf_("mfrp: %s", err);
+        return false;
+    }
+    struct mf_fs_ms mali_ms = p->ms;
+    mali_ms.points = key->points;
+    mali_ms.clip_distances = vs->info.clip_distance_array_size;
+    if (!mf_mali_render_compile(&g_dev, vs, fs, p->nattrs, p->attr_loc, p->attr_type, p->attr_comps, p->rt_fmt,
+                                p->nrt, &mali_ms, &v->rp, g_log)) {
+        snprintf(err, err_size, "%s: Mali-G610 Valhall 3D compile failed", p->name);
+        logf_("mfrp: %s", err);
+        return false;
+    }
+    logf_("mfrp: %s variant #%u (Mali-G610): VS %u, FS %u Valhall insns (%llu ms)", p->name, v->serial,
+          v->rp.vs.qpu_count, v->rp.fs.qpu_count, (unsigned long long)((rp_now_us() - t0) / 1000));
+    return true;
+#endif
     mf_vs_prepare(vs);
     struct mf_fs_ms ms = p->ms;
     ms.points = key->points;

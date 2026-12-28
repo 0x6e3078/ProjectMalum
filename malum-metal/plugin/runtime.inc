@@ -132,9 +132,12 @@ extern SEL sel_registerName(const char *name);
 #ifdef MALUM_RK3588_SW_METAL
 #define mfcs_init(conn) (0)
 #endif
-#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
-/* V3D 3D render pipeline (mfrp) targets VideoCore VII only; RK3588 Mali-G610 uses mfws_mali + mfcs_mali. */
+#if defined(MALUM_RK3588_SW_METAL)
+/* Software RK3588 build has no GPU 3D backend. */
 #define mfrp_backend_available(conn) (0)
+#elif defined(MALUM_RK3588_MALI_METAL)
+/* WindowServer uses the dedicated Valhall compositor (mfws_mali); apps run on Mali-G610 3D (mfrp_mali). */
+#define mfrp_backend_available(conn) (!gIsWindowServer && mfcs_init(conn))
 #else
 #define mfrp_backend_available(conn) mfcs_init(conn)
 #endif
