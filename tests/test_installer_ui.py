@@ -986,7 +986,8 @@ class TestTerminal(cli.Contract):
         code, text, left = self.guided(self.ANSWERS)
         self.assertEqual((code, left), (0, []), text)
         plain = ui.SGR.sub("", text)
-        for part in ("Welcome to Malum", "This computer is supported", "The tools it needs are installed", "The plan",
+        tools = "Apple's command line tools" if sys.platform == "darwin" else "The tools it needs"
+        for part in ("Welcome to Malum", "This computer is supported", f"{tools} are installed", "The plan",
                      "Put macOS 27.2.1 on the drive", "Make the volumes", "Your drive is ready"):
             self.assertIn(part, plain)
         said = " ".join(plain.split())

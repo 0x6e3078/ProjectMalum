@@ -202,6 +202,7 @@ class StopTest(unittest.TestCase):
                         self.assertEqual(code, 128 + first, self.text)
                     elif not second:
                         self.assertEqual(code, 130, self.text)
+                        self.reader.join(10)  # its last lines
                         self.assertIn(b"nterrupted" if mode != "screens" else b"Stopped", self.text)
 
     def test_impatience_changes_nothing(self) -> None:
