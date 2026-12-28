@@ -181,7 +181,7 @@ class TestInstallSh(unittest.TestCase):
         self.assertLessEqual(set(r.stdout.split()), {"clang", "liblzfse1", "openssl", "util-linux"})
 
     def test_linux_and_a_release_with_the_old_folders(self) -> None:
-        """main's install.sh installs a pinned release, and v0.3.5 is from before the code moved."""
+        """MALUM_VERSION can ask for an older release, and v0.3.5 is from before the code moved."""
         self.make_release("malum-xlate/install_linux.py")
         code, text = self.run_it("--help", FAKE_OS="Linux", FAKE_SUDO="1", FAKE_MISSING="clang")
         self.assertEqual(code, 0, text)
