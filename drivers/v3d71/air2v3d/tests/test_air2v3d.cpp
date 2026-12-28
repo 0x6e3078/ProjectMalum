@@ -144,6 +144,36 @@ entry:
 !6 = !{i32 3, !"air.buffer", i32 2, !"air.arg_name", !"alpha"}
 )LLVM";
 
+/* 5. Rotated bits and bits of two values side by side: LLVM's funnel shifts */
+const char *kMetalFunnelShiftAIR = R"LLVM(
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32"
+declare i32 @llvm.fshl.i32(i32, i32, i32)
+declare <2 x i32> @llvm.fshr.v2i32(<2 x i32>, <2 x i32>, <2 x i32>)
+
+define void @cs_funnel(<3 x i32> %gid, ptr addrspace(1) %buf) {
+entry:
+  %idx = extractelement <3 x i32> %gid, i32 0
+  %p = getelementptr i32, ptr addrspace(1) %buf, i32 %idx
+  %x = load i32, ptr addrspace(1) %p, align 4
+  %rotated = call i32 @llvm.fshl.i32(i32 %x, i32 %x, i32 %idx)
+  %a = insertelement <2 x i32> zeroinitializer, i32 %rotated, i32 0
+  %b = insertelement <2 x i32> %a, i32 %x, i32 1
+  %both = call <2 x i32> @llvm.fshr.v2i32(<2 x i32> %b, <2 x i32> %a, <2 x i32> <i32 7, i32 40>)
+  %lo = extractelement <2 x i32> %both, i32 0
+  %hi = extractelement <2 x i32> %both, i32 1
+  %sum = add i32 %lo, %hi
+  store i32 %sum, ptr addrspace(1) %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{ptr @cs_funnel, !1, !2}
+!1 = !{}
+!2 = !{!3, !4}
+!3 = !{i32 0, !"air.thread_position_in_grid", !"air.arg_name", !"gid"}
+!4 = !{i32 1, !"air.buffer", i32 0, !"air.arg_name", !"buf"}
+)LLVM";
+
 void verify_shader(Air2V3DContext *ctx, const char *label, const char *air_ir, Air2V3DStage expected_stage,
                    bool bgra, uint32_t min_tmu, bool print_disasm) {
     Air2V3DCompileOptions opts = air2v3d_default_options();
@@ -182,7 +212,7 @@ void verify_shader(Air2V3DContext *ctx, const char *label, const char *air_ir, A
 
 } // namespace
 
-/* 5. Real AIR 2.9 style fragment shader with Function Constants, structured if/else + phi,
+/* 6. Real AIR 2.9 style fragment shader with Function Constants, structured if/else + phi,
  *    constexpr sampler, constant global LUT, and { <4 x float>, i8 } sparse sample return. */
 static const char *kAir29BlurComposite = R"IR(
 target triple = "air64_v29-apple-macosx27.2.0"
@@ -250,7 +280,10 @@ int main() {
     verify_shader(ctx, "Compute Kernel SAXPY (SSBO + UBO)", kMetalComputeAIR, AIR2V3D_STAGE_COMPUTE, false, 3,
                   false);
 
-    /* Test 5: AIR 2.9 function constants (off vs on) + structured if/else + phi + sparse texture return */
+    verify_shader(ctx, "Compute Kernel Funnel Shifts", kMetalFunnelShiftAIR, AIR2V3D_STAGE_COMPUTE, false, 2,
+                  false);
+
+    /* Test 6: AIR 2.9 function constants (off vs on) + structured if/else + phi + sparse texture return */
     {
         Air2V3DCompileOptions opts = air2v3d_default_options();
         opts.entry_name = "fs_air29_fc";
@@ -281,6 +314,6 @@ int main() {
     }
 
     air2v3d_context_destroy(ctx);
-    std::cout << "ALL 4 AIR2V3D V3D 7.1.7 QPU COMPILER TESTS PASSED!\n";
+    std::cout << "ALL 6 AIR2V3D V3D 7.1.7 QPU COMPILER TESTS PASSED!\n";
     return 0;
 }

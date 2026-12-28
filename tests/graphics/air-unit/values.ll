@@ -12,7 +12,10 @@
 ;  @cas_*: expected and desired from buffer 0, atomic_compare_exchange_weak_explicit on out[4] or threadgroup
 ;    memory; its result, then expected. The AIR call returns what it found; Apple's compiler compares that.
 ;  @cas_loop, @cas_lock: exchanges repeated until one succeeds.
-; Apple's GPU gives the values the test expects of all (measured on an M1 with macOS 27).
+;  @funnel_*: x, y and n in; llvm.fshl(x, y, n), llvm.fshr(x, y, n) and both with x twice out. Values from LLVM's
+;    language reference.
+;  @funnel_constant: the same of i32 with the counts 0, 7, 32 and 39.
+; Apple's GPU gives the values the test expects of the others (measured on an M1 with macOS 27).
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "air64_v29-apple-macosx27.2.0"
 
@@ -442,7 +445,7 @@ declare i32 @air.atomic.global.cmpxchg.weak.i32(ptr addrspace(1), ptr, i32, i32,
 declare float @air.atomic.global.cmpxchg.weak.f32(ptr addrspace(1), ptr, float, i32, i32, i32, i32, i1)
 declare i32 @air.atomic.local.cmpxchg.weak.i32(ptr addrspace(3), ptr, i32, i32, i32, i32, i32, i1)
 
-!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !90, !91, !92, !93, !94, !95, !96, !97, !98}
+!air.kernel = !{!0, !1, !2, !3, !4, !5, !6, !7, !8, !9, !10, !15, !16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !90, !91, !92, !93, !94, !95, !96, !97, !98, !30, !31, !32, !33, !34, !35, !36, !37, !38, !39}
 !0 = !{ptr @bits_i8, !11, !12}
 !1 = !{ptr @bits_i16, !11, !12}
 !2 = !{ptr @bits_i32, !11, !12}
@@ -545,3 +548,262 @@ declare half @air.fmod.f16(half, half)
 declare float @air.frexp.f32.i32(float, ptr)
 declare float @air.fast_frexp.f32.i32(float, ptr)
 declare half @air.frexp.f16.i32(half, ptr)
+
+define void @funnel_i8(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load i8, ptr addrspace(2) %px, align 1
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 1
+  %y = load i8, ptr addrspace(2) %py, align 1
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 2
+  %n = load i8, ptr addrspace(2) %pn, align 1
+  %r0 = call i8 @llvm.fshl.i8(i8 %x, i8 %y, i8 %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i8 %r0, ptr addrspace(1) %q0, align 1
+  %r1 = call i8 @llvm.fshr.i8(i8 %x, i8 %y, i8 %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 1
+  store i8 %r1, ptr addrspace(1) %q1, align 1
+  %r2 = call i8 @llvm.fshl.i8(i8 %x, i8 %x, i8 %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 2
+  store i8 %r2, ptr addrspace(1) %q2, align 1
+  %r3 = call i8 @llvm.fshr.i8(i8 %x, i8 %x, i8 %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 3
+  store i8 %r3, ptr addrspace(1) %q3, align 1
+  ret void
+}
+
+define void @funnel_i16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load i16, ptr addrspace(2) %px, align 2
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 2
+  %y = load i16, ptr addrspace(2) %py, align 2
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %n = load i16, ptr addrspace(2) %pn, align 2
+  %r0 = call i16 @llvm.fshl.i16(i16 %x, i16 %y, i16 %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i16 %r0, ptr addrspace(1) %q0, align 2
+  %r1 = call i16 @llvm.fshr.i16(i16 %x, i16 %y, i16 %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 2
+  store i16 %r1, ptr addrspace(1) %q1, align 2
+  %r2 = call i16 @llvm.fshl.i16(i16 %x, i16 %x, i16 %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i16 %r2, ptr addrspace(1) %q2, align 2
+  %r3 = call i16 @llvm.fshr.i16(i16 %x, i16 %x, i16 %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 6
+  store i16 %r3, ptr addrspace(1) %q3, align 2
+  ret void
+}
+
+define void @funnel_i32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load i32, ptr addrspace(2) %px, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load i32, ptr addrspace(2) %py, align 4
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 8
+  %n = load i32, ptr addrspace(2) %pn, align 4
+  %r0 = call i32 @llvm.fshl.i32(i32 %x, i32 %y, i32 %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i32 %r0, ptr addrspace(1) %q0, align 4
+  %r1 = call i32 @llvm.fshr.i32(i32 %x, i32 %y, i32 %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i32 %r1, ptr addrspace(1) %q1, align 4
+  %r2 = call i32 @llvm.fshl.i32(i32 %x, i32 %x, i32 %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store i32 %r2, ptr addrspace(1) %q2, align 4
+  %r3 = call i32 @llvm.fshr.i32(i32 %x, i32 %x, i32 %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 12
+  store i32 %r3, ptr addrspace(1) %q3, align 4
+  ret void
+}
+
+define void @funnel_i64(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load i64, ptr addrspace(2) %px, align 8
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 8
+  %y = load i64, ptr addrspace(2) %py, align 8
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 16
+  %n = load i64, ptr addrspace(2) %pn, align 8
+  %r0 = call i64 @llvm.fshl.i64(i64 %x, i64 %y, i64 %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i64 %r0, ptr addrspace(1) %q0, align 8
+  %r1 = call i64 @llvm.fshr.i64(i64 %x, i64 %y, i64 %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store i64 %r1, ptr addrspace(1) %q1, align 8
+  %r2 = call i64 @llvm.fshl.i64(i64 %x, i64 %x, i64 %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store i64 %r2, ptr addrspace(1) %q2, align 8
+  %r3 = call i64 @llvm.fshr.i64(i64 %x, i64 %x, i64 %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 24
+  store i64 %r3, ptr addrspace(1) %q3, align 8
+  ret void
+}
+
+define void @funnel_v4i8(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load <4 x i8>, ptr addrspace(2) %px, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load <4 x i8>, ptr addrspace(2) %py, align 4
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 8
+  %n = load <4 x i8>, ptr addrspace(2) %pn, align 4
+  %r0 = call <4 x i8> @llvm.fshl.v4i8(<4 x i8> %x, <4 x i8> %y, <4 x i8> %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <4 x i8> %r0, ptr addrspace(1) %q0, align 4
+  %r1 = call <4 x i8> @llvm.fshr.v4i8(<4 x i8> %x, <4 x i8> %y, <4 x i8> %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store <4 x i8> %r1, ptr addrspace(1) %q1, align 4
+  %r2 = call <4 x i8> @llvm.fshl.v4i8(<4 x i8> %x, <4 x i8> %x, <4 x i8> %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store <4 x i8> %r2, ptr addrspace(1) %q2, align 4
+  %r3 = call <4 x i8> @llvm.fshr.v4i8(<4 x i8> %x, <4 x i8> %x, <4 x i8> %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 12
+  store <4 x i8> %r3, ptr addrspace(1) %q3, align 4
+  ret void
+}
+
+define void @funnel_v4i16(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load <4 x i16>, ptr addrspace(2) %px, align 8
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 8
+  %y = load <4 x i16>, ptr addrspace(2) %py, align 8
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 16
+  %n = load <4 x i16>, ptr addrspace(2) %pn, align 8
+  %r0 = call <4 x i16> @llvm.fshl.v4i16(<4 x i16> %x, <4 x i16> %y, <4 x i16> %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <4 x i16> %r0, ptr addrspace(1) %q0, align 8
+  %r1 = call <4 x i16> @llvm.fshr.v4i16(<4 x i16> %x, <4 x i16> %y, <4 x i16> %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store <4 x i16> %r1, ptr addrspace(1) %q1, align 8
+  %r2 = call <4 x i16> @llvm.fshl.v4i16(<4 x i16> %x, <4 x i16> %x, <4 x i16> %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store <4 x i16> %r2, ptr addrspace(1) %q2, align 8
+  %r3 = call <4 x i16> @llvm.fshr.v4i16(<4 x i16> %x, <4 x i16> %x, <4 x i16> %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 24
+  store <4 x i16> %r3, ptr addrspace(1) %q3, align 8
+  ret void
+}
+
+define void @funnel_v2i32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load <2 x i32>, ptr addrspace(2) %px, align 8
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 8
+  %y = load <2 x i32>, ptr addrspace(2) %py, align 8
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 16
+  %n = load <2 x i32>, ptr addrspace(2) %pn, align 8
+  %r0 = call <2 x i32> @llvm.fshl.v2i32(<2 x i32> %x, <2 x i32> %y, <2 x i32> %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <2 x i32> %r0, ptr addrspace(1) %q0, align 8
+  %r1 = call <2 x i32> @llvm.fshr.v2i32(<2 x i32> %x, <2 x i32> %y, <2 x i32> %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store <2 x i32> %r1, ptr addrspace(1) %q1, align 8
+  %r2 = call <2 x i32> @llvm.fshl.v2i32(<2 x i32> %x, <2 x i32> %x, <2 x i32> %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store <2 x i32> %r2, ptr addrspace(1) %q2, align 8
+  %r3 = call <2 x i32> @llvm.fshr.v2i32(<2 x i32> %x, <2 x i32> %x, <2 x i32> %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 24
+  store <2 x i32> %r3, ptr addrspace(1) %q3, align 8
+  ret void
+}
+
+define void @funnel_v3i32(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load <3 x i32>, ptr addrspace(2) %px, align 16
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 16
+  %y = load <3 x i32>, ptr addrspace(2) %py, align 16
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 32
+  %n = load <3 x i32>, ptr addrspace(2) %pn, align 16
+  %r0 = call <3 x i32> @llvm.fshl.v3i32(<3 x i32> %x, <3 x i32> %y, <3 x i32> %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <3 x i32> %r0, ptr addrspace(1) %q0, align 16
+  %r1 = call <3 x i32> @llvm.fshr.v3i32(<3 x i32> %x, <3 x i32> %y, <3 x i32> %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store <3 x i32> %r1, ptr addrspace(1) %q1, align 16
+  %r2 = call <3 x i32> @llvm.fshl.v3i32(<3 x i32> %x, <3 x i32> %x, <3 x i32> %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 32
+  store <3 x i32> %r2, ptr addrspace(1) %q2, align 16
+  %r3 = call <3 x i32> @llvm.fshr.v3i32(<3 x i32> %x, <3 x i32> %x, <3 x i32> %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 48
+  store <3 x i32> %r3, ptr addrspace(1) %q3, align 16
+  ret void
+}
+
+define void @funnel_v2i64(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %px = getelementptr inbounds i8, ptr addrspace(2) %in, i64 0
+  %x = load <2 x i64>, ptr addrspace(2) %px, align 16
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 16
+  %y = load <2 x i64>, ptr addrspace(2) %py, align 16
+  %pn = getelementptr inbounds i8, ptr addrspace(2) %in, i64 32
+  %n = load <2 x i64>, ptr addrspace(2) %pn, align 16
+  %r0 = call <2 x i64> @llvm.fshl.v2i64(<2 x i64> %x, <2 x i64> %y, <2 x i64> %n)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store <2 x i64> %r0, ptr addrspace(1) %q0, align 16
+  %r1 = call <2 x i64> @llvm.fshr.v2i64(<2 x i64> %x, <2 x i64> %y, <2 x i64> %n)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store <2 x i64> %r1, ptr addrspace(1) %q1, align 16
+  %r2 = call <2 x i64> @llvm.fshl.v2i64(<2 x i64> %x, <2 x i64> %x, <2 x i64> %n)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 32
+  store <2 x i64> %r2, ptr addrspace(1) %q2, align 16
+  %r3 = call <2 x i64> @llvm.fshr.v2i64(<2 x i64> %x, <2 x i64> %x, <2 x i64> %n)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 48
+  store <2 x i64> %r3, ptr addrspace(1) %q3, align 16
+  ret void
+}
+
+define void @funnel_constant(ptr addrspace(2) %in, ptr addrspace(1) %out) {
+  %x = load i32, ptr addrspace(2) %in, align 4
+  %py = getelementptr inbounds i8, ptr addrspace(2) %in, i64 4
+  %y = load i32, ptr addrspace(2) %py, align 4
+  %r0 = call i32 @llvm.fshl.i32(i32 %x, i32 %y, i32 0)
+  %q0 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 0
+  store i32 %r0, ptr addrspace(1) %q0, align 4
+  %r1 = call i32 @llvm.fshr.i32(i32 %x, i32 %y, i32 0)
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 4
+  store i32 %r1, ptr addrspace(1) %q1, align 4
+  %r2 = call i32 @llvm.fshl.i32(i32 %x, i32 %y, i32 7)
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 8
+  store i32 %r2, ptr addrspace(1) %q2, align 4
+  %r3 = call i32 @llvm.fshr.i32(i32 %x, i32 %y, i32 7)
+  %q3 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 12
+  store i32 %r3, ptr addrspace(1) %q3, align 4
+  %r4 = call i32 @llvm.fshl.i32(i32 %x, i32 %y, i32 32)
+  %q4 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 16
+  store i32 %r4, ptr addrspace(1) %q4, align 4
+  %r5 = call i32 @llvm.fshr.i32(i32 %x, i32 %y, i32 32)
+  %q5 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 20
+  store i32 %r5, ptr addrspace(1) %q5, align 4
+  %r6 = call i32 @llvm.fshl.i32(i32 %x, i32 %y, i32 39)
+  %q6 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 24
+  store i32 %r6, ptr addrspace(1) %q6, align 4
+  %r7 = call i32 @llvm.fshr.i32(i32 %x, i32 %y, i32 39)
+  %q7 = getelementptr inbounds i8, ptr addrspace(1) %out, i64 28
+  store i32 %r7, ptr addrspace(1) %q7, align 4
+  ret void
+}
+
+declare i8 @llvm.fshl.i8(i8, i8, i8)
+declare i8 @llvm.fshr.i8(i8, i8, i8)
+declare i16 @llvm.fshl.i16(i16, i16, i16)
+declare i16 @llvm.fshr.i16(i16, i16, i16)
+declare i32 @llvm.fshl.i32(i32, i32, i32)
+declare i32 @llvm.fshr.i32(i32, i32, i32)
+declare i64 @llvm.fshl.i64(i64, i64, i64)
+declare i64 @llvm.fshr.i64(i64, i64, i64)
+declare <4 x i8> @llvm.fshl.v4i8(<4 x i8>, <4 x i8>, <4 x i8>)
+declare <4 x i8> @llvm.fshr.v4i8(<4 x i8>, <4 x i8>, <4 x i8>)
+declare <4 x i16> @llvm.fshl.v4i16(<4 x i16>, <4 x i16>, <4 x i16>)
+declare <4 x i16> @llvm.fshr.v4i16(<4 x i16>, <4 x i16>, <4 x i16>)
+declare <2 x i32> @llvm.fshl.v2i32(<2 x i32>, <2 x i32>, <2 x i32>)
+declare <2 x i32> @llvm.fshr.v2i32(<2 x i32>, <2 x i32>, <2 x i32>)
+declare <3 x i32> @llvm.fshl.v3i32(<3 x i32>, <3 x i32>, <3 x i32>)
+declare <3 x i32> @llvm.fshr.v3i32(<3 x i32>, <3 x i32>, <3 x i32>)
+declare <2 x i64> @llvm.fshl.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)
+declare <2 x i64> @llvm.fshr.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)
+
+!30 = !{ptr @funnel_i8, !11, !12}
+!31 = !{ptr @funnel_i16, !11, !12}
+!32 = !{ptr @funnel_i32, !11, !12}
+!33 = !{ptr @funnel_i64, !11, !12}
+!34 = !{ptr @funnel_v4i8, !11, !12}
+!35 = !{ptr @funnel_v4i16, !11, !12}
+!36 = !{ptr @funnel_v2i32, !11, !12}
+!37 = !{ptr @funnel_v3i32, !11, !12}
+!38 = !{ptr @funnel_v2i64, !11, !12}
+!39 = !{ptr @funnel_constant, !11, !12}

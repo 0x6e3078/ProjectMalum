@@ -182,6 +182,82 @@ static void check_bits(const void *bc, size_t bc_size, const char *name, unsigne
     failures += !!bad[0] + !!bad[1] + !!bad[2];
 }
 
+/* Bit 'at' of the number that has 'high' above 'low'. */
+static uint64_t wide_bit(uint64_t high, uint64_t low, unsigned bits, unsigned at) {
+    return (at < bits ? low >> at : high >> (at - bits)) & 1;
+}
+
+/* Bit by bit, so that no shift has an invalid count here. */
+static uint64_t funnel(bool left, uint64_t high, uint64_t low, uint64_t count, unsigned bits) {
+    const unsigned n = (unsigned)(count % bits), from = left ? bits - n : n;
+    uint64_t r = 0;
+    for (unsigned i = 0; i < bits; i++)
+        r |= wide_bit(high, low, bits, from + i) << i;
+    return r;
+}
+
+static void check_funnel(const void *bc, size_t bc_size, const char *name, unsigned bits, unsigned ncomp) {
+    const uint64_t mask = ~0ull >> (64 - bits);
+    const uint64_t values[] = {0x0123456789abcdefull, 0xfedcba9876543210ull, 0, ~0ull, 1, 1ull << (bits - 1)};
+    const uint64_t counts[] = {0, 1, bits / 2, bits - 1, bits, bits + 1, 3 * bits - 1, 0x80, ~0ull};
+    const unsigned nv = sizeof(values) / sizeof(values[0]), nc = sizeof(counts) / sizeof(counts[0]);
+    const unsigned bytes = bits / 8, vec = bytes * (ncomp == 3 ? 4 : ncomp);
+    unsigned bad = 0;
+    for (unsigned k = 0; k < nv * nv * nc; k++) {
+        uint8_t in[48] = {0}, out[64] = {0};
+        uint64_t x[4], y[4], n[4];
+        for (unsigned c = 0; c < ncomp; c++) { /* each component has its own count */
+            x[c] = values[(k / nc + c) % nv] & mask;
+            y[c] = values[(k / nc / nv + 2 * c) % nv] & mask;
+            n[c] = counts[(k + c) % nc] & mask;
+            memcpy(in + c * bytes, &x[c], bytes);
+            memcpy(in + vec + c * bytes, &y[c], bytes);
+            memcpy(in + 2 * vec + c * bytes, &n[c], bytes);
+        }
+        if (!evaluate_stores(bc, bc_size, name, in, 3 * vec, out, 4 * vec, 4 * bytes * ncomp, false)) {
+            failures++;
+            return;
+        }
+        for (unsigned op = 0; op < 4; op++)
+            for (unsigned c = 0; c < ncomp; c++) {
+                uint64_t got = 0;
+                const uint64_t want = funnel(!(op & 1), x[c], op < 2 ? y[c] : x[c], n[c], bits);
+                memcpy(&got, out + op * vec + c * bytes, bytes);
+                if (got != want && !bad++)
+                    fprintf(stderr, "FAIL %s: fsh%c(0x%llx, 0x%llx, %llu) = 0x%llx, want 0x%llx\n", name,
+                            op & 1 ? 'r' : 'l', (unsigned long long)x[c],
+                            (unsigned long long)(op < 2 ? y[c] : x[c]), (unsigned long long)n[c],
+                            (unsigned long long)got, (unsigned long long)want);
+            }
+    }
+    failures += !!bad;
+}
+
+static void check_funnel_examples(const void *bc, size_t bc_size) {
+    /* the examples of the language reference: x, y, n, the result, and which of the two it is */
+    static const uint8_t examples[][5] = {{255, 0, 15, 128, 0}, {15, 15, 11, 120, 0}, {0, 255, 8, 0, 0},
+                                          {255, 0, 15, 254, 1}, {15, 15, 11, 225, 1}, {0, 255, 8, 255, 1}};
+    for (unsigned i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
+        uint8_t out[4] = {0};
+        const uint8_t *e = examples[i];
+        if (!evaluate(bc, bc_size, "funnel_i8", e, 3, out, sizeof(out)) || out[e[4]] != e[3]) {
+            fprintf(stderr, "FAIL funnel_i8: example %u gives %u, want %u\n", i, out[e[4]], e[3]);
+            failures++;
+        }
+    }
+    static const unsigned counts[] = {0, 7, 32, 39};
+    const uint32_t in[2] = {0x89abcdef, 0x01234567};
+    uint32_t out[8] = {0};
+    bool ok = evaluate(bc, bc_size, "funnel_constant", (const uint8_t *)in, sizeof(in), (uint8_t *)out,
+                       sizeof(out));
+    for (unsigned i = 0; i < 8; i++)
+        ok = ok && out[i] == funnel(!(i & 1), in[0], in[1], counts[i / 2], 32);
+    if (!ok) {
+        fprintf(stderr, "FAIL funnel_constant\n");
+        failures++;
+    }
+}
+
 /* x and round(x) as their IEEE encodings, read back from an Apple M1's GPU (macOS 27.4, the same with fast and
  * safe math). A zero result has no sign, unlike C's round(). */
 static const uint32_t round32[][2] = {
@@ -878,6 +954,16 @@ int main(int argc, char **argv) {
     check_bits(bc, size, "bits_v4i16", 16, 4);
     check_bits(bc, size, "bits_v2i32", 32, 2);
     check_bits(bc, size, "bits_v2i64", 64, 2);
+    check_funnel(bc, size, "funnel_i8", 8, 1);
+    check_funnel(bc, size, "funnel_i16", 16, 1);
+    check_funnel(bc, size, "funnel_i32", 32, 1);
+    check_funnel(bc, size, "funnel_i64", 64, 1);
+    check_funnel(bc, size, "funnel_v4i8", 8, 4);
+    check_funnel(bc, size, "funnel_v4i16", 16, 4);
+    check_funnel(bc, size, "funnel_v2i32", 32, 2);
+    check_funnel(bc, size, "funnel_v3i32", 32, 3);
+    check_funnel(bc, size, "funnel_v2i64", 64, 2);
+    check_funnel_examples(bc, size);
     const unsigned n32 = sizeof(round32) / sizeof(round32[0]), n16 = sizeof(round16) / sizeof(round16[0]);
     check_round(bc, size, "round_f32", 4, 1, round32, n32);
     check_round(bc, size, "round_f16", 2, 1, round16, n16);

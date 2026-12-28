@@ -17,6 +17,8 @@
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 
+#include "../runtime/air_funnel_shift.h"
+
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
@@ -812,6 +814,13 @@ class AirToNirTranslator {
             nir_def *a = arg(0);
             if (!a) return false;
             values_[&ci] = nir_bit_count(&b_, a);
+            return true;
+        }
+        if (const auto id = callee->getIntrinsicID();
+            id == llvm::Intrinsic::fshl || id == llvm::Intrinsic::fshr) {
+            nir_def *high = arg(0), *low = arg(1), *count = arg(2);
+            if (!high || !low || !count) return false;
+            values_[&ci] = air_funnel_shift(&b_, id == llvm::Intrinsic::fshl, high, low, count);
             return true;
         }
         if (op.starts_with("llvm.lifetime.") || op.starts_with("llvm.dbg.") ||

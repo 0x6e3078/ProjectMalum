@@ -26,6 +26,7 @@ int mf_air_run_cleanup_passes(LLVMModuleRef mod);
 #include "util/half_float.h"
 #include "util/hash_table.h"
 #include "util/ralloc.h"
+#include "air_funnel_shift.h"
 
 enum aval_kind {
     AV_VALUE,
@@ -4603,7 +4604,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             fail(c, "AIR intrinsic %s not supported yet", name);
             return;
         }
-    } else if (starts(name, "llvm.usub.sat."))
+    } else if (starts(name, "llvm.fshl.") || starts(name, "llvm.fshr."))
+        d = air_funnel_shift(b, name[8] == 'l', a[0], a[1], a[2]);
+    else if (starts(name, "llvm.usub.sat."))
         d = nir_isub(b, nir_umax(b, a[0], a[1]), a[1]);
     else if (starts(name, "llvm.uadd.sat."))
         d = nir_iadd(b, nir_umin(b, a[0], nir_inot(b, a[1])), a[1]);
