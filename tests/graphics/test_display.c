@@ -4,7 +4,7 @@
 #include <string.h>
 #include "../../drivers/v3d71/v3d_jobs.h"
 
-static uint64_t info[] = {0, 100, 8, 448, 3584};
+static uint64_t info[] = {0, 100, 8, 448, 3584, 203};
 static uint64_t gpu[] = {42, 0x10000, 4096};
 static unsigned reads, calls, change_at, words = 5;
 static int map_status, gpu_status;
@@ -18,7 +18,7 @@ static unsigned current[planes]; // the buffer behind each memory type
 
 static int query(unsigned method, uint64_t *output, unsigned *count) {
     if (method == MALUM_FRAMEBUFFER_INFO) {
-        assert(*count == 5);
+        assert(*count == 6); // a kernel from before HDR10 answers with 5
         if (++reads == change_at) ++info[0];
         *count = words;
         memcpy(output, info, words * sizeof(uint64_t));
@@ -110,7 +110,14 @@ int main(void) {
     map_status = 0;
     assert(malum_refresh_display(&screen, 72) == MalumDisplayReplaced);
     assert(screen.cpu[0] == buffers[0] && screen.handle == 42 && screen.gpuVa == 0x10000);
-    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && calls == 3);
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && calls == 3 && !screen.mode.white);
+
+    // The sixth value is the desktop's white in HDR10. It can change without a new mode; nothing is mapped again.
+    words = 6;
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && screen.mode.white == 203);
+    info[5] = 0;
+    assert(malum_refresh_display(&screen, 72) == MalumDisplayCurrent && !screen.mode.white && calls == 3);
+    words = 5;
     length = 3583;
     malum_display_back(&screen, 72);
     assert(!screen.cpu[1]);
