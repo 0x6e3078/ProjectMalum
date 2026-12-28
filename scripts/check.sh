@@ -112,7 +112,8 @@ for target in pi5 qemu; do
     fi
 done
 
-echo "=== [7/8] Freestanding C++20 malum-kext cross-compile (-Werror, synthetic KPI) ==="
+echo "=== [7/8] The rules for boards, and a freestanding C++20 malum-kext cross-compile (-Werror, synthetic KPI) ==="
+python3 scripts/check_boards.py ${DIFF_BASE:+--since "$DIFF_BASE"}
 python3 core/kext/build_malum_kext.py \
     --compile-only \
     --synthetic-kpi \

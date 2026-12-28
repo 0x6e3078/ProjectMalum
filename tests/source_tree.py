@@ -39,9 +39,8 @@ class Folders:
         return os.pathsep.join(str(folder) for folder in self.folders)
 
 
-KEXT = Folders("core/kext", "drivers/*", f"{PI}/kext", "malum-kext")
-XLATE = Folders("core/kernel", "core/installer", f"{PI}/boot", f"{PI}/installer", "drivers/*", f"{PI}/config",
-                "malum-xlate")
+KEXT = Folders("core/kext", "drivers/*", f"{PI}/kext")
+XLATE = Folders("core/kernel", "core/installer", f"{PI}/boot", f"{PI}/installer", "drivers/*", f"{PI}/config")
 
 for _folder in {f.parent for f in (*KEXT.glob("*.py"), *XLATE.glob("*.py"))}:
     if str(_folder) not in sys.path:
