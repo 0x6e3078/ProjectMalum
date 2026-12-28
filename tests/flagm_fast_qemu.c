@@ -10,8 +10,9 @@
  * checks which path took the trap: the fast path when the ABI word, the thread, CPACR_EL1 and the kept table
  * say so, the XNU stand-in (which emulates the same way) otherwise.
  *
- * EOR3 and BCAX are checked against sha3_emulate, and LDAPUR, LDAPURS and STLUR against rcpc2() below, which goes byte by byte: with
- * the MMU off every address is mapped and allowed, so faults are for the board (insncheck/rcpc2_faults.c).
+ * EOR3 and BCAX are checked against sha3_emulate, and LDAPUR, LDAPURS and STLUR against rcpc2() below, which goes byte by byte. The
+ * page they use is mapped a second time under each kind of rights and memory; only what EL0 may do in write-back memory is
+ * for the fast path. What XNU makes of the rest is for the board (insncheck/rcpc2_faults.c).
  *
  * The markers of a patched Rosetta translator for rcpps and rsqrtps are checked the same way (nep_emulate.h).
  *
@@ -63,6 +64,42 @@ static volatile uint32_t *code = user_code; /* where the next cases run */
 #define USER_BYTES 1024u
 static uint8_t user_data[USER_BYTES] __attribute__((aligned(4096)));
 static uint64_t user_sp;
+
+/* Page tables: everything at its own address, for EL1 only but for the two pages above, and user_data again at VIEWS. */
+#define VIEWS 0x80000000ull
+enum { READ_WRITE, READ_ONLY, UNMAPPED, KERNEL_ONLY, UNCACHED, WRITE_THROUGH, DEVICE, VIEW_COUNT };
+static uint64_t data_va; /* where EL0 sees user_data */
+static uint64_t l0[512] __attribute__((aligned(4096))), l1[512] __attribute__((aligned(4096)));
+static uint64_t l2[2][512] __attribute__((aligned(4096))), l3[2][512] __attribute__((aligned(4096)));
+static void mmu_on(void) {
+    const uint64_t code = (uint64_t)(uintptr_t)user_code, data = (uint64_t)(uintptr_t)user_data;
+    const uint64_t page = data | 0x703ull; /* AF, inner shareable, page; MAIR index in bits 4:2, AP in 7:6 */
+    static const uint16_t rights[VIEW_COUNT] = {
+        1u << 6, 3u << 6, 0, 0, 1u << 6 | 2u << 2, 1u << 6 | 3u << 2, 1u << 6 | 1u << 2,
+    };
+    l0[0] = (uint64_t)(uintptr_t)l1 | 3u;
+    l1[0] = 0x405ull | 3ull << 53; /* devices */
+    l1[1] = (uint64_t)(uintptr_t)l2[0] | 3u;
+    l1[VIEWS >> 30] = (uint64_t)(uintptr_t)l2[1] | 3u;
+    for (uint64_t i = 5; i <= 10u; ++i) /* the shared cache and what is on both sides of it */
+        l1[i] = i << 30 | 0x741ull;
+    for (uint64_t i = 0; i < 512u; ++i) {
+        l2[0][i] = (0x40000000ull + (i << 21)) | 0x701ull | 1ull << 54;
+        l3[0][i] = (0x40000000ull + (i << 12)) | 0x703ull | 1ull << 54;
+    }
+    l2[0][0] = (uint64_t)(uintptr_t)l3[0] | 3u; /* this program is in the first 2 MiB */
+    l3[0][(code >> 12) & 511u] = code | 0x743ull;
+    l3[0][(data >> 12) & 511u] = data | 0x743ull;
+    l2[1][0] = (uint64_t)(uintptr_t)l3[1] | 3u;
+    for (uint32_t i = 0; i < VIEW_COUNT; ++i)
+        l3[1][i] = i == UNMAPPED ? 0 : page | rights[i];
+    data_va = data;
+    __asm__ volatile(
+        "msr mair_el1, %0\nmsr tcr_el1, %1\nmsr ttbr0_el1, %2\ndsb sy\nisb\ntlbi vmalle1\ndsb nsh\nisb\n"
+        "mrs x9, sctlr_el1\norr x9, x9, %3\nmsr sctlr_el1, x9\nisb" ::"r"(0xbb4400ffull),
+        "r"(5ull << 32 | 1ull << 37 | 1ull << 23 | 0x3510ull), "r"(l0), "r"(0x1005ull)
+        : "x9", "memory");
+}
 
 /* The compiler may call these for struct copies. */
 void *memcpy(void *d, const void *s, unsigned long n) {
@@ -121,7 +158,7 @@ static int rcpc2(struct hframe *f, uint32_t w) {
     const uint32_t size = 1u << (w >> 30), opc = (w >> 22) & 3u, rn = (w >> 5) & 31u, rt = w & 31u;
     if ((w & 0x3f200c00u) != 0x19000000u || (opc == 3u && size >= 4u) || (opc == 2u && size == 8u)) return 0;
     const int64_t imm = (int64_t)((w >> 12) & 0x1ffu) - (int64_t)((w >> 11) & 0x200u);
-    volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)((rn == 31u ? user_sp : f->x[rn]) + (uint64_t)imm);
+    volatile uint8_t *p = user_data + ((rn == 31u ? user_sp : f->x[rn]) + (uint64_t)imm - data_va);
     uint64_t v = opc == 0u && rt != 31u ? f->x[rt] : 0;
     if (opc == 0u) {
         for (uint32_t i = 0; i < size; ++i)
@@ -282,7 +319,7 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
     static uint8_t before[USER_BYTES], after[USER_BYTES];
     if (memory) {
         const int64_t imm = (int64_t)((insn >> 12) & 0x1ffu) - (int64_t)((insn >> 11) & 0x200u);
-        const uint64_t at = (uint64_t)(uintptr_t)user_data + 512u + data_offset - (uint64_t)imm;
+        const uint64_t at = data_va + 512u + data_offset - (uint64_t)imm;
         if (((insn >> 5) & 31u) == 31u)
             user_sp = at;
         else
@@ -397,6 +434,17 @@ static uint32_t rcpc2_word(uint32_t form, uint32_t n, uint32_t t) {
     return 0x19000000u | (f >> 2) << 30 | (f & 3u) << 22 | (uint32_t)(rnd() & 0x1ffu) << 12 | n << 5 | t;
 }
 
+/* Every form in every kind of memory. */
+static void every_view(void) {
+    for (uint32_t view = 0; view < VIEW_COUNT; ++view) {
+        data_va = VIEWS + view * 4096u;
+        for (uint32_t k = 0; k < 130u; ++k) {
+            const uint32_t w = rcpc2_word(k % 13u, (uint32_t)(rnd() & 31u), (uint32_t)(rnd() & 31u));
+            run_case(w, 0, view == READ_WRITE || (view == READ_ONLY && (w >> 22 & 3u) != 0u));
+        }
+    }
+    data_va = (uint64_t)(uintptr_t)user_data;
+}
 /* Every form with every register as base and as value, aligned; then EOR3 and BCAX with every register in each place. */
 static void every_rcpc2(int want_fast) {
     for (uint32_t form = 0; form < 13u; ++form)
@@ -507,9 +555,10 @@ static void frint_sites(void) {
 }
 
 void harness_main(void) {
+    mmu_on();
     puts_("flagm_fast: start\n");
     flagm_ptov_table[0] = 0x40000000ull; /* pa */
-    flagm_ptov_table[1] = 0x40000000ull; /* va: with the MMU off the direct map is the identity */
+    flagm_ptov_table[1] = 0x40000000ull; /* va: the direct map is the identity */
     flagm_ptov_table[2] = 0x40000000ull; /* len */
     __asm__ volatile("msr tpidr_el1, %0" ::"r"(fake_thread));
 
@@ -526,6 +575,7 @@ void harness_main(void) {
     for (int k = 0; k < 8; ++k) {
         every_rcpc2(1);
         every_eor3(1);
+        every_view();
     }
     /* Not aligned: to XNU, which has LSE2's rules for it. Reserved forms, RAX1 and XAR: to XNU, too. */
     for (uint32_t k = 1; k < 8u; ++k) {
