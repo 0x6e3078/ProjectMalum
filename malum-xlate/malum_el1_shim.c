@@ -264,6 +264,13 @@ static inline uint64_t abi_flags(void) {
  * or return (x86-64 psABI and AAPCS64); see flagm_sites.h. */
 #include "flagm_sites.h"
 
+/* Every core fetches the word at kva anew. By the kernel's address, not the program's: another thread can unmap that at
+ * any time, and IC IVAU of an unmapped address is a fault, at EL1 the end of the kernel. It reaches every mapping of the
+ * page all the same, as the A76's instruction cache is physically tagged and indexed (CTR_EL0.L1Ip). */
+static __attribute__((noinline)) void flush_code_word(uint64_t kva) {
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %0\ndsb ish\nisb" ::"r"(kva) : "memory");
+}
+
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
 }
@@ -295,7 +302,7 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     uint32_t old = w;
     __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(FS_INSN_NOP) : "memory");
     if (old != w) return 0;
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %1\ndsb ish\nisb" ::"r"(kva), "r"(pc) : "memory");
+    flush_code_word(kva);
     return 1;
 }
 
@@ -389,8 +396,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
                 return tier1_emulate(ss, repl);
             }
             *(volatile uint32_t *)kva = repl;
-            __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %1\ndsb ish\nisb" ::"r"(kva), "r"(pc)
-                             : "memory");
+            flush_code_word(kva);
             note->disp = CENSUS_WORD_REWRITE;
             return 0;
         }
@@ -523,7 +529,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
         (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
         (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
-        __asm__ volatile("ic ivau, %0\ndsb ish\nisb" ::"r"(pc) : "memory");
+        flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;
     }
