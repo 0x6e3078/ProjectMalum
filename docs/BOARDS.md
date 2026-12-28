@@ -84,9 +84,9 @@ A few things to know:
   request of its own.
 - The Metal plug-in only knows the V3D GPU so far. Its shared part has to come out of `drivers/v3d71/metal/` before a
   second GPU can use it. That is a separate piece of work, so please ask before you start it.
-- The Compute Module 5 has the Pi 5's chips and uses its code. One has reached the desktop, once, and a later start with
-  an NVMe drive stopped halfway. By these rules it is experimental until it starts 3 times out of 3. It has no folder of
-  its own yet; its firmware settings are in `boards/raspberry-pi-5/config/cm5-nvme.txt`.
+- The Compute Module 5 has the Pi 5's chips and uses its code. One person has started v0.3.5 on one three
+  times, from its NVMe drive alone. We don't have a board to check that on, so it stays experimental. It has no folder of its
+  own yet; its firmware settings are in `boards/raspberry-pi-5/config/cm5-nvme.txt`.
 
 ## Still mixed
 

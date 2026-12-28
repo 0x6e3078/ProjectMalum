@@ -95,13 +95,13 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
-| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone isn't tested yet. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
+| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone has worked for one person, on a Compute Module 5; we haven't tested it. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
 | Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
 | Remote Login (SSH) | Give the installer your SSH key and it's on from the first start. |
-| Compute Module 5 | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop on one in one test. In the latest one, with an NVMe drive, the start stopped halfway. The cause isn't known yet. SirBryan's fix for its Ethernet is in, but not confirmed on a CM5 yet. |
+| Compute Module 5 | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) runs v0.3.5 on one, freshly installed: a desktop at 1920x1080, Ethernet, and three starts from its NVMe drive alone. One person, one board: we don't have a CM5 ourselves. |
 
 [The full list](docs/STATUS.md) has the details.
 

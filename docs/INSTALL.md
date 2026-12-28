@@ -549,8 +549,9 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 - Starting a Pi from a drive that a real Mac built and wrote, from an image made on an Intel Mac, or from a card or drive written on Linux. (An image made on Linux
   has started, with the kernel coming over the network.)
-- Starting from a USB stick or USB SSD, and from an NVMe drive alone. In our tests the kernel came over the network and
-  macOS from the drive ([what we know](STATUS.md#nvme)).
+- Starting from a USB stick or USB SSD.
+- Starting from an NVMe drive alone, by us. In our tests the kernel came over the network and macOS from the drive. It has
+  worked for one person, on a Compute Module 5 ([what we know](STATUS.md#nvme)).
 - Writing real drives other than one SD card. Otherwise the drive code ran against attached disk images and a virtual USB
   drive in a virtual Mac (macOS) and file-backed loop devices (Linux) only. Real USB and NVMe-enclosure drives are covered
   by tests with fake `diskutil` and `lsblk` output.
