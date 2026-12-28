@@ -67,17 +67,20 @@ class TestInstallSh(unittest.TestCase):
             (bin_ / "shasum").write_text('#!/bin/bash\nshift 2\nexec sha256sum "$@"\n')
             (bin_ / "shasum").chmod(0o755)
         self.archive = self.dir / release_source.name(VERSION)
-        with tarfile.open(self.archive, "w:gz") as tar:
-            for name, text in (("malum-install", PROGRAM), ("boards/raspberry-pi-5/installer/install_linux.py", CHECK)):
-                entry = tarfile.TarInfo(f"malum-{VERSION}/{name}")
-                entry.size, entry.mode = len(text), 0o755
-                tar.addfile(entry, io.BytesIO(text.encode()))
         self.script = self.dir / "install.sh"
-        shutil.copy(SCRIPT, self.script)
-        self.sha = release_source.pin(VERSION, self.archive, self.script)
+        self.make_release("boards/raspberry-pi-5/installer/install_linux.py")
         self.env = {"PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                     "FAKE_TOOLS": str(tools), "FAKE_ARCHIVE": str(self.archive)}
         self.malum = self.home / "Malum"
+
+    def make_release(self, check: str) -> None:
+        with tarfile.open(self.archive, "w:gz") as tar:
+            for name, text in (("malum-install", PROGRAM), (check, CHECK)):
+                entry = tarfile.TarInfo(f"malum-{VERSION}/{name}")
+                entry.size, entry.mode = len(text), 0o755
+                tar.addfile(entry, io.BytesIO(text.encode()))
+        shutil.copy(SCRIPT, self.script)
+        self.sha = release_source.pin(VERSION, self.archive, self.script)
 
     def run_it(self, *options: str, script: bytes | None = None, **env: str) -> tuple:
         """As curl | bash, without a terminal."""
@@ -168,6 +171,22 @@ class TestInstallSh(unittest.TestCase):
             self.assertEqual(code, 3, text)
             self.assertIn(words, text)
             self.assertNotIn("malum-install [", text)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the check is for Linux")
+    def test_the_real_check_runs(self) -> None:
+        """All other tests have a made-up install_linux.py."""
+        r = subprocess.run([sys.executable, str(HERE.parent / "boards/raspberry-pi-5/installer/install_linux.py")],
+                           capture_output=True, text=True, cwd="/", timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertLessEqual(set(r.stdout.split()), {"clang", "liblzfse1", "openssl", "util-linux"})
+
+    def test_linux_and_a_release_with_the_old_folders(self) -> None:
+        """main's install.sh installs a pinned release, and v0.3.5 is from before the code moved."""
+        self.make_release("malum-xlate/install_linux.py")
+        code, text = self.run_it("--help", FAKE_OS="Linux", FAKE_SUDO="1", FAKE_MISSING="clang")
+        self.assertEqual(code, 0, text)
+        self.assertIn("malum-install [--help]", text)
+        self.assertIn("sudo apt-get install -y -q clang", self.log.read_text())
 
     @unittest.skipIf(shutil.which("apt-get"), "there is an apt-get here")
     def test_linux_without_apt(self) -> None:

@@ -108,8 +108,9 @@ check_linux() {
 }
 
 linux_packages() {
-    local missing
-    missing=$(python3 "$1/boards/raspberry-pi-5/installer/install_linux.py") || stop "Malum's own check of this computer failed, see above."
+    local missing check=$1/boards/raspberry-pi-5/installer/install_linux.py
+    [ -f "$check" ] || check=$1/malum-xlate/install_linux.py  # where v0.3.5 has it
+    missing=$(python3 "$check") || stop "Malum's own check of this computer failed, see above."
     [ -n "$missing" ] || return 0
     if ! command -v apt-get >/dev/null; then
         stop "Malum needs some tools that are missing here. Install them and run the same line again." \
