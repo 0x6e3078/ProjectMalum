@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 import aea
@@ -33,6 +34,20 @@ from install_media import MediaError
 PATIENCE = 900  # seconds without a single new byte before a download is given up
 BOOT_PARTS = ("KernelCache", "DeviceTree")  # and all trust caches
 TOTAL = 13_770_000_000  # what is downloaded, for messages
+
+
+def keep(part: Path, final: Path) -> None:
+    """Give a finished file its name. After a power cut it's there as a whole or not at all: a file system may have the
+    name on the drive half a minute before the contents."""
+    with part.open("r+b") as file:
+        os.fsync(file.fileno())
+    os.replace(part, final)
+    with contextlib.suppress(OSError):  # Windows can't open a folder, and doesn't need it
+        folder = os.open(final.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 class Remote(io.RawIOBase):
@@ -118,6 +133,7 @@ class Ipsw:
         try:
             self.archive = zipfile.ZipFile(self.raw if path else io.BufferedReader(self.raw, 1 << 20))
         except zipfile.BadZipFile as error:
+            self.raw.close()  # Windows doesn't replace a file that's still open
             raise MediaError(f"{path or media.IPSW_URL} can't be read as an IPSW: {error}") from None
         self.manifest = media.manifest_identity(self.archive)
 
@@ -169,8 +185,20 @@ def boot_parts(ipsw: Ipsw, out: Path) -> Path:
         small.writestr("BuildManifest.plist", ipsw.archive.read("BuildManifest.plist"))
         for key in keys:
             small.writestr(ipsw.info(key).filename, ipsw.part(key))
-    part.replace(out)
+    keep(part, out)
     return out
+
+
+def has_boot_parts(path: Path) -> bool:
+    """Whether path is what boot_parts() made, with every part in it undamaged."""
+    try:
+        with Ipsw(path) as small:
+            for key in small.manifest:
+                if key in BOOT_PARTS or key.endswith("TrustCache"):
+                    small.part(key)
+    except (MediaError, OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+        return False
+    return True
 
 
 class Resume:

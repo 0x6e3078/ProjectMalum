@@ -95,7 +95,7 @@ def describe(args, p) -> list:
 def fetch_parts(args, rep) -> Path:
     """The small IPSW build_kernel.py reads."""
     out = args.cache / "ipsw" / PARTS
-    if out.is_file():  # it only appears there once every part was checked
+    if out.is_file() and ipsw_stream.has_boot_parts(out):
         rep.skipped("parts", f"The start parts of macOS are already in {out}")
         return out
     rep.start("parts", "Getting the start parts of macOS")
