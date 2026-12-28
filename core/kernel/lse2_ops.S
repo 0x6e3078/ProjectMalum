@@ -4,6 +4,7 @@
 //
 //   uint32_t malum_user_read(const void *va, uint64_t v[2], uint32_t pair)
 //   uint32_t malum_user_cas(void *va, uint64_t old[2], const uint64_t new[2], uint32_t pair)
+//   uint32_t malum_user_store(void *va, uint64_t value, uint32_t bytes)     STLR of 1, 2, 4 or 8 aligned bytes
 //
 // 16 aligned bytes if pair, else 8. 0: done, old[] is what was there. 14 (EFAULT): the page could not be used.
 //
@@ -19,11 +20,12 @@
 #ifdef __APPLE__
 #define malum_user_read _malum_user_read
 #define malum_user_cas _malum_user_cas
+#define malum_user_store _malum_user_store
 #endif
 
 .text
 .p2align 2
-.globl malum_lse2_start, malum_lse2_end, malum_user_read, malum_user_cas
+.globl malum_lse2_start, malum_lse2_end, malum_user_read, malum_user_cas, malum_user_store
 malum_lse2_start:
 malum_user_read:
     stp     x29, x30, [sp, #-16]!
@@ -50,6 +52,23 @@ malum_user_cas:
 1:  casal   x4, x6, [x0]
 2:  stp     x4, x5, [x1]
     mov     w0, #0
+    ldp     x29, x30, [sp], #16
+    ret
+
+malum_user_store:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    tbnz    w2, #3, 8f
+    tbnz    w2, #2, 4f
+    tbnz    w2, #1, 2f
+    stlrb   w1, [x0]
+    b       1f
+2:  stlrh   w1, [x0]
+    b       1f
+4:  stlr    w1, [x0]
+    b       1f
+8:  stlr    x1, [x0]
+1:  mov     w0, #0
     ldp     x29, x30, [sp], #16
     ret
 malum_lse2_end:

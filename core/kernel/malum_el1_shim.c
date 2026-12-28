@@ -498,7 +498,16 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         if ((sz == 2u && opc == 3u) || (sz == 3u && opc >= 2u)) return SHIM_UNHANDLED;
         /* Unaligned inside 16 bytes: atomic on an Apple chip. lse2_emulate.h needs interrupts on, so pass it on as
          * the alignment fault that LDAR or STLR would raise. Across 16 bytes it goes byte by byte, not atomic. */
-        if (!current_thread_translated() && lse2_inside(addr & ~(0xffULL << 56), nbytes)) {
+        int pass_on = !current_thread_translated() && lse2_inside(addr & ~(0xffULL << 56), nbytes);
+        if (!pass_on && (addr & (nbytes - 1u)) == 0ULL) {
+            /* RAM that the program has mapped uncached or write-combined, a graphics buffer for example. The kernel's
+             * alias of it is cached: a store would stay in the cache, and later go over what the device wrote. So it
+             * goes the same way, to be done at the program's own address. */
+            const uint64_t par = at_el0(addr, opc == 0u);
+            pass_on = (par & 1ULL) == 0ULL && !lse2_usable(par) &&
+                      call_phystokv(par & 0x0000fffffffff000ULL) != 0ULL;
+        }
+        if (pass_on) {
             ss->far = addr;
             ss->esr = (0x24u << 26) | (1u << 25) | ((opc == 0u ? 1u : 0u) << 6) | 0x21u;
             return SHIM_DATA_ABORT;

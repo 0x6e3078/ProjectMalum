@@ -127,8 +127,11 @@ static void tables(void) {
 #define FLASH 0x04000000ull /* the machine's second flash bank: memory for a program, but not RAM */
 const uint64_t fake_phys_base = RAM, fake_phys_size = 256ull << 20;
 static uint64_t illegal; /* phystokv panics */
+static uint8_t decoy[PAGE] __attribute__((aligned(4096)));
+static int use_decoy; /* the kernel's alias of DATA is elsewhere: who goes through it is found out */
 uint64_t fake_phystokv(uint64_t pa) {
     if (pa - fake_phys_base >= fake_phys_size) illegal = pa;
+    if (use_decoy && (pa & ~(PAGE - 1u)) == (uint64_t)phys[DATA]) return (uint64_t)decoy | (pa & (PAGE - 1u));
     return pa;
 }
 int fake_copyin(uint64_t user, void *kernel, uint64_t bytes) {
@@ -478,6 +481,41 @@ static void test_device(void) {
     fresh(RW, SEGV);
 }
 
+/* RAM that is not write-back, like a graphics buffer: an aligned LDAPUR or STLUR has to use the program's address, as
+ * the kernel's alias of the page is cached. */
+static void test_uncached(void) {
+    static arm_saved_state64_t ss, ref;
+    for (uint32_t i = 0; i < form_count; ++i) {
+        const struct form *f = &forms[i];
+        if (!unscaled(f)) continue;
+        for (uint32_t off = 0; off < 32u; off += f->bytes) {
+            const uint64_t at = USER + DATA * PAGE + off;
+            for (uint32_t tag = 0; tag < 4u; ++tag) {
+                struct form native = *f;
+                self()->translated = self()->bound = tag >> 1;
+                fresh(RW, SEGV); /* what the CPU's own instruction does */
+                native.insn = f->native;
+                check(one(&native, at, &ref) == DONE, "the reference");
+                static uint8_t want[64];
+                memcpy(want, phys[DATA], 64);
+                fresh(UNCACHED, SEGV);
+                memset(decoy, 0x77, 64);
+                use_decoy = 1;
+                const uint64_t how = one(f, at | (tag & 1u ? 0x5aull << 56 : 0u), &ss);
+                use_decoy = 0;
+                int same = 1;
+                for (uint32_t k = 0; k < 64u; ++k)
+                    same &= phys[DATA][k] == want[k] && decoy[k] == 0x77u;
+                check(how == DONE && ss.pc == ref.pc && self()->passed == 0u, "uncached, aligned");
+                check(same, "uncached: through the kernel's alias");
+                check(f->stores || get_reg(&ss, RT) == get_reg(&ref, RT), "uncached: what was loaded");
+            }
+        }
+        self()->translated = self()->bound = 0;
+    }
+    fresh(RW, SEGV);
+}
+
 /* What has to go to XNU's own helper, untouched. */
 static void test_passed_on(void) {
     static arm_saved_state64_t ss;
@@ -735,6 +773,7 @@ void test_main(void) {
     test_pages();
     print("pages\n");
     test_device();
+    test_uncached();
     test_passed_on();
     print("passed on\n");
     test_frint();
