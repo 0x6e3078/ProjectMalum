@@ -174,7 +174,7 @@ that name. Here it runs directly on the Pi, with nothing underneath but the boot
 
 ## Numbers
 
-![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s from an NVMe SSD](docs/assets/best-numbers.webp)
+![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s reading from an NVMe drive](docs/assets/best-numbers.webp)
 
 Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
 Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
