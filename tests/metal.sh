@@ -16,7 +16,7 @@ principal=$(plutil -extract NSPrincipalClass raw -o - "$(dirname "$B")/../Info.p
 mkdir -p "$ROOT/build/tests/metal/caps"
 cd "$ROOT/build/tests/metal"
 for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test caps_host_test surfuse_host_test ms_host_test lay_host_test stitch_refl_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test reflection_host_test sim_host_test surface_size_test lifetime_host_test; do
-  xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -I"$ROOT/malum-air2v3d/runtime" -I"$ROOT/malum-metal/v3d" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo -framework QuartzCore "$ROOT/tests/metal/$t.m" -o "$t"
+  xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -I"$ROOT/drivers/v3d71/air2v3d/runtime" -I"$ROOT/drivers/v3d71/metal/v3d" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo -framework QuartzCore "$ROOT/tests/metal/$t.m" -o "$t"
 done
 xcrun swiftc -swift-version 5 -O "$ROOT/tests/metal/await_test.swift" -o await_test
 mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
@@ -51,7 +51,7 @@ cache() { # as it is, with each part switched off (diagnostics builds), and with
 }
 # Merged render passes against separate ones, on a model of the hardware's loads, stores and copies
 G="$ROOT/build/graphics"
-model=(-I"$ROOT/drivers/v3d71" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
+model=(-I"$ROOT/drivers/v3d71" -I"$ROOT/drivers/v3d71/metal" -I"$ROOT/drivers/v3d71/metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
 frameworks=(-fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit)
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebjobs.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" -o libwebjobs.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" libwebjobs.dylib -o web_jobs_test
@@ -61,7 +61,7 @@ mkdir -p targets; cp libwebjobs.dylib targets/
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/two_targets_test.m" libwebjobs.dylib -o targets/WindowServer
 # Targets of two Y'CbCr planes, as WindowServer records in the other formats
 mkdir -p ycbcr; cp libwebjobs.dylib ycbcr/
-xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants "-I$ROOT/malum-metal" "${frameworks[@]}" "$ROOT/tests/metal/ycbcr_targets_test.m" libwebjobs.dylib -o ycbcr/WindowServer
+xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -Wno-four-char-constants "-I$ROOT/drivers/v3d71/metal" "${frameworks[@]}" "$ROOT/tests/metal/ycbcr_targets_test.m" libwebjobs.dylib -o ycbcr/WindowServer
 # Depth and stencil textures filled, copied and read, against what a pass loads from them
 xcrun clang -DSTENCIL_ACCESS_STANDIN -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libstencil.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" -o libstencil.dylib
 xcrun clang -DSTENCIL_ACCESS_HOST "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/stencil_access_test.m" libstencil.dylib -o stencil_access_test
@@ -129,7 +129,7 @@ else
     echo "SKIP web_jobs_merge_equiv: MALUM_GRAPHICS_DIAGNOSTICS=0 (malum_off compiled out; no pass-merge toggle to compare)"
 fi
 run two_targets ./targets/WindowServer "$B"
-run ycbcr_targets ./ycbcr/WindowServer "$B" "$ROOT/malum-air2v3d/runtime/mfcs_ycbcr.metal"
+run ycbcr_targets ./ycbcr/WindowServer "$B" "$ROOT/drivers/v3d71/air2v3d/runtime/mfcs_ycbcr.metal"
 run cache cache
 run minecraft ./minecraft_host_test "$B"
 run spritekit ./spritekit_host_test "$B"
@@ -142,12 +142,12 @@ run queue_order ./queue_order_test "$B"
 run queue_order_sync env MALUM_SYNC_COMMIT=1 ./queue_order_test "$B"
 run clip_distances bash -c './clip_distances "$1" && echo PASSED' clip "$B"
 run stage_values bash -c './stage_values "$1" && echo PASSED' values "$B"
-run reflection ./reflection_host_test "$B" "$ROOT"/malum-air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal
+run reflection ./reflection_host_test "$B" "$ROOT"/drivers/v3d71/air2v3d/runtime/*.metal "$ROOT"/tests/graphics/*/*.metal "$ROOT"/tests/pi/*.metal
 run stencil_access ./stencil_access_test "$B"
 stitch_input="$INPUTS/tests/fisheye_coreimage.ci.metal"
 if [[ -f "$stitch_input" ]]; then
     run stitch ./stitch_refl_test "$B" "$stitch_input"
 else
-    echo "SKIP stitch: no $stitch_input. It is a Core Image stitchable shader you provide (malum-metal/README.md)"
+    echo "SKIP stitch: no $stitch_input. It is a Core Image stitchable shader you provide (drivers/v3d71/metal/README.md)"
 fi
 exit "$failed"

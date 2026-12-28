@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/build/graphics/out"
 mkdir -p "$root/build/tests"
-ROOT="$root/malum-metal"
+ROOT="$root/drivers/v3d71/metal"
 OUT="$out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 source "$ROOT/flags.sh"

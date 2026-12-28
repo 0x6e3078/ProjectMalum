@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-metal"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "drivers/v3d71/metal"))
 from notices import PROJECT, RESOURCE, runtime_notices, verify_notices  # noqa: E402
 
 import source_tree
@@ -182,7 +182,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
         self.assertIn("`tools/prepare-mac-v80-backport.py`", self.notices)
 
     def test_generated_air_headers_are_documented(self):
-        headers = sorted((PROJECT / "malum-air2v3d/runtime").glob("mfcs_*_air.h"))
+        headers = sorted((PROJECT / "drivers/v3d71/air2v3d/runtime").glob("mfcs_*_air.h"))
         self.assertEqual(len(headers), 10)
         for header in headers:
             with self.subTest(header=header.name):
@@ -191,11 +191,11 @@ class ProvenanceNoticeTests(unittest.TestCase):
                 self.assertIsNotNone(m, head)
                 self.assertTrue((header.parent / m.group(1)).is_file())
                 self.assertIn(f"`{header.name}`", self.notices)
-                self.assertRegex(self.notices, rf"build/mip_air_gen malum-air2v3d/runtime/{re.escape(m.group(1))} "
-                                               rf"malum-air2v3d/runtime/{re.escape(header.name)}")
+                self.assertRegex(self.notices, rf"build/mip_air_gen drivers/v3d71/air2v3d/runtime/{re.escape(m.group(1))} "
+                                               rf"drivers/v3d71/air2v3d/runtime/{re.escape(header.name)}")
 
     def test_darwintv_pin_matches_fetch_script(self):
-        script = (PROJECT / "malum-metal/air/build_air_host.sh").read_text(encoding="utf-8")
+        script = (PROJECT / "drivers/v3d71/metal/air/build_air_host.sh").read_text(encoding="utf-8")
         pin = re.search(r"^DTV_COMMIT=([0-9a-f]{40})$", script, re.M)
         self.assertIsNotNone(pin)
         self.assertIn(pin.group(1), self.notices)
@@ -219,7 +219,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
     def test_raspberry_pi_icon_is_documented(self):
         self.requireToml()
         _, annotations = reuse_annotations()
-        rel = "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
+        rel = "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
         self.assertEqual(reuse_license(rel, annotations), "MIT")
         self.assertIn(rel, self.notices)
         self.assertIn("licenses/raspberry-pi.txt", self.notices)

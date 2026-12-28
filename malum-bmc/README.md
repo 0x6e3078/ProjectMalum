@@ -22,9 +22,9 @@ pads are under the Active Cooler: [j2-under-cooler-guide.png](j2-under-cooler-gu
 | [`host/pi5_grab_screenshot.py`](host/pi5_grab_screenshot.py) / [`host/pi5_hid_send.py`](host/pi5_hid_send.py) | Framebuffer screenshots and UDP HID injection. |
 
 The experimental V3D 7.1.7 Vulkan ICD, the RCL/CSD hardware tests and the GPU clock/thermal tool are in
-`malum-metal/`: [`MalumV3DVulkan.c`](../malum-metal/MalumV3DVulkan.c),
-[`pi5v3d_rcl_test.c`](../malum-metal/pi5v3d_rcl_test.c) and [`pi5gpu.c`](../malum-metal/pi5gpu.c). The Metal
-plug-in is [malum-metal](../malum-metal/README.md).
+`drivers/v3d71/metal/`: [`MalumV3DVulkan.c`](../drivers/v3d71/metal/MalumV3DVulkan.c),
+[`pi5v3d_rcl_test.c`](../drivers/v3d71/metal/pi5v3d_rcl_test.c) and [`pi5gpu.c`](../drivers/v3d71/metal/pi5gpu.c). The Metal
+plug-in is [malum-metal](../drivers/v3d71/metal/README.md).
 
 ## Wiring
 

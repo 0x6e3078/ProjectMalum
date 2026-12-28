@@ -5,14 +5,14 @@
 // What the clamps, bias, min_lod_clamp and anisotropy produce is checked on V3D against Apple's
 // output by test_mfcs test_texture_types (tt_lod_*, tt_bias_*, tt_imp_*, tt_fs_*) and the
 // SAMPLER_STATE fields by test_v3d71_cl job G.
-// build: clang -fobjc-arc -I../../malum-air2v3d/runtime ... smp_host_test.m
+// build: clang -fobjc-arc -I../../drivers/v3d71/air2v3d/runtime ... smp_host_test.m
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <float.h>
-#include "../../malum-air2v3d/runtime/mfcs.h"
+#include "../../drivers/v3d71/air2v3d/runtime/mfcs.h"
 static int fails = 0;
 #define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); ++fails; } printf("\n"); } while (0)
 static void *ivar_ptr(id o, const char *name) {

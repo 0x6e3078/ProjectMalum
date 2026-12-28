@@ -31,7 +31,7 @@ class TextureFormatsTest(unittest.TestCase):
         code = r"""
 #include <assert.h>
 #include <stdio.h>
-#include "malum-metal/pixels.h"
+#include "drivers/v3d71/metal/pixels.h"
 
 int main(void) {
     size_t bw = 0, bh = 0;
@@ -94,10 +94,10 @@ int main(void) {
             assert "pixels_ok" in out
 
     def test_eight_color_targets_and_opengl_bundle_gate(self):
-        mfv3d = (REPO / "malum-metal/v3d/mfv3d.h").read_text(encoding="utf-8")
-        mfcs = (REPO / "malum-air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
+        mfv3d = (REPO / "drivers/v3d71/metal/v3d/mfv3d.h").read_text(encoding="utf-8")
+        mfcs = (REPO / "drivers/v3d71/air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
         v3d_svc = (REPO / "drivers/v3d71/malum_v3d_service.cpp").read_text(encoding="utf-8")
-        dev_inc = (REPO / "malum-metal/plugin/device.inc").read_text(encoding="utf-8")
+        dev_inc = (REPO / "drivers/v3d71/metal/plugin/device.inc").read_text(encoding="utf-8")
         assert "#define MF_MAX_RTS 8" in mfv3d
         assert "#define MFRP_MAX_RTS 8" in mfcs
         assert '"MetalPluginName", "MalumV3DMetal"' in v3d_svc

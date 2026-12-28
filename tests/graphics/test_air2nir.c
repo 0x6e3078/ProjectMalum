@@ -2,7 +2,7 @@
  *
  * Usage: test_air2nir AIRDIR [outdir]
  *   AIRDIR holds NAME.bc files extracted with
- *     python3 malum-metal/tools/metallib.py extract-all <metallib> AIRDIR
+ *     python3 drivers/v3d71/metal/tools/metallib.py extract-all <metallib> AIRDIR
  *
  *  1. coverage survey: translate every function in AIRDIR, report which
  *     ones translate and why the others don't

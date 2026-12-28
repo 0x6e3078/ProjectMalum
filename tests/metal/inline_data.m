@@ -4,7 +4,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../../malum-metal/encoder/inline_data.h"
+#include "../../drivers/v3d71/metal/encoder/inline_data.h"
 
 static void *slots(id pass, const char *name) {
     Ivar ivar = class_getInstanceVariable(object_getClass(pass), name);

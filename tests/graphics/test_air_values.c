@@ -26,7 +26,7 @@
 /* Linux does not build the V3D winsys that provides this, and its pinned Mesa has no room for
  * all of v3d/nir_options.h: these are the fields that touch the operations below. */
 static const nir_shader_compiler_options options = {
-    .lower_fdiv = true, /* as malum-metal/v3d/nir_options.h */
+    .lower_fdiv = true, /* as drivers/v3d71/metal/v3d/nir_options.h */
     .lower_fpow = true,
     .lower_bit_count = true,
     .lower_find_lsb = true,

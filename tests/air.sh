@@ -2,7 +2,7 @@
 # Compare runtime AIR lowering and reflection with the macOS compiler.
 set -euo pipefail
 project="$(cd "$(dirname "$0")/.." && pwd)"
-ROOT="$project/malum-metal"
+ROOT="$project/drivers/v3d71/metal"
 OUT="$project/build/graphics/out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 source "$ROOT/flags.sh"
@@ -74,9 +74,9 @@ PY
 # Compare the Metal sources embedded for V3D with the system blit encoders.
 for check in fill copy ycbcr; do
     xcrun clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface \
-        -Wno-four-char-constants "-I$project/malum-metal" \
+        -Wno-four-char-constants "-I$project/drivers/v3d71/metal" \
         "$fixtures/mfcs/${check}_check.m" -o "${check}_check"
 done
-./fill_check "$project/malum-air2v3d/runtime/mfcs_fill_buffer.metal"
-./copy_check "$project/malum-air2v3d/runtime/mfcs_copy_bytes.metal"
-./ycbcr_check "$project/malum-air2v3d/runtime/mfcs_ycbcr.metal"
+./fill_check "$project/drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer.metal"
+./copy_check "$project/drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes.metal"
+./ycbcr_check "$project/drivers/v3d71/air2v3d/runtime/mfcs_ycbcr.metal"

@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../../malum-metal/compositor/fragment_inputs.h"
+#include "../../drivers/v3d71/metal/compositor/fragment_inputs.h"
 
 int main(void) {
     uint8_t config[40] = {0};

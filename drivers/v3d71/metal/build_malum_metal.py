@@ -9,9 +9,9 @@ from pathlib import Path
 
 from notices import RESOURCE, runtime_notices
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[3]
 SRC_M = Path(__file__).with_name("MalumV3DMetal.m")
-GRAPHICS = PROJECT / "malum-metal"
+GRAPHICS = PROJECT / "drivers/v3d71/metal"
 OUT = PROJECT / "build/graphics/out"
 NAME = "MalumV3DMetal"
 PRINCIPAL = "MalumV3DMTLDevice"
@@ -197,12 +197,12 @@ def build_slices(arm64: Path, binary: Path) -> None:
 
 def main() -> None:
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
-        raise SystemExit("MalumV3DMetal requires an Apple silicon Mac with Xcode. See malum-metal/README.md.")
+        raise SystemExit("MalumV3DMetal requires an Apple silicon Mac with Xcode. See drivers/v3d71/metal/README.md.")
     if any(c.isspace() for c in str(PROJECT)):
         raise SystemExit("Mesa compiler flags require a repository path without whitespace.")
     inputs = Path(os.environ.get("MALUM_GRAPHICS_INPUTS", PROJECT / "build/downloads")).resolve()
     if not (inputs / "mesa-26.3.2.tar.xz").is_file():
-        raise SystemExit(f"Missing {inputs}/mesa-26.3.2.tar.xz. See malum-metal/README.md.")
+        raise SystemExit(f"Missing {inputs}/mesa-26.3.2.tar.xz. See drivers/v3d71/metal/README.md.")
     if os.environ.get("MALUM_GRAPHICS_DIAGNOSTICS", "0") not in {"0", "1"}:
         raise SystemExit("MALUM_GRAPHICS_DIAGNOSTICS must be 0 or 1")
     env = dict(os.environ, MALUM_GRAPHICS_INPUTS=str(inputs))
@@ -242,7 +242,7 @@ size_t strlen(const char *s);
         # LLVM 22+ emits objc_msgSend$sel / objc_msgSendClass$sel$cls stubs; lld can't
         # synthesize the class variant. Disable both to get plain objc_msgSend calls.
         "-fno-objc-msgsend-selector-stubs", "-fno-objc-msgsend-class-selector-stubs",
-        "-I", str(GRAPHICS / "compositor"), "-I", str(PROJECT / "malum-air2v3d/runtime"),
+        "-I", str(GRAPHICS / "compositor"), "-I", str(PROJECT / "drivers/v3d71/air2v3d/runtime"),
         "-c", str(SRC_M), "-o", str(obj),
     ], check=True)
     # Mesa uses the SDK's libSystem and IOKit. Only emit stubs for the other dependencies.

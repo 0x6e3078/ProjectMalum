@@ -1,4 +1,4 @@
-"""The waits, lifecycle ordering, and sanitizer checks of malum-metal/rv_overlap.h."""
+"""The waits, lifecycle ordering, and sanitizer checks of drivers/v3d71/metal/rv_overlap.h."""
 
 import shutil
 import subprocess
@@ -25,7 +25,7 @@ class OverlapTest(unittest.TestCase):
                 "-pthread",
                 *extra_flags,
                 "-I",
-                str(ROOT / "malum-metal"),
+                str(ROOT / "drivers/v3d71/metal"),
                 str(ROOT / "tests" / "overlap_driver.c"),
                 "-o",
                 out,

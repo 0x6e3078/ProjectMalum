@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the user-space VideoCore VII renderer and AIR compiler.
 set -euo pipefail
-PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
-ROOT="$PROJECT/malum-metal"
+PROJECT="$(cd "$(dirname "$0")/../../.." && pwd)"
+ROOT="$PROJECT/drivers/v3d71/metal"
 OUT="$PROJECT/build/graphics/out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 CC="$(xcrun -f clang)"
@@ -29,7 +29,7 @@ rm -f "$OUT/lib/libmfv3d.a"
 "$AR" rcs "$OUT/lib/libmfv3d.a" "${OBJS[@]}"
 
 LLVM_CONFIG="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
-AIR="$PROJECT/malum-air2v3d/runtime"
+AIR="$PROJECT/drivers/v3d71/air2v3d/runtime"
 LLVM_INC="$("$LLVM_CONFIG" --includedir)"
 "$CC" $CFLAGS -I"$LLVM_INC" -c "$AIR/air2nir.c" -o "$OUT/obj/air2nir.o"
 "$CC" $CFLAGS -I"$LLVM_INC" -c "$AIR/air_bc.c" -o "$OUT/obj/air_bc.o"

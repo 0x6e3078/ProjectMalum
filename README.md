@@ -164,8 +164,8 @@ macOS expects Apple hardware. The Pi has none of it, so three parts make up the 
 ![macOS 27 on top, the Raspberry Pi 5 below, and three parts in between: malum-xlate rewrites the kernel, malum-kext adds the drivers, malum-metal brings Metal to the Pi's GPU. There is no virtual machine.](docs/assets/three-parts.webp)
 
 [`malum-xlate`](core/kernel/README.md) works ahead of time. A stub of about 8 KiB below the kernel answers the few calls
-that remain. [`malum-kext`](drivers/README.md) holds the drivers. [`malum-metal`](malum-metal/README.md) and
-[`malum-air2v3d`](malum-air2v3d/README.md) run Apple's shaders on the Pi through Mesa's compiler.
+that remain. [`malum-kext`](drivers/README.md) holds the drivers. [`malum-metal`](drivers/v3d71/metal/README.md) and
+[`malum-air2v3d`](drivers/v3d71/air2v3d/README.md) run Apple's shaders on the Pi through Mesa's compiler.
 
 **[Read the whole story →](docs/HOW-IT-WORKS.md)**
 

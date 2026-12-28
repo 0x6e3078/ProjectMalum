@@ -937,7 +937,7 @@ test_qc_backdrop(const char *dir)
 }
 
 /* -[MTLBlitCommandEncoder generateMipmapsForTexture:] as the Metal plug-in runs it: the built-in
- * kernel pectin_generate_mip (malum-air2v3d/runtime/mfcs_mip.metal, AIR in malum-air2v3d/runtime/mfcs_mip_air.h), one dispatch per
+ * kernel pectin_generate_mip (drivers/v3d71/air2v3d/runtime/mfcs_mip.metal, AIR in drivers/v3d71/air2v3d/runtime/mfcs_mip_air.h), one dispatch per
  * level from a view of the level above, all levels raster in one BO like a plug-in texture.
  * DIR/mip/ holds tests/graphics/mfcs/mip_capture.m's cases: Apple's generateMipmapsForTexture: output on
  * the build Mac (12 formats x 3 sizes, odd sizes included), which the kernel matches bit for
@@ -945,7 +945,7 @@ test_qc_backdrop(const char *dir)
  * filter with fixed-point weights (1/256 steps), the V3D kernel in fp32, so odd sizes differ
  * slightly - a CPU fp32 model of the kernel differs from Apple's levels by at most 2 units at
  * 8 bits, 3 at 10 bits, 117 at 16 bits and 0.28% for half/float, chained over all levels.
- * 3D textures (2r, the 3d_* cases): kernel pectin_generate_mip3d (AIR in malum-air2v3d/runtime/mfcs_mip3d_air.h),
+ * 3D textures (2r, the 3d_* cases): kernel pectin_generate_mip3d (AIR in drivers/v3d71/air2v3d/runtime/mfcs_mip3d_air.h),
  * each level's planes one after the other as the plug-in lays them out, one dispatch per level. */
 static uint32_t
 mip_bpp(uint32_t pf)
@@ -1228,7 +1228,7 @@ test_generate_mip(const char *dir)
 }
 
 /* -[MTLBlitCommandEncoder fillBuffer:range:value:] as the Metal plug-in runs it: the built-in
- * kernel pectin_fill_buffer (malum-air2v3d/runtime/mfcs_fill_buffer.metal, AIR in malum-air2v3d/runtime/mfcs_fill_buffer_air.h; on
+ * kernel pectin_fill_buffer (drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer.metal, AIR in drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer_air.h; on
  * Apple's GPU it writes the same bytes as Apple's fillBuffer, tests/graphics/mfcs/fill_check.m). The
  * buffer is bound at the word holding the first byte, like the plug-in does; with --hw the
  * whole BO is compared with a memset of the range (the bytes around it must be untouched). */
@@ -1281,7 +1281,7 @@ test_fill_buffer(void)
 
 /* The Metal plug-in's blit copies (-copyFromBuffer:...toBuffer:, and texture to texture / buffer /
  * from buffer: its textures are raster memory) as it runs them: the built-in kernel
- * pectin_copy_bytes (malum-air2v3d/runtime/mfcs_copy_bytes.metal, AIR in malum-air2v3d/runtime/mfcs_copy_bytes_air.h; on Apple's GPU
+ * pectin_copy_bytes (drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes.metal, AIR in drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes_air.h; on Apple's GPU
  * it writes the same bytes as Apple's blits, tests/graphics/mfcs/copy_check.m) copying rows of bytes, each
  * side bound at the word of its first byte. With --hw the whole destination BO is compared with
  * the rows copied on the CPU (the bytes around them must be untouched). */

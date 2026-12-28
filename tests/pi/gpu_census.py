@@ -4,7 +4,7 @@
   gpu_census.py LOG            every traced frame's jobs added up by kind, per frame
   gpu_census.py --jobs N LOG   also the jobs of the first N traced frames, one line each
 
-The trace is /private/tmp/malum_perf_frames.log (malum-air2v3d/runtime/mfcs.c, perf_frames_log). Traced
+The trace is /private/tmp/malum_perf_frames.log (drivers/v3d71/air2v3d/runtime/mfcs.c, perf_frames_log). Traced
 frames run each job alone and once more for its binning, so their own length means nothing; the job
 times do. A job's time is submit to retired, about 10 us of which are the call itself."""
 import argparse

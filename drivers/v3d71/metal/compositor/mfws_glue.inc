@@ -1,11 +1,11 @@
 /* mfws_glue.inc - V3D back end hook for the stand-in's WindowServer
- * compositor. #included into malum-metal/device.m right before
+ * compositor. #included into drivers/v3d71/metal/device.m right before
  * @implementation MalumV3DRenderCommandEncoder, so it sees the stand-in's
  * types (RvRaster, RvVert, MalumV3DTexture), gDev and helpers.
  *
  * rv_gpu_try() takes a draw _rvDraw has fully decoded (vertices in window
  * pixels, fragment kind / QuartzCore stage, textures, blend, clip) and queues it
- * on the V3D through mfws (malum-metal/compositor/mfws.c). Anything it cannot
+ * on the V3D through mfws (drivers/v3d71/metal/compositor/mfws.c). Anything it cannot
  * reproduce exactly goes back to the CPU rasteriser, after pending GPU work has
  * landed, so draw order is kept. The CPU implementation (rv_raster_tri,
  * rv_qc_input, rv_blend) is the spec; tests/graphics/test_mfws.c checks the

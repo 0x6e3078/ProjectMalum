@@ -1,4 +1,4 @@
-#include "../../malum-metal/packaging/slice.hpp"
+#include "../../drivers/v3d71/metal/packaging/slice.hpp"
 #include <array>
 #include <cassert>
 #include <iostream>

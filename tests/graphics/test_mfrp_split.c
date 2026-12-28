@@ -16,7 +16,7 @@
  *   every draw with its own vertex buffer. Every job renders each layer from its
  *   own tile lists: the first clears depth and stores it for each layer, later
  *   ones load colour and depth for each layer, each at its layer's offset. */
-#include "../../malum-air2v3d/runtime/mfcs.c"
+#include "../../drivers/v3d71/air2v3d/runtime/mfcs.c"
 #include "mfv3d_offline.h"
 
 static int failures;

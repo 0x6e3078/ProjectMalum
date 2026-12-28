@@ -38,7 +38,7 @@ def merged_boot_args(extra: str | None) -> str:
     names = {w.split("=")[0] for w in words}
     return " ".join([w for w in DEFAULT_BOOT_ARGS.split() if w.split("=")[0] not in names] + words)
 SOURCES = ("core", "drivers", "boards/raspberry-pi-5")
-NOT_KERNEL = ("boards/raspberry-pi-5/config",)
+NOT_KERNEL = ("boards/raspberry-pi-5/config", "boards/raspberry-pi-5/types", "drivers/v3d71/metal", "drivers/v3d71/air2v3d")
 
 
 def sha256_file(path: Path) -> str:

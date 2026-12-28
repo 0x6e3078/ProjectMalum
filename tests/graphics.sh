@@ -9,15 +9,15 @@ cd "$tests"
 python3 -B "$root/tests/graphics/test_shaders.py"
 for name in probe packets geometry texture_access transfer mirror_range integral vblur_window display damage draw pixels blend fragment_inputs image_inputs blit layers resources raster arguments desktop diagnostics; do
     xcrun clang -std=c11 -O2 -Wall -Werror -fsanitize=undefined,address \
-        -I"$out/generated" -I"$root/malum-metal" -I"$root/malum-metal/freestanding" \
+        -I"$out/generated" -I"$root/drivers/v3d71/metal" -I"$root/drivers/v3d71/metal/freestanding" \
         -I"$out/../mesa/src" -I"$out/mesa-build/src/broadcom/cle" "$root/tests/graphics/test_$name.c" -o "$name"
     "./$name"
 done
 ./diagnostics disabled
-xcrun clang -std=c11 -O2 -Wall -Werror -DMALUM_GRAPHICS_DIAGNOSTICS=0 -I"$root/malum-metal" \
+xcrun clang -std=c11 -O2 -Wall -Werror -DMALUM_GRAPHICS_DIAGNOSTICS=0 -I"$root/drivers/v3d71/metal" \
     "$root/tests/graphics/test_diagnostics.c" -o diagnostics_release
 ./diagnostics_release
-xcrun clang -fno-objc-arc -O1 -Wall -Werror -fsanitize=undefined,address -I"$root/malum-metal" \
+xcrun clang -fno-objc-arc -O1 -Wall -Werror -fsanitize=undefined,address -I"$root/drivers/v3d71/metal" \
     "$root/tests/graphics/test_handlers.m" -framework Foundation -o handlers
 ./handlers
 xcrun clang -std=c11 -O2 -Wall -Werror -fno-builtin -fsanitize=undefined,address \
@@ -29,7 +29,7 @@ expected = b"P6\n1920 2\n255\n" + bytes(1920 * 2 * 3 - 3) + bytes([1, 2, 3])
 if Path("out/test/wide.ppm").read_bytes() != expected:
     raise SystemExit("Incorrect RGB conversion, stride or width")
 PYTEST
-ROOT="$root/malum-metal"
+ROOT="$root/drivers/v3d71/metal"
 OUT="$out"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 source "$ROOT/flags.sh"

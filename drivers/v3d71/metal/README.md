@@ -17,11 +17,11 @@ The build looks in Homebrew's arm64 prefix by default. If yours lives elsewhere,
 
 From the repo root, put [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) in `build/downloads/`,
 or set the input directory below. [mesa/build.sh](mesa/build.sh) checks its SHA-256 before extracting it and
-applies the V3D patches under `build/graphics/`. [The notices](../THIRD_PARTY_NOTICES.md) say where each piece comes from.
+applies the V3D patches under `build/graphics/`. [The notices](../../../THIRD_PARTY_NOTICES.md) say where each piece comes from.
 
 ```bash
 export MALUM_GRAPHICS_INPUTS="$PWD/build/downloads"
-python3 malum-metal/build_malum_metal.py
+python3 drivers/v3d71/metal/build_malum_metal.py
 bundle="$PWD/build/malum-metal/MalumV3DMetal.bundle"
 binary="$bundle/Contents/MacOS/MalumV3DMetal"
 codesign --verify --strict --all-architectures "$bundle"
@@ -35,7 +35,7 @@ releases.
 
 ## Pairing it with the image
 
-Do the [kernel build](../drivers/README.md) and the [packing steps](../core/kernel/README.md). The packer
+Do the [kernel build](../../README.md) and the [packing steps](../../../core/kernel/README.md). The packer
 registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with `--extra-bins "$binary"`, and
 check that both final CDHashes show up in the packer output. If other executables are already listed, append
 the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
@@ -94,15 +94,15 @@ boot-arg names and translates them. The first start after the update is slower, 
 
 - [plugin/](plugin/) has the device, resources, command buffers and encoders. [MalumV3DMetal.m](MalumV3DMetal.m)
   includes its parts in order and is compiled as one file, so the compiler can inline across them.
-  [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
+  [Runtime AIR](../air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
   [Fixed programs](shaders/): 29 pinned hashes, each checked by the generator before use.
 - [The renderer](renderer/) and [compositor](compositor/) send V3D commands through
-  [the shared user-client ABI](../drivers/v3d71/v3d_jobs.h). A few paths still fall back to CPU image operations
+  [the shared user-client ABI](../v3d_jobs.h). A few paths still fall back to CPU image operations
   and special-cased desktop draws. The original fixed-function app demo path is experimental and needs
   `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic libraries aren't supported.
   QuartzCore effects whose kernels can't run go missing. Unsupported private selectors can still fail.
 - WindowServer negotiates display-directed swaps with `MalumV3DAccelerator`.
-  [The display driver](../drivers/bcm2712/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
+  [The display driver](../../bcm2712/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
   scanout and the HVS cursor. Leave `malum_dual_hdmi=1` (the default) for this path, even with one monitor.
   Selector 9 reports generation, width, height, pitch and size. Check the generation again after mapping: a
   buffer snapshot can differ from the plane on screen.

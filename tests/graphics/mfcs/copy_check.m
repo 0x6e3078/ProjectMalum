@@ -1,4 +1,4 @@
-// copy_check <malum-air2v3d/runtime/mfcs_copy_bytes.metal>: kernel pectin_copy_bytes run on this Mac's GPU the way the
+// copy_check <drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes.metal>: kernel pectin_copy_bytes run on this Mac's GPU the way the
 // Metal plug-in runs it for its blit copies (rows of bytes between raster memories, bound at the
 // word of the first byte, split into dispatches of at most 65535 threadgroups per dimension)
 // writes the same bytes as Apple's blits:

@@ -7,8 +7,8 @@ AIR goes to Mesa NIR first, and Mesa's Broadcom V3D 7.1.7 backend does the rest.
 
 The plug-in compiles AIR in process with [runtime/](runtime/): the AIR translator, LLVM cleanup passes, stitch
 reflection and compute pipeline code. It shares the Mesa 26.3.2 build, the V3D hardware definitions and
-resources with the renderer. Build and test it with [malum-metal](../malum-metal/README.md), from the repo root.
-Fixed render programs go through a separate [shader compiler and hash manifest](../malum-metal/shaders/).
+resources with the renderer. Build and test it with [malum-metal](../metal/README.md), from the repo root.
+Fixed render programs go through a separate [shader compiler and hash manifest](../metal/shaders/).
 
 The four `runtime/mfcs_*_air.h` arrays embed AIR for the matching copy, fill and mip-generation Metal sources.
 Regenerate them on an Apple silicon Mac with:
@@ -35,6 +35,6 @@ disassembly.
 ## Building and testing
 
 ```bash
-./malum-air2v3d/build_air2v3d.sh
-./malum-air2v3d/build/test_air2v3d
+./drivers/v3d71/air2v3d/build_air2v3d.sh
+./drivers/v3d71/air2v3d/build/test_air2v3d
 ```

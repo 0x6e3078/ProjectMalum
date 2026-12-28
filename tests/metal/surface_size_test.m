@@ -5,7 +5,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
-#include "../../malum-metal/surface_size.h"
+#include "../../drivers/v3d71/metal/surface_size.h"
 static int fails = 0;
 #define CHECK(c, ...) do { BOOL passed = !!(c); printf(passed ? "ok   " : "FAIL "); printf(__VA_ARGS__); printf("\n"); if (!passed) ++fails; } while (0)
 static NSUInteger iv(id o, const char *n) {

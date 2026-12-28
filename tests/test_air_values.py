@@ -1,7 +1,7 @@
 """Build and run tests/graphics/test_air_values.c against a Linux Mesa build.
 
 Needs llvm-config, clang and a Mesa tree with its NIR libraries built: MESA_SRC_DIR and MESA_BUILD_DIR as for
-malum-air2v3d, or malum-air2v3d/mesa-v3d. Skipped without them.
+malum-air2v3d, or drivers/v3d71/air2v3d/mesa-v3d. Skipped without them.
 """
 
 import os
@@ -31,7 +31,7 @@ DEFINES = (
 
 
 def mesa():
-    src = Path(os.environ.get("MESA_SRC_DIR") or ROOT / "malum-air2v3d" / "mesa-v3d")
+    src = Path(os.environ.get("MESA_SRC_DIR") or ROOT / "drivers/v3d71/air2v3d/mesa-v3d")
     build = Path(os.environ.get("MESA_BUILD_DIR") or src / "build")
     if all((build / a).is_file() for a in ARCHIVES):
         return src, build
@@ -50,9 +50,9 @@ class AirValuesTest(unittest.TestCase):
         def llvm(*args):
             return subprocess.check_output([config, *args], text=True).split()
 
-        runtime = ROOT / "malum-air2v3d" / "runtime"
-        flags = ["-O1", *("-D" + d for d in DEFINES), "-I", str(runtime), "-I", str(ROOT / "malum-metal")]
-        flags += ["-I", str(ROOT / "malum-metal" / "v3d")]
+        runtime = ROOT / "drivers/v3d71/air2v3d/runtime"
+        flags = ["-O1", *("-D" + d for d in DEFINES), "-I", str(runtime), "-I", str(ROOT / "drivers/v3d71/metal")]
+        flags += ["-I", str(ROOT / "drivers/v3d71/metal/v3d")]
         for tree in (src, build):
             for sub in ("include", "src", "src/compiler", "src/compiler/nir", "src/util", "src/broadcom"):
                 flags += ["-isystem", str(tree / sub)]

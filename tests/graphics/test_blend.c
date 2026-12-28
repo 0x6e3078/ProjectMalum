@@ -1,5 +1,5 @@
 #include <assert.h>
-#include "../../malum-metal/compositor/fragment_blend.h"
+#include "../../drivers/v3d71/metal/compositor/fragment_blend.h"
 
 static void test_sdf_output(void) {
     /* QuartzCore uses source-over for the middle of a segmented control

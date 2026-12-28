@@ -12,4 +12,4 @@ CFLAGS="-arch arm64 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot $SDK -O
  -DHAVE_FUNC_ATTRIBUTE_PACKED -DHAVE_FUNC_ATTRIBUTE_RETURNS_NONNULL -DHAVE_FUNC_ATTRIBUTE_NORETURN \
  -DHAVE_UINT128 -DUSE_GCC_ATOMIC_BUILTINS -DHAVE_STRUCT_TIMESPEC -DHAVE_POSIX_MEMALIGN -DHAVE_PTHREAD \
  -fno-math-errno -fno-trapping-math -fno-common \
- -I$ROOT/../malum-air2v3d/runtime -I$ROOT/v3d -I$ROOT/compositor $MESA_FLAGS"
+ -I$ROOT/../air2v3d/runtime -I$ROOT/v3d -I$ROOT/compositor $MESA_FLAGS"

@@ -11,7 +11,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
-#include "../../malum-air2v3d/runtime/mfcs.h"
+#include "../../drivers/v3d71/air2v3d/runtime/mfcs.h"
 static int fails = 0;
 #define CHECK(c, ...) do { if (c) printf("ok   " __VA_ARGS__); else { printf("FAIL " __VA_ARGS__); ++fails; } printf("\n"); } while (0)
 static void *ivar_ptr(id o, const char *name) {

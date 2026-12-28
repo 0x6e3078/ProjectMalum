@@ -55,7 +55,7 @@ fi
 
 echo "=== [3/8] Python static lint (ruff) ==="
 if command -v ruff >/dev/null 2>&1; then
-    ruff check core drivers boards malum-metal malum-air2v3d malum-bmc scripts tests
+    ruff check core drivers boards malum-bmc scripts tests
 elif [ -n "${CI:-}" ]; then
     echo "ERROR: ruff is required in CI" >&2
     exit 1
@@ -124,7 +124,7 @@ fi
 
 echo "=== [8/8] Optional malum-air2v3d CMake + CTest (requires MESA_BUILD_DIR) ==="
 if [ -n "${MESA_BUILD_DIR:-}" ] && [ -d "${MESA_BUILD_DIR}" ]; then
-    BUILD_DIR="$TMP_WORK/air2v3d" bash malum-air2v3d/build_air2v3d.sh
+    BUILD_DIR="$TMP_WORK/air2v3d" bash drivers/v3d71/air2v3d/build_air2v3d.sh
 else
     echo "[SKIP] MESA_BUILD_DIR not set; skipping malum-air2v3d LLVM/Mesa CTest"
 fi

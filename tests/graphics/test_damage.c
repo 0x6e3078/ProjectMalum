@@ -6,7 +6,7 @@
 #define OS_UNFAIR_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
 #define os_unfair_lock_lock pthread_mutex_lock
 #define os_unfair_lock_unlock pthread_mutex_unlock
-#include "../../malum-metal/compositor/stage_damage.inc"
+#include "../../drivers/v3d71/metal/compositor/stage_damage.inc"
 
 /* Buffer age: three buffers A, B, C take turns, as the display's mailbox hands them out. */
 static void test_ages(void) {

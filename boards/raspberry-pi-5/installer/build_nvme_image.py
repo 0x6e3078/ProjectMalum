@@ -64,7 +64,7 @@ NVRAM_STORE = "PI5NVRAM.BIN"
 # than WebKit waits and stays blank, which is worse than the missing icons.
 METAL_BUNDLE_DIR = "System/Library/Extensions"
 METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
-TYPES_BUNDLE = Path(__file__).resolve().parents[3] / "malum-metal/types/MalumTypes.bundle"
+TYPES_BUNDLE = Path(__file__).resolve().parents[3] / "boards/raspberry-pi-5/types/MalumTypes.bundle"
 TYPES_DIR = "System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
 TYPES_NAME = "MalumTypes.bundle"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle

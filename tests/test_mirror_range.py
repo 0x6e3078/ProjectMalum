@@ -1,4 +1,4 @@
-"""Run the WindowServer mirror range checks (malum-metal/mirror_range.h) on the host."""
+"""Run the WindowServer mirror range checks (drivers/v3d71/metal/mirror_range.h) on the host."""
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +17,7 @@ class TestMirrorRange(unittest.TestCase):
             exe = Path(work) / "mirror_range"
             subprocess.run(
                 [cc, "-x", "c", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                 "-I", ROOT / "malum-metal", ROOT / "tests/graphics/test_mirror_range.c", "-o", exe],
+                 "-I", ROOT / "drivers/v3d71/metal", ROOT / "tests/graphics/test_mirror_range.c", "-o", exe],
                 check=True,
             )
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout

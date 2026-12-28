@@ -1,7 +1,7 @@
 /* Blit work done by built-in kernels: mipmaps, fills, unaligned copies.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
 /* -[MTLBlitCommandEncoder generateMipmapsForTexture:] on the GPU. Level l is made from level
- * l - 1 by kernel pectin_generate_mip (malum-air2v3d/runtime/mfcs_mip.metal: each texel the bilinear
+ * l - 1 by kernel pectin_generate_mip (drivers/v3d71/air2v3d/runtime/mfcs_mip.metal: each texel the bilinear
  * sample of the level above at its normalised centre, sRGB formats filtered in linear space -
  * bit-exact with what Apple's GPUs compute, tests/graphics/mfcs/mip_capture.m). Its AIR is built in
  * (mfcs_mip_air.h) and mfcs translates it like any application kernel; each level is one
@@ -18,7 +18,7 @@
 #include "mfcs_ycbcr_store_air.h"
 #include "mfcs_ycbcr_load_air.h"
 #include "ycbcr_target.h"
-/* The plug-in's built-in kernels (malum-air2v3d/runtime/mfcs_*.metal, AIR built in): translated once
+/* The plug-in's built-in kernels (drivers/v3d71/air2v3d/runtime/mfcs_*.metal, AIR built in): translated once
  * by mfcs and run through the compute encoder like an application kernel. */
 enum {
     RV_BUILTIN_MIP = 0,
@@ -277,7 +277,7 @@ static uint32_t rv_copy_touch(MalumV3DBuffer *b, NSUInteger off, NSUInteger byte
     return bytes <= 0xffffffffu ? (uint32_t)bytes : 0;
 }
 /* 'rows' rows of 'rowBytes' bytes from src+sOff (sPitch apart) to dst+dOff (dPitch apart) by
- * kernel pectin_copy_bytes (malum-air2v3d/runtime/mfcs_copy_bytes.metal; on Apple's GPU it writes the same
+ * kernel pectin_copy_bytes (drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes.metal; on Apple's GPU it writes the same
  * bytes as Apple's blits, tests/graphics/mfcs/copy_check.m): each side bound at the word of its first byte,
  * one thread per destination word, dispatches of at most 65535 threadgroups per dimension (the
  * CSD's limit) and 2 GiB of rows. YES if it ran; NO with why, or with the command buffer's error. */
@@ -423,7 +423,7 @@ static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NS
         }
     }
 }
-/* -fillBuffer:range:value: on V3D: kernel pectin_fill_buffer (malum-air2v3d/runtime/mfcs_fill_buffer.metal;
+/* -fillBuffer:range:value: on V3D: kernel pectin_fill_buffer (drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer.metal;
  * on Apple's GPU it writes the same bytes as Apple's fillBuffer, tests/graphics/mfcs/fill_check.m). The
  * buffer is bound at the word holding the range's first byte; one thread per 4-byte word, the
  * partly covered first and last words written only in the range's bytes. A host-memory buffer

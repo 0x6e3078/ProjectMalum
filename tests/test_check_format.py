@@ -26,8 +26,8 @@ class TestCheckFormat(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tree = Path(tmp.name)
         shutil.copy(ROOT / ".clang-format", self.tree)
-        self.main = self.tree / "malum-metal/main.m"
-        self.part = self.tree / "malum-metal/plugin/part.inc"
+        self.main = self.tree / "drivers/v3d71/metal/main.m"
+        self.part = self.tree / "drivers/v3d71/metal/plugin/part.inc"
         self.part.parent.mkdir(parents=True)
         self.main.write_text(OLD)
         self.git("init", "-q")

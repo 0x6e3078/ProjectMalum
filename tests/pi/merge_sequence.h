@@ -22,7 +22,7 @@
 #include "compiler/nir/nir_builder.h"
 #include "mfv3d.h"
 #include "mfws.h"
-#include "../../malum-metal/compositor/stage_damage.inc"
+#include "../../drivers/v3d71/metal/compositor/stage_damage.inc"
 
 extern int mfws_force_merge, mfws_force_bin_window;
 

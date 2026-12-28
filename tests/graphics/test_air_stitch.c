@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../malum-air2v3d/runtime/air_stitch.h"
+#include "../../drivers/v3d71/air2v3d/runtime/air_stitch.h"
 
 static void *
 slurp(const char *path, size_t *n)

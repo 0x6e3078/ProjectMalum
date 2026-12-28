@@ -30,11 +30,11 @@ NEEDED = (
     "boards/raspberry-pi-5/installer/COMMIT",
     "boards/raspberry-pi-5/config/pi5-usb.txt",
     "LICENSE",
-    "malum-metal/types/MalumTypes.bundle/Contents/Info.plist",
-    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns",
-    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPiCM5.icns",
-    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500.icns",
-    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500Plus.icns",
+    "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Info.plist",
+    "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns",
+    "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPiCM5.icns",
+    "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500.icns",
+    "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500Plus.icns",
 )
 
 

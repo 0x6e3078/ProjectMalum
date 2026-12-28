@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../../malum-metal/compositor/image_inputs.h"
+#include "../../drivers/v3d71/metal/compositor/image_inputs.h"
 
 /* CA::OGL::MetalContext::ImageFunction_codes in macOS 27.2.1 */
 static const char *const kCodes[] = {

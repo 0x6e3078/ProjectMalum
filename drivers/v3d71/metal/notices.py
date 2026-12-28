@@ -1,7 +1,7 @@
 """Notices travel with the signed Metal plug-in in manual and installer builds."""
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[3]
 RESOURCE = Path("Contents/Resources/THIRD_PARTY_NOTICES.txt")
 
 

@@ -262,7 +262,7 @@ On the Mac without `--base-image`:
 2. Decrypts the OS, SystemOS and AppOS images with `/usr/bin/aea` and checks each against a pinned
    SHA-256.
 3. Downloads the Metal plug-in, which draws the desktop on the Pi's GPU, from this project's release (20 MB) and
-   checks its SHA-256. `--metal-bundle PATH` uses one you built (see [malum-metal](../malum-metal/README.md)),
+   checks its SHA-256. `--metal-bundle PATH` uses one you built (see [malum-metal](../drivers/v3d71/metal/README.md)),
    `--no-metal-bundle` leaves it out. The installer then turns off WindowServer, the part of macOS that draws the
    desktop, on the new drive.
 4. Builds the kernel: translates the kernelcache from the IPSW, adds the shim and drivers from this checkout and

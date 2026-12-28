@@ -57,7 +57,7 @@ Requires Python 3.10+. Run from the repository root.
    python3 core/kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
    ```
 
-4. For the graphics desktop, build [MalumV3DMetal](../../malum-metal/README.md) on
+4. For the graphics desktop, build [MalumV3DMetal](../../drivers/v3d71/metal/README.md) on
    an Apple silicon Mac from the same commit. Make the signed bundle available
    to the packer and stage it intact in the target System volume's
    `/System/Library/Extensions/` (Safari can't load it from

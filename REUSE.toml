@@ -96,13 +96,13 @@ SPDX-License-Identifier = "MIT"
 # Active-build patches applied to upstream trees at build time (not legacy, listed so
 # every tracked patch has an entry): Mesa (MIT) and TF-A v2.16.0 (BSD-3-Clause).
 [[annotations]]
-path = "malum-metal/mesa/patches/*.patch"
+path = "drivers/v3d71/metal/mesa/patches/*.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["Mesa contributors", "2026 pectin contributors", "2026 cam396"]
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = "malum-metal/drm-xnu/mesa-patches/*.patch"
+path = "drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["Mesa contributors", "2026 cam396"]
 SPDX-License-Identifier = "MIT"
@@ -122,7 +122,7 @@ SPDX-License-Identifier = "APSL-2.0"
 
 # Raspberry Pi 5 icon rendered from Raspberry Pi's 3D model (MIT).
 [[annotations]]
-path = "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
+path = "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Raspberry Pi Ltd", "2026 cam396"]
 SPDX-License-Identifier = "MIT"

@@ -1,4 +1,4 @@
-"""Host tests for the iOS Simulator metallib header retag (malum-metal/metallib_retag.h).
+"""Host tests for the iOS Simulator metallib header retag (drivers/v3d71/metal/metallib_retag.h).
 
 Builds tests/metallib_retag_test.c and runs it. The plug-in uses the same header inside the
 Simulator's Metal host (plugin/device.inc, -newLibraryWithData:).
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-METAL = TESTS.parent / "malum-metal"
+METAL = TESTS.parent / "drivers/v3d71/metal"
 
 
 class TestMetallibRetag(unittest.TestCase):

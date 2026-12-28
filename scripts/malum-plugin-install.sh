@@ -70,7 +70,7 @@ mount_plugin() {
 
 # The Raspberry Pi 5 picture for About This Mac. This place is on the Data volume; an install never fails because of it.
 install_types() {
-    source="$(dirname "$0")/../malum-metal/types/$TYPES_NAME"
+    source="$(dirname "$0")/../boards/raspberry-pi-5/types/$TYPES_NAME"
     [ -d "$source" ] || source="$(dirname "$1")/$TYPES_NAME"
     if [ -d "$source" ] && [ -d "$TYPES_DIR" ] && rm -rf "${TYPES_DIR:?}/$TYPES_NAME" &&
         cp -R "$source" "$TYPES_DIR/" && chown -R 0:0 "$TYPES_DIR/$TYPES_NAME" &&

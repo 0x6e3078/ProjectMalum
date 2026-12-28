@@ -26,7 +26,7 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
-### Generated AIR headers in `malum-air2v3d/runtime/`
+### Generated AIR headers in `drivers/v3d71/air2v3d/runtime/`
 
 `mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h`,
 `mfcs_mip3d_air.h`, `mfcs_ycbcr_store_air.h`, `mfcs_ycbcr_load_air.h`,
@@ -47,16 +47,16 @@ per header from the repository root:
 
 ```sh
 xcrun clang -framework Foundation -framework Metal tests/graphics/mfcs/mip_air_gen.m -o build/mip_air_gen
-build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip_air.h
-build/mip_air_gen malum-air2v3d/runtime/mfcs_mip.metal malum-air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D
-build/mip_air_gen malum-air2v3d/runtime/mfcs_fill_buffer.metal malum-air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL
-build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
-build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_store_air.h malum_store_ycbcr MFCS_YCC_STORE
-build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_load_air.h malum_load_ycbcr MFCS_YCC_LOAD
-build/mip_air_gen malum-air2v3d/runtime/mfcs_decode_bc.metal malum-air2v3d/runtime/mfcs_decode_bc_air.h pectin_decode_bc MFCS_DECODE
-build/mip_air_gen malum-air2v3d/runtime/mfcs_resolve.metal malum-air2v3d/runtime/mfcs_resolve_air.h pectin_resolve MFCS_RESOLVE
-build/mip_air_gen malum-air2v3d/runtime/mfcs_texels.metal malum-air2v3d/runtime/mfcs_texels_air.h pectin_texels MFCS_TEXELS
-build/mip_air_gen malum-air2v3d/runtime/mfcs_texels.metal malum-air2v3d/runtime/mfcs_pvrtc_air.h pectin_decode_pvrtc MFCS_PVRTC
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_mip.metal drivers/v3d71/air2v3d/runtime/mfcs_mip_air.h
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_mip.metal drivers/v3d71/air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer.metal drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes.metal drivers/v3d71/air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_ycbcr.metal drivers/v3d71/air2v3d/runtime/mfcs_ycbcr_store_air.h malum_store_ycbcr MFCS_YCC_STORE
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_ycbcr.metal drivers/v3d71/air2v3d/runtime/mfcs_ycbcr_load_air.h malum_load_ycbcr MFCS_YCC_LOAD
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_decode_bc.metal drivers/v3d71/air2v3d/runtime/mfcs_decode_bc_air.h pectin_decode_bc MFCS_DECODE
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_resolve.metal drivers/v3d71/air2v3d/runtime/mfcs_resolve_air.h pectin_resolve MFCS_RESOLVE
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_texels.metal drivers/v3d71/air2v3d/runtime/mfcs_texels_air.h pectin_texels MFCS_TEXELS
+build/mip_air_gen drivers/v3d71/air2v3d/runtime/mfcs_texels.metal drivers/v3d71/air2v3d/runtime/mfcs_pvrtc_air.h pectin_decode_pvrtc MFCS_PVRTC
 ```
 
 The bytes depend on the macOS Metal compiler version, so review the diff after a
@@ -108,7 +108,7 @@ and both projects' MIT notices.
 
 ## Raspberry Pi icons
 
-`malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a
+`boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a
 render made for this project from Raspberry Pi's 3D model of the Raspberry Pi 5,
 Copyright (c) 2026 Raspberry Pi Ltd, under the [MIT license](licenses/raspberry-pi.txt).
 The other icons in that folder (`RaspberryPiCM5.icns`, `RaspberryPi500.icns` and
@@ -119,7 +119,7 @@ Raspberry Pi is a trademark of Raspberry Pi Ltd.
 
 ## HakiOS / DarwinTV AIR front end (host tool, fetched)
 
-[`malum-metal/air/build_air_host.sh`](malum-metal/air/build_air_host.sh) builds, on a
+[`drivers/v3d71/metal/air/build_air_host.sh`](drivers/v3d71/metal/air/build_air_host.sh) builds, on a
 Linux host, the AIR-to-NIR front end of
 [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) as imported and ported to
 Mesa 27 by [DarwinTV](https://github.com/elkir0/darwintv/tree/14c2b4894156ecd74c9a6cb4854db53e2a293688/tools/gpu/air).
@@ -128,11 +128,11 @@ It fetches `tools/gpu/air/` at the pinned commit
 `Copyright © 2026 HakiOS contributors` under the MIT license
 (`SPDX-License-Identifier: MIT`) and keep their notices. They are not committed here
 and are not part of the Metal plug-in. DarwinTV's `tools/gpu/metal/` is APSL-2.0 and
-is not used. `malum-metal/air/airspec.c` is Malum's own (MIT).
+is not used. `drivers/v3d71/metal/air/airspec.c` is Malum's own (MIT).
 
-The experimental `malum-metal/rwa/` tree, which is outside the build, compiles the
+The experimental `drivers/v3d71/metal/rwa/` tree, which is outside the build, compiles the
 same `tools/gpu/air/` files, including HakiOS's Metal-over-Gallium `air_metal.c`, into
-`libmalum_rwa.a` and `malum_gpud`. `malum-metal/rwa/patches/0001-v3d-widen-half-outputs.txt`
+`libmalum_rwa.a` and `malum_gpud`. `drivers/v3d71/metal/rwa/patches/0001-v3d-widen-half-outputs.txt`
 modifies `air_metal.c` and stays under its MIT license. Anyone who distributes those
 binaries must include the HakiOS MIT notice with them.
 
@@ -210,10 +210,10 @@ so anyone who shares one must follow those terms.
    - The full source/vendor checkouts under `arm64/src/` (`corecrypto-apple`, `hfsprogs`, `libdmg-hfsplus`, `libtomcrypt`, `lzfse-apple`) and `tools/vendor/` (`ipsw`, `neoaa`), as well as `arm64/tools/qemu-source/`, are kept locally outside Git history under their own upstream licenses (`arm64/docs/libdmg-hfsplus-host-source.patch` and `arm64/docs/libtomcrypt-host-source.patch` are 0-byte placeholders).
    - All compiled probe binaries (`build/*probe*`), generated kernels, disk images (`*.raw`, `*.img`, `*.vmdk`, `*.qcow2`), and extracted/downloaded Apple macOS media (Catalina `19H2`, Monterey `21H1320`, Big Sur `20G165` IPSW/DMG/kexts/dyld caches) are strictly excluded from Git and remain governed locally by Apple's macOS Software License Agreements.
 
-6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and `malum-air2v3d` Broadcom V3D/NIR backend linkage)**
+6. **Mesa 3D Graphics Library (`drivers/v3d71/metal/v3d_packet_v71_pack.h`, `drivers/v3d71/metal/cle/v3d_packet_helpers.h`, and `malum-air2v3d` Broadcom V3D/NIR backend linkage)**
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
-   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`drivers/v3d71/metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
 ## License map for scanners
 
@@ -236,9 +236,9 @@ patch's context lines do not change the result. Summary:
 | `patches/efiloader-vmware.patch` | `BSD-2-Clause-Patent AND MIT` |
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
-| `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `drivers/v3d71/metal/mesa/patches/*.patch`, `drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
-| `malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
+| `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
 Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
 x86-64 and QEMU bring-up records.

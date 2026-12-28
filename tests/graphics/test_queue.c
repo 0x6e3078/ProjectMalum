@@ -10,7 +10,7 @@ static kern_return_t fake_scalar(mach_port_t conn, uint32_t method, const uint64
                                  uint64_t *out, uint32_t *nout);
 #define IOConnectCallMethod fake_method
 #define IOConnectCallScalarMethod fake_scalar
-#include "../../malum-metal/v3d/mfv3d_iokit.c"
+#include "../../drivers/v3d71/metal/v3d/mfv3d_iokit.c"
 
 static char g_calls[64]; /* S: submit, Q: query, W: wait */
 static unsigned g_busy, g_checks, g_failed;

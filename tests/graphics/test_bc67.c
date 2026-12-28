@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "../../malum-air2v3d/runtime/bc67.h"
+#include "../../drivers/v3d71/air2v3d/runtime/bc67.h"
 
 int
 main(void)

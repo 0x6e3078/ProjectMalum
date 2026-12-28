@@ -129,7 +129,7 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 - `malum_el2.S` & `malum_el2.c` — 9.8 KB 4-core SMP EL2 boot stub (`HCR_EL2.VM = 0`, GICv2/GICv3 auto-detect, `-DTARGET_PI5` for RP1 PL011 `0x1c00030000` + BCM2712 Aff1 `target << 8` PSCI).
 - `malum_pack.py` — Bare-metal Raspberry Pi 5 (`BCM2712`) netboot packer (`kernel_2712.img`, 64-byte `ARM\x64` header, VideoCore HDMI framebuffer mailbox query, BCM2712 `54 MHz` timer, `pl031-rtc` → `SYS_TIMER 0x10_7c00_3000`, full 4-core SMP & 7 GiB RAM).
 - `malum-kext/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
-- `malum-air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
+- `drivers/v3d71/air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
 - `boot_vma2_qemu.py` & `boot_vma2_pcie.py` — Reproducible QEMU `-cpu cortex-a76` boot & test harnesses (supports both default GICv3 and `--gicv2` Pi 5 GIC-400 mode).
 
 ### Bare-Metal Raspberry Pi 5 Hardware Notes (Empirically Verified!)
@@ -175,7 +175,7 @@ When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four pl
 
 ## Milestone 8 — 100% Real macOS 27.2.1 (`26B131`) WindowServer (`SkyLight`) Metal Shader Compilation (`33/33` to V3D 7.1.7 QPU)
 
-Our clean-room C++20 `air2v3d` compiler (`malum-air2v3d/`) now parses Apple `.metallib` (`MTLB`) containers directly, specializes Metal Function Constants (`air.fc_init` / `air.static_init`), inlines internal helper functions, lowers structured LLVM CFGs (`DominatorTree` + `PostDominatorTree` + `LoopInfo` + PHI demotion + `nir_lower_vars_to_ssa`), handles AIR 2.9 `{ <4 x float>, i8 }` sparse texture sampling tuples, constexpr samplers, and constant global arrays.
+Our clean-room C++20 `air2v3d` compiler (`drivers/v3d71/air2v3d/`) now parses Apple `.metallib` (`MTLB`) containers directly, specializes Metal Function Constants (`air.fc_init` / `air.static_init`), inlines internal helper functions, lowers structured LLVM CFGs (`DominatorTree` + `PostDominatorTree` + `LoopInfo` + PHI demotion + `nir_lower_vars_to_ssa`), handles AIR 2.9 `{ <4 x float>, i8 }` sparse texture sampling tuples, constexpr samplers, and constant global arrays.
 
 Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/SkyLightShaders.air64.metallib` (`air64_v29-apple-macosx27.2.0`):
 - **33 / 33 (100%)** shaders compiled cleanly to Broadcom VideoCore VII **V3D 7.1.7 64-bit QPU machine code** at full **4x QPU thread occupancy** with **zero register spills**:
@@ -265,7 +265,7 @@ We transitioned from `BaseSystem` (`disk0s2`) to booting the **full 160 GiB macO
 4. **Live `1024×768×32` HDMI / Fallback Framebuffer (`display_bcm2712.{hpp,cpp}` + `vc_mailbox.cpp`):**
    - Reserves a 4 MiB fallback framebuffer at top of DRAM (`0x1feb04000`, `1024×768`, stride `4096`, `32 bpp`) in `boot_args->Video` + `memory-map/Framebuffer`, automatically upgraded via BCM2712 VideoCore Property Mailbox (`mbox::alloc_framebuffer`) whenever an HDMI display is connected.
    - Attaches Apple's built-in `IOBootFramebuffer` (`registered, matched, active`) to `MalumPi5Display` and exposes zero-copy framebuffer mapping (`clientMemoryForType(0xFB00)`) + `GET_FB_INFO` (selector `9`) via `IOAccelV3DUserClient`, verified live with `fb_inspect` (`786432/786432` pixels active).
-5. **`IOGPU` Inheritance & Universal `arm64+arm64e` `MalumV3DMetal.bundle` (`malum-metal/build_malum_metal.py`, `malum_v3d_service.cpp`):**
+5. **`IOGPU` Inheritance & Universal `arm64+arm64e` `MalumV3DMetal.bundle` (`drivers/v3d71/metal/build_malum_metal.py`, `malum_v3d_service.cpp`):**
    - Upgraded `MalumV3DAccelerator` to subclass `IOGPU` (`sizeof=0x338`, `322` vtable slots, auto-resolved by `gen_vma2_kpi.py`) so macOS 27 `Metal.framework` discovers it via both `IOGPU` and `IOAccelerator` matching.
    - Cross-compiled a Universal Fat (`arm64` + `arm64e`) `MalumV3DMetal.bundle` (`426 KiB`, valid SHA-256 ad-hoc signatures on both slices, installed in `/Library/GPUBundles/` and `/System/Library/Extensions/`) with `WindowServer` enabled by default.
 
@@ -296,7 +296,7 @@ We brought up the complete multi-process **macOS 27.2.1 Golden Gate (`26B131`)**
    - Added Tier 1 1:1 rewrite of `MSR DIT, #imm` (`0xd503405f` mask `0xfffff0ff` → `NOP`) and Tier 3 `FEAT_JSCVT` (`FJCVTZS Wd, Dn`) for JavaScriptCore.
 2. **SEP-less `AppleKeyStore` / `AppleVPKeyStore` / `xART` Bring-Up (Boots 26–29):**
    - Patched `AppleVirtualPlatformXART::{initialize_key,load,save}` to return cleanly and `AppleKeyStore::secureRoot` to return `false`, plus `_hw_crypt` software AES/SHA handoff and `_xart_*_call` flags, allowing `loginwindow`, `WindowServer`, and all `gui/501` agents to boot cleanly without physical SEP/OTP hardware.
-3. **`-[_MTLDevice initLimits]` & `MPSCore` Stability Rules (`malum-metal/MalumV3DMetal.m`):**
+3. **`-[_MTLDevice initLimits]` & `MPSCore` Stability Rules (`drivers/v3d71/metal/MalumV3DMetal.m`):**
    - **Rule:** When subclassing `_MTLDevice` (rather than `IOGPUMetalDevice`), keep `featureProfile = 10001`, empty `initFeatureQueries`, `argumentBuffersSupport = 1` (Tier 1), `readWriteTextureSupport = 1`, `supportIndirectCommandBuffers = NO`, and `supportsFamily:` `Apple1..4` (`1001..1004`) + `Mac1..2` (`2001..2002`) + `Common1..3` (`3001..3003`). Advertising Tier-2 argument buffers, indirect command buffers, or `Apple5+`/`Metal3` triggers `-[_MTLDevice initLimits]` assertion `_limits.maxIndirectBuffers > 0` (`SIGABRT`).
    - Zero-filling `NSInvocation`'s return buffer (256 bytes) inside `MALUM_RESOLVE_FALLBACK`'s `forwardInvocation:`, implementing `MalumV3DMTLArchitecture` (`applegpu_g13g`), lazy `-[MalumV3DMTLCommandBuffer userDictionary]`, per-class `conformsToProtocol:`, `buffer`/`makeAliasable`, `setImageblockWidth:height:`, and CPU-coherent texture pass-through in `MalumV3DMTLComputeCommandEncoder` achieved **0 crashes and 0 missing Metal stubs OS-wide** across `WindowServer`, `MPSCore`, `SecurityAgent`, `Dock`, `Finder`, `ControlCenter`, and `WallpaperAgent`.
 4. **QuartzCore / SkyLight 2D Metal Compositor Accuracy & Real 4K Golden Gate Wallpaper (`MalumV3DMetal v26–v32`, Boots 47–56):**

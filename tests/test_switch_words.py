@@ -3,7 +3,7 @@ import re
 import unittest
 from pathlib import Path
 
-METAL = Path(__file__).resolve().parents[1] / "malum-metal"
+METAL = Path(__file__).resolve().parents[1] / "drivers/v3d71/metal"
 CALL = re.compile(r'\b(?:rv_off|rv_off_word|mfws_off|merging)\("(\w+)"\)')
 
 

@@ -6,7 +6,7 @@
 /* Reading a V3D 7.1 control list back after a render job stopped: packet lengths, the layout
  * of a render control list (RCL), and where a control-list address lies for the job. The
  * opcodes and lengths are Mesa's (MIT) src/broadcom/cle/v3d_packet.xml, as generated into
- * malum-metal/v3d_packet_v71_pack.h; the field positions read here are the ones that header
+ * drivers/v3d71/metal/v3d_packet_v71_pack.h; the field positions read here are the ones that header
  * packs. Header-only so tests/drivers/gpu_cl_walk_test.cpp can drive it. */
 
 namespace malum::v3d {

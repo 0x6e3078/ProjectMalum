@@ -14,7 +14,7 @@ static_assert(cl_packet_length(0x80) == 0 && cl_packet_length(0xff) == 0);
 namespace {
 
 // Packs the packets mfv3d_job.c emits for a small general pass, byte by byte as
-// malum-metal/v3d_packet_v71_pack.h lays them out.
+// drivers/v3d71/metal/v3d_packet_v71_pack.h lays them out.
 struct List {
     uint8_t b[1024];
     uint32_t n;

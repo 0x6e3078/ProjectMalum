@@ -8,8 +8,8 @@ Everyone, people and automated agents alike, follows [`AGENTS.md`](AGENTS.md).
 |---|---|---|
 | `malum-kext/` | BCM2712 + RP1 kernel drivers, C++20 | Freestanding AArch64 C++20 `-Werror` compile, then a boot test on a physical Pi 5 |
 | `malum-xlate/` | EL2 stub, EL1 translation, image packing | AArch64 `-Werror` EL2 build and the opcode translation unit tests |
-| `malum-metal/` | VideoCore VII `MTLDevice` / Vulkan backend | Host/board build, GPU telemetry, and looking at what's on screen |
-| `malum-air2v3d/` | LLVM AIR -> Mesa NIR -> V3D 7.1.7 compiler | CMake Debug/Release build and the always-on test suite (`ctest`) |
+| `drivers/v3d71/metal/` | VideoCore VII `MTLDevice` / Vulkan backend | Host/board build, GPU telemetry, and looking at what's on screen |
+| `drivers/v3d71/air2v3d/` | LLVM AIR -> Mesa NIR -> V3D 7.1.7 compiler | CMake Debug/Release build and the always-on test suite (`ctest`) |
 | `malum-bmc/` | RP2040 BMC harness and netboot tools | Python syntax/unit checks, plus explicit target safety checks |
 | `arm64/`, `tools/`, `patches/`, `docs/archive/` | Old research and archived bring-up logs | Kept for reference, not built |
 

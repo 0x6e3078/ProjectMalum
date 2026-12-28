@@ -1,6 +1,6 @@
-// mip_capture [malum-air2v3d/runtime/mfcs_mip.metal]: what -[MTLBlitCommandEncoder generateMipmapsForTexture:]
+// mip_capture [drivers/v3d71/air2v3d/runtime/mfcs_mip.metal]: what -[MTLBlitCommandEncoder generateMipmapsForTexture:]
 // writes on this Mac's GPU, as the reference for the Metal plug-in's GPU implementation (kernel
-// pectin_generate_mip, malum-air2v3d/runtime/mfcs_mip.metal; test_mfcs test_generate_mip runs it on V3D).
+// pectin_generate_mip, drivers/v3d71/air2v3d/runtime/mfcs_mip.metal; test_mfcs test_generate_mip runs it on V3D).
 // For each case <fmt>_<w>x<h>: <case>.txt ("texture <MTLPixelFormat> <width> <height> <levels>")
 // and <case>.l<N>, level N's texels in tight rows (.l0: the generated contents uploaded).
 // 3D textures (2r): 3d_<fmt>_<w>x<h>x<d>, "texture3d <MTLPixelFormat> <width> <height> <depth> <levels>",

@@ -101,7 +101,7 @@ close_px(uint32_t a, uint32_t b, int tol)
    return 1;
 }
 
-/* ---- stage-model reference (mirrors malum-metal/device.m rv_* in float) ---- */
+/* ---- stage-model reference (mirrors drivers/v3d71/metal/device.m rv_* in float) ---- */
 /* malum_xr10_to_u8 / malum_u8_to_xr10 */
 static float
 xr10_u8(uint32_t c)

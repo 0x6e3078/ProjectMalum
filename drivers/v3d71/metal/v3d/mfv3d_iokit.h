@@ -9,7 +9,7 @@
 #define MFV3D_IOKIT_H
 
 #include "mfv3d.h"
-#include "../../drivers/v3d71/v3d_jobs.h"
+#include "../../v3d_jobs.h"
 
 #ifdef __cplusplus
 extern "C" {

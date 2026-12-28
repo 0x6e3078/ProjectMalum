@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "../../drivers/v3d71/v3d_jobs.h"
+#include "../../v3d_jobs.h"
 
 typedef struct {
     uint32_t handle, gpuVa;

@@ -57,7 +57,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
   `newLibraryWithSource:options:error:`. The goal is for third-party Metal 3D games, WebKit/Safari, CoreImage,
   QuartzCore and Apple's Aerial wallpapers to compile stock `.metallib` / AIR bitcode to VideoCore VII 16-QPU
   code on the device, with a persistent shader cache on disk.
-  The plug-in already compiles AIR in process through [`malum-air2v3d/runtime/`](malum-air2v3d/runtime/).
+  The plug-in already compiles AIR in process through [`drivers/v3d71/air2v3d/runtime/`](drivers/v3d71/air2v3d/runtime/).
   Other Metal apps are still hit and miss.
 
 ### 5. Full mipmap chains and anisotropic filtering on TMU UIF textures

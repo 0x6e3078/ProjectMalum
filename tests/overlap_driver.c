@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Exhaustive host verification of malum-metal/rv_overlap.h:
+/* Exhaustive host verification of drivers/v3d71/metal/rv_overlap.h:
  *   1. WindowServer RV_OVERLAP_JOB -> RV_OVERLAP_HANDLERS -> RV_OVERLAP_DONE waits & fast-path.
  *   2. Stage-2 app async -commit (rv_overlap_run_app_finish) exact lifecycle ordering:
  *      render_barrier -> send_signals -> status(3) -> present -> scheduled(+await[0]) ->

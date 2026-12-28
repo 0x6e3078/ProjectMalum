@@ -4,7 +4,7 @@
  * none. The plug-in copies only these bytes into WindowServer's buffer mirrors. */
 #include "mfcs.c"
 #include "mfv3d_offline.h"
-#include "../../malum-metal/mirror_range.h"
+#include "../../drivers/v3d71/metal/mirror_range.h"
 
 static struct mf_offline gpu;
 static int failed;

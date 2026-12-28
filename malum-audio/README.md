@@ -39,7 +39,7 @@ to build somewhere else.
    `build/malum-audio/MalumNullAudio.driver/Contents/MacOS/MalumNullAudio` (and
    `build/malum-audio/malum-null-audio-probe` if you want to run the probe) to the comma-separated
    `--extra-bins` list, the same way as for the
-   [Metal plug-in](../malum-metal/README.md#pairing-it-with-the-image), and repack. Check that the printed
+   [Metal plug-in](../drivers/v3d71/metal/README.md#pairing-it-with-the-image), and repack. Check that the printed
    CDHashes show up in the packer output. Repack whenever you rebuild or re-sign the plug-in.
 2. Copy the whole bundle to the Data volume, owned by root and not writable by anyone else, like the
    system's own plug-ins:

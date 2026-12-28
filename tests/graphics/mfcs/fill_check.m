@@ -1,4 +1,4 @@
-// fill_check <malum-air2v3d/runtime/mfcs_fill_buffer.metal>: kernel pectin_fill_buffer (the Metal plug-in's
+// fill_check <drivers/v3d71/air2v3d/runtime/mfcs_fill_buffer.metal>: kernel pectin_fill_buffer (the Metal plug-in's
 // -fillBuffer:range:value: on V3D, test_mfcs test_fill_buffer) run on this Mac's GPU writes the same
 // bytes as Apple's fillBuffer:range:value: - every start offset 0..8 x lengths 0..20 and 5000+ bytes.
 #import <Foundation/Foundation.h>

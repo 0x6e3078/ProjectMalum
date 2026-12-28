@@ -1,4 +1,4 @@
-/* Host test of malum-metal/metallib_retag.h: which metallib headers the iOS Simulator's Metal
+/* Host test of drivers/v3d71/metal/metallib_retag.h: which metallib headers the iOS Simulator's Metal
  * host retags as macOS, and what the retag changes. Headers are synthetic; the platform word and
  * target OS values are the ones seen on the simulator's CoreAnimation libraries and on macOS's. */
 #include <stdio.h>

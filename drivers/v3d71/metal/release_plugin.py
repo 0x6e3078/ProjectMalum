@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PROJECT = HERE.parent
+PROJECT = HERE.parents[2]
 sys.path.insert(0, str(PROJECT / "boards/raspberry-pi-5/installer"))
 import metal_plugin  # noqa: E402
 

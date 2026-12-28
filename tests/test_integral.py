@@ -1,4 +1,4 @@
-"""Host tests for the variable blur's summed-area table (malum-metal/integral.h, vblur_window.h).
+"""Host tests for the variable blur's summed-area table (drivers/v3d71/metal/integral.h, vblur_window.h).
 
 Builds tests/graphics/test_integral.c (malum_integral against a scalar reference, and
 malum_integral_rect against malum_integral bit for bit) and tests/graphics/test_vblur_window.c
@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-METAL = TESTS.parent / "malum-metal"
+METAL = TESTS.parent / "drivers/v3d71/metal"
 
 
 class TestIntegral(unittest.TestCase):

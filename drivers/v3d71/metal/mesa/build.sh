@@ -1,10 +1,10 @@
 #!/bin/bash
 # Compile only the Mesa libraries needed by the VideoCore VII driver.
 set -euo pipefail
-PROJECT="$(cd "$(dirname "$0")/../.." && pwd)"
+PROJECT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 ROOT="$PROJECT/build/graphics"
 INPUTS="${MALUM_GRAPHICS_INPUTS:-$PROJECT/build/downloads}"
-DEPS="$PROJECT/malum-metal/mesa"
+DEPS="$PROJECT/drivers/v3d71/metal/mesa"
 ARCHIVE="$INPUTS/mesa-26.3.2.tar.xz"
 MESA="$ROOT/mesa"
 mkdir -p "$ROOT"

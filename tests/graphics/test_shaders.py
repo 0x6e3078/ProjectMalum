@@ -8,7 +8,7 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[2]
 OUT = PROJECT / "build/graphics/out"
-sys.path.insert(0, str(PROJECT / "malum-metal/shaders"))
+sys.path.insert(0, str(PROJECT / "drivers/v3d71/metal/shaders"))
 import link  # noqa: E402
 
 

@@ -6,7 +6,7 @@ Checks:
   2. All tracked text files: no private keys or credentials.
   3. Active modules and governance files: no hardcoded workstation/scratch paths,
      no misplaced Python shebangs, no stale pre-rename vma2_el2 references,
-     and no NDEBUG-elided assert() calls inside malum-air2v3d/tests/.
+     and no NDEBUG-elided assert() calls inside drivers/v3d71/air2v3d/tests/.
 """
 from __future__ import annotations
 
@@ -20,8 +20,6 @@ ACTIVE_DIRS = (
     "core",
     "drivers",
     "boards",
-    "malum-metal",
-    "malum-air2v3d",
     "malum-audio",
     "malum-bmc",
     "scripts",
@@ -155,7 +153,7 @@ def audit_tree(scan_root: Path, use_git: bool = True) -> tuple[list[str], int, i
                 if re.search(r"""["']vma2_el2\.[Sc]["']""", line):
                     violations.append(f"{rel}:{lineno}: stale vma2_el2 source reference (use malum_el2)")
 
-        if rel.startswith("malum-air2v3d/tests/") and rel.endswith((".cpp", ".cc", ".c", ".h", ".hpp")):
+        if rel.startswith("drivers/v3d71/air2v3d/tests/") and rel.endswith((".cpp", ".cc", ".c", ".h", ".hpp")):
             for lineno, line in enumerate(lines, 1):
                 if re.search(r"\bassert\s*\(", line):
                     violations.append(

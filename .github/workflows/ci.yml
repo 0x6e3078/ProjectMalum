@@ -132,4 +132,4 @@ jobs:
           MESA_SRC_DIR: /tmp/mesa-v3d
           MESA_BUILD_DIR: /tmp/mesa-v3d/build
           BUILD_DIR: /tmp/air2v3d-build
-        run: bash malum-air2v3d/build_air2v3d.sh
+        run: bash drivers/v3d71/air2v3d/build_air2v3d.sh

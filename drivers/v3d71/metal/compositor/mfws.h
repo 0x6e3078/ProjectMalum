@@ -1,5 +1,5 @@
 /* mfws.h - GPU back end for the Metal stand-in's WindowServer compositor
- * (malum-metal/device.m, _rvDraw).
+ * (drivers/v3d71/metal/device.m, _rvDraw).
  *
  * The stand-in decodes every WindowServer draw itself (pipeline class,
  * vertices in window pixels, textures, blend state, clip) and rasterises it

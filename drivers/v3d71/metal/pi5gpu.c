@@ -4,7 +4,7 @@
  * Talks directly to IOService:/IOResources/MalumV3DAccelerator via
  * IOAccelV3DUserClient (selectors 0..7 + zero-copy BO mapping).
  */
-#include "../drivers/v3d71/v3d_jobs.h"
+#include "../v3d_jobs.h"
 #include <stddef.h>
 #include <stdint.h>
 
