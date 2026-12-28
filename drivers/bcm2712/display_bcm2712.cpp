@@ -4091,8 +4091,8 @@ bool publish_secondary_display_node() noexcept {
 }
 
 void register_dual_boot_display(bool enabled) noexcept {
-    if (!enabled || !g_dual_lock || !g_secondary_prepared || !g_primary.mfb_instance || !v3d::is_online())
-        return;
+    // The GPU starts after the display. enable_dual_presentation() checks that it is on.
+    if (!enabled || !g_dual_lock || !g_secondary_prepared || !g_primary.mfb_instance) return;
 
     BootHdmiScanout primary;
     const bool scanouts_ok =
