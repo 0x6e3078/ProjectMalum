@@ -89,12 +89,14 @@ int main() {
     uint8_t bank[64]{};
     const auto change = [&] { ++bank[40]; };
 
-    name_partition("disk0s3", 1u);
-    CHECK(!std::strcmp(g.boot_name, "disk0s1"));
-    name_partition("disk12s2", 128u);
-    CHECK(!std::strcmp(g.boot_name, "disk12s128"));
-    name_partition("disk3", 10u);
-    CHECK(!std::strcmp(g.boot_name, "disk3s10"));
+    const auto named = [](const char *disk, uint32_t partition) {
+        std::snprintf(g.whole_name, sizeof(g.whole_name), "%s", disk);
+        name_partition(partition);
+        return std::string(g.boot_name);
+    };
+    CHECK(named("disk0", 1u) == "disk0s1");
+    CHECK(named("disk12", 128u) == "disk12s128");
+    CHECK(named("disk3", 10u) == "disk3s10");
 
     save(bank, sizeof(bank)); /* no store */
     CHECK(g_commits == 0);

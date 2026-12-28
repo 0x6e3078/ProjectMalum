@@ -28,7 +28,8 @@ struct Persist {
     IORegistryEntry *options; /* IODTNVRAM */
     IOService *service;
     IOService *boot_partition; /* its IOMedia */
-    char boot_name[24];        /* and BSD name */
+    char whole_name[17];       /* the disk's BSD name */
+    char boot_name[24];        /* and its own */
     uint64_t last_write_us;
     uint32_t saved_crc;
     uint32_t writes;
@@ -51,6 +52,16 @@ bool disk_flush(void *disk) noexcept {
     return apple_block::sync_cache(*static_cast<apple_block::Disk *>(disk));
 }
 
+void name_disk(const IORegistryEntry *whole) noexcept {
+    OSObject *name = kpi_IORegistryEntry_copyProperty(whole, "BSD Name");
+    if (name && kpi_OSMetaClassBase_metaCast(name, "OSString")) {
+        const char *text = kpi_OSString_getCStringNoCopy(name);
+        for (uint32_t i = 0; text && text[i] && i + 1u < sizeof(g.whole_name); ++i)
+            g.whole_name[i] = text[i];
+    }
+    release(name);
+}
+
 /* Climbs from the root partition to the IOBlockStorageDriver; the IOMedia right above it is the whole disk. */
 bool open_disk(const char *root_name) noexcept {
     OSDictionary *matching = kpi_IOBSDNameMatching(root_name, nullptr);
@@ -63,6 +74,7 @@ bool open_disk(const char *root_name) noexcept {
         found = parent &&
                 kpi_OSMetaClassBase_metaCast(reinterpret_cast<OSObject *>(parent), "IOBlockStorageDriver") &&
                 apple_block::open(parent, entry, g.disk);
+        if (found) name_disk(entry);
         release(entry);
         entry = parent;
     }
@@ -70,15 +82,12 @@ bool open_disk(const char *root_name) noexcept {
     return found;
 }
 
-/* disk0s3 and 1 -> disk0s1 */
-void name_partition(const char *root_name, uint32_t number) noexcept {
+/* disk0 and 1 -> disk0s1. The name of the disk the store was opened on, not the root's: an APFS volume is on a disk
+ * of its own, disk2s1 for one on disk0. */
+void name_partition(uint32_t number) noexcept {
     uint32_t n = 0u;
-    while (n < 4u && root_name[n]) {
-        g.boot_name[n] = root_name[n];
-        ++n;
-    }
-    for (; root_name[n] >= '0' && root_name[n] <= '9' && n < 16u; ++n)
-        g.boot_name[n] = root_name[n];
+    for (; g.whole_name[n] && n < 16u; ++n)
+        g.boot_name[n] = g.whole_name[n];
     g.boot_name[n++] = 's';
     if (number >= 100u) g.boot_name[n++] = static_cast<char>('0' + number / 100u % 10u);
     if (number >= 10u) g.boot_name[n++] = static_cast<char>('0' + number / 10u % 10u);
@@ -178,7 +187,7 @@ const char *start(const char *root_name, nvram_store::Store *store, uint8_t *scr
     const nvram_store::Disk disk = {&g.disk,    disk_read,         disk_write,
                                     disk_flush, g.disk.block_size, g.disk.total_blocks};
     if (const char *why = nvram_store::open(*store, disk)) return why;
-    name_partition(root_name, store->partition);
+    name_partition(store->partition);
     klog("[MALUM-NVRAM] PI5NVRAM.BIN: copy %u, sequence %llu, %u extents, first LBA %llu\n", store->newest,
          store->sequence, store->map.count, store->map.extent[0].lba);
     if (store->blob_bytes > kBankHeader) {
