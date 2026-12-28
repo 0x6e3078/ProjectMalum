@@ -165,9 +165,9 @@ class TestInstall(unittest.TestCase):
         insns = [ln.split("\t", 2)[2].split("//")[0].strip() for ln in dis.splitlines()
                  if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", ln)]
         fp = [i for i in insns if re.search(r"\b[qvdsbh]\d{1,2}\b", i)]
-        self.assertEqual(sorted({re.sub(r"q\d+", "qN", i) for i in fp}), ["ldr\tqN, [sp]", "str\tqN, [sp]"])
+        self.assertEqual(sorted({re.sub(r"q\d+", "qN", i) for i in fp}), ["ldr\tqN, [x7]", "str\tqN, [x7]"])
         self.assertEqual(len(fp), 64)
-        self.assertEqual([i for i in insns if "cpacr_el1" in i], ["mrs\tx0, cpacr_el1"])
+        self.assertEqual({i for i in insns if "cpacr_el1" in i}, {"mrs\tx0, cpacr_el1"})
         self.assertLess(insns.index("mrs\tx0, cpacr_el1"), min(insns.index(i) for i in fp))
         self.assertEqual([i for i in insns if re.search(r"\bmsr\t(fpcr|cpacr_el1)", i)], [])
 

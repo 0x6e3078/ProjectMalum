@@ -143,6 +143,14 @@ and the fallback under QEMU.
 
 The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7) by Cosmo.
 
+## Instructions of the M1 in other programs
+
+Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and `STLUR` (FEAT_LRCPC2) for atomic members of a class, and `EOR3` and
+`BCAX` (FEAT_SHA3) for two exclusive-ors in a row. No single instruction of the A76 does the same, so they stay emulated. `flagm_fast.S` does that
+in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
+`STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. `tests/test_flagm_fast.py` compares both in
+QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures.
+
 ## Loads with pointer authentication
 
 `LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and

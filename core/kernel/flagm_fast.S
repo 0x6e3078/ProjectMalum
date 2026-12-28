@@ -6,6 +6,9 @@
 //     flag-setting x86 instructions.
 //   FEAT_JSCVT FJCVTZS and FEAT_FRINTTS FRINT32Z/32X/64Z/64X (scalar and vector). JavaScriptCore and V8 emit
 //     them for JavaScript number-to-int32 conversions.
+//   FEAT_LRCPC2 LDAPUR, LDAPURS and STLUR. Compilers take a Mac for an M1 and emit them for each atomic member of a
+//     class: Steam's Chromium ran 800,000 a second while it started.
+//   FEAT_SHA3 EOR3 and BCAX, which they emit for two exclusive-ors in a row.
 //   The markers for rcpps, rsqrtps, rcpss and rsqrtss from a patched Rosetta translator (nep_emulate.h), on
 //     translated threads.
 //
@@ -36,6 +39,9 @@
 // path (it ERETs) reloads them, so Vn is read and Vd written in place. XNU's path instead works on the saved
 // context it reloads on the way out, which is why the C shim must not touch live V registers.
 //
+// LDAPUR and STLUR go to the page's direct-map address after an AT S1E0R or S1E0W of the user's, as in the C shim. What is
+// not aligned, not mapped or not allowed goes to the C shim, which makes the data abort of it.
+//
 // Clobbers nothing: x0-x7 (and on the FP path x8-x17 and x30) are spilled below SP_EL1 and restored. Runs
 // with every exception masked, as the vector leaves it. Reads XNU's phystokv() data the way a76_cache.S
 // does.
@@ -54,6 +60,42 @@
 .equ THREAD_BOUND_PROCESSOR_OFF, 0x270
 .equ FP_FAST_WREG, 2
 .equ FP_FRAME, 112                          // v[2], x8-x17, x30, the instruction
+
+// x4 = phystokv(x3): ptov_table {pa, va, len} x 8 (len 0 ends it), then gPhysBase/gVirtBase bounded by
+// real_phys_size. To .Lxnu if neither covers it. Clobbers x0, x5, x6, x7.
+.macro PHYSTOKV
+    adrp    x0, flagm_ptov_table
+    add     x0, x0, #:lo12:flagm_ptov_table
+    add     x5, x0, #0xc0
+.Lnext\@:
+    ldr     x6, [x0, #0x10]
+    cbz     x6, .Lbase\@
+    ldr     x7, [x0, #0x0]
+    subs    x4, x3, x7
+    ccmp    x4, x6, #2, hs
+    b.lo    .Lfound\@
+    add     x0, x0, #0x18
+    cmp     x0, x5
+    b.lo    .Lnext\@
+    b       .Lbase\@
+.Lfound\@:
+    ldr     x7, [x0, #0x8]
+    add     x4, x7, x4
+    b       .Lhave\@
+.Lbase\@:
+    adrp    x0, flagm_gphys_base
+    ldr     x6, [x0, #:lo12:flagm_gphys_base]
+    adrp    x0, flagm_real_phys_size
+    ldr     x7, [x0, #:lo12:flagm_real_phys_size]
+    subs    x4, x3, x6
+    ccmp    x4, x7, #2, hs
+    b.hs    .Lxnu
+    adrp    x0, flagm_gvirt_base
+    ldr     x6, [x0, #:lo12:flagm_gvirt_base]
+    cbz     x6, .Lxnu
+    add     x4, x6, x4
+.Lhave\@:
+.endm
 
 .global flagm_fast_entry
 flagm_fast_entry:
@@ -96,39 +138,7 @@ flagm_fast_entry:
     and     x3, x3, #0x0000fffffffff000
     bfxil   x3, x2, #0, #12                 // x3 = pa
 
-    // x4 = phystokv(x3): ptov_table {pa, va, len} x 8 (len 0 ends it), then gPhysBase/gVirtBase bounded
-    // by real_phys_size.
-    adrp    x0, flagm_ptov_table
-    add     x0, x0, #:lo12:flagm_ptov_table
-    add     x5, x0, #0xc0
-3:
-    ldr     x6, [x0, #0x10]
-    cbz     x6, 5f
-    ldr     x7, [x0, #0x0]
-    subs    x4, x3, x7
-    ccmp    x4, x6, #2, hs
-    b.lo    4f
-    add     x0, x0, #0x18
-    cmp     x0, x5
-    b.lo    3b
-    b       5f
-4:
-    ldr     x7, [x0, #0x8]
-    add     x4, x7, x4
-    b       6f
-5:
-    adrp    x0, flagm_gphys_base
-    ldr     x6, [x0, #:lo12:flagm_gphys_base]
-    adrp    x0, flagm_real_phys_size
-    ldr     x7, [x0, #:lo12:flagm_real_phys_size]
-    subs    x4, x3, x6
-    ccmp    x4, x7, #2, hs
-    b.hs    .Lxnu
-    adrp    x0, flagm_gvirt_base
-    ldr     x6, [x0, #:lo12:flagm_gvirt_base]
-    cbz     x6, .Lxnu
-    add     x4, x6, x4
-6:
+    PHYSTOKV
     ldr     w4, [x4]                        // the instruction
 
     // x1 = SPSR_EL1 (NZCV in bits 31:28), x2 = ELR_EL1, x3 = pa, w4 = instruction. Free: x0, x5, x6, x7.
@@ -150,6 +160,14 @@ flagm_fast_entry:
     and     w5, w4, w6
     cmp     w5, w7
     b.eq    .Lfp
+    ldp     w6, w7, [x0, #16]
+    and     w5, w4, w6
+    cmp     w5, w7
+    b.eq    .Lrcpc2
+    ldp     w6, w7, [x0, #24]
+    and     w5, w4, w6
+    cmp     w5, w7
+    b.eq    .Lsha3
 
     // FlagM. With site rewriting on, only sites the C shim has seen and kept are emulated here; the
     // others go to the C shim, which may rewrite them.
@@ -329,14 +347,9 @@ flagm_fast_entry:
     stp     x16, x17, [sp, #80]
     stp     x30, x4, [sp, #96]
     ubfx    w5, w4, #5, #5                  // Vn to v[0..1] at sp
-    adr     x6, .Lvread
-    add     x6, x6, x5, lsl #3
-    br      x6
-.Lvread:
-.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
-    str     q\n, [sp]
-    b       .Lfp_call
-.endr
+    mov     x7, sp
+    adr     x0, .Lfp_call
+    b       .Lvget
 .Lfp_call:
     mov     w0, w4
     mov     x1, sp
@@ -361,14 +374,9 @@ flagm_fast_entry:
     cmp     w5, #FP_FAST_WREG
     b.eq    .Lfp_wreg
     and     w5, w4, #31                     // v to Vd
-    adr     x6, .Lvwrite
-    add     x6, x6, x5, lsl #3
-    br      x6
-.Lvwrite:
-.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
-    ldr     q\n, [sp]
-    b       .Lfp_done
-.endr
+    mov     x7, sp
+    adr     x0, .Lfp_done
+    b       .Lvput
 .Lfp_wreg:                                  // FJCVTZS: Xd = v[0], NZCV = 0Z00
     ubfx    w6, w0, #16, #1
     and     x1, x1, #~0xf0000000
@@ -384,6 +392,168 @@ flagm_fast_entry:
 .Lfp_xnu:
     add     sp, sp, #FP_FRAME
     b       .Lxnu
+
+// EOR3 Vd = Vn ^ Vm ^ Va, BCAX Vd = Vn ^ (Vm & ~Va). w4 = instruction.
+.Lsha3:
+    mrs     x0, cpacr_el1
+    ubfx    x0, x0, #20, #2
+    cmp     x0, #3
+    b.ne    .Lxnu
+    sub     sp, sp, #48
+    ubfx    w5, w4, #5, #5
+    mov     x7, sp
+    adr     x0, 1f
+    b       .Lvget
+1:
+    ubfx    w5, w4, #16, #5
+    add     x7, sp, #16
+    adr     x0, 2f
+    b       .Lvget
+2:
+    ubfx    w5, w4, #10, #5
+    add     x7, sp, #32
+    adr     x0, 3f
+    b       .Lvget
+3:
+    ldp     x0, x5, [sp, #16]               // Vm
+    ldp     x6, x7, [sp, #32]               // Va
+    tbz     w4, #21, 4f
+    bic     x0, x0, x6
+    bic     x5, x5, x7
+    b       5f
+4:
+    eor     x0, x0, x6
+    eor     x5, x5, x7
+5:
+    ldp     x6, x7, [sp]                    // Vn
+    eor     x0, x0, x6
+    eor     x5, x5, x7
+    stp     x0, x5, [sp]
+    and     w5, w4, #31
+    mov     x7, sp
+    adr     x0, 6f
+    b       .Lvput
+6:
+    add     sp, sp, #48
+    b       .Ldone
+
+// LDAPUR, LDAPURS, STLUR of 1, 2, 4 or 8 bytes. w4 = instruction.
+.Lrcpc2:
+    ubfx    w5, w4, #22, #2                 // 0 store, 1 load, 2 and 3 load with the sign to 64 and 32 bits
+    lsr     w6, w4, #30                     // log2 of the size
+    cmp     w5, #2
+    b.lo    1f
+    add     w7, w5, w6
+    cmp     w7, #5
+    b.hs    .Lxnu                           // not allocated
+1:
+    mov     w1, w4                          // SPSR and ELR are read again at the end
+    ubfx    w5, w1, #5, #5
+    cmp     w5, #31
+    b.eq    2f
+    adr     x0, 3f
+    b       .Lreadreg
+2:
+    mrs     x5, sp_el0
+3:
+    sbfx    x6, x1, #12, #9
+    add     x2, x5, x6                      // x2 = the address
+    lsr     w6, w1, #30
+    mov     w7, #1
+    lsl     w7, w7, w6
+    sub     w7, w7, #1
+    tst     x2, x7
+    b.ne    .Lxnu
+    ubfx    w6, w1, #22, #2
+    cbnz    w6, 4f
+    at      s1e0w, x2
+    b       5f
+4:
+    at      s1e0r, x2
+5:
+    isb
+    mrs     x3, par_el1
+    tbnz    x3, #0, .Lxnu
+    and     x3, x3, #0x0000fffffffff000
+    bfxil   x3, x2, #0, #12
+    PHYSTOKV
+    lsr     w2, w1, #30
+    ubfx    w5, w1, #22, #2
+    cbnz    w5, .Lldapur
+    and     w5, w1, #31
+    adr     x0, 6f
+    b       .Lreadreg
+6:
+    cmp     w2, #2
+    b.hi    9f
+    b.eq    8f
+    cbnz    w2, 7f
+    stlrb   w5, [x4]
+    b       .Lrcpc2_done
+7:
+    stlrh   w5, [x4]
+    b       .Lrcpc2_done
+8:
+    stlr    w5, [x4]
+    b       .Lrcpc2_done
+9:
+    stlr    x5, [x4]
+    b       .Lrcpc2_done
+.Lldapur:                                   // LDAR orders more than LDAPR has to
+    cmp     w2, #2
+    b.hi    4f
+    b.eq    3f
+    cbnz    w2, 2f
+    ldarb   w5, [x4]
+    b       5f
+2:
+    ldarh   w5, [x4]
+    b       5f
+3:
+    ldar    w5, [x4]
+    b       5f
+4:
+    ldar    x5, [x4]
+5:
+    ubfx    w6, w1, #22, #2
+    cmp     w6, #1
+    b.eq    6f
+    mov     w0, #8
+    lsl     w0, w0, w2                      // bits
+    neg     w0, w0                          // shifts take it modulo 64
+    lsl     x5, x5, x0
+    asr     x5, x5, x0
+    cmp     w6, #3
+    b.ne    6f
+    mov     w5, w5
+6:
+    and     w6, w1, #31
+    adr     x0, .Lrcpc2_done
+    b       .Lwritereg
+.Lrcpc2_done:
+    mrs     x1, spsr_el1
+    mrs     x2, elr_el1
+    b       .Ldone
+
+// 16 bytes at x7 = V[w5], or the other way; returns to x0. Clobbers x6.
+.Lvget:
+    adr     x6, .Lvgettab
+    add     x6, x6, x5, lsl #3
+    br      x6
+.Lvgettab:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    str     q\n, [x7]
+    br      x0
+.endr
+.Lvput:
+    adr     x6, .Lvputtab
+    add     x6, x6, x5, lsl #3
+    br      x6
+.Lvputtab:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ldr     q\n, [x7]
+    br      x0
+.endr
 
 // x5 = X[w5] with 31 = XZR, as the instructions here read it; returns to x0. x0-x7 come from the spill
 // area (x0 at sp + 0 ... x7 at sp + 56), the rest are still live. Clobbers x5, x6.
@@ -426,6 +596,8 @@ flagm_fast_entry:
 .Lfp_words:
     .word   0xffbe7c00, 0x1e284000          // FRINT<32|64><Z|X> scalar: mask, match
     .word   0x9fbfec00, 0x0e21e800          // FRINT<32|64><Z|X> vector: mask, match
+    .word   0x3f200c00, 0x19000000          // LDAPUR, LDAPURS, STLUR: mask, match
+    .word   0xffc08000, 0xce000000          // EOR3, and with bit 21 BCAX: mask, match
 .Lestimate_words:
     .word   0xdffffc00, 0x0ee1d800, 0x5ea1e800 // mask, NEP_ESTIMATE_4S, NEP_ESTIMATE_S
 .Lsetf_mask:
