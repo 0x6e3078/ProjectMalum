@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+import os
 import struct
 import sys
+import tempfile
 import unittest
 import uuid
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_tree  # noqa: E402,F401
@@ -52,6 +55,29 @@ def parse(img: io.BytesIO, lba: int) -> tuple[tuple, list[tuple]]:
     table = raw[h[10] * 512 : h[10] * 512 + ENTRIES * 128]
     assert zlib.crc32(table) == h[13], "entries CRC"
     return h, [struct.unpack_from("<16s16sQQQ72s", table, i * 128) for i in range(ENTRIES)]
+
+
+class TestWriteOrder(unittest.TestCase):
+    def test_the_entries_are_on_the_drive_before_the_headers(self) -> None:
+        """A drive may keep what it writes in any order until it is flushed, and the power can go in between."""
+        with tempfile.TemporaryFile(buffering=0) as f:
+            f.truncate(DISK_SECTORS * 512)
+            flushed, real = [], os.fsync
+
+            def fsync(fd: int) -> None:
+                real(fd)
+                flushed.append(os.pread(f.fileno(), DISK_SECTORS * 512, 0))
+
+            with mock.patch.object(os, "fsync", fsync):
+                gpt.write_table(f, DISK_SECTORS, [{"type": APFS, "guid": str(uuid.UUID(int=9)), "first_lba": 2048,
+                                                   "last_lba": 8191, "name": "one"}], uuid.UUID(int=1))
+            done = os.pread(f.fileno(), DISK_SECTORS * 512, 0)
+        self.assertTrue(flushed, "nothing was flushed before the headers")
+        for start, end in ((1024, 34 * 512), ((DISK_SECTORS - 33) * 512, (DISK_SECTORS - 1) * 512)):
+            self.assertEqual(flushed[0][start:end], done[start:end])
+        for lba in (1, DISK_SECTORS - 1):
+            self.assertEqual(flushed[0][lba * 512:lba * 512 + 8], bytes(8), "a header was there first")
+            self.assertEqual(parse(io.BytesIO(done), lba)[0][0], b"EFI PART")
 
 
 class TestAddPartition(unittest.TestCase):
