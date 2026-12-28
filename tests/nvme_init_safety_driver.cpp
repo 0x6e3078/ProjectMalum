@@ -3,7 +3,7 @@
  * Compiles REAL register_nvme, start_controller, quarantine_exposed_driver,
  * enable_controller_and_create_ioq, enable_host_memory, setup_host_memory,
  * nvme_identify_and_smart, cleanup_driver, stop_controller_dma, shutdown_notify,
- * is_online, and query_info from malum-kext/nvme_bcm2712.cpp. */
+ * is_online, and query_info from drivers/bcm2712/nvme_bcm2712.cpp. */
 
 #include <atomic>
 #include <chrono>

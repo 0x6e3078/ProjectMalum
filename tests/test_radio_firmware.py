@@ -22,6 +22,8 @@ import install_media as media  # noqa: E402
 import malum_install as mi  # noqa: E402
 import radio_firmware as rf  # noqa: E402
 
+import source_tree
+
 WIFI_DESC, HCD_DESC = 0x100, 0x200
 
 
@@ -51,7 +53,7 @@ def fake_firmware(directory: Path):
 
 class TestSlot(unittest.TestCase):
     def test_addresses_match_the_kext(self) -> None:
-        text = (ROOT / "malum-kext/radio_boot_data.hpp").read_text()
+        text = (ROOT / "core/kext/radio_boot_data.hpp").read_text()
         for name, value in (("kRadioStart", rf.WIFI_FW_PA), ("kBluetoothHcdPa", rf.BT_HCD_PA),
                             ("kRadioEnd", rf.RADIO_FW_LIMIT)):
             self.assertIn(f"{name} = {value:#x}u", text)
@@ -186,14 +188,14 @@ class TestPolicy(unittest.TestCase):
             for name in ("radio_policy", "wifi_fast"):
                 with self.subTest(name):
                     exe = Path(td) / name
-                    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "malum-kext",
+                    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", *source_tree.KEXT.includes,
                                     ROOT / f"tests/{name}_driver.cpp", "-o", exe], check=True)
                     subprocess.run([exe], check=True)
 
     def test_logs_carry_no_full_addresses(self) -> None:
-        for path in (ROOT / "malum-kext").glob("*4*.cpp"):
+        for path in source_tree.KEXT.glob("*4*.cpp"):
             self.assertNotIn("%012llx", path.read_text(), path.name)
-        bt = (ROOT / "malum-kext/bluetooth_cyw43455.cpp").read_text()
+        bt = (ROOT / "drivers/cyw43455/bluetooth_cyw43455.cpp").read_text()
         self.assertNotRegex(bt, r"%02x:%02x:%02x")
 
 

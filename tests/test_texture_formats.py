@@ -96,7 +96,7 @@ int main(void) {
     def test_eight_color_targets_and_opengl_bundle_gate(self):
         mfv3d = (REPO / "malum-metal/v3d/mfv3d.h").read_text(encoding="utf-8")
         mfcs = (REPO / "malum-air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")
-        v3d_svc = (REPO / "malum-kext/malum_v3d_service.cpp").read_text(encoding="utf-8")
+        v3d_svc = (REPO / "drivers/v3d71/malum_v3d_service.cpp").read_text(encoding="utf-8")
         dev_inc = (REPO / "malum-metal/plugin/device.inc").read_text(encoding="utf-8")
         assert "#define MF_MAX_RTS 8" in mfv3d
         assert "#define MFRP_MAX_RTS 8" in mfcs

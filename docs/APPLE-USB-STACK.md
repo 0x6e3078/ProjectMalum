@@ -4,7 +4,7 @@ Status: **works on hardware for full-speed HID.** On a Pi 5 an A4Tech keyboard/m
 12 Mb/s) enumerates through `AppleUSBXHCIPCI`. `AppleUSBHostCompositeDevice` selects its configuration, and the
 DriverKit `AppleUserUSBHostHIDDevice` binds all three interfaces, which show up as two keyboards and a mouse.
 Not yet tried on Malum: high-speed and SuperSpeed devices, hubs, storage, audio and video. The code lives in
-`malum-kext/apple_usb.cpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `rp1_msi.cpp`, `apple_usb_patches.py`
+`drivers/rp1/apple_usb.cpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `rp1_msi.cpp`, `apple_usb_patches.py`
 and `apple_usb_dt.py`.
 
 Pectin adapted this design in its PR #19 (Cosmo, `0fdb947`) and replaced its own USB host stack with it; Pectin

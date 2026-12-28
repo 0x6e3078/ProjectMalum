@@ -1,5 +1,5 @@
 """Deterministic + zero-suppression TSAN test suite for Task BB time-aware dispatch pacing
-(malum-kext/nvme_tail_chunk.hpp + real cut functions from malum-kext/nvme_bcm2712.cpp)."""
+(core/kext/nvme_tail_chunk.hpp + real cut functions from drivers/bcm2712/nvme_bcm2712.cpp)."""
 
 import os
 import shutil
@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -52,8 +54,7 @@ class TestNvmeBbPacing(unittest.TestCase):
                 "-Wextra",
                 "-Werror",
                 "-pthread",
-                "-I",
-                str(KEXT),
+                *KEXT.includes,
                 "-I",
                 tmp,
                 str(TESTS / "nvme_bb_pacing_driver.cpp"),

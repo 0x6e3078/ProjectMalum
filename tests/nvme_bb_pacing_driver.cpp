@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Deterministic + Concurrent TSAN + Overhead Test Driver for Project Malum Task BB
-// (Time-Aware Dispatch Pacing in malum-kext/nvme_tail_chunk.hpp + real cut functions
-//  from malum-kext/nvme_bcm2712.cpp).
+// (Time-Aware Dispatch Pacing in core/kext/nvme_tail_chunk.hpp + real cut functions
+//  from drivers/bcm2712/nvme_bcm2712.cpp).
 #include <atomic>
 #include <chrono>
 #include <condition_variable>

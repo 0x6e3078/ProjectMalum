@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for malum-kext/gen_vma2_kpi.py and synthetic-KPI safety guards."""
+"""Unit tests for core/kext/gen_vma2_kpi.py and synthetic-KPI safety guards."""
 from __future__ import annotations
 
 import re
@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-kext"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import gen_vma2_kpi  # noqa: E402
 
@@ -27,7 +28,7 @@ class TestGenVma2Kpi(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "malum-kext" / "gen_vma2_kpi.py"),
+                    str(REPO_ROOT / "core/kext/gen_vma2_kpi.py"),
                     "--synthetic",
                     "--out-dir",
                     str(out_dir),
@@ -121,7 +122,7 @@ class TestGenVma2Kpi(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "malum-kext" / "gen_vma2_kpi.py"),
+                    str(REPO_ROOT / "core/kext/gen_vma2_kpi.py"),
                     "--kc",
                     str(out_dir / "does_not_exist.img"),
                     "--out-dir",
@@ -138,7 +139,7 @@ class TestGenVma2Kpi(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "malum-kext" / "build_malum_kext.py"),
+                    str(REPO_ROOT / "core/kext/build_malum_kext.py"),
                     "--synthetic-kpi",
                     "--build-dir",
                     td,
@@ -162,7 +163,7 @@ class TestGenVma2Kpi(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "malum-kext" / "build_malum_kext.py"),
+                    str(REPO_ROOT / "core/kext/build_malum_kext.py"),
                     "--synthetic-kpi",
                     "--compile-only",
                     "--build-dir",

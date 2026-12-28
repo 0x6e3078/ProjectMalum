@@ -15,7 +15,7 @@ This ledger tracks verified engineering milestones, reproducible validation evid
 | Stale pre-rename build refs | `malum_pack.py` & `boot_vma2_qemu.py` referenced `vma2_el2.{S,c}` | Updated to `malum_el2.{S,c}`; guarded in `scripts/audit_repo.py` | `./scripts/check.sh` |
 | `NDEBUG`-elided C++ tests | `malum-air2v3d/tests/test_air2v3d.cpp` used bare `assert()` under `-DCMAKE_BUILD_TYPE=Release` | Replaced with always-active `MALUM_CHECK()`; guarded in `scripts/audit_repo.py` & `tests/test_repo_portability.py` | `./scripts/check.sh` |
 | EL2 RWX linker segment warning | Default linker layout produced an RWX `PT_LOAD` segment | Added canonical `malum-xlate/malum_el2.ld` separating `R E` / `RW` `PHDRS` + CPU0 `.bss` zero-loop + `-Wl,--fatal-warnings` + `readelf -lW` zero-RWX assertion | `./scripts/check.sh` & CI |
-| Proprietary-free CI builds | `malum-kext` required Apple kernelcache to link | Added `--synthetic` mode in `malum-kext/gen_vma2_kpi.py` and `--synthetic-kpi --compile-only` in `malum-kext/build_malum_kext.py` (refuses to emit deployable `.bin`/`.elf`) | `clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror` passes cleanly |
+| Proprietary-free CI builds | `malum-kext` required Apple kernelcache to link | Added `--synthetic` mode in `core/kext/gen_vma2_kpi.py` and `--synthetic-kpi --compile-only` in `core/kext/build_malum_kext.py` (refuses to emit deployable `.bin`/`.elf`) | `clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror` passes cleanly |
 | Automated CI & host tests | Missing from tracked tree | Added `scripts/check.sh` (8 stages), `tests/` (host unit and mutation tests), and `.github/workflows/ci.yml` (`ubuntu-24.04`: `host-verify` + cached LLVM/Mesa `air2v3d-ctest`) | Live GitHub Actions CI green |
 
 ---
@@ -28,7 +28,7 @@ Command: `MESA_SRC_DIR=... MESA_BUILD_DIR=... ./scripts/check.sh`
 
 - `scripts/audit_repo.py`: scans all tracked files for Mach-O/IPSW/DMG/metallib/kernelcache artifacts and secrets, plus generalized private workstation paths, misplaced shebangs, stale `vma2_el2` paths, and bare `assert()` in `malum-air2v3d/tests/`.
 - `git diff --check`, `ruff check`, and `clang-format --dry-run --Werror`: enforce clean whitespace, Python linting, and C/C++/ObjC formatting on changed ranges.
-- `python3 -m unittest discover -s tests -v`: host unit and mutation tests, including `malum-xlate/malum_xlate.py`, `malum-kext/gen_vma2_kpi.py`, `scripts/audit_repo.py` negative mutation checks, and active Python syntax compilation.
+- `python3 -m unittest discover -s tests -v`: host unit and mutation tests, including `malum-xlate/malum_xlate.py`, `core/kext/gen_vma2_kpi.py`, `scripts/audit_repo.py` negative mutation checks, and active Python syntax compilation.
 - Freestanding AArch64 EL2 build (`aarch64-linux-gnu-gcc -ffreestanding -nostdlib -Os -Wall -Wextra -Werror -mcpu=cortex-a76 -Wl,--build-id=none -Wl,--fatal-warnings`): verifies Pi 5 (`-DTARGET_PI5`, `8,296 B <= 10,944 B`) and QEMU (`7,720 B <= 10,944 B`) with zero RWX `PT_LOAD` segments.
 - Freestanding C++20 `malum-kext` cross-compile (`clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror --synthetic-kpi --compile-only`): verifies the freestanding drivers compile cleanly.
 - `malum-air2v3d` CMake + CTest (`test_air2v3d`): validates AIR -> NIR -> V3D 7.1.7 QPU lowering and negative IR diagnostics across LLVM 18–23.
@@ -51,7 +51,7 @@ Command: `MESA_SRC_DIR=... MESA_BUILD_DIR=... ./scripts/check.sh`
 
 ### C. Hardware-Blocked / Not Yet Verified on Silicon
 
-- **BCM2712 PCIe1 NVMe 1.4+ (`malum-kext/nvme_bcm2712.cpp`):** Implemented with proven `configure_bcm2712_inbound_dma()`, cache coherency sync around `IOMemoryDescriptor` DMA, `CSTS.CFS`/timeout reset recovery, HMB, SMART, and TRIM/DSM; host `-Werror` compiled and link-down path verified on Pi 5 (Boots 77–79), but live NVMe read/write I/O and APFS boot remain **hardware-blocked** until an M.2 PCIe HAT + NVMe SSD is physically attached to the test bench.
+- **BCM2712 PCIe1 NVMe 1.4+ (`drivers/bcm2712/nvme_bcm2712.cpp`):** Implemented with proven `configure_bcm2712_inbound_dma()`, cache coherency sync around `IOMemoryDescriptor` DMA, `CSTS.CFS`/timeout reset recovery, HMB, SMART, and TRIM/DSM; host `-Werror` compiled and link-down path verified on Pi 5 (Boots 77–79), but live NVMe read/write I/O and APFS boot remain **hardware-blocked** until an M.2 PCIe HAT + NVMe SSD is physically attached to the test bench.
 - **Physical HDMI Monitor EDID & Hot-Plug:** `vc_mailbox` EDID Block 0 DTD parser, `wait_vsync()`, and DPMS blanking are compiled and exercised on headless fallback; live EDID DTD negotiation and dual-HDMI hot-plug require a physical HDMI display attached to the bench Pi 5.
 - **Physical USB Hub / Mass Storage / HID Peripherals:** `xhci_rp1.cpp` (`hc.lock` around Event Ring use, per-`(slot_id, ep_dci)` event matching, downstream Hub `EVALUATE_CONTEXT` + Route String enumeration, Stop/Reset Endpoint + Set TR Dequeue recovery, hot-unplug teardown including devices behind hubs) and `usb_storage_rp1.cpp` (64-bit `READ_CAPACITY_16`/`READ_16`/`WRITE_16`) are host-compiled and controller-verified (`xHCI0`+`xHCI1` online on Boots 77–79); sustained peripheral stress testing requires physical USB HID/hub/mass-storage devices plugged into the bench Pi 5.
 
@@ -62,7 +62,7 @@ Command: `MESA_SRC_DIR=... MESA_BUILD_DIR=... ./scripts/check.sh`
 Tracked explicitly per `AGENTS.md §4` and `§2`:
 
 ### Completed in Stage 1 & Milestone B v2
-- **Resolved — `IOAccelV3DUserClient` BO ownership, isolation, and 64-bit job validation (`malum-kext/malum_v3d_service.cpp`, `v3d71_hw.cpp`):** Enforced per-client BO ownership, protected kernel OOM/framebuffer BOs from userspace free/use, freed client BOs on close, reset V3D SMS after failed/timed-out jobs, enforced 64-bit overflow-safe VA span validation and strict sync handle/count checks, and stopped leaking raw `fb.phys_addr` in `GET_FB_INFO`.
+- **Resolved — `IOAccelV3DUserClient` BO ownership, isolation, and 64-bit job validation (`drivers/v3d71/malum_v3d_service.cpp`, `v3d71_hw.cpp`):** Enforced per-client BO ownership, protected kernel OOM/framebuffer BOs from userspace free/use, freed client BOs on close, reset V3D SMS after failed/timed-out jobs, enforced 64-bit overflow-safe VA span validation and strict sync handle/count checks, and stopped leaking raw `fb.phys_addr` in `GET_FB_INFO`.
 - **Resolved — EL1 shim page-table validation, corecrypto translation, and EL2 PSCI forwarding (`malum-xlate/`):** Added `AT S1E0R/W` translation checks before emulated user loads/stores, fixed `FJCVTZS` and GICv2 spurious IRQ handling, translated 11 previously missed corecrypto instructions, and forwarded PSCI `SYSTEM_OFF`/`SYSTEM_RESET` to firmware.
 - **Resolved — Display teardown, `IOSurface` bounds, Clock bounds, Ethernet TX lock, and SD flasher safety:** Safe `IOLockFree` teardown and 64-bit `IOSurface` overflow checks in `display_bcm2712.cpp`; 64-bit clock clamping and thermal protection in `clock_bcm2712.cpp` (since removed); TX bounce lock in `eth_rp1_macb.cpp`; mandatory full-card `BLKZEROOUT` in `pi5_flash_apfs_to_sd.py`.
 
@@ -79,9 +79,9 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
    - Current oversized handwritten files (tracked; do not split without functional motivation per `AGENTS.md §2`):
      - `malum-metal/plugin/` (split by responsibility; `desktop_encoder.inc`, `device.inc`, `command_buffer.inc`,
        `app_encoder.inc` and `desktop_air.inc` are still over 1,000 lines)
-     - `malum-kext/sdhci_bcm2712.cpp`
-     - `malum-kext/eth_rp1_macb.cpp`
-     - `malum-kext/v3d71_hw.cpp`
+     - `drivers/bcm2712/sdhci_bcm2712.cpp`
+     - `drivers/rp1/eth_rp1_macb.cpp`
+     - `drivers/v3d71/v3d71_hw.cpp`
    - Exempt Mesa-generated file: `malum-metal/v3d_packet_v71_pack.h`.
 
 ---
@@ -100,7 +100,7 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
 
 ### ADR-003: Consolidated BCM2712 Hole-Free 64 GiB `RC_BAR4` Inbound DMA (`malum_platform.hpp`)
 - **Context:** Default PCIe inbound windows fragmented RAM above 4 GiB, and duplicating `RC_BAR4`/`UBUS_BAR4_REMAP` programming across PCIe2 (RP1 Ethernet/USB) and PCIe1 (NVMe) caused subtle size/remap divergences.
-- **Decision:** Consolidate proven `configure_bcm2712_inbound_dma()` (`RC_BAR4=0x15` 64 GiB @ `0x10_0000_0000 -> Host 0x0`, `UBUS_BAR4_REMAP`, `SCB_ACCESS_EN`), `ScopedIoLock`, `UncachedDmaRegion`, `wait_us_until`, and overflow-checked 64-bit arithmetic in `malum-kext/malum_platform.hpp`.
+- **Decision:** Consolidate proven `configure_bcm2712_inbound_dma()` (`RC_BAR4=0x15` 64 GiB @ `0x10_0000_0000 -> Host 0x0`, `UBUS_BAR4_REMAP`, `SCB_ACCESS_EN`), `ScopedIoLock`, `UncachedDmaRegion`, `wait_us_until`, and overflow-checked 64-bit arithmetic in `drivers/bcm2712/malum_platform.hpp`.
 - **Consequences:** Consistent, hole-free 64-bit DMA across RP1 Ethernet (`920.5 Mbps` RX / `864.9 Mbps` TX, `0.000%` loss) and PCIe1 NVMe without speculative abstraction layers.
 
 ### ADR-004: Synthetic KPI Mode for Proprietary-Free Host/CI Builds

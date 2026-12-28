@@ -1,4 +1,4 @@
-"""Host check of the HDMI audio driver's IOKit object lifecycle (malum-kext/hdmi_audio_engine.cpp).
+"""Host check of the HDMI audio driver's IOKit object lifecycle (drivers/bcm2712/hdmi_audio_engine.cpp).
 
 The first Pi 5 boot of the clean-room driver panicked with a NULL + 8 load in
 IORegistryEntry::attachToParent, called from IOService::attach under
@@ -21,7 +21,7 @@ import re
 import unittest
 from pathlib import Path
 
-ENGINE = Path(__file__).resolve().parent.parent / "malum-kext" / "hdmi_audio_engine.cpp"
+ENGINE = Path(__file__).resolve().parent.parent / "drivers/bcm2712/hdmi_audio_engine.cpp"
 
 CAST = r"(?:reinterpret_cast<[^>]*>\(\s*|static_cast<[^>]*>\(\s*)?"
 
@@ -238,8 +238,8 @@ class TestHdmiAudioHardwareRules(unittest.TestCase):
 class TestProbeChecksum(unittest.TestCase):
     def test_probe_and_driver_use_the_same_checksum(self) -> None:
         """`malum-audio-probe exact` compares its own checksum with the driver's."""
-        root = ENGINE.parent.parent
-        driver = (root / "malum-kext" / "hdmi_audio_calc.hpp").read_text(encoding="utf-8").upper()
+        root = Path(__file__).resolve().parents[1]
+        driver = (root / "drivers/bcm2712/hdmi_audio_calc.hpp").read_text(encoding="utf-8").upper()
         probe = (root / "malum-audio" / "probe" / "audio_probe.c").read_text(encoding="utf-8").upper()
         self.assertIn("KSENTHASHSTART = 0XCBF29CE484222325ULL;", driver)
         self.assertIn("KHASHSTART = 0XCBF29CE484222325ULL", probe)

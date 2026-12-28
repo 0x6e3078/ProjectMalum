@@ -124,7 +124,7 @@ file under the old UUID. The mode, the colour depth and the size do not matter.
 Malum published the vendor only as letters (`ManufacturerID`) until December 2026. macOS reads the number
 `LegacyManufacturerID`, so every display had vendor 0. Now the number is there, and each display is a new one
 **once**: set the slider again after that update. All five come from `product_identity` in
-`malum-kext/display_edid.hpp`, which reads only the EDID; its test pins them.
+`drivers/bcm2712/display_edid.hpp`, which reads only the EDID; its test pins them.
 
 **At login macOS replaces the value with "Off".** This is a bug in macOS and not of the Pi: it happens the same way on
 an M1 MacBook Air. WindowServer keeps a configuration in memory, with the factor of each display in it, and saves that
@@ -173,4 +173,4 @@ log show --last boot --predicate 'process == "WindowServer" AND eventMessage CON
 ```
 
 The pure arithmetic (parsing, areas, slider rectangles, pointer mapping, plane words) is in
-`malum-kext/display_underscan.hpp` and is tested by `tests/drivers/underscan_host_test.cpp`.
+`drivers/bcm2712/display_underscan.hpp` and is tested by `tests/drivers/underscan_host_test.cpp`.

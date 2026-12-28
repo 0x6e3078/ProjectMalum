@@ -1,5 +1,5 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, PR #9 by Jeff Geerling) by Cosmo; used with permission.
- * Host test for NVMe Host Memory Buffer sizing (malum-kext/nvme_host_memory.hpp).
+ * Host test for NVMe Host Memory Buffer sizing (core/kext/nvme_host_memory.hpp).
  */
 
 #include <cstdint>

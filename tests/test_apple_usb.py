@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the Apple-USB boot image and kernelcache patch tools (malum-kext/apple_usb_*.py), plus the
+"""Host tests for the Apple-USB boot image and kernelcache patch tools (apple_usb_*.py), plus the
 C++ bridge, xHCI handoff and RP1 MSI-X router (tests/apple_usb_driver.cpp)."""
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-kext"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
 
 import apple_usb_dt as dt  # noqa: E402
 import apple_usb_patches as patches  # noqa: E402
@@ -142,7 +143,7 @@ class TestAppleUsbHost(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.exe = Path(tmp.name) / "apple_usb_driver"
-        subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(REPO_ROOT / "malum-kext"),
+        subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", *source_tree.KEXT.includes,
                         str(REPO_ROOT / "tests" / "apple_usb_driver.cpp"), "-o", str(cls.exe)], check=True)
 
     def run_case(self, name: str) -> None:

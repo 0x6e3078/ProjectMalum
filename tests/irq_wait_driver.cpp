@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test for malum-kext/irq_wait.hpp: real threads stand in for the interrupt, a condition variable for the kernel's
+/* Host test for core/kext/irq_wait.hpp: real threads stand in for the interrupt, a condition variable for the kernel's
  * wait queue. */
 #include "irq_wait.hpp"
 

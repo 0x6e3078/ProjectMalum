@@ -1,4 +1,4 @@
-/* Host unit-test driver for malum-kext/pcie2_diag.hpp (read-only PCIe2 root-complex snapshot,
+/* Host unit-test driver for drivers/bcm2712/pcie2_diag.hpp (read-only PCIe2 root-complex snapshot,
  * capability-list walks and the summary checks). */
 
 #include "pcie2_diag.hpp"

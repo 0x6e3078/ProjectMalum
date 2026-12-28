@@ -3,7 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOKit/IOKitLib.h>
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 static NSString *source =
     @"#include <metal_stdlib>\nusing namespace metal;\n"

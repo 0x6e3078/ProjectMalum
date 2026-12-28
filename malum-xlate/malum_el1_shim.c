@@ -169,14 +169,14 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
     return 0;
 }
 
-/* Trap census (boot-arg malum_trapstat=1, malum-kext/trap_census.cpp).
+/* Trap census (boot-arg malum_trapstat=1, drivers/bcm2712/trap_census.cpp).
  *
  * The shim has no data of its own, so the switch lives in the kext: the first two words of the kext's RW
  * region are {magic, record function}. The magic is only there when the kext is injected (otherwise the
  * address still holds FairPlayIOKit's data) and the pointer stays null until the kext enables the census.
  * When it is off this costs two loads and a compare per trap, next to the thousand or so cycles the trap
- * itself takes. The values below are mirrored in malum-kext/build_malum_kext.py (KEXT_RW_VA, KEXT_RX_VA,
- * KEXT_RX_MAX) and malum-kext/trap_census.hpp (kAbiMagic, kFlagCorecryptoRw, Disp);
+ * itself takes. The values below are mirrored in core/kext/build_malum_kext.py (KEXT_RW_VA, KEXT_RX_VA,
+ * KEXT_RX_MAX) and core/kext/trap_census.hpp (kAbiMagic, kFlagCorecryptoRw, Disp);
  * tests/test_trap_census.py compares them.
  *
  * The third word holds policy flags the kext sets from boot-args before userland starts.

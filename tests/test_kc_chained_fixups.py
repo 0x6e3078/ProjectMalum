@@ -14,7 +14,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-kext"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
 
 import extract_ipsw  # noqa: E402

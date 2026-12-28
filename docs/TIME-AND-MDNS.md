@@ -4,7 +4,7 @@ This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-c
 
 ## 1. How Wall-Clock Time Works on Pi 5 (`MalumPi5RTC` + `timed` + `sntp`)
 
-- **Hardware RTC (`malum-kext/rtc_bcm2712.cpp`):** Exposes the Pi 5 DA9091 PMIC RTC as a native `IORTC` service (`MalumPi5RTC`) through VideoCore mailbox tags `GET_RTC_REG` / `SET_RTC_REG`.
+- **Hardware RTC (`drivers/bcm2712/rtc_bcm2712.cpp`):** Exposes the Pi 5 DA9091 PMIC RTC as a native `IORTC` service (`MalumPi5RTC`) through VideoCore mailbox tags `GET_RTC_REG` / `SET_RTC_REG`.
 - **Battery-less boards:** Without the optional 3V rechargeable RTC cell, the DA9091 counts up from `0` (1970-01-01) at every cold power-on. `rtc_bcm2712.cpp` detects epochs below the build floor (`kFloorEpoch`, `2026-12-01 00:00 UTC`), publishes `RTCPlausible = 0` (`RTCBatteryLow = 1`) in `IORegistry`, and reports the floor epoch so early boot does not start in 1970.
 - **Wrong dates in the RTC:** An RTC more than 5 years past the build floor is treated as invalid in the same way. If the RTC was plausible at boot, a time more than 30 days ahead of it is not written to it (`not stored` in the log). This protects the RTC only: the running clock still changes, and `timed` keeps its own saved time.
 - **Automatic NTP sync:** Once `en0` acquires an address, `scripts/malum-time-mdns.sh`:
@@ -15,7 +15,7 @@ This document covers Phase 17 of Project Malum: bringing up automatic NTP wall-c
 
 ## 2. How mDNS / Bonjour (`.local`) Works over `en0`
 
-- **L2 multicast in `malum-kext/eth_rp1_macb.cpp`:** The RP1 Cadence GEM driver already registers `en0` with `IFF_MULTICAST | IFF_SIMPLEX | IFF_BROADCAST`, attaches `kpi_ether_check_multi`, handles `SIOCADDMULTI` / `SIOCDELMULTI`, enables `NCFGR.MTI`, and sets the 64-bit hardware multicast hash filter (`HRB = HRT = 0xFFFFFFFF`). Both IPv4 mDNS (`224.0.0.251` -> `01:00:5e:00:00:fb`) and IPv6 mDNS (`ff02::fb` -> `33:33:00:00:00:fb`) frames pass through the MAC to XNU.
+- **L2 multicast in `drivers/rp1/eth_rp1_macb.cpp`:** The RP1 Cadence GEM driver already registers `en0` with `IFF_MULTICAST | IFF_SIMPLEX | IFF_BROADCAST`, attaches `kpi_ether_check_multi`, handles `SIOCADDMULTI` / `SIOCDELMULTI`, enables `NCFGR.MTI`, and sets the 64-bit hardware multicast hash filter (`HRB = HRT = 0xFFFFFFFF`). Both IPv4 mDNS (`224.0.0.251` -> `01:00:5e:00:00:fb`) and IPv6 mDNS (`ff02::fb` -> `33:33:00:00:00:fb`) frames pass through the MAC to XNU.
 - **Userspace configuration:** On a headless or freshly templated Data volume (where Setup Assistant has not run), `en0` may lack a `SystemConfiguration` network service, `LocalHostName` may be unset, or `NoMulticastAdvertisements` may be set. `scripts/malum-time-mdns.sh`:
   1. Runs `networksetup -detectnewhardware` so `configd` binds `en0` as a managed Ethernet service.
   2. Dynamically locates the `mDNSResponder` and `mDNSResponderHelper` LaunchDaemon labels in `/System/Library/LaunchDaemons` and enables them.

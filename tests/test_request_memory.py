@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -28,7 +30,7 @@ class TestRequestMemory(unittest.TestCase):
             (Path(tmp) / inc).write_text(text)
             exe = Path(tmp) / name
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, "-I", KEXT, "-I", TESTS,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, *KEXT.includes, "-I", TESTS,
                  TESTS / f"{name}.cpp", "-o", exe],
                 check=True,
             )

@@ -1,4 +1,4 @@
-/* Host unit test driver for malum-kext/cpu_dvfs_governor.hpp, clock_policy.hpp, and
+/* Host unit test driver for core/kext/cpu_dvfs_governor.hpp, clock_policy.hpp, and
  * interplay with fan_control.hpp. Driven by tests/test_cpu_dvfs.py.
  * Ported and extended from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 

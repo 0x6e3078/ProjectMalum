@@ -1,6 +1,6 @@
 /* Inspect the primary Malum scanout allocation as a privileged diagnostic.
  * A display swap may present a different buffer while the capture runs. */
-#include "../malum-kext/v3d_jobs.h"
+#include "../drivers/v3d71/v3d_jobs.h"
 #include <stddef.h>
 #include <stdint.h>
 

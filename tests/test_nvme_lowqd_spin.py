@@ -1,4 +1,4 @@
-"""Host test for Task O bounded adaptive low-QD spin (`malum-kext/nvme_lowqd_spin.hpp` and `nvme_bcm2712.cpp`)."""
+"""Host test for Task O bounded adaptive low-QD spin (`core/kext/nvme_lowqd_spin.hpp` and `nvme_bcm2712.cpp`)."""
 
 import shutil
 import subprocess
@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -63,7 +65,7 @@ class TestNvmeLowQdSpin(unittest.TestCase):
             exe = Path(tmp) / "nvme_lowqd_spin_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                 "-pthread", "-I", KEXT, "-I", tmp, TESTS / "nvme_lowqd_spin_driver.cpp", "-o", exe],
+                 "-pthread", *KEXT.includes, "-I", tmp, TESTS / "nvme_lowqd_spin_driver.cpp", "-o", exe],
                 check=True,
             )
             subprocess.run([exe], check=True, timeout=90)

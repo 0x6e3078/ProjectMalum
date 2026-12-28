@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOLS_DIR = REPO_ROOT / "malum-kext" / "tools"
+TOOLS_DIR = REPO_ROOT / "drivers/cyw43455/tools"
 
 DRIVER_C = r"""
 #include <stdint.h>

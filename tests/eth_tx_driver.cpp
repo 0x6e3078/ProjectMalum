@@ -1,4 +1,4 @@
-/* Host unit-test driver for malum-kext/eth_tx.hpp (RP1 GEM TX ring, bounce pool,
+/* Host unit-test driver for drivers/rp1/eth_tx.hpp (RP1 GEM TX ring, bounce pool,
  * page-boundary splitter, and per-reason submit/reclaim/HW error counters). */
 
 #include "eth_tx.hpp"

@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BOARDS = ROOT / "boards"
 ENTRY = re.compile(r'^(\w+)[ \t]*=[ \t]*("[^"\n]*"|\[[^\]]*\])[ \t]*$', re.M)
 TEXTS = ("name", "owner", "boot")
@@ -69,7 +69,9 @@ def load(folder: Path, root: Path = ROOT) -> Board:
     except (OSError, ValueError) as error:
         raise BoardError(f"{folder / 'board.toml'}: {error}") from None
     data = {k: v if isinstance(v, str) else tuple(v) for k, v in data.items()}
-    folders = (root / "malum-kext",)
+    folders = (root / "core/kext", *(root / "drivers" / d for d in data.get("drivers", ())), folder / "kext")
+    if missing := [f for f in folders[:-1] if not f.is_dir()]:
+        raise BoardError(f"{folder / 'board.toml'}: there is no {missing[0].relative_to(root)}")
     return Board(folder=folder, folders=folders, **data)
 
 

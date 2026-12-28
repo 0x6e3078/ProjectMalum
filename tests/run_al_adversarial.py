@@ -5,8 +5,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -81,8 +83,7 @@ def run_mode(mode, tsan=False):
             "-Wno-unused-function",
             "-pthread",
             *extra,
-            "-I",
-            str(KEXT),
+            *KEXT.includes,
             "-I",
             tmp,
             str(TESTS / "al_adversarial_driver.cpp"),

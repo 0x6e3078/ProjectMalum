@@ -1,4 +1,4 @@
-/* Host test for malum-kext/hot_memory.hpp: every size up to 300 bytes at every pair of alignments, against
+/* Host test for core/kext/hot_memory.hpp: every size up to 300 bytes at every pair of alignments, against
  * the byte loops (malum::plain). test_hot_memory.py builds it with -fsanitize=alignment, which reports any
  * unaligned word access: those fault on Device memory. */
 #include "hot_memory.hpp"

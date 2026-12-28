@@ -16,7 +16,7 @@
  * A thread that did not write leaves the pattern the processor put there ("untouched"); "zero" and "other" are counted
  * apart, because another program's values would show up as "other". Exit 0: all right, 5: wrong results, 1: did not run.
  *
- *   xcrun clang -fobjc-arc -O2 -I malum-kext tests/pi/gpu_handover_test.m -framework Metal -framework Foundation \
+ *   xcrun clang -fobjc-arc -O2 -I drivers/v3d71 tests/pi/gpu_handover_test.m -framework Metal -framework Foundation \
  *       -framework IOKit -o gpu_handover_test
  */
 #import <Foundation/Foundation.h>

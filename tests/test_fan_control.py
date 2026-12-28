@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the kext fan logic (malum-kext/fan_control.hpp), via the C++ driver fan_control_driver.cpp."""
+"""Host tests for the kext fan logic (core/kext/fan_control.hpp), via the C++ driver fan_control_driver.cpp."""
 from __future__ import annotations
 
 import os
@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "fan_control_driver.cpp"
 
 CASES = [
@@ -62,7 +64,7 @@ class TestFanControl(unittest.TestCase):
             raise unittest.SkipTest("no C++ compiler (clang++ or g++)")
         cls._tmp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls._tmp.name) / "fan_control_driver"
-        cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), str(DRIVER), "-o", str(cls.exe)]
+        cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, str(DRIVER), "-o", str(cls.exe)]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             cls._tmp.cleanup()
@@ -89,7 +91,7 @@ class TestFanControl(unittest.TestCase):
             # The kext builds with -mgeneral-regs-only: any floating point in the header fails here.
             flags += ["--target=aarch64-none-elf", "-mgeneral-regs-only"]
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"],
+            [cxx, *flags, *KEXT.includes, "-"],
             input='#include "fan_control.hpp"\nuint32_t probe(malum::fanctl::Controller &c) '
             "{ return c.step({0, true, 50000, 0}).duty; }\n",
             capture_output=True,

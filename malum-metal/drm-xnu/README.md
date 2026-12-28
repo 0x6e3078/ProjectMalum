@@ -1,7 +1,7 @@
 # libdrm-xnu: Mesa's V3D driver on Project Malum
 
 Mesa's Gallium `v3d` driver expects a Linux DRM render node. Malum's GPU is driven by the
-`MalumV3DAccelerator` IOKit user client (`malum-kext/malum_v3d_service.cpp`). `libdrm-xnu` is the small
+`MalumV3DAccelerator` IOKit user client (`drivers/v3d71/malum_v3d_service.cpp`). `libdrm-xnu` is the small
 slice of libdrm that Mesa's v3d code calls (`drmIoctl`, `drmSyncobj*`, `drmPrime*`, `drmGetVersion`,
 `drmGetCap`), implemented on top of that user client.
 

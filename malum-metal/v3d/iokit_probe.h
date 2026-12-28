@@ -1,5 +1,5 @@
 #pragma once
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 // Both generations publish MalumV3DAccelerator. Only the queued driver returns
 // all six counters and uses a framebuffer generation in selector 9.

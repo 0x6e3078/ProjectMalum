@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestDisplay(unittest.TestCase):
@@ -29,8 +31,7 @@ class TestDisplay(unittest.TestCase):
                 "-Wextra",
                 "-Werror",
                 "-pthread",
-                "-I",
-                str(KEXT),
+                *KEXT.includes,
                 str(TESTS / "display_driver.cpp"),
                 "-o",
                 str(cls.exe),
@@ -59,6 +60,7 @@ class TestDisplay(unittest.TestCase):
                     "-x",
                     "c++-header",
                     "-fsyntax-only",
+                    *KEXT.includes,
                     str(KEXT / hdr),
                 ],
                 check=True,

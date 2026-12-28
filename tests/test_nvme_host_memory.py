@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -18,7 +20,7 @@ class TestNvmeHostMemory(unittest.TestCase):
             exe = Path(tmp) / "nvme_host_memory_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-                 "-I", TESTS.parent / "malum-kext", TESTS / "nvme_host_memory_driver.cpp", "-o", exe],
+                 *source_tree.KEXT.includes, TESTS / "nvme_host_memory_driver.cpp", "-o", exe],
                 check=True,
             )
             subprocess.run([exe], check=True)

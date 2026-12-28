@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -20,7 +22,7 @@ class TestPi5Board(unittest.TestCase):
         subprocess.run(
             [
                 cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-                "-I", TESTS.parent / "malum-kext", TESTS / "pi5_board_driver.cpp",
+                *source_tree.KEXT.includes, TESTS / "pi5_board_driver.cpp",
                 "-o", cls.exe,
             ],
             check=True,

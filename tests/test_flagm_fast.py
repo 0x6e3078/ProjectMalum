@@ -68,7 +68,7 @@ class TestLayout(unittest.TestCase):
     def test_abi_agrees_with_the_shim_and_the_kext(self) -> None:
         asm = (XLATE / "flagm_fast.S").read_text()
         shim = (XLATE / "malum_el1_shim.c").read_text()
-        header = (REPO / "malum-kext" / "trap_census.hpp").read_text()
+        header = (REPO / "core/kext/trap_census.hpp").read_text()
         self.assertEqual(m.FLAGM_DEFSYMS["flagm_trap_abi"], _define(shim, "TRAP_ABI_VA"))
         for sym in ("ptov_table", "real_phys_size", "gphys_base", "gvirt_base"):
             self.assertEqual(m.FLAGM_DEFSYMS[f"flagm_{sym}"], m.CACHE_DEFSYMS[f"a76_{sym}"])

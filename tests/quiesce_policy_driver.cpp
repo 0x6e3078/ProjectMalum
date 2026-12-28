@@ -1,4 +1,4 @@
-/* Host test for malum-kext/quiesce_policy.hpp (halt/restart quiesce decisions). */
+/* Host test for core/kext/quiesce_policy.hpp (halt/restart quiesce decisions). */
 
 #include <cstdint>
 #include <cstdio>

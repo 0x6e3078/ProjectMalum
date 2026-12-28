@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Comprehensive host + adversarial concurrency test for adaptive 256 KiB write chunking.
  * Compiles the real slot-admission, start_rw, blk_doSynchronizeCache, direct_rw, bounced_rw,
- * blk_doAsyncReadWrite, and tail_stats functions cut directly from malum-kext/nvme_bcm2712.cpp. */
+ * blk_doAsyncReadWrite, and tail_stats functions cut directly from drivers/bcm2712/nvme_bcm2712.cpp. */
 
 #include <atomic>
 #include <chrono>
@@ -427,7 +427,7 @@ bool await_io(NvmeDriver &d, int i, uint64_t, uint64_t = 0ULL) noexcept {
     return d.online;
 }
 
-/* ---- Include real driver functions cut from malum-kext/nvme_bcm2712.cpp ---- */
+/* ---- Include real driver functions cut from drivers/bcm2712/nvme_bcm2712.cpp ---- */
 #include "nvme_tail_driver.inc"
 
 struct CompletionRecord {

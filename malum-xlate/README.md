@@ -54,7 +54,7 @@ Requires Python 3.10+. Run from the repository root.
    on Raspberry Pi OS: `sudo apt install clang lld llvm`):
 
    ```bash
-   python3 malum-kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
+   python3 core/kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
    ```
 
 4. For the graphics desktop, build [MalumV3DMetal](../malum-metal/README.md) on
@@ -157,7 +157,7 @@ original bytes for all executable mappings.
 The veto is only needed when that test runs. In 26B131's libcorecrypto, `fipspost_post` returns success before
 running any test when `fips_mode` has bit `0x4` set, and skips `fipspost_post_integrity` when it has bit `0x40`
 set; `cc_fips_test` passes the boot-arg straight through. With either bit the kext (`malum_pacrw`, default `1`,
-in `malum-kext/trap_census.hpp`) sets a flag in the word the shim reads, and the shim rewrites corecrypto's pages
+in `core/kext/trap_census.hpp`) sets a flag in the word the shim reads, and the shim rewrites corecrypto's pages
 like any other. The integration boot-args carry `fips_mode=4`. That also means no userspace self-test runs on
 those boots: the flag follows from the boot-arg and doesn't weaken anything further. `malum_pacrw=0` keeps the
 pages pristine regardless; `malum_pacrw=2` rewrites them even without `fips_mode`, for installs whose

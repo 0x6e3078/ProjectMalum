@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -18,7 +20,7 @@ class TestPowerButton(unittest.TestCase):
             exe = Path(tmp) / "pwrbtn_host_test"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-UNDEBUG",
-                 "-I", TESTS.parent / "malum-kext", TESTS / "pwrbtn_host_test.cpp", "-o", exe],
+                 *source_tree.KEXT.includes, TESTS / "pwrbtn_host_test.cpp", "-o", exe],
                 check=True,
             )
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout

@@ -53,7 +53,7 @@ class NullAudioPackagingTests(unittest.TestCase):
 
     def test_withdraws_for_the_class_the_kext_registers(self):
         """The plug-in watches for the HDMI device by class name, so both sides have to spell it the same."""
-        engine = (NULL_DIR.parents[1] / "malum-kext" / "hdmi_audio_engine.cpp").read_text(encoding="utf-8")
+        engine = (NULL_DIR.parents[1] / "drivers/bcm2712/hdmi_audio_engine.cpp").read_text(encoding="utf-8")
         name = re.search(r'#define NA_REAL_DEVICE_CLASS "(\w+)"', self.source).group(1)
         self.assertIn(f'g_dev_meta.init("{name}"', engine)
 

@@ -34,7 +34,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "malum-xlate"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board_file  # noqa: E402
 import clang_tools  # noqa: E402

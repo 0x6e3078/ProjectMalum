@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 TESTS = Path(__file__).resolve().parent
 
 
@@ -32,7 +34,7 @@ class TestWifiSdioPerf(unittest.TestCase):
                     "-Wall",
                     "-Wextra",
                     "-Werror",
-                    f"-I{KEXT}",
+                    *KEXT.includes,
                     str(TESTS / "wifi_sdio_perf_driver.cpp"),
                     "-o",
                     str(exe),

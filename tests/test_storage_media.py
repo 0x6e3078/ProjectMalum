@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestStorageMedia(unittest.TestCase):
@@ -25,7 +27,7 @@ class TestStorageMedia(unittest.TestCase):
             exe = Path(tmp) / "storage_media_driver"
             flags = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"]
             subprocess.run(
-                [cxx, *flags, "-I", tmp, "-I", str(KEXT), str(TESTS / "storage_media_driver.cpp"), "-o", str(exe)],
+                [cxx, *flags, "-I", tmp, *KEXT.includes, str(TESTS / "storage_media_driver.cpp"), "-o", str(exe)],
                 check=True,
             )
             subprocess.run([str(exe)], check=True)

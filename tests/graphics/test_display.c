@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 static uint64_t info[] = {0, 100, 8, 448, 3584};
 static uint64_t gpu[] = {42, 0x10000, 4096};

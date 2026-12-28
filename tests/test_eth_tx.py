@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "eth_tx_driver.cpp"
 
 CASES = [
@@ -48,8 +50,7 @@ class TestEthTx(unittest.TestCase):
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-I",
-            str(KEXT),
+            *KEXT.includes,
             str(DRIVER),
             "-o",
             str(cls.exe),
@@ -88,7 +89,7 @@ class TestEthTx(unittest.TestCase):
             "}\n"
         )
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"],
+            [cxx, *flags, *KEXT.includes, "-"],
             input=snippet,
             capture_output=True,
             text=True,

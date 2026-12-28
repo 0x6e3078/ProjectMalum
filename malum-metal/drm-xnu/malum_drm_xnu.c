@@ -1,6 +1,6 @@
 /* Project Malum — libdrm-xnu (see malum_drm_xnu.h).
  *
- * Kernel interface: MalumV3DAccelerator user client (malum-kext/malum_v3d_service.cpp)
+ * Kernel interface: MalumV3DAccelerator user client (drivers/v3d71/malum_v3d_service.cpp)
  *   sel 0 GET_INFO   structOut DeviceInfo
  *   sel 2 CREATE_BO  scalarIn size -> scalarOut handle, gpuVa, alignedSize
  *   sel 3 FREE_BO    scalarIn handle
@@ -25,7 +25,7 @@
 #include "drm-uapi/drm.h"
 #include "drm-uapi/v3d_drm.h"
 
-/* ---- kernel ABI (must match malum-kext/v3d71_hw.hpp) ---- */
+/* ---- kernel ABI (must match drivers/v3d71/v3d71_hw.hpp) ---- */
 enum {
     kSelGetInfo = 0,
     kSelCreateBo = 2,

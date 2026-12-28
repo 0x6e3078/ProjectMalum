@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "hot_memory_driver.cpp"
 
 
@@ -22,7 +24,7 @@ class TestHotMemory(unittest.TestCase):
             exe = Path(tmp) / "hot_memory_driver"
             build = subprocess.run(
                 [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=alignment",
-                 "-fno-sanitize-recover=alignment", *defines, f"-I{KEXT}", str(DRIVER), "-o", str(exe)],
+                 "-fno-sanitize-recover=alignment", *defines, *KEXT.includes, str(DRIVER), "-o", str(exe)],
                 capture_output=True,
                 text=True,
             )

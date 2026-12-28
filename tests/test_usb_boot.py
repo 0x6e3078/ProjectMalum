@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestUsbBootAndStorage(unittest.TestCase):
@@ -35,8 +37,7 @@ class TestUsbBootAndStorage(unittest.TestCase):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-I",
-                str(KEXT),
+                *KEXT.includes,
                 "-I",
                 str(tmp_path),
                 str(TESTS / "usb_boot_driver.cpp"),

@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -35,7 +37,7 @@ class TestSharedPins(unittest.TestCase):
                 "".join(constants) + cut(led, "void drive(") + cut(sd, "void gio_set_sd_rails("))
             exe = Path(tmp) / "shared_pins_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, "-I", KEXT,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, *KEXT.includes,
                  TESTS / "shared_pins_driver.cpp", "-o", exe],
                 check=True,
             )

@@ -13,7 +13,7 @@ typedef int kern_return_t;
 #define IOConnectCallStructMethod(c, s, p, n, o, size) (-1)
 #define IOConnectCallScalarMethod(c, s, p, n, o, count) ((void)(o), (void)(count), scalar(c, s, p, n))
 
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 enum { NEW_KERNEL = 1, OLD_KERNEL = 2, CLOSED = 3 };
 static unsigned calls;

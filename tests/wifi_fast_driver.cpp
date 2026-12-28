@@ -1,4 +1,4 @@
-/* Host tests for malum-kext/wifi_fast.hpp. */
+/* Host tests for drivers/bcm2712/wifi_fast.hpp. */
 #include "wifi_fast.hpp"
 
 #include <cassert>

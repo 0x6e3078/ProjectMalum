@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -36,7 +38,7 @@ class TestDdcLock(unittest.TestCase):
             (Path(tmp) / "ddc.inc").write_text(code)
             exe = Path(tmp) / "ddc_lock_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", tmp, "-I", KEXT,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", tmp, *KEXT.includes,
                  TESTS / "ddc_lock_driver.cpp", "-o", exe],
                 check=True,
             )

@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -86,8 +88,7 @@ class TestNvmeStorageProps(unittest.TestCase):
                     "-Wno-missing-field-initializers",
                     "-I",
                     str(tmp_path),
-                    "-I",
-                    str(KEXT),
+                    *KEXT.includes,
                     str(TESTS / "nvme_storage_props_driver.cpp"),
                     "-o",
                     str(exe),

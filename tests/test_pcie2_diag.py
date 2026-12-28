@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "pcie2_diag_driver.cpp"
 
 CASES = [
@@ -38,7 +40,7 @@ class TestPcie2Diag(unittest.TestCase):
             raise unittest.SkipTest("no C++ compiler (clang++ or g++)")
         cls._tmp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls._tmp.name) / "pcie2_diag_driver"
-        cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), str(DRIVER)]
+        cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, str(DRIVER)]
         cmd += ["-o", str(cls.exe)]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
@@ -74,7 +76,7 @@ class TestPcie2Diag(unittest.TestCase):
             "}\n"
         )
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"], input=snippet, capture_output=True, text=True, check=False
+            [cxx, *flags, *KEXT.includes, "-"], input=snippet, capture_output=True, text=True, check=False
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -87,7 +89,7 @@ class TestPcie2Diag(unittest.TestCase):
     def test_entry_calls_diag_and_build_lists_it(self) -> None:
         entry = (KEXT / "malum_pi5_entry.cpp").read_text(encoding="utf-8")
         self.assertEqual(entry.count("pcie2diag::log_state("), 2)
-        board = (KEXT.parent / "boards/raspberry-pi-5/board.toml").read_text(encoding="utf-8")
+        board = (source_tree.ROOT / "boards/raspberry-pi-5/board.toml").read_text(encoding="utf-8")
         self.assertEqual(board.count('"pcie2_diag_log.cpp"'), 2)
 
 

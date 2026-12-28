@@ -11,8 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "mbox_thermal_driver.cpp"
 
 CASES = [
@@ -69,8 +71,7 @@ class TestMboxThermalPoller(unittest.TestCase):
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-I",
-            str(KEXT),
+            *KEXT.includes,
             str(DRIVER),
             "-o",
             str(cls.exe),
@@ -100,7 +101,7 @@ class TestMboxThermalPoller(unittest.TestCase):
         if "clang" in Path(cxx).name:
             flags += ["--target=aarch64-none-elf", "-mgeneral-regs-only"]
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"],
+            [cxx, *flags, *KEXT.includes, "-"],
             input='#include "mbox_protocol.hpp"\n'
             "bool probe(malum::mbox::thermal::ThermalWatchdog &wd, uint32_t raw) {\n"
             "  return wd.step(true, raw).throttled;\n"

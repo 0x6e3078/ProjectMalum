@@ -1,4 +1,4 @@
-"""Host tests for the clean-room HDMI audio math (malum-kext/hdmi_audio_calc.hpp).
+"""Host tests for the clean-room HDMI audio math (drivers/bcm2712/hdmi_audio_calc.hpp).
 
 Builds tests/hdmi_audio_calc_test.cpp, which checks every test vector in the driver
 specification (rate table and MAI dividers, ACR N/CTS, TMDS recovery from PHY and
@@ -13,8 +13,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestHdmiAudioCalc(unittest.TestCase):
@@ -25,7 +27,7 @@ class TestHdmiAudioCalc(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "hdmi_audio_calc_test"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT),
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes,
                  str(TESTS / "hdmi_audio_calc_test.cpp"), "-o", str(exe)],
                 check=True,
             )

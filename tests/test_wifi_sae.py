@@ -319,7 +319,7 @@ class TestWifiSae(unittest.TestCase):
         sources = [TESTS / "wifi_sae_driver.cpp", KEXT / "wifi_native_sae.cpp", KEXT / "wifi_native_wpa2.cpp"]
         generate = [sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", cls._tmp.name]
         subprocess.run(generate, capture_output=True, check=True)
-        flags = ["-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), "-I", cls._tmp.name]
+        flags = ["-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, "-I", cls._tmp.name]
         proc = subprocess.run(
             [cxx, *flags, *map(str, sources), "-o", str(cls._exe)], capture_output=True, text=True, check=False
         )

@@ -1,9 +1,11 @@
-"""Check the quiet request numbers of the V3D user client (malum-kext/v3d_jobs.h) on the host."""
+"""Check the quiet request numbers of the V3D user client (drivers/v3d71/v3d_jobs.h) on the host."""
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+import source_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,12 +17,12 @@ class TestQuietMethods(unittest.TestCase):
             self.skipTest("no clang")
         with tempfile.TemporaryDirectory() as work:
             # the header has "#pragma once" and keeps its answer for the process: a second copy is a second process
-            again = (ROOT / "malum-metal/v3d/iokit_probe.h").read_text().replace("../../malum-kext/", "")
+            again = (ROOT / "malum-metal/v3d/iokit_probe.h").read_text().replace("../../drivers/v3d71/", "")
             (Path(work) / "iokit_probe_again.h").write_text(again)
             exe = Path(work) / "quiet_methods"
             subprocess.run(
                 [cc, "-x", "c", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", work,
-                 "-I", ROOT / "malum-metal", "-I", ROOT / "malum-kext",
+                 "-I", ROOT / "malum-metal", *source_tree.KEXT.includes,
                  ROOT / "tests/graphics/test_quiet_methods.c", "-o", exe],
                 check=True,
             )

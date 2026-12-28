@@ -1,5 +1,5 @@
 """Host unit & adversarial concurrency test for adaptive 256 KiB write chunking
-(malum-kext/nvme_tail_chunk.hpp + real cut functions from malum-kext/nvme_bcm2712.cpp)."""
+(core/kext/nvme_tail_chunk.hpp + real cut functions from drivers/bcm2712/nvme_bcm2712.cpp)."""
 
 import shutil
 import subprocess
@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -69,8 +71,7 @@ class TestNvmeTailChunk(unittest.TestCase):
                     "-Werror",
                     "-Wno-missing-field-initializers",
                     "-pthread",
-                    "-I",
-                    KEXT,
+                    *KEXT.includes,
                     "-I",
                     tmp,
                     TESTS / "nvme_tail_chunk_driver.cpp",

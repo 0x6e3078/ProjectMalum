@@ -64,7 +64,7 @@ Wired directly with no transistor, leave it at `False` (strict open-drain) and k
 
 - Short tap (`250 ms`) while off: powers on and boots the Pi 5.
 - Short tap (`250 ms`) while on: sends a power-button press to the running OS. Linux shuts down cleanly. On
-  Malum, `pi5_pwrbtn` in [malum-kext](../malum-kext/README.md#pi-5-boot-arguments) decides what macOS gets.
+  Malum, `pi5_pwrbtn` in [malum-kext](../drivers/README.md#pi-5-boot-arguments) decides what macOS gets.
 - Long hold (`6,500 ms`, `PWR_HARD_OFF_MS`): the DA9091 PMIC's hardware power-off. It works even when XNU is
   deadlocked at EL1/EL2 with interrupts masked.
 - `power cycle`: holds `J2` for 6.5 s, releases it for 1.8 s, then taps for 250 ms. That's a cold boot.

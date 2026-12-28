@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 ROOT = Path(__file__).resolve().parents[1]
 FUNCTIONS = ("scanout_flip_for_display", "scanout_release_for_display", "scanout_flip", "scanout_release",
              "retire_small_scans_locked", "addon_view", "addon_target", "addon_flip", "enable_dual_presentation")
@@ -12,7 +14,7 @@ FUNCTIONS = ("scanout_flip_for_display", "scanout_release_for_display", "scanout
 
 class TestAddonScanout(unittest.TestCase):
     def test_mock_addon(self) -> None:
-        source = (ROOT / "malum-kext/display_bcm2712.cpp").read_text(encoding="utf-8")
+        source = (ROOT / "drivers/bcm2712/display_bcm2712.cpp").read_text(encoding="utf-8")
         parts = []
         for name in FUNCTIONS:
             m = re.search(rf"^(?:static )?(?:ScanoutResult|RetiredScans|void|bool|IOReturn) {name}\([^;{{]*?(?:\{{\}}[^;{{]*?)*noexcept \{{\n.*?^\}}\n",
@@ -22,7 +24,7 @@ class TestAddonScanout(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             (Path(work) / "addon_scanout.inc").write_text("\n".join(parts), encoding="utf-8")
             exe = Path(work) / "addon_scanout"
-            subprocess.run(["clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "malum-kext",
+            subprocess.run(["clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", *source_tree.KEXT.includes,
                             "-I", work, ROOT / "tests/drivers/addon_scanout_driver.cpp", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 

@@ -249,7 +249,7 @@ hw.memsize: 7449083904
 
 We transitioned from `BaseSystem` (`disk0s2`) to booting the **full 160 GiB macOS 27.2.1 Golden Gate (`26B131`) `Macintosh HD` APFS Volume Group (`disk0s3`)** natively on bare-metal 4-core Raspberry Pi 5 (`BCM2712`):
 
-1. **50 MHz High-Speed SDHCI (`malum-kext/sdhci_bcm2712.cpp`):**
+1. **50 MHz High-Speed SDHCI (`drivers/bcm2712/sdhci_bcm2712.cpp`):**
    - Implemented SD `CMD6` High-Speed switch + low-latency `yield` PIO polling (`clk=50MHz ro=0`), verified clean full-volume APFS writes and 2.7 GiB `Cryptex1,SystemOS` copies.
    - **Porting Lesson (`CarbonCore` `FSNode_FillIOKitProperties`):** Never publish `"Protocol Characteristics"` as an `OSString` on an `IOBlockStorageDevice` — `CarbonCore` calls `[dict objectForKey:]` expecting an `OSDictionary`, throwing `-[NSTaggedPointerString objectForKey:]` across `CoreServices`/`Metal`/`WindowServer`.
 2. **1-Module Merged TrustCache v2 + Custom Mach-O CDHash Injection (`malum_pack.py`):**

@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -47,7 +49,7 @@ class TestLentMemory(unittest.TestCase):
             exe = Path(tmp) / "v3d_lent_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                 "-I", tmp, "-I", KEXT, TESTS / "v3d_lent_driver.cpp", "-o", exe],
+                 "-I", tmp, *KEXT.includes, TESTS / "v3d_lent_driver.cpp", "-o", exe],
                 check=True,
             )
             subprocess.run([exe], check=True)

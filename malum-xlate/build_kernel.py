@@ -37,7 +37,7 @@ def merged_boot_args(extra: str | None) -> str:
     words = (extra or "").split()
     names = {w.split("=")[0] for w in words}
     return " ".join([w for w in DEFAULT_BOOT_ARGS.split() if w.split("=")[0] not in names] + words)
-SOURCES = ("malum-xlate", "malum-kext")
+SOURCES = ("malum-xlate", "core", "drivers", "boards/raspberry-pi-5")
 
 
 def sha256_file(path: Path) -> str:
@@ -96,7 +96,7 @@ def build(ipsw: Path, out: Path, console: str, boot_args: str, cdhashes: list, m
     step("Reading the kernelcache, DeviceTree and trust caches from the IPSW", HERE / "extract_ipsw.py", str(ipsw))
     step("Translating the kernelcache", HERE / "malum_xlate.py")
     step("Adding the EL1 shim", HERE / "inject_el1_shim.py")
-    step("Building the drivers", ROOT / "malum-kext/build_malum_kext.py")
+    step("Building the drivers", ROOT / "core/kext/build_malum_kext.py")
     trust = ",".join(str(p) for p in sorted(apple.glob("*.trustcache")))
     step("Packing the image", HERE / "malum_pack.py", "--trustcaches", trust, "--console", console,
          *(["--mem-gb", str(mem_gb)] if mem_gb else []), "--extra-args", boot_args,

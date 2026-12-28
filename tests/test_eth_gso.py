@@ -9,9 +9,11 @@ from pathlib import Path
 
 from test_eth_updown import cut
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
-KEXT = ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestEthGso(unittest.TestCase):
@@ -41,7 +43,7 @@ class TestEthGso(unittest.TestCase):
             exe = Path(tmp) / "eth_gso_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
-                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, "-I", KEXT,
+                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, *KEXT.includes,
                  TESTS / "eth_gso_driver.cpp", "-o", exe],
                 check=True,
             )

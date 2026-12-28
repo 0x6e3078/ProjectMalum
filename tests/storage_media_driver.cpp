@@ -1,4 +1,4 @@
-/* Host test for malum-kext/storage_media.hpp. */
+/* Host test for core/kext/storage_media.hpp. */
 
 #include <cstdint>
 #include <cstdio>

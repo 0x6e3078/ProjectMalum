@@ -1,5 +1,5 @@
 /* mfv3d_iokit.h - libmfv3d backend over the Malum kernel's IOAccelV3DUserClient
- * (malum-kext/malum_v3d_service.cpp), using only the existing selectors:
+ * (drivers/v3d71/malum_v3d_service.cpp), using only the existing selectors:
  *   0 GET_INFO, 2 CREATE_BO, 3 FREE_BO, 4 SUBMIT_TFU, 5 SUBMIT_CL, 7 CACHE_SYNC
  * and clientMemoryForType(type = BO handle) for CPU mappings.
  *
@@ -9,7 +9,7 @@
 #define MFV3D_IOKIT_H
 
 #include "mfv3d.h"
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 #ifdef __cplusplus
 extern "C" {

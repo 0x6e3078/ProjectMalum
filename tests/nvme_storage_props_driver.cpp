@@ -3,7 +3,7 @@
  * "Barrier" = true, "Unmap") and exact verified IOMaximum{Byte,Block}Count* properties while omitting
  * fabricated Logical/Physical Block Size and speculative IOMaximumSegment* properties. Also compiles
  * the real start_rw, direct_rw, bounced_rw, direct_rw_fast_4k, and blk_doAsyncReadWrite functions from
- * malum-kext/nvme_bcm2712.cpp to verify actual FUA (NVMe CDW12 bit 30) propagation across direct,
+ * drivers/bcm2712/nvme_bcm2712.cpp to verify actual FUA (NVMe CDW12 bit 30) propagation across direct,
  * fast-4K, multi-chunk split + retry, and bounced paths, as well as unaligned PRP/buffer boundaries.
  * FUA propagates NVMe CDW12 bit 30 only and makes no claim of drive power-loss protection (PLP). */
 

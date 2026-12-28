@@ -1,5 +1,5 @@
 /*
- * Host unit test driver for malum-kext/trap_census.{hpp,cpp}.
+ * Host unit test driver for trap_census.{hpp,cpp}.
  *
  * Verifies:
  *   1. classify(): assembled samples of every class (encodings from llvm-mc), and that ordinary ARMv8.2

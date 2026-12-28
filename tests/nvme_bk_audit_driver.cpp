@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Independent Adversarial Audit Driver for Task BK (Pacing Review & Hardening over BB/AU).
-// Compiles the real cut functions from malum-kext/nvme_bcm2712.cpp including unlock_and_sleep.
+// Compiles the real cut functions from drivers/bcm2712/nvme_bcm2712.cpp including unlock_and_sleep.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>

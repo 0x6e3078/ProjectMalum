@@ -1,4 +1,4 @@
-/* Host unit test driver for malum-kext/mbox_protocol.hpp:
+/* Host unit test driver for drivers/bcm2712/mbox_protocol.hpp:
  *  - VideoCore mailbox RX FIFO drain, slot rotation, stale-reply discard, timeouts
  *  - Thermal watchdog implausible-temperature rejection, repeated-failure fail-safe, clean recovery
  *  - Separated low-priority telemetry poller schedule (PMIC ADC + NVMe SMART)

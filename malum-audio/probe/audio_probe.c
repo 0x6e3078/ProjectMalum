@@ -427,7 +427,7 @@ typedef struct {
     _Atomic(bool) done;
 } Pattern;
 
-/* Same numbers as calc::sent_hash() in malum-kext/hdmi_audio_calc.hpp. */
+/* Same numbers as calc::sent_hash() in drivers/bcm2712/hdmi_audio_calc.hpp. */
 static const UInt64 kHashStart = 0xCBF29CE484222325ull, kHashPrime = 0x100000001B3ull;
 
 static OSStatus play_pattern(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,

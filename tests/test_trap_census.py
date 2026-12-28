@@ -1,4 +1,4 @@
-"""Host unit tests for malum-kext/trap_census.{hpp,cpp} and the EL1 shim's side of its ABI."""
+"""Host unit tests for trap_census.{hpp,cpp} and the EL1 shim's side of its ABI."""
 
 import importlib.util
 import re
@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
-KEXT = REPO / "malum-kext"
+KEXT = source_tree.KEXT
 SHIM = REPO / "malum-xlate" / "malum_el1_shim.c"
 
 
@@ -52,8 +54,7 @@ class TestTrapCensus(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     "-pthread",
-                    "-I",
-                    str(KEXT),
+                    *KEXT.includes,
                     "-I",
                     str(tmp),
                     str(TESTS / "trap_census_driver.cpp"),

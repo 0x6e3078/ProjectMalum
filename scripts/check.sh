@@ -55,7 +55,7 @@ fi
 
 echo "=== [3/8] Python static lint (ruff) ==="
 if command -v ruff >/dev/null 2>&1; then
-    ruff check malum-kext malum-xlate malum-metal malum-air2v3d malum-bmc scripts tests
+    ruff check core drivers boards malum-xlate malum-metal malum-air2v3d malum-bmc scripts tests
 elif [ -n "${CI:-}" ]; then
     echo "ERROR: ruff is required in CI" >&2
     exit 1
@@ -113,7 +113,7 @@ for target in pi5 qemu; do
 done
 
 echo "=== [7/8] Freestanding C++20 malum-kext cross-compile (-Werror, synthetic KPI) ==="
-python3 malum-kext/build_malum_kext.py \
+python3 core/kext/build_malum_kext.py \
     --compile-only \
     --synthetic-kpi \
     --build-dir "$TMP_WORK/kext"

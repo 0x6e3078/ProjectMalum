@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 UNALIGNED = "        if ((mapping.va & (is_write ? 3u : 63u)) != 0u) return kIOReturnNoMemory;\n"
 BEFORE = "\n            mapping.sync(md_offset, total_bytes, pre_op);\n"
 AFTER = "                    mapping.sync(off, bytes, CacheOp::CleanInvalidate);\n"
@@ -130,8 +132,7 @@ class TestNvmeCache(unittest.TestCase):
                     tmp,
                     "-I",
                     self.kpi_dir.name,
-                    "-I",
-                    KEXT,
+                    *KEXT.includes,
                     TESTS / "nvme_cache_driver.cpp",
                     "-o",
                     exe,

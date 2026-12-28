@@ -14,8 +14,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
 MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN = range(1, 9)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
@@ -55,7 +57,7 @@ class TestNvmeQemu(unittest.TestCase):
                        check=True, capture_output=True)
         (out / "nvme_bcm2712.cpp").write_text(replaced((KEXT / "nvme_bcm2712.cpp").read_text(), (STOP, *changes)))
         (out / "rp1_msi.hpp").write_text(replaced((KEXT / "rp1_msi.hpp").read_text(), MESSAGE))
-        subprocess.run(["clang++", *FLAGS, "-I", out, "-I", KEXT, "-c", TESTS / "nvme_qemu.cpp", "-o",
+        subprocess.run(["clang++", *FLAGS, "-I", out, *KEXT.includes, "-c", TESTS / "nvme_qemu.cpp", "-o",
                         out / "nvme.o"], check=True)
         # What only the unused publishing to IOKit calls stays at address 0, where a call would be a fault.
         subprocess.run(["ld.lld", "-static", "--image-base=0x40080000", "-z", "noseparate-code",

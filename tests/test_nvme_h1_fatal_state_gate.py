@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source: str, start: str, end: str = "\n}\n") -> str:
@@ -75,8 +77,7 @@ class TestNvmeH1FatalStateGate(unittest.TestCase):
                 "-Wno-unused-function",
                 "-pthread",
                 *extra_flags,
-                "-I",
-                str(KEXT),
+                *KEXT.includes,
                 "-I",
                 tmp,
                 str(TESTS / "nvme_h1_fatal_state_gate_driver.cpp"),

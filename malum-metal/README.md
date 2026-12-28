@@ -35,7 +35,7 @@ releases.
 
 ## Pairing it with the image
 
-Do the [kernel build](../malum-kext/README.md) and the [packing steps](../malum-xlate/README.md). The packer
+Do the [kernel build](../drivers/README.md) and the [packing steps](../malum-xlate/README.md). The packer
 registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with `--extra-bins "$binary"`, and
 check that both final CDHashes show up in the packer output. If other executables are already listed, append
 the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
@@ -97,12 +97,12 @@ boot-arg names and translates them. The first start after the update is slower, 
   [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
   [Fixed programs](shaders/): 29 pinned hashes, each checked by the generator before use.
 - [The renderer](renderer/) and [compositor](compositor/) send V3D commands through
-  [the shared user-client ABI](../malum-kext/v3d_jobs.h). A few paths still fall back to CPU image operations
+  [the shared user-client ABI](../drivers/v3d71/v3d_jobs.h). A few paths still fall back to CPU image operations
   and special-cased desktop draws. The original fixed-function app demo path is experimental and needs
   `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic libraries aren't supported.
   QuartzCore effects whose kernels can't run go missing. Unsupported private selectors can still fail.
 - WindowServer negotiates display-directed swaps with `MalumV3DAccelerator`.
-  [The display driver](../malum-kext/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
+  [The display driver](../drivers/bcm2712/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
   scanout and the HVS cursor. Leave `malum_dual_hdmi=1` (the default) for this path, even with one monitor.
   Selector 9 reports generation, width, height, pitch and size. Check the generation again after mapping: a
   buffer snapshot can differ from the plane on screen.

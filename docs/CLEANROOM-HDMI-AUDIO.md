@@ -1,10 +1,10 @@
 # HDMI audio driver: clean-room provenance
 
-`malum-kext/hdmi_audio_hw.cpp`, `malum-kext/hdmi_audio_engine.cpp` and `malum-kext/hdmi_audio_calc.hpp` (plus the
+`drivers/bcm2712/hdmi_audio_hw.cpp`, `drivers/bcm2712/hdmi_audio_engine.cpp` and `drivers/bcm2712/hdmi_audio_calc.hpp` (plus the
 internal header they share) drive BCM2712 HDMI audio: the MAI audio formatter, Audio Clock Regeneration, the
 Audio InfoFrame in packet RAM, a cyclic DMA40 channel feeding IEC 60958 subframes, and an IOAudioFamily device
 and engine for CoreAudio. All of them are original MIT code written under a clean-room process.
-`malum-kext/hdmi_audio_bcm2712.hpp` is the interface the display driver and the boot entry point call.
+`drivers/bcm2712/hdmi_audio_bcm2712.hpp` is the interface the display driver and the boot entry point call.
 
 The driver is opt-in: boot with `malum_hdmi_audio=1`. `malum_hdmi_audio_thr=<value>` overrides the MAI FIFO
 threshold register for tuning.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test for NVMe I/O slot bookkeeping (malum-kext/nvme_io_slots.hpp): a fake controller completes
+/* Host test for NVMe I/O slot bookkeeping (core/kext/nvme_io_slots.hpp): a fake controller completes
  * commands in any order, the CQ wraps and flips its phase, strays are caught, resets fail what's left. */
 
 #include <cstdint>

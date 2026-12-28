@@ -8,7 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-KEXT = Path(__file__).resolve().parents[1] / "malum-kext"
+import source_tree
+
+KEXT = source_tree.KEXT
 
 DRIVER = r"""
 #include "hid_report_fixup.hpp"
@@ -60,7 +62,7 @@ class HidReportFixup(unittest.TestCase):
         src = Path(cls._tmp.name) / "driver.cpp"
         src.write_text(DRIVER)
         cls.exe = Path(cls._tmp.name) / "driver"
-        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), str(src), "-o", str(cls.exe)]
+        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, str(src), "-o", str(cls.exe)]
         if subprocess.run(base + ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
                           capture_output=True).returncode != 0:
             subprocess.run(base, check=True)

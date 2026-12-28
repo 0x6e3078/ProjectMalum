@@ -224,7 +224,7 @@ class TestInstallBundle(unittest.TestCase):
             old.unlink()
 
     def test_the_try_script_covers_the_same_places(self) -> None:
-        script = (Path(bni.__file__).resolve().parents[1] / "scripts/malum-plugin-try.sh").read_text()
+        script = (Path(__file__).resolve().parents[1] / "scripts/malum-plugin-try.sh").read_text()
         self.assertIn("${MALUM_TRY_SYSTEM:-/" + bni.METAL_BUNDLE_DIR + "}", script)
         self.assertIn("${MALUM_TRY_LIBRARY:-/" + bni.METAL_OVERRIDE_DIR + "}", script)
 
@@ -548,7 +548,7 @@ class TestInstallTypesBundle(unittest.TestCase):
         import shutil
         import subprocess
 
-        script = Path(bni.__file__).resolve().parents[1] / "scripts/malum-plugin-install.sh"
+        script = Path(__file__).resolve().parents[1] / "scripts/malum-plugin-install.sh"
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         for name, body in (

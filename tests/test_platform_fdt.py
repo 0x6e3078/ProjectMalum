@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -26,8 +28,7 @@ class TestPlatformFdt(unittest.TestCase):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-I",
-                TESTS.parent / "malum-kext",
+                *source_tree.KEXT.includes,
                 TESTS / "platform_fdt_driver.cpp",
                 "-o",
                 cls.exe,

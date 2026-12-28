@@ -1,6 +1,6 @@
 # HDMI mode-setting engine: clean-room provenance
 
-`malum-kext/hdmi_kms_bcm2712.cpp` and `malum-kext/hdmi_kms_calc.hpp` drive the BCM2712 HDMI PHY and PLL, SCDC scrambling, the PixelValves, HVS6 channel setup, CSC and the AVI InfoFrame. Both files are original MIT code written under a clean-room process.
+`drivers/bcm2712/hdmi_kms_bcm2712.cpp` and `drivers/bcm2712/hdmi_kms_calc.hpp` drive the BCM2712 HDMI PHY and PLL, SCDC scrambling, the PixelValves, HVS6 channel setup, CSC and the AVI InfoFrame. Both files are original MIT code written under a clean-room process.
 
 ## Why
 - An earlier version of this file, which arrived with the GPU stack merge, turned out to be derived from the Linux vc4/vc6 HDMI driver, which is GPL-2.0.

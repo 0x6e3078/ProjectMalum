@@ -13,7 +13,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ACTIVE_PY_DIRS = (
-    "malum-kext",
+    "core",
+    "drivers",
+    "boards",
     "malum-xlate",
     "malum-metal",
     "malum-air2v3d",
@@ -58,7 +60,7 @@ class TestRepoPortability(unittest.TestCase):
             ("secret_token", "docs/leaked.txt", b"token = ghp_" + b"A" * 36 + b"\n", "GitHub personal access token"),
             ("macho_binary", "malum-metal/fake.bin", b"\xcf\xfa\xed\xfe\x00\x00\x00\x00", "Mach-O binary"),
             ("ndebug_assert", "malum-air2v3d/tests/bad.cpp", b"int main() { assert(1 == 1); }\n", "bare assert()"),
-            ("misplaced_shebang", "malum-kext/bad.py", b"import os\n#!/usr/bin/env python3\n", "misplaced shebang"),
+            ("misplaced_shebang", "core/kext/bad.py", b"import os\n#!/usr/bin/env python3\n", "misplaced shebang"),
         ]
         for name, rel_path, payload, expected_msg in cases:
             with self.subTest(defect=name), tempfile.TemporaryDirectory() as td:

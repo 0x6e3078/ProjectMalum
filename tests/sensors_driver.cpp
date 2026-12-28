@@ -1,4 +1,4 @@
-/* Host test driver for malum-kext/smc_keys.hpp and malum-kext/pmic_rails.hpp.
+/* Host test driver for boards/raspberry-pi-5/kext/smc_keys.hpp and drivers/bcm2712/pmic_rails.hpp.
  * Built and invoked by tests/test_sensors.py. */
 
 #include "pmic_rails.hpp"

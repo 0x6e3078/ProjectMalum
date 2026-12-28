@@ -22,7 +22,7 @@
 
 enum { kCpus = 4, kMaxSamples = 200000 };
 
-/* InterruptStats in malum-kext/freeze_probe.hpp. */
+/* InterruptStats in drivers/bcm2712/freeze_probe.hpp. */
 struct stats {
     uint64_t uptime_us;
     struct {

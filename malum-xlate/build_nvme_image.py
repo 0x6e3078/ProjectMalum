@@ -51,7 +51,7 @@ EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 NO_INDEX = ".metadata_never_index"  # an empty file with this name keeps Spotlight from indexing a volume
-# Where the kext keeps NVRAM variables (malum-kext/nvram_store.hpp); zeros are an empty store.
+# Where the kext keeps NVRAM variables (core/kext/nvram_store.hpp); zeros are an empty store.
 NVRAM_STORE = "PI5NVRAM.BIN"
 # Where the Metal bundle goes on the System volume. Metal looks in /Library/GPUBundles first and then here,
 # but the sandbox of Safari's GPU process (com.apple.WebKit.GPU) lets it read /Library/GPUBundles and not map

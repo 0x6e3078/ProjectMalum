@@ -1,5 +1,5 @@
 /*
- * Host unit test driver for malum-kext/freeze_probe.{hpp,cpp}.
+ * Host unit test driver for drivers/bcm2712/freeze_probe.{hpp,cpp}.
  *
  * Verifies:
  *   1. compute_timer_overdue_us(): disabled, masked, not past deadline, overdue, default freq, clamp

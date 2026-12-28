@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Deterministic host test for Task Z predictive adaptive spin & early-yield policy
- * (`malum-kext/nvme_lowqd_spin.hpp` and the actual `await_cqe` / `await_io` / reset / MSI-X wait
+ * (`core/kext/nvme_lowqd_spin.hpp` and the actual `await_cqe` / `await_io` / reset / MSI-X wait
  * functions cut from `nvme_bcm2712.cpp`).
  */
 #include <atomic>

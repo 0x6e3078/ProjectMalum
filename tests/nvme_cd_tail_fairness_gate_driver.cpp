@@ -6,7 +6,7 @@
  * Compiles REAL slot-admission/fairness functions (reset_tail_pace_locked,
  * wake_offline_waiters_locked, tail_state_locked, try_acquire_slot_locked,
  * try_acquire_slot, unlock_and_sleep, acquire_slot, release_slot) directly from
- * malum-kext/nvme_bcm2712.cpp.
+ * drivers/bcm2712/nvme_bcm2712.cpp.
  */
 
 #include <atomic>

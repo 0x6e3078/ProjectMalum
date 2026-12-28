@@ -1,4 +1,4 @@
-/* Host test for malum-kext/dwc3_quirks.hpp (RP1 DWC3 global-register settings). */
+/* Host test for drivers/rp1/dwc3_quirks.hpp (RP1 DWC3 global-register settings). */
 
 #include <cstdint>
 #include <cstdio>

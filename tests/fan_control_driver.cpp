@@ -1,4 +1,4 @@
-// Host test driver for malum-kext/fan_control.hpp: `fan_control_driver <case>` runs one case,
+// Host test driver for core/kext/fan_control.hpp: `fan_control_driver <case>` runs one case,
 // prints PASS/FAIL lines and exits non-zero on failure. Driven by tests/test_fan_control.py.
 #include "fan_control.hpp"
 

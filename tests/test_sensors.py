@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for Phase 3 sensors (malum-kext/smc_keys.hpp and malum-kext/pmic_rails.hpp)."""
+"""Host tests for Phase 3 sensors (boards/raspberry-pi-5/kext/smc_keys.hpp and drivers/bcm2712/pmic_rails.hpp)."""
 from __future__ import annotations
 
 import os
@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 DRIVER = Path(__file__).resolve().parent / "sensors_driver.cpp"
 
 CASES = [
@@ -51,8 +53,7 @@ class TestSensors(unittest.TestCase):
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-I",
-            str(KEXT),
+            *KEXT.includes,
             str(DRIVER),
             "-o",
             str(cls.exe),
@@ -91,7 +92,7 @@ class TestSensors(unittest.TestCase):
             "}\n"
         )
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"],
+            [cxx, *flags, *KEXT.includes, "-"],
             input=snippet,
             capture_output=True,
             text=True,

@@ -15,7 +15,7 @@ commit in their commit message instead: the FairPlay text-crypter stub in
 `malum-xlate/inject_el1_shim.py` and the `/product/util`, `machine-timeouts` and `/pram`
 device-tree changes in `malum-xlate/malum_pack.py` (Pectin 967b21c). They include work derived from
 [Cam396's original Project Malum](LICENSE).
-The shared request definitions live in `malum-kext/v3d_jobs.h`.
+The shared request definitions live in `drivers/v3d71/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
 to Malum. It omits the HEVC provider and its kernel calls.
 
@@ -80,7 +80,7 @@ contributors under the [MIT license](licenses/pectin.txt), used with permission.
 
 ## Raw block access for the NVRAM store
 
-`malum-kext/apple_block_raw.cpp` and `.hpp` come from
+`core/kext/apple_block_raw.cpp` and `.hpp` come from
 [Pectin pull request 22](https://github.com/Cosmo/pectin/pull/22) by Jeff Geerling, under the
 [MIT license](licenses/pectin.txt). The NVRAM controller they serve is a port of Pectin 342ff47 by Cosmo,
 who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_store.*`, `nvram_vars.hpp`,
@@ -88,7 +88,7 @@ who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_
 
 ## NVMe MSI-X interrupt
 
-`malum-kext/nvme_msix.hpp`, the MIP1 wiring in `rp1_msi.hpp` and `rp1_interrupts.hpp`, and the `/arm-io/nvme-msi`
+`core/kext/nvme_msix.hpp`, the MIP1 wiring in `rp1_msi.hpp` and `rp1_interrupts.hpp`, and the `/arm-io/nvme-msi`
 node in `malum-xlate/malum_pack.py` are ported from
 [Pectin b4afe8d](https://github.com/Cosmo/pectin/commit/b4afe8d39e1a793d5db9cbe1bb34adf363bde7c8) by Cosmo, under
 the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined memory (`malum_platform.hpp`,
@@ -140,9 +140,9 @@ binaries must include the HakiOS MIT notice with them.
 
 Parts of the CYW43455 Wi-Fi drivers follow Linux's `brcmfmac`, copyright 2010-2014
 Broadcom Corporation, under the [ISC license](licenses/broadcom-isc.txt): the core reset
-and RAM-size steps in `malum-kext/cyw43455_firmware.cpp`, and the core reset, core
-scan and RAM-size functions in `malum-kext/wifi_bcm43455.cpp`. Frame layouts and
-command, event and structure numbers in the other `malum-kext/cyw43455_*` files are
+and RAM-size steps in `drivers/cyw43455/cyw43455_firmware.cpp`, and the core reset, core
+scan and RAM-size functions in `drivers/cyw43455/wifi_bcm43455.cpp`. Frame layouts and
+command, event and structure numbers in the other `drivers/cyw43455/cyw43455_*` files are
 published there too. Copies of a kernel image that contains the kext must carry this
 notice.
 

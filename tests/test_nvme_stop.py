@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -45,7 +47,7 @@ class TestNvmeStop(unittest.TestCase):
             exe = Path(tmp) / "nvme_stop_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                 "-I", tmp, "-I", KEXT, TESTS / "nvme_stop_driver.cpp", "-o", exe],
+                 "-I", tmp, *KEXT.includes, TESTS / "nvme_stop_driver.cpp", "-o", exe],
                 check=True,
             )
             subprocess.run([exe], check=True)

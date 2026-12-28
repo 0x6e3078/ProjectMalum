@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 pi5_netdisk_server.py: serve a disk image file to the Pi 5 over the direct Ethernet cable
-(malum_netdisk=1 or 2; client: malum-kext/netdisk_core.hpp, which also describes the protocol).
+(malum_netdisk=1 or 2; client: core/kext/netdisk_core.hpp, which also describes the protocol).
 
     python pi5_netdisk_server.py IMAGE --overlay DIR   base image stays untouched, writes go to DIR
     python pi5_netdisk_server.py IMAGE --direct        writes go into IMAGE itself

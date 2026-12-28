@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Clean-room adversarial reset/recovery matrix host harness for Task DC.
- * Compiles the REAL sliced functions from malum-kext/nvme_bcm2712.cpp and headers
+ * Compiles the REAL sliced functions from drivers/bcm2712/nvme_bcm2712.cpp and headers
  * against a multi-threaded NVMe controller model with fault/edge injection:
  *   Axis A: CP fatal-state guards (runtime admin matching success + CSTS.CFS/all-ones)
  *   Axis B: Dynamic CAP.MQES/MPSMIN/DSTRD/TO, HMB 3-stage, and MDTS shrink after reset

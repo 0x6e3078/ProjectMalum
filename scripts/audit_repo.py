@@ -17,7 +17,9 @@ import sys
 from pathlib import Path
 
 ACTIVE_DIRS = (
-    "malum-kext",
+    "core",
+    "drivers",
+    "boards",
     "malum-xlate",
     "malum-metal",
     "malum-air2v3d",

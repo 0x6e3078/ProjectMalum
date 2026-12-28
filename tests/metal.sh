@@ -21,7 +21,7 @@ done
 xcrun swiftc -swift-version 5 -O "$ROOT/tests/metal/await_test.swift" -o await_test
 mkdir -p surfuse; cp surfuse_host_test surfuse/WindowServer
 # WebKit's ANGLE on the plug-in: the library half stands in for the accelerator, so it must be there at launch
-webgl=(-I"$ROOT/malum-kext" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/webgl_host_test.m")
+webgl=(-I"$ROOT/drivers/v3d71" -fobjc-arc -g -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/webgl_host_test.m")
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebglhost.dylib "${webgl[@]}" -o libwebglhost.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${webgl[@]}" libwebglhost.dylib -o webgl_host_test
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/metal/minecraft_host_test.m" libwebglhost.dylib -o minecraft_host_test
@@ -34,7 +34,7 @@ xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Found
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -framework Foundation -framework Metal "$ROOT/tests/pi/stage_values.m" libwebglhost.dylib -o stage_values
 mkdir -p owner; cp libwebglhost.dylib owner/; cp buffer_owner_test owner/WindowServer
 # Cache maintenance, on a stand-in whose CPU cache the GPU does not see
-xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libcachetest.dylib -I"$ROOT/malum-kext" -fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/cache_test.m" -o libcachetest.dylib
+xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libcachetest.dylib -I"$ROOT/drivers/v3d71" -fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit "$ROOT/tests/metal/cache_test.m" -o libcachetest.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" -fobjc-arc -g -O2 -framework Foundation -framework Metal "$ROOT/tests/metal/cache_test.m" libcachetest.dylib -o cache_test
 cache() { # as it is, with each part switched off (diagnostics builds), and with faults that it must find
     local w m
@@ -51,7 +51,7 @@ cache() { # as it is, with each part switched off (diagnostics builds), and with
 }
 # Merged render passes against separate ones, on a model of the hardware's loads, stores and copies
 G="$ROOT/build/graphics"
-model=(-I"$ROOT/malum-kext" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
+model=(-I"$ROOT/drivers/v3d71" -I"$ROOT/malum-metal" -I"$ROOT/malum-metal/freestanding" -I"$G/out/generated" -I"$G/mesa/src" -I"$G/mesa/include" -I"$G/out/mesa-build/src/broadcom/cle" -I"$G/out/mesa-build/src/broadcom" -I"$G/out/mesa-build/src")
 frameworks=(-fobjc-arc -g -O2 -framework Foundation -framework Metal -framework IOSurface -framework IOKit)
 xcrun clang -DWEBGL_HOST_INTERPOSE -dynamiclib -install_name @executable_path/libwebjobs.dylib -Wno-initializer-overrides "${model[@]}" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" -o libwebjobs.dylib
 xcrun clang "-DMALUM_DEVICE_CLASS=\"$principal\"" "${frameworks[@]}" "$ROOT/tests/metal/web_jobs_test.m" libwebjobs.dylib -o web_jobs_test

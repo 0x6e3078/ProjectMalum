@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DIRS = re.compile(r"^(malum-kext|malum-xlate|malum-metal|malum-air2v3d|malum-audio)/")
+DIRS = re.compile(r"^(core|drivers|boards|malum-xlate|malum-metal|malum-air2v3d|malum-audio)/")
 GENERATED = re.compile(r"(v3d_packet_v71_pack|v3d71_shaders_gen)\.h$")
 PATTERNS = ["*.c", "*.cc", "*.cpp", "*.h", "*.hpp", "*.inc", "*.m", "*.mm"]
 COLOURS = {"new": "green", "newMoved": "magenta", "meta": "normal", "frag": "normal", "func": "normal"}

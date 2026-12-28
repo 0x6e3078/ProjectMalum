@@ -12,8 +12,10 @@ import unittest
 import zlib
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEXT = REPO_ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 XLATE = REPO_ROOT / "malum-xlate"
 TESTS = Path(__file__).resolve().parent
 
@@ -91,7 +93,7 @@ class TestWifiNative(unittest.TestCase):
             raise unittest.SkipTest("no C++ compiler (clang++ or g++)")
         cls._tmp = tempfile.TemporaryDirectory()
         out = Path(cls._tmp.name)
-        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT), "-I", str(out)]
+        base = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, "-I", str(out)]
         subprocess.run(
             [sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", str(out)],
             capture_output=True,
@@ -202,7 +204,7 @@ class TestWifiNative(unittest.TestCase):
             "}\n"
         )
         proc = subprocess.run(
-            [cxx, *flags, "-I", str(KEXT), "-"],
+            [cxx, *flags, *KEXT.includes, "-"],
             input=snippet,
             capture_output=True,
             text=True,
@@ -263,7 +265,6 @@ class TestWifiNative(unittest.TestCase):
 
 
     def test_kpi_wifi_ctl_mac_slot_resolution_is_unique(self) -> None:
-        sys.path.insert(0, str(KEXT))
         import gen_vma2_kpi  # noqa: E402
 
         pure_va = 0xFFFFFE0007000000

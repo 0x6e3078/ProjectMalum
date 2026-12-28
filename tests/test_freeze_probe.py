@@ -1,4 +1,4 @@
-"""Host unit tests for malum-kext/freeze_probe.{hpp,cpp}."""
+"""Host unit tests for drivers/bcm2712/freeze_probe.{hpp,cpp}."""
 
 import shutil
 import subprocess
@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestFreezeProbe(unittest.TestCase):
@@ -36,8 +38,7 @@ class TestFreezeProbe(unittest.TestCase):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-I",
-                str(KEXT),
+                *KEXT.includes,
                 "-I",
                 str(tmp_path),
                 str(TESTS / "freeze_probe_driver.cpp"),

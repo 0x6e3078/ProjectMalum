@@ -1,7 +1,7 @@
 // Host test driver for Phase 12 display headers:
-//   - malum-kext/display_hotplug.hpp
-//   - malum-kext/display_scanout.hpp
-//   - malum-kext/display_modes.hpp
+//   - core/kext/display_hotplug.hpp
+//   - drivers/bcm2712/display_scanout.hpp
+//   - core/kext/display_modes.hpp
 
 #include <climits>
 #include <cstdio>

@@ -1,4 +1,4 @@
-"""Host test for the SD driver's interrupt wait (malum-kext/irq_wait.hpp)."""
+"""Host test for the SD driver's interrupt wait (core/kext/irq_wait.hpp)."""
 
 import shutil
 import subprocess
@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-KEXT = TESTS.parent / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 def cut(source, start, end="\n}\n"):
@@ -24,7 +26,7 @@ class TestIrqWait(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "irq_wait_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", KEXT,
+                [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", *KEXT.includes,
                  TESTS / "irq_wait_driver.cpp", "-o", exe],
                 check=True,
             )
@@ -42,7 +44,7 @@ class TestIrqWait(unittest.TestCase):
             exe = Path(tmp) / "sd_wait_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                 "-I", KEXT, "-I", tmp, TESTS / "sd_wait_driver.cpp", "-o", exe],
+                 *KEXT.includes, "-I", tmp, TESTS / "sd_wait_driver.cpp", "-o", exe],
                 check=True,
             )
             subprocess.run([exe], check=True, timeout=60)

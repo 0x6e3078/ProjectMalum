@@ -6,7 +6,7 @@
  * Compiles REAL submit_sync_cmd, enable_controller_and_create_ioq, enable_host_memory,
  * setup_host_memory, configure_power_management, recover_host_memory_locked,
  * nvme_identify_and_smart, stop_controller_dma, quarantine_exposed_driver,
- * start_controller, and register_nvme from malum-kext/nvme_bcm2712.cpp.
+ * start_controller, and register_nvme from drivers/bcm2712/nvme_bcm2712.cpp.
  */
 
 #include <atomic>

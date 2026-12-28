@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 ROOT = Path(__file__).resolve().parents[1]
-KEXT = ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 # in the order of the source, so that each one is defined before its callers
 FUNCTIONS = ("addon_watching", "tell_hotplug", "resend_hotplug_locked", "send_hotplug", "set_display_blank",
              "offscreen_desktop", "hvs_frame_count", "scanout_busy_locked", "scanout_arm_locked", "scanout_extra",
@@ -35,7 +37,7 @@ class TestAddonHold(unittest.TestCase):
             host = "\n".join(parts).replace("dsb sy", "")  # an Arm instruction
             (Path(work) / "addon_hold.inc").write_text(host, encoding="utf-8")
             exe = Path(work) / "addon_hold"
-            subprocess.run(["clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", KEXT, "-I", work,
+            subprocess.run(["clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, "-I", work,
                             ROOT / "tests/drivers/addon_hold_driver.cpp", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 

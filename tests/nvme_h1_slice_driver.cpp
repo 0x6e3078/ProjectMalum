@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Host verification suite for Slice H1 (H1a-H1f) over AU:
- * Compiles REAL H1 functions from malum-kext/nvme_bcm2712.cpp + MIT headers
+ * Compiles REAL H1 functions from drivers/bcm2712/nvme_bcm2712.cpp + MIT headers
  * (nvme_cpu_slayer.hpp, nvme_frontier_opt.hpp, nvme_host_memory.hpp,
  * nvme_io_slots.hpp, irq_wait.hpp) natively and under zero-suppression TSAN. */
 

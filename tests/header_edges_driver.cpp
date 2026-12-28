@@ -1,4 +1,4 @@
-/* Host test for malum-kext/header_edges.hpp. */
+/* Host test for drivers/rp1/header_edges.hpp. */
 
 #include <cstdint>
 #include <cstdio>

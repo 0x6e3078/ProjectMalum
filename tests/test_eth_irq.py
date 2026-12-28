@@ -42,7 +42,7 @@ class TestEthIrq(unittest.TestCase):
             exe = Path(tmp) / "eth_irq_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-pthread", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
-                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, "-I", KEXT,
+                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, *KEXT.includes,
                  TESTS / "eth_irq_driver.cpp", "-o", exe],
                 check=True,
             )

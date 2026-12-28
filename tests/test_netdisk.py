@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER = REPO_ROOT / "malum-bmc" / "host" / "pi5_netdisk_server.py"
 DRIVER = Path(__file__).resolve().parent / "netdisk_driver.cpp"
@@ -47,7 +49,7 @@ class TestSimulation(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls._tmp.name) / "netdisk_driver"
         cmd = [cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-               "-I", str(REPO_ROOT / "malum-kext"), str(DRIVER), "-o", str(cls.exe)]
+               *source_tree.KEXT.includes, str(DRIVER), "-o", str(cls.exe)]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             cls._tmp.cleanup()

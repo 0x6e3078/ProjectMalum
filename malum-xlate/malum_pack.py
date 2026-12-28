@@ -148,7 +148,7 @@ def add_nvme_msi_node(dt: DeviceTree) -> None:
 
 def add_apple_usb(dt: DeviceTree, layout: Path) -> DeviceTree:
     """The tree with the /arm-io/pcie bridge of an --apple-usb kernelcache (docs/APPLE-USB-STACK.md)."""
-    sys.path.insert(0, str(SRC.parent / "malum-kext"))
+    sys.path.insert(0, str(SRC.parent / "drivers/rp1"))
     import apple_usb_dt
 
     frame_pa = apple_usb_dt.frame_phys(apple_usb_dt.layout_frame_va(layout), VIRT_BASE, PHYS_BASE)

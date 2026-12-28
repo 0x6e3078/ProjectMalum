@@ -5,8 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 ROOT = Path(__file__).resolve().parents[1]
-KEXT = ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestGraphicsDrivers(unittest.TestCase):
@@ -24,6 +26,6 @@ class TestGraphicsDrivers(unittest.TestCase):
                         sources.append(KEXT / "display_edid.cpp")
                     subprocess.run(
                         ["clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-                         "-I", KEXT, "-I", work, *sources, "-o", exe], check=True,
+                         *KEXT.includes, "-I", work, *sources, "-o", exe], check=True,
                     )
                     subprocess.run([exe], check=True)

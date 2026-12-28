@@ -1,4 +1,4 @@
-/* Host tests for malum-kext/radio_policy.hpp. */
+/* Host tests for core/kext/radio_policy.hpp. */
 #include "radio_policy.hpp"
 
 #include <cassert>

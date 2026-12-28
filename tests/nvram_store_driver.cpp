@@ -1,4 +1,4 @@
-/* Host driver for malum-kext/nvram_store.cpp and nvram_vars.hpp, run by test_nvram_store.py on disk images.
+/* Host driver for core/kext/nvram_store.cpp and nvram_vars.hpp, run by test_nvram_store.py on disk images.
  *
  *   open <image> <block size>                 what the store finds
  *   commit <image> <block size> <blob>        one commit, written back to the image; lists the blocks written

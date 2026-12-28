@@ -12,7 +12,7 @@ static unsigned allocations, fail_create, fail_map, freed, syncs, synced[16];
 static uint32_t dispatch[8];
 static bool fail_dispatch, clear_mode;
 static unsigned cleared, batches;
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 static int scalar(unsigned method, const uint64_t *input, unsigned n, uint64_t *out, uint32_t *count) {
     assert(n == 1);

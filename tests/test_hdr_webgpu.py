@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+import source_tree
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -20,8 +22,7 @@ def _compile_and_run_cpp(code: str):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-I",
-                str(REPO / "malum-kext"),
+                *source_tree.KEXT.includes,
                 str(src),
                 "-o",
                 str(exe),
@@ -137,7 +138,7 @@ int main() {
         _compile_and_run_cpp(code)
 
     def test_safari_truthful_hv_vmm_present_hook(self):
-        bt_src = (REPO / "malum-kext/bluetooth_cyw43455.cpp").read_text()
+        bt_src = (REPO / "drivers/cyw43455/bluetooth_cyw43455.cpp").read_text()
         # Browser-specific VM hide must be removed; Safari/WebKit receive truthful kern.hv_vmm_present
         # so ordinary 2D page rendering works (WebGL/WebGPU are not claimed).
         assert "malum_webgpu" not in bt_src

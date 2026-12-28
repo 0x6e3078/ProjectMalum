@@ -1,4 +1,4 @@
-"""Host tests for malum-kext FairPlayIOKit RO/RX/RW layout, overflow checks,
+"""Host tests for the kernel extension's FairPlayIOKit RO/RX/RW layout, overflow checks,
 per-file optimisation policy, --brk-test-ro mode, and kernelcache byte-identity."""
 
 import importlib.util
@@ -6,8 +6,10 @@ import struct
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BUILD_SCRIPT = REPO_ROOT / "malum-kext" / "build_malum_kext.py"
+BUILD_SCRIPT = REPO_ROOT / "core/kext/build_malum_kext.py"
 
 # macOS 27.2.1 vma2_arm64.img FairPlayIOKit and UDF segment bounds (from fileset headers)
 FAIRPLAY_TEXT_EXEC_START = 0xfffffe0008c5b0d0
@@ -361,7 +363,7 @@ class TestKextLayout(unittest.TestCase):
             self.assertEqual(len(far), len(set(far)))
             self.assertLessEqual(set(far), set(m.SOURCES))
         for src in m.FAR_TEXT_SOURCES:
-            text = (REPO_ROOT / "malum-kext" / src).read_text()
+            text = (source_tree.KEXT / src).read_text()
             self.assertNotIn("malum_hooks", text, src)
             self.assertNotIn("malum_trap_census_abi", text, src)
         self.assertNotIn("malum_pi5_entry.cpp", m.FAR_TEXT_SOURCES)

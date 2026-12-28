@@ -1,4 +1,4 @@
-/* Host test for malum-kext/sd_retune.hpp (SD bus re-tune / speed step-down policy). */
+/* Host test for core/kext/sd_retune.hpp (SD bus re-tune / speed step-down policy). */
 
 #include <cstdint>
 #include <cstdio>

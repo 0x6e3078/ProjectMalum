@@ -43,7 +43,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 ### 3. Wall-clock time (RTC + NTP)
 
 - [x] `IORTC` driver for the Pi 5's DA9091 PMIC RTC through the VideoCore mailbox
-  (`malum-kext/rtc_bcm2712.cpp`). It replaced the read-only `SYS_TIMER` shim.
+  (`drivers/bcm2712/rtc_bcm2712.cpp`). It replaced the read-only `SYS_TIMER` shim.
 - [ ] Automatic `timed` NTP sync once Ethernet is up (boards without the optional RTC battery need it), and
   mDNS/Bonjour `.local` on `en0`. The host tooling and LaunchDaemon are in `scripts/malum-time-mdns.sh`,
   `malum-xlate/build_nvme_image.py` and `docs/TIME-AND-MDNS.md`. Not verified on the Pi yet.

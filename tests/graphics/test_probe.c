@@ -1,6 +1,6 @@
 #include <IOKit/IOKitLib.h>
 #include <assert.h>
-#include "../../malum-kext/v3d_jobs.h"
+#include "../../drivers/v3d71/v3d_jobs.h"
 
 static size_t length = sizeof(MalumGpuInfo);
 static unsigned words = MALUM_QUEUE_WORDS, version = 71;
