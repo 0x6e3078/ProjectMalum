@@ -8,7 +8,7 @@ code is there and passes its tests on a PC, but we haven't seen it work on a Pi.
 
 | Feature | Status | Notes |
 |---|---|---|
-| macOS desktop | Works | 1080p at 60 Hz over HDMI, drawn by the GPU. Dragging windows can still stutter. |
+| macOS desktop | Works | 1080p over HDMI, drawn by the GPU. Our test screen runs at 60 Hz; one tester has it at 120 Hz. Dragging windows can still stutter. |
 | Xcode | Works | Builds and runs SwiftUI apps. |
 | iOS Simulator | Works, slowly | iOS 27.3 with Liquid Glass. Many of the simulated phone's background services have to be off. |
 | Metal apps | Partly | SpriteKit, SceneKit and our own test scenes draw. Weather crashes. Other apps are hit and miss. |

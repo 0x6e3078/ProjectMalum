@@ -182,7 +182,7 @@ that name. Here it runs directly on the Pi, with nothing underneath but the boot
 ![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s reading from an NVMe drive](docs/assets/best-numbers.webp)
 
 Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
-Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
+Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card (read directly; files with the desktop running: 55 to 59 MiB/s). That's an overclocked Pi with a big cooler: 3.4 GHz for
 Geekbench, 3.1 GHz for the rest. The 120 fps is the best case, seen on a 120 Hz monitor. Our own test screen stops at 60.
 
 A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693). **[All numbers, and how we measured them →](docs/PERFORMANCE.md)**
@@ -282,8 +282,9 @@ another machine and compared, so a bad card can't sneak in a wrong pixel.
 
 ## Legal and license
 
-The repo contains no Apple binaries, IPSWs, kernelcaches, frameworks or cryptexes. You supply your own macOS 27.2.1
-IPSW. The drivers, Metal runtime, translator and shader compiler were written for this project. Mesa's V3D compiler and
+The repo contains no Apple binaries, IPSWs, kernelcaches, frameworks or cryptexes. The installer downloads macOS 27.2.1
+from Apple's own servers to your computer. The drivers, Metal runtime, translator and shader compiler were written for this project
+and for [Pectin](https://github.com/Cosmo/pectin), and shared between the two with permission. Mesa's V3D compiler and
 packet headers are used under their MIT license. The board in the pictures is Raspberry Pi's own CAD
 model, (c) 2026 Raspberry Pi Ltd, MIT license, modified.
 

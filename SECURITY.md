@@ -31,6 +31,10 @@ Known gaps:
    (`core/kernel/hw_crypt.S`) uses one fixed key that's the same in every install and public in this repo, and the xART
    seeds are kept in memory only, with an all-zero key. Nothing ties the keychain to your board: somebody with a copy of the drive only has
    your password left to guess.
+7. Protections that are off. System Integrity Protection is off (`csr_active_config = 0x1ff7`), so a program with root rights can change
+   system files. macOS no longer checks the seal of its system volume, because Malum adds files to it. FairPlay is off, and one
+   self-test of the crypto library is skipped (see 1). [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) says where the SIP value is set, and which
+   parts of SIP we hope to turn back on.
 
 ## Reporting a vulnerability
 

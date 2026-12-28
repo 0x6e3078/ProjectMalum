@@ -20,8 +20,8 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
     textured, 2D bilinear BGRA8, 2D bilinear `RGBA16Float`→sRGB, 2D 2-plane `RGB10A8_2P_XR10`, 2D 5-tap Liquid
     Glass, 2D solid, and CSD compute (`cs_saxpy_f32`, `cs_fill_u32`).
   - 3D verified on a physical Pi 5: perspective-correct bilinear texturing, Blinn-Phong specular lighting, and a
-    32-bit float Z-buffer, backface culling and alpha blending in hardware. 226.1 FPS at 720p (314.0 HW-FPS),
-    115.3 FPS at 1080p (138.5 HW-FPS).
+    32-bit float Z-buffer, backface culling and alpha blending in hardware. We took back the frame rates that stood
+    here: [why](docs/PERFORMANCE.md#taken-back).
 - `malum-air2v3d`: the AIR → Mesa NIR → V3D 7.1.7 compiler. Compiles 33 / 33 stock macOS 27
   `SkyLightShaders.air64.metallib` shaders to 4×-threaded V3D 7.1.7 QPU code with 0 spills.
 
@@ -80,7 +80,8 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 
 - [x] macOS boots from NVMe over Pi 5 PCIe (Gen 1 to 3, and `boards/raspberry-pi-5/config/config.pi5.txt` already sets
   `dtparam=pciex1_gen=3`), through `malum-kext`'s own NVMe block driver rather than `IONVMeFamily`.
-- [ ] Speed. It does about 90 MB/s read and 40 MB/s write at Gen 3. The target is 800+ MB/s.
+- [x] Speed. 880 MB/s reading and 826 MB/s writing at Gen 3 with our test drive ([how we measured
+  it](docs/PERFORMANCE.md#nvme)). The target was 800.
 
 ### 8. HDMI audio (CoreAudio)
 
