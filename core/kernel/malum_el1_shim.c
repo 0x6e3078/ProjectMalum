@@ -324,22 +324,25 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     return 1;
 }
 
-/* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one. It was just executed, so
- * it is an instruction. libc++abi's dynamic_cast has one for every class it looks at, and a trap costs a thousand times the
- * load. As for Tier 1 only Apple's own code is touched, no page that EL0 can write, and corecrypto only without its
- * self-test. Apple's is what lies in the shared region, or has other instructions of arm64e around it: in a page that Tier 1 has
- * been to, there are none left. Returns 1 when the instruction can be executed again. */
-static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w) {
+/* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one and is known to be an
+ * instruction (ldraa_in_library()). libc++abi's dynamic_cast has one for every class it looks at, and a trap costs a
+ * thousand times the load. As for Tier 1, no page that EL0 can write is touched, and corecrypto only without its self-test.
+ * Returns 1 when the instruction can be executed again. */
+static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w, struct shim_note *note) {
     uint32_t plain, old = w;
-    const volatile uint32_t *page = (const volatile uint32_t *)(kva & ~0x3fffULL);
     uint64_t par_w = 1;
-    if (!ldraa_plain(w, &plain) || (at_el0(pc, 1) & 1ULL) == 0ULL) return 0;
+    if ((kva & 0x3fffULL) == 0ULL || !ldraa_in_library(pc, *(const volatile uint32_t *)(kva - 4ULL), w) ||
+        !ldraa_plain(w, &plain) || (at_el0(pc, 1) & 1ULL) == 0ULL)
+        return 0;
     __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
-    if ((par_w & 1ULL) || !(in_shared_region(pc) || arm64e_page(page))) return 0;
-    if ((abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) == 0ULL && corecrypto_page(page)) return 0;
-    /* Another core may have been faster, or the page's owner may have changed it: then execute what is there now. */
+    if (par_w & 1ULL) return 0;
+    if ((abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) == 0ULL &&
+        corecrypto_page((const volatile uint32_t *)(kva & ~0x3fffULL)))
+        return 0;
+    /* Another core may have been faster: then execute what is there now. */
     __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(plain) : "memory");
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+    flush_code_word(kva);
+    note->disp = old == w ? CENSUS_WORD_REWRITE : CENSUS_RETRY;
     return 1;
 }
 
@@ -479,10 +482,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      *    mask = 0xff200400, match = 0xf8200400. Pointer authentication is not checked
      *    (Cortex-A76 has no FEAT_PAuth); the PAC field is stripped and the load is done. */
     if ((w & 0xff200400u) == 0xf8200400u) {
-        if (ldraa_site_rewrite(pc, kva, w)) {
-            note->disp = CENSUS_WORD_REWRITE;
-            return 0;
-        }
+        if (ldraa_site_rewrite(pc, kva, w, note)) return 0;
         uint32_t rt = w & 31u;
         uint32_t rn = (w >> 5) & 31u;
         uint32_t wb = (w >> 11) & 1u;
@@ -580,11 +580,13 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
      * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL!
-     * SCVTF Dd, Wn is there from frint_fn_t; no processor traps on it otherwise. */
+     * SCVTF Dd, Wn is there from frint_fn_t; no processor traps on it otherwise.
+     * The last two are LDR and LDUR of an X register, which ldraa_plain() makes. */
     if ((w & 0xfffffc00u) == 0x1e620000u || w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
         (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
         (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
-        (w & 0xffffffe0u) == 0xd53be020u) {
+        (w & 0xffffffe0u) == 0xd53be020u || (w & 0xffc00000u) == 0xf9400000u ||
+        (w & 0xffe00000u) == 0xf8400000u) {
         flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;

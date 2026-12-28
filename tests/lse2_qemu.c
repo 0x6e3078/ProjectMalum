@@ -28,6 +28,7 @@ extern const uint64_t fake_phys_base, fake_phys_size;
 
 #define PAGE 4096ull
 #define USER 0x10000000ull /* page n of user memory is at USER + n * PAGE */
+#define LIBRARY 0x180000000ull /* what is at 0 is here too: LIBRARY + USER is in the shared cache's range */
 #define CODE 0u
 #define DATA 1u  /* and 2 */
 #define DATA2 3u /* the memory of DATA again, under other rights */
@@ -52,7 +53,7 @@ _Static_assert(__builtin_offsetof(struct thread, bound) == 0x270u, "thread->boun
 
 uint64_t fake_abi[32];
 static struct thread threads[CPUS];
-static uint8_t phys[PAGES][PAGE] __attribute__((aligned(4096)));
+static uint8_t phys[PAGES][PAGE] __attribute__((aligned(16384))); /* the shim looks at 16 KiB of code */
 static uint8_t copy_page[PAGE] __attribute__((aligned(4096)));
 static uint64_t l0[512] __attribute__((aligned(4096))), l1[512] __attribute__((aligned(4096)));
 static uint64_t l2[512] __attribute__((aligned(4096))), l3[512] __attribute__((aligned(4096)));
@@ -100,8 +101,10 @@ static void map(uint32_t page, const void *mem, uint32_t rights) {
     if (rights == RO) e |= 0x80;
     if (rights == UNCACHED) e |= 2u << 2;
     *(volatile uint64_t *)&l3[page] = 0;
-    __asm__ volatile("dsb ishst\ntlbi vaae1is, %0\ndsb ish\nisb" ::"r"((USER + page * PAGE) >> 12)
-                     : "memory");
+    __asm__ volatile(
+        "dsb ishst\ntlbi vaae1is, %0\ntlbi vaae1is, %1\ndsb ish\nisb" ::"r"((USER + page * PAGE) >> 12),
+        "r"((LIBRARY + USER + page * PAGE) >> 12)
+        : "memory");
     *(volatile uint64_t *)&l3[page] = e;
     __asm__ volatile("dsb ishst\nisb" ::: "memory");
 }
@@ -120,6 +123,7 @@ static void tables(void) {
     l1[1] = 0x40000000ull | 0x701ull | 1ull << 54;                /* this program: EL1 only */
     l2[0x09000000 >> 21] = 0x09000000ull | 0x405ull | 3ull << 53; /* the UART */
     l2[USER >> 21] = (uint64_t)l3 | 3u;
+    l1[LIBRARY >> 30] = (uint64_t)l2 | 3u;
 }
 
 /* XNU's part. */
@@ -655,16 +659,100 @@ static void test_frint(void) {
     self()->translated = 0;
 }
 
+/* LDRAA and LDRAB. In the shared cache the plain load takes the place of one that follows the LDR of its base register.
+ * Everywhere else, and in a page that the program can write, they are emulated and the page stays as it is. */
+#define LDRAA(m, imm, back, rn, rt)                                                                          \
+    (0xf8200400u | (uint32_t)(m) << 23 | ((uint32_t)(imm) & 0x200u) << 13 |                                  \
+     ((uint32_t)(imm) & 0x1ffu) << 12 | (uint32_t)(back) << 11 | (rn) << 5 | (rt))
+#define LDR_BASE (0xf9400000u | 4u << 5 | RN) /* LDR X5, [X4] */
+#define NOP 0xd503201fu
+#define SVC 0xd4000001u
+static void ldraa_one(uint64_t base, uint32_t before, uint32_t insn, uint32_t first, uint32_t rights,
+                      int replaced) {
+    static arm_saved_state64_t ss;
+    const uint32_t code[3] = {before, insn, SVC};
+    uint64_t *const mem = (uint64_t *)phys[DATA];
+    const uint32_t back = insn >> 11 & 1u;
+    const int64_t offset =
+        (int64_t)((uint64_t)(insn >> 22 & 1u) << 63 | (uint64_t)(insn >> 12 & 0x1ffu) << 54) >> 51;
+    const uint64_t object = USER + DATA * PAGE + 2048u;
+    fresh(RW, SEGV);
+    map(CODE, phys[CODE], rights);
+    memset(phys[CODE], 0, PAGE);
+    memcpy(phys[CODE] + first * 4u, code, sizeof code);
+    __asm__ volatile("dsb ish\nic ialluis\ndsb ish\nisb" ::: "memory");
+    for (uint32_t i = 0; i < PAGE / 8u; ++i)
+        mem[i] = 0x1000u + i;
+    *(uint64_t *)phys[DATA + 1u] = object;
+    for (uint32_t turn = 0; turn < 2u; ++turn) {
+        random_state(&ss);
+        ss.pc = base + USER + first * 4u;
+        set_reg(&ss, 4, USER + (DATA + 1u) * PAGE);
+        set_reg(&ss, RN, object);
+        check(run(&ss) == DONE && ss.pc == base + USER + first * 4u + 12u, "LDRAA does not run");
+        check(get_reg(&ss, RT) == 0x1000u + 256u + (uint64_t)(offset / 8), "LDRAA: what was loaded");
+        check(get_reg(&ss, RN) == object + (uint64_t)(back ? offset : 0), "LDRAA: write-back");
+        const uint32_t now = *(volatile uint32_t *)(phys[CODE] + first * 4u + 4u);
+        check((now != insn) == replaced, replaced ? "LDRAA was not replaced" : "LDRAA was replaced");
+    }
+    int same = 1;
+    for (uint32_t i = 0; i < PAGE / 4u; ++i)
+        same &= i - first < 3u || ((volatile uint32_t *)phys[CODE])[i] == 0u;
+    check(same, "LDRAA: the words around it");
+    map(CODE, phys[CODE], RO);
+}
+static void test_ldraa(void) {
+    static arm_saved_state64_t ss;
+    static const int32_t imms[] = {0, 1, 5, 31, 32, 255, -1, -32, -33, -256};
+    for (uint32_t key = 0; key < 2u; ++key) {
+        for (uint32_t back = 0; back < 2u; ++back) {
+            for (uint32_t i = 0; i < sizeof imms / sizeof *imms; ++i) {
+                const int32_t imm = imms[i];
+                const uint32_t w = LDRAA(key, imm, back, RN, RT);
+                const int fits = imm >= -32 && (!back || imm < 32);
+                ldraa_one(LIBRARY, LDR_BASE, w, 8, RO, fits);
+                ldraa_one(LIBRARY, NOP, w, 8, RO, 0);                        /* data that looks like one */
+                ldraa_one(LIBRARY, 0xf9400000u | 4u << 5 | 9u, w, 8, RO, 0); /* LDR of another register */
+                ldraa_one(LIBRARY, LDR_BASE, w, 8, RW, 0);                   /* a program's own copy */
+                ldraa_one(0, LDR_BASE, w, 8, RO, 0);                         /* an app */
+            }
+        }
+    }
+    /* The first word of a page: what is before it is not looked for. */
+    const uint32_t start_of_page[2] = {LDRAA(0, 1, 0, RN, RT), SVC};
+    fresh(RW, SEGV);
+    set_code(start_of_page, 2);
+    random_state(&ss);
+    ss.pc = LIBRARY + USER;
+    set_reg(&ss, RN, USER + DATA * PAGE);
+    check(run(&ss) == DONE && *(volatile uint32_t *)phys[CODE] == start_of_page[0],
+          "LDRAA at the start of a page");
+
+    /* Another core has replaced it between the trap and the look at it: run it again, no SIGILL. */
+    for (uint32_t back = 0; back < 2u; ++back) {
+        for (int32_t imm = -32; imm < 32; ++imm) {
+            uint32_t w[2] = {0, SVC};
+            check(ldraa_plain(LDRAA(0, imm, back, RN, RT), &w[0]), "has a plain load");
+            set_code(w, 2);
+            random_state(&ss);
+            const arm_saved_state64_t before = ss;
+            check(malum_arm64e_el1_shim(&ss, 0) == SHIM_HANDLED && same_registers(&ss, &before, 32),
+                  "SIGILL when another core was faster");
+        }
+    }
+}
+
 /* Several CPUs. Programs: x0 address, x2 how often. */
-extern const uint32_t adder[], byte_adder[], store_loop[], load_loop[], programs_end[];
+extern const uint32_t adder[], byte_adder[], store_loop[], load_loop[], ldraa_loop[], programs_end[];
 static uint32_t phase, finished, workers;
 static uint64_t errors[CPUS];
 struct job {
     const uint32_t *program;
-    uint64_t at;
+    uint64_t at, base; /* base: 0 or LIBRARY */
 };
 static struct job jobs[CPUS];
 enum { TIMES = 8000 };
+static uint32_t times = TIMES;
 
 static void work(uint32_t cpu) {
     static arm_saved_state64_t states[CPUS];
@@ -672,9 +760,10 @@ static void work(uint32_t cpu) {
     if (jobs[cpu].program == 0) return;
     memset(ss, 0, sizeof *ss);
     ss->flavor = 0x15;
-    ss->pc = USER + (uint64_t)((const uint8_t *)jobs[cpu].program - (const uint8_t *)adder);
+    ss->pc = jobs[cpu].base + USER + (uint64_t)((const uint8_t *)jobs[cpu].program - (const uint8_t *)adder);
     ss->x[0] = jobs[cpu].at;
-    ss->x[2] = TIMES;
+    ss->x[2] = times;
+    ss->x[6] = 0x1234;
     self()->spin = 1;
     if (run(ss) != DONE) errors[cpu] = 1ull << 32;
     errors[cpu] += ss->x[7];
@@ -717,6 +806,26 @@ static uint32_t flipper(void) {
     }
     return flips;
 }
+/* Three CPUs run one LDRAA while it is replaced, again and again. */
+static void test_ldraa_threads(void) {
+    const uint32_t at = (uint32_t)(ldraa_loop - adder) + 1u;
+    uint64_t *const mem = (uint64_t *)phys[DATA];
+    fresh(RW, SEGV);
+    for (uint32_t turn = 0; turn < 300u; ++turn) {
+        set_code(adder, (uint32_t)(programs_end - adder));
+        mem[0] = USER + DATA * PAGE + 64u;
+        mem[8 + 2] = 0x1234;
+        jobs[0].program = 0;
+        jobs[1] = jobs[2] = jobs[3] = (struct job){ldraa_loop, USER + DATA * PAGE, LIBRARY};
+        times = 40;
+        start();
+        while (__atomic_load_n(&finished, __ATOMIC_ACQUIRE) != workers)
+            __asm__("yield");
+        check(errors[1] + errors[2] + errors[3] == 0u, "LDRAA on several CPUs");
+        check(((volatile uint32_t *)phys[CODE])[at] == 0xf94008a3u, "LDRAA on several CPUs: not replaced");
+    }
+    times = TIMES;
+}
 static void test_threads(void) {
     const uint64_t data = USER + DATA * PAGE;
     set_code(adder, (uint32_t)(programs_end - adder));
@@ -725,8 +834,8 @@ static void test_threads(void) {
             fresh(RW, SEGV);
             memset(phys[DATA], 0, 64);
             jobs[0].program = 0;
-            jobs[1] = jobs[2] = (struct job){adder, data + off};
-            jobs[3] = (struct job){byte_adder, data + 15u}; /* a neighbour, with the CPU's own LDADDB */
+            jobs[1] = jobs[2] = (struct job){adder, data + off, 0};
+            jobs[3] = (struct job){byte_adder, data + 15u, 0}; /* a neighbour, with the CPU's own LDADDB */
             start();
             const uint32_t flips = flip ? flipper() : 0u;
             while (__atomic_load_n(&finished, __ATOMIC_ACQUIRE) != workers)
@@ -746,9 +855,9 @@ static void test_threads(void) {
         for (uint32_t off = 1; off < 8u; off += 2u) {
             fresh(RW, SEGV);
             memset(phys[DATA], 0, 64);
-            jobs[1] = (struct job){store_loop, data + off};
-            jobs[2] = (struct job){load_loop, data + off};
-            jobs[3] = (struct job){load_loop, USER + DATA2 * PAGE + off}; /* read-only here */
+            jobs[1] = (struct job){store_loop, data + off, 0};
+            jobs[2] = (struct job){load_loop, data + off, 0};
+            jobs[3] = (struct job){load_loop, USER + DATA2 * PAGE + off, 0}; /* read-only here */
             start();
             if (flip) (void)flipper();
             while (__atomic_load_n(&finished, __ATOMIC_ACQUIRE) != workers)
@@ -778,6 +887,8 @@ void test_main(void) {
     print("passed on\n");
     test_frint();
     print("frint\n");
+    test_ldraa();
+    print("LDRAA\n");
     for (uint64_t c = 1; c < CPUS; ++c) {
         register uint64_t x0 __asm__("x0") = 0xc4000003; /* PSCI CPU_ON */
         register uint64_t x1 __asm__("x1") = c;
@@ -786,6 +897,8 @@ void test_main(void) {
         __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
         check(x0 == 0u, "CPU_ON");
     }
+    test_ldraa_threads();
+    print("LDRAA on several CPUs\n");
     test_threads();
     print(bad ? "lse2: FAIL\n" : "lse2: PASS\n");
     register uint64_t x0 __asm__("x0") = 0x84000008; /* PSCI SYSTEM_OFF */
@@ -841,11 +954,13 @@ __asm__(".section .text.boot, \"ax\"\n.global _start, other_start\n"
 
         ".global recovery\nrecovery:\nmov sp, x29\nldp x29, x30, [sp], #16\nret\n" /* 0xfffffe0009ed52fc */
 
-        ".balign 4\n.global adder, byte_adder, store_loop, load_loop, programs_end\n"
+        ".balign 4\n.global adder, byte_adder, store_loop, load_loop, ldraa_loop, programs_end\n"
         "adder:\nmov x1, #1\n1: ldaddal x1, x3, [x0]\nsubs x2, x2, #1\nb.ne 1b\nsvc #0\n"
         "byte_adder:\nmov x1, #1\n1: ldaddalb w1, w3, [x0]\nsubs x2, x2, #1\nb.ne 1b\nsvc #0\n"
         "store_loop:\nmov x6, #0x0101010101010101\n1: and x5, x2, #0xff\nmul x5, x5, x6\nstlr x5, [x0]\n"
         "subs x2, x2, #1\nb.ne 1b\nsvc #0\n"
+        /* x1: the object. x7 counts wrong values */
+        "ldraa_loop:\n1: ldr x5, [x0]\n.inst 0xf82024a3\ncmp x3, x6\ncinc x7, x7, ne\nsubs x2, x2, #1\nb.ne 1b\nsvc #0\n"
         "load_loop:\nmov x6, #0x0101010101010101\n1: ldar x3, [x0]\nand x5, x3, #0xff\nmul x5, x5, x6\ncmp x3, x5\n"
         "cinc x7, x7, ne\nsubs x2, x2, #1\nb.ne 1b\nsvc #0\nprograms_end:\n"
         ".bss\n.balign 16\nstacks: .space 0x10000\n.text\n");

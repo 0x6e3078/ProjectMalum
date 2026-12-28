@@ -147,8 +147,9 @@ The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7)
 
 `LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and
 data between the code could match. So each one is replaced when it traps for the first time (`ldraa_site_rewrite()`), by the `LDR` or `LDUR` that
-does the same without the authentication (`ldraa_plain()`). Offsets that do not fit into those stay emulated on every
-execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
+does the same without the authentication (`ldraa_plain()`). A program can jump to data as well, so only those in the shared
+cache are replaced that follow the `LDR` of their base register (`ldraa_in_library()`). The others, and offsets that do not
+fit, stay emulated on every execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
 time of SuperTuxKart with OpenGL.
 
 ## Preserving the userspace corecrypto self-test on 26B131

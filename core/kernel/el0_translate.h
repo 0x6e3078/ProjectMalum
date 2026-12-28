@@ -516,9 +516,6 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
     return 0;
 }
 
-/* The caller supplies the aligned 16 KiB direct-map alias containing the fault.
- * FNV-1a over bytes inside __text even on the two partial pages. A match only
- * vetoes writes to this page, regardless of the fault offset or dyld slide. */
 /* LDRAA/LDRAB (1111_1000_0M1S_iiii_iiii_iW10_nnnn_tttt) as the plain load that does the same without FEAT_PAuth: 1 and the
  * instruction, or 0 when the offset does not fit into one. With write-back that is LDR Xt, [Xn, #imm]!, else LDR
  * Xt, [Xn, #imm] or LDUR. Not part of tier1_rewrite_word(): the pattern is 8 bits wide, too few to look for in a whole page
@@ -542,6 +539,9 @@ static inline int ldraa_plain(uint32_t w, uint32_t *out) {
     return 1;
 }
 
+/* The caller supplies the aligned 16 KiB direct-map alias containing the fault.
+ * FNV-1a over bytes inside __text even on the two partial pages. A match only
+ * vetoes writes to this page, regardless of the fault offset or dyld slide. */
 static inline int corecrypto_page(const volatile uint32_t *page) {
     const volatile uint8_t *sample = (const volatile uint8_t *)page + CORECRYPTO_SAMPLE_OFFSET;
     uint64_t hash = 0xcbf29ce484222325ULL;
@@ -566,9 +566,15 @@ static inline int arm64e_page(const volatile uint32_t *page) {
     return 0;
 }
 
-/* The dyld shared cache of arm64 programs (XNU: SHARED_REGION_BASE_ARM64, _SIZE_ARM64), where only Apple's libraries are */
-static inline int in_shared_region(uint64_t pc) {
-    return pc - 0x180000000ULL < 0x100000000ULL;
+/* Is w, an LDRAA/LDRAB at pc after the word before, an instruction of Apple's libraries? A program can jump anywhere in the
+ * shared cache, also to a constant that looks like an LDRAA (27.2 has 10,000 of them), and a rewrite changes it for all
+ * programs. The real ones load from an object's class: the word before is LDR Xn, [...], which loads their base
+ * register. That is so for all 21 in 27.2 (libc++abi) and for none of the constants. Outside the shared cache there is
+ * nothing to tell them apart by, so those stay emulated. */
+static inline int ldraa_in_library(uint64_t pc, uint32_t before, uint32_t w) {
+    const uint32_t rn = (w >> 5) & 31u;
+    return pc - 0x180000000ULL < 0x100000000ULL && /* XNU: SHARED_REGION_BASE_ARM64, _SIZE_ARM64 */
+           rn != 31u && (before & 0xffc0001fu) == (0xf9400000u | rn);
 }
 
 /* Must the page around a trapped word stay as it is? A rewrite changes the copy of the file in memory that every
