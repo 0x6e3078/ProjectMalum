@@ -221,6 +221,7 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
 /* The displays that surfaces were swapped to. Never held while something waits. */
 IOLock *g_swaps_lock = nullptr;
 bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays too */
+bool g_hdr = true;         /* malum_hdr=2: SDR also on displays that show HDR */
 SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
@@ -914,7 +915,7 @@ void add_display_mode(DisplayState &d, uint32_t w, uint32_t h, uint32_t refresh_
  * Strictly gated on EDID CTA-861 HDR Static Metadata + BT.2020 + 10-bit Deep Color + HDMI link budget.
  * Ported from Pectin (8faf196d, MIT). */
 uint8_t hdr_peak(const mbox::EdidMode &mode, uint32_t pclk_hz) noexcept {
-    if (!mode.is_hdmi || !mode.hdr.ready() || !pclk_hz) return 0u;
+    if (!g_hdr || !mode.is_hdmi || !mode.hdr.ready() || !pclk_hz) return 0u;
     mbox::EdidTiming t{};
     t.pclk_hz = pclk_hz;
     t.hdr_peak = mode.hdr.peak ? mode.hdr.peak : hdr::usual_peak;
@@ -1393,7 +1394,7 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
         dict_set_bool(disp_attr, "DefaultColorSpaceIsSRGB", c.srgb);
         dict_set_bool(disp_attr, "SupportsStandby", true);
         const bool hdr =
-            d.has_edid && m.is_hdmi && m.hdr.ready() && hdmi_kms::is_supported() && !d.fixed_timing;
+            g_hdr && d.has_edid && m.is_hdmi && m.hdr.ready() && hdmi_kms::is_supported() && !d.fixed_timing;
         dict_set_bool(disp_attr, "SupportsPQEOTF", hdr);
         dict_set_bool(disp_attr, "SupportsBT2020YCC", hdr);
         dict_set_bool(disp_attr, "SupportsHDRStaticMetadataType1", hdr);
@@ -2663,6 +2664,9 @@ bool register_display() noexcept {
     uint32_t two_direct = 0u;
     (void)kpi_PE_parse_boot_argn("malum_dual_direct", &two_direct, sizeof(two_direct));
     g_two_direct = two_direct != 0u;
+    const char *const sources[] = {kpi_PE_boot_args(), bootdev::firmware_cmdline()};
+    for (const char *args : sources)
+        if (const unsigned n = ring::digit_arg(args, "malum_hdr=", '1', '2')) g_hdr = n == 1u;
     if (g_boot_fb) return true;
 
     IOService *resources = kpi_IOService_getResourceService();
