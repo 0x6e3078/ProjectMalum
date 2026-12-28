@@ -1,0 +1,1 @@
+../drivers/v3d71/metal/build_malum_metal.py

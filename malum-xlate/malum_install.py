@@ -1,0 +1,1 @@
+../boards/raspberry-pi-5/installer/malum_install.py

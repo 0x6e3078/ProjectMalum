@@ -1,0 +1,1 @@
+../boards/raspberry-pi-5/installer/update_metal_bundle.py

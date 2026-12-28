@@ -1,0 +1,1 @@
+../core/kernel/build_rosetta_hook.py

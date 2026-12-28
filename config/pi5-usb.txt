@@ -1,0 +1,1 @@
+../boards/raspberry-pi-5/config/pi5-usb.txt

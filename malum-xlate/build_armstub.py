@@ -1,0 +1,1 @@
+../boards/raspberry-pi-5/boot/build_armstub.py

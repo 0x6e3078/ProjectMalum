@@ -1,0 +1,1 @@
+../core/kernel/fetch_macos27_rootfs.py

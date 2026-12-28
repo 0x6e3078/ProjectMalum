@@ -1,0 +1,1 @@
+../boards/raspberry-pi-5/installer/metal_plugin.py
