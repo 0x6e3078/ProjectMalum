@@ -53,12 +53,14 @@ bool disk_flush(void *disk) noexcept {
 }
 
 void name_disk(const IORegistryEntry *whole) noexcept {
+    uint32_t n = 0u;
     OSObject *name = kpi_IORegistryEntry_copyProperty(whole, "BSD Name");
     if (name && kpi_OSMetaClassBase_metaCast(name, "OSString")) {
         const char *text = kpi_OSString_getCStringNoCopy(name);
-        for (uint32_t i = 0; text && text[i] && i + 1u < sizeof(g.whole_name); ++i)
-            g.whole_name[i] = text[i];
+        for (; text && text[n] && n + 1u < sizeof(g.whole_name); ++n)
+            g.whole_name[n] = text[n];
     }
+    g.whole_name[n] = '\0'; /* XNU can look for the root device again, on another disk */
     release(name);
 }
 

@@ -20,6 +20,9 @@ int g_failures = 0;
     } while (0)
 
 struct OSObject {};
+struct OSString : OSObject {
+    const char *text;
+};
 struct OSDictionary {};
 struct IOService {};
 struct IORegistryEntry {};
@@ -40,7 +43,15 @@ OSDictionary *kpi_IOBSDNameMatching(const char *name, OSDictionary *) {
 IOService *kpi_IOService_copyMatchingService(OSDictionary *) {
     return g_media_there ? &g_media : nullptr;
 }
+OSString g_disk_name;
+OSObject *kpi_OSMetaClassBase_metaCast(OSObject *object, const char *) {
+    return object;
+}
+const char *kpi_OSString_getCStringNoCopy(OSObject *name) {
+    return static_cast<OSString *>(name)->text;
+}
 OSObject *kpi_IORegistryEntry_copyProperty(const void *media, const char *key) {
+    if (!std::strcmp(key, "BSD Name")) return g_disk_name.text ? &g_disk_name : nullptr;
     CHECK(media == &g_media && !std::strcmp(key, "Open"));
     return g_open;
 }
@@ -90,12 +101,15 @@ int main() {
     const auto change = [&] { ++bank[40]; };
 
     const auto named = [](const char *disk, uint32_t partition) {
-        std::snprintf(g.whole_name, sizeof(g.whole_name), "%s", disk);
+        static const IORegistryEntry whole;
+        g_disk_name.text = disk;
+        name_disk(&whole);
         name_partition(partition);
         return std::string(g.boot_name);
     };
     CHECK(named("disk0", 1u) == "disk0s1");
     CHECK(named("disk12", 128u) == "disk12s128");
+    CHECK(named(nullptr, 1u) == "s1"); /* no name: no such partition, so nothing is written */
     CHECK(named("disk3", 10u) == "disk3s10");
 
     save(bank, sizeof(bank)); /* no store */

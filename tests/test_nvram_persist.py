@@ -25,6 +25,7 @@ class TestNvramPersist(unittest.TestCase):
             raise unittest.SkipTest("no host C++ compiler")
         source = (KEXT / "nvram_persist.cpp").read_text()
         code = cut(source, "struct Persist {", "\n};\n") + "Persist g{};\n" + "".join(cut(source, f) for f in [
+            "void name_disk(",
             "void name_partition(",
             "bool boot_partition_in_use(",
             "void save(const uint8_t *bank, uint32_t bytes, bool last)",
