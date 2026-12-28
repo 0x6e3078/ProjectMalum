@@ -22,6 +22,8 @@ No virtual machine. No remote desktop. No Linux underneath.</p>
 
 The Pi built the app. It's running the iPhone Simulator, too.
 
+**[Watch the film](https://youtu.be/lDtjLkdpAQc)** (45 seconds). The computers in it are 3D, the screens were recorded on a Pi 5.
+
 ## It shouldn't work
 
 macOS expects Apple's chips at every level. The Pi has none of them.
