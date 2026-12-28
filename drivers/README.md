@@ -3,6 +3,9 @@
 IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestanding C++20
 (`-ffreestanding -nostdlib -Wall -Wextra -Werror`) and inject them into the macOS 27.2.1 XNU kernelcache.
 
+The code that any board can use is in `core/kext/`, a chip's drivers are in a folder here, and what only the Pi 5 has is in
+`boards/raspberry-pi-5/kext/` ([docs/BOARDS.md](../docs/BOARDS.md)). The tables name files without their folder.
+
 ## Drivers
 
 | File | What it does |

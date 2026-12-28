@@ -121,14 +121,16 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 
 ---
 
-## 5. Repository Layout ([`malum-xlate/`](../core/kernel/README.md))
+## 5. Repository Layout
+[BOARDS.md](BOARDS.md) explains the folders. The files of [`core/kernel/`](../core/kernel/README.md) and `boards/raspberry-pi-5/boot/`, and the big parts next to them:
+
 - `probe_macos27_ipsw.py` — Range-downloads kernelcaches, DeviceTrees, Restore Ramdisk & TrustCache from Apple's official CDN.
 - `malum_audit.py` — Automated ISA/PAC/SPTM/sysreg census across `vma2`, `mac13g`, `mac17p`, `mac18g`.
 - `malum_xlate.py` — Static 1-to-1 `arm64e` → ARMv8.2-A kernelcache rewriter (538,696 insns in 1.5s) + `corecrypto`/`FairPlay` init fixes.
 - `malum_el1_shim.c` & `inject_el1_shim.py` — 5.1 KiB Universal Pure-EL1 `(e)` + GICv2/GICv3 shim (Tier 1 page-once 1:1 rewriter, Tier 3 `LDRAA`/`LDAPUR`/`STLUR`/`SHA3`/`JSCVT` emulator, and all 5 `AppleARMGICv2` fixes; zero Stage-2).
 - `malum_el2.S` & `malum_el2.c` — 9.8 KB 4-core SMP EL2 boot stub (`HCR_EL2.VM = 0`, GICv2/GICv3 auto-detect, `-DTARGET_PI5` for RP1 PL011 `0x1c00030000` + BCM2712 Aff1 `target << 8` PSCI).
 - `malum_pack.py` — Bare-metal Raspberry Pi 5 (`BCM2712`) netboot packer (`kernel_2712.img`, 64-byte `ARM\x64` header, VideoCore HDMI framebuffer mailbox query, BCM2712 `54 MHz` timer, `pl031-rtc` → `SYS_TIMER 0x10_7c00_3000`, full 4-core SMP & 7 GiB RAM).
-- `malum-kext/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
+- `core/kext/` and `drivers/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
 - `drivers/v3d71/air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
 - `boot_vma2_qemu.py` & `boot_vma2_pcie.py` — Reproducible QEMU `-cpu cortex-a76` boot & test harnesses (supports both default GICv3 and `--gicv2` Pi 5 GIC-400 mode).
 
@@ -191,7 +193,7 @@ Verified directly against stock Apple macOS 27.2.1 `System/Library/PrivateFramew
 
 ## Milestone 9 — Clean-Room C++20 Raspberry Pi 5 (`BCM2712`) Native Driver Suite (`malum-kext`) Verified Live on Bare-Metal Silicon
 
-We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext/`) that auto-resolves 391 macOS 27.2.1 KPIs and 196 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` cipher space (`256 KiB RO @ 0xfffffe0008d00000`, `188 KiB RX2 @ 0xfffffe0008d40000`, `444 KiB RX @ 0xfffffe0008d88000`, `24 KiB RW @ 0xfffffe000ad1e000`, leaving `com.apple.filesystems.udf` untouched), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `malum_pi5=1` is passed):
+We built a modular, zero-warning (`-std=c++20 -O2 -Wall -Wextra -Werror`) freestanding C++20 kernel driver suite (`malum-kext`) that auto-resolves 391 macOS 27.2.1 KPIs and 196 IOKit vtable slots directly from `vma2_arm64.img` (`gen_vma2_kpi.py`), injects cleanly into dead `FairPlayIOKit` cipher space (`256 KiB RO @ 0xfffffe0008d00000`, `188 KiB RX2 @ 0xfffffe0008d40000`, `444 KiB RX @ 0xfffffe0008d88000`, `24 KiB RW @ 0xfffffe000ad1e000`, leaving `com.apple.filesystems.udf` untouched), and initializes right before `_IOFindBSDRoot` (no-op on QEMU/non-Pi5 unless `malum_pi5=1` is passed):
 
 - **Darwin ARM64 Variadic Trampoline (`malum::klog`):** Marshals ELF-compiled C++20 variadic arguments onto the stack (`[sp + 0..]`) to match Darwin ARM64 PCS `_IOLog`.
 - **VideoCore Property Mailbox (`vc_mailbox.{hpp,cpp}`):** Live BCM2712 silicon verified (`rev=0xd04170`, `temp=33.9 C`, `ARM=2700/2700 MHz`, `V3D=1000/1000 MHz`, `CORE=910/910 MHz`) plus automatic thermal protection watchdog (`82 C` step-down / `72 C` restore).

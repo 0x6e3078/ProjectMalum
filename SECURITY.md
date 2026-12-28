@@ -5,7 +5,7 @@ It's an experimental research project, and it isn't hardened for multi-user or h
 
 Known gaps:
 
-1. arm64e to ARMv8.2-A translation (`malum-xlate/`). The Cortex-A76 doesn't have ARMv8.3-A pointer authentication (`FEAT_PAuth`).
+1. arm64e to ARMv8.2-A translation (`core/kernel/`). The Cortex-A76 doesn't have ARMv8.3-A pointer authentication (`FEAT_PAuth`).
    Static and runtime translation strips the PAC instructions (`PAC*`/`AUT*`/`XPAC*`) and bypasses the
    corecrypto FIPS `__TEXT_EXEC` hash check, which depends on unmodified arm64e opcodes. It's there for
    compatibility and gives you no cryptographic pointer integrity.

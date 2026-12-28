@@ -6,12 +6,15 @@ Everyone, people and automated agents alike, follows [`AGENTS.md`](AGENTS.md).
 
 | Path | What it is | How it's checked |
 |---|---|---|
-| `malum-kext/` | BCM2712 + RP1 kernel drivers, C++20 | Freestanding AArch64 C++20 `-Werror` compile, then a boot test on a physical Pi 5 |
-| `malum-xlate/` | EL2 stub, EL1 translation, image packing | AArch64 `-Werror` EL2 build and the opcode translation unit tests |
+| `core/kext/`, `drivers/`, `boards/raspberry-pi-5/kext/` | `malum-kext`: the kernel drivers, C++20 | Freestanding AArch64 C++20 `-Werror` compile, then a boot test on a physical Pi 5 |
+| `core/kernel/`, `boards/raspberry-pi-5/boot/` | `malum-xlate`: EL2 stub, EL1 translation, image packing | AArch64 `-Werror` EL2 build and the opcode translation unit tests |
 | `drivers/v3d71/metal/` | VideoCore VII `MTLDevice` / Vulkan backend | Host/board build, GPU telemetry, and looking at what's on screen |
 | `drivers/v3d71/air2v3d/` | LLVM AIR -> Mesa NIR -> V3D 7.1.7 compiler | CMake Debug/Release build and the always-on test suite (`ctest`) |
 | `malum-bmc/` | RP2040 BMC harness and netboot tools | Python syntax/unit checks, plus explicit target safety checks |
 | `arm64/`, `tools/`, `patches/`, `docs/archive/` | Old research and archived bring-up logs | Kept for reference, not built |
+
+[docs/BOARDS.md](docs/BOARDS.md) says which code belongs where, how a new board starts, and where the files of an older
+branch went.
 
 ## Checks
 
@@ -36,7 +39,9 @@ What it runs, in order:
    opcode translation, `malum-kext` KPI generation and build portability.
 6. The EL2 stub cross-compile (`aarch64-linux-gnu-gcc -Os -Wall -Wextra -Werror`), checking that the binary
    fits the stage-0 slot and has no RWX segments.
-7. A freestanding C++20 cross-compile of `malum-kext` against synthetic KPI stubs, so every driver has to build
+7. `scripts/check_boards.py`, the rules for boards: core names no board or chip, each board uses only its own drivers,
+   and a change for another board leaves the Pi's drivers as they are.
+   Then a freestanding C++20 cross-compile of `malum-kext` against synthetic KPI stubs, so every driver has to build
    without Apple inputs: `clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror`.
 8. `malum-air2v3d` CTest, only when `MESA_BUILD_DIR` points at a built Mesa tree.
 

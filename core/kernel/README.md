@@ -6,6 +6,9 @@ bare-metal at EL1 on the Pi 5's Cortex-A76 cores (ARMv8.2-A, `BCM2712`). Stage-2
 
 ## Files
 
+`malum-xlate` is in two folders: this one, and `boards/raspberry-pi-5/boot/` for what only the Pi 5 needs. No
+file name is used twice. The installer's scripts are in `core/installer/` and `boards/raspberry-pi-5/installer/`.
+
 | File | What it does |
 |---|---|
 | `malum_xlate.py` | The translator. Neutralizes Apple's PAC, APRR, SPRR, GXF and AIC instructions and maps the `vma2` kernel's assumptions onto plain ARMv8.2-A EL1. |
@@ -358,9 +361,9 @@ insncheck runs with the default FPCR. `insncheck/fpcheck.c` goes further for FEA
 
 ```bash
 # On an Apple Silicon Mac:
-clang -O2 -I malum-xlate core/kernel/insncheck/fpcheck.c core/kernel/insncheck/fprun.s -o build/work/fpcheck
+clang -O2 -I core/kernel core/kernel/insncheck/fpcheck.c core/kernel/insncheck/fprun.s -o build/work/fpcheck
 build/work/fpcheck            # prints PASS, or the first mismatches and a count per form
-clang -O2 -DMALUM_FP_AT_EL0 -I malum-xlate core/kernel/insncheck/fcmacheck.c core/kernel/fcma_fp.S -o build/work/fcmacheck
+clang -O2 -DMALUM_FP_AT_EL0 -I core/kernel core/kernel/insncheck/fcmacheck.c core/kernel/fcma_fp.S -o build/work/fcmacheck
 build/work/fcmacheck          # the same
 clang -O2 core/kernel/insncheck/trapbench.c core/kernel/insncheck/tbrun.s -o build/work/trapbench
 # Copy build/work/trapbench to the system under test and run it there with the trap census off.
@@ -375,5 +378,5 @@ clang -O2 core/kernel/insncheck/trapbench.c core/kernel/insncheck/tbrun.s -o bui
   `malum_el2.c` flushes the PL011 UART, then forwards the call to the Pi 5 firmware with `SMC #0`.
 - No Apple binaries are distributed. Every script works on a legally obtained macOS 27.2.1 IPSW / `vma2`
   kernelcache that you supply.
-- Together with [`malum-kext`](../../malum-kext/), every kernel hook is resolved from the target kernelcache's
+- Together with [`malum-kext`](../../drivers/README.md), every kernel hook is resolved from the target kernelcache's
   symbols and Mach-O layout.

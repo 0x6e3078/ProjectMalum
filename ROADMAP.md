@@ -94,4 +94,4 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 ## P3: beyond the Raspberry Pi 5
 
 - Generalize `malum-xlate` and `malum-kext` across other ARMv8.2+ SBCs and non-Apple ARM64 laptops (RK3588,
-  Snapdragon X / Oryon, NVIDIA Orin, Radxa / Orange Pi) with board-support manifests.
+  Snapdragon X / Oryon, NVIDIA Orin, Radxa / Orange Pi). [docs/BOARDS.md](docs/BOARDS.md) says how a port starts.

@@ -63,7 +63,7 @@ Tracked explicitly per `AGENTS.md §4` and `§2`:
 
 ### Completed in Stage 1 & Milestone B v2
 - **Resolved — `IOAccelV3DUserClient` BO ownership, isolation, and 64-bit job validation (`drivers/v3d71/malum_v3d_service.cpp`, `v3d71_hw.cpp`):** Enforced per-client BO ownership, protected kernel OOM/framebuffer BOs from userspace free/use, freed client BOs on close, reset V3D SMS after failed/timed-out jobs, enforced 64-bit overflow-safe VA span validation and strict sync handle/count checks, and stopped leaking raw `fb.phys_addr` in `GET_FB_INFO`.
-- **Resolved — EL1 shim page-table validation, corecrypto translation, and EL2 PSCI forwarding (`malum-xlate/`):** Added `AT S1E0R/W` translation checks before emulated user loads/stores, fixed `FJCVTZS` and GICv2 spurious IRQ handling, translated 11 previously missed corecrypto instructions, and forwarded PSCI `SYSTEM_OFF`/`SYSTEM_RESET` to firmware.
+- **Resolved — EL1 shim page-table validation, corecrypto translation, and EL2 PSCI forwarding (`malum-xlate`):** Added `AT S1E0R/W` translation checks before emulated user loads/stores, fixed `FJCVTZS` and GICv2 spurious IRQ handling, translated 11 previously missed corecrypto instructions, and forwarded PSCI `SYSTEM_OFF`/`SYSTEM_RESET` to firmware.
 - **Resolved — Display teardown, `IOSurface` bounds, Clock bounds, Ethernet TX lock, and SD flasher safety:** Safe `IOLockFree` teardown and 64-bit `IOSurface` overflow checks in `display_bcm2712.cpp`; 64-bit clock clamping and thermal protection in `clock_bcm2712.cpp` (since removed); TX bounce lock in `eth_rp1_macb.cpp`; mandatory full-card `BLKZEROOUT` in `pi5_flash_apfs_to_sd.py`.
 
 ### Remaining Backlog

@@ -81,7 +81,7 @@ that. On a kernel without it, or with `malum_nvram=0`, the daemon aborts on ever
 
 ## Usage
 
-Copy the repo's `scripts/` and `malum-xlate/` (or pass `--source <path to build_nvme_image.py>`) to the Pi, then:
+Copy the repo's `scripts/` and `boards/` (or pass `--source <path to build_nvme_image.py>`) to the Pi, then:
 
 ```sh
 ./scripts/malum-quiet.sh --list            # labels, domain, and which plist declares each

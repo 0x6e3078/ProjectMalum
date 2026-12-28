@@ -70,9 +70,9 @@ Jeff Geerling. It is a test input and is not part of any Malum binary.
 
 ## Pectin installer
 
-The guided installer (`malum-install`, `boards/raspberry-pi-5/installer/malum_install.py`, `install_drive.py`,
-`install_media.py`, `apfs_xart.py`, `macos_account.py`, `boards/raspberry-pi-5/config/cmdline.txt` and parts of
-`build_nvme_image.py`) follows Pectin's drive preparation tools at
+The guided installer (`malum-install`; `malum_install.py`, `install_media.py` and parts of
+`build_nvme_image.py` in `boards/raspberry-pi-5/installer/`; `boards/raspberry-pi-5/config/cmdline.txt`; and
+`install_drive.py`, `apfs_xart.py` and `macos_account.py` in `core/installer/`) follows Pectin's drive preparation tools at
 [Pectin 093ac1c](https://github.com/Cosmo/pectin/tree/093ac1ca17d12e8eb33db763c7900bfa6a80cdea)
 through efaf062, copyright 2026 pectin
 contributors under the [MIT license](licenses/pectin.txt), used with permission. The pinned

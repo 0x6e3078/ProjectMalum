@@ -35,13 +35,17 @@ Before editing, inspect the relevant implementation, callers, ABI contracts, tes
 
 ## 4. Subsystem contracts
 
-### `malum-xlate/` — translation and boot
+### `core/` and `boards/` — what goes where
+- Follow the rules in [docs/BOARDS.md](docs/BOARDS.md). Core code names no board or chip, a driver belongs to a chip, and a board is built only from core, the drivers on its list and its own folder. `scripts/check_boards.py` checks this.
+- A change for another board must leave the Raspberry Pi 5's kernel as it is. Propose a change to shared code separately; it needs the full test on a Pi.
+
+### `core/kernel/` and `boards/*/boot/` — translation and boot
 - Declare the supported OS build, kernel target, CPU ISA, endianness and assumptions about page size and layout. Validate input identity, structure, bounds, alignment and expected original bytes before applying binary patches. Reject unexpected layouts or partial patch sets; make output atomic and preserve the original input.
 - For each instruction rewrite, document architectural semantics, register and flag effects, ordering, exceptions and security differences. Distinguish architectural compatibility substitutions from semantic equivalence. Do not describe stripping pointer authentication or bypassing an integrity check as preserving the original security property.
 - Add positive and negative opcode tests, boundary and malformed-input tests, and where possible differential checks against a reference decoder or emulator. Record any remaining unsupported instructions or behavior.
 - Treat security-sensitive boot changes as separately reviewable and disclose their consequences. Do not silently widen a bypass or claim production security on the basis of a successful boot.
 
-### `malum-kext/` — kernel, storage, GPU and hardware
+### `core/kext/` and `drivers/` — kernel, storage, GPU and hardware
 - Verify register maps, offsets, access widths, bit definitions, DMA addresses, clocks and timing against reliable documentation or reproducible hardware measurements. Identify assumptions that are specific to BCM2712 or an OS build.
 - Document lock ownership/order, interrupt context, lifetime and reference-count contracts, MMIO barriers, cache coherency, DMA synchronization and timeout/recovery behavior. Do not substitute `volatile` for synchronization. Use bounded waits and ensure error paths release resources.
 - Treat IOKit user-client calls, GPU command lists, buffer handles, `IOSurface` imports, external memory and all submitted offsets as untrusted input. Validate caller authorization, per-client resource ownership, mapping permissions, lengths, integer overflow, hardware-accessible ranges and resource limits. Reject unauthorized and stale handles. Ensure teardown releases resources safely and handles in-flight work.
