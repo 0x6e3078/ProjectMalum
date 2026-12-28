@@ -35,6 +35,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board_file  # noqa: E402
 import clang_tools  # noqa: E402
 import elflink  # noqa: E402
 
@@ -71,173 +73,19 @@ def empty_addon_slot() -> bytes:
     return struct.pack("<16sII", b"PI5 ADDON SLOT 1", ADDON_SLOT_BYTES, 0).ljust(ADDON_SLOT_BYTES, b"\0")
 
 
-SOURCES = [
-    "boot_device.cpp",
-    "vc_mailbox.cpp",
-    "hdmi_ddc.cpp",
-    "fan_pi5.cpp",
-    "cpu_report.cpp",
-    "sysinfo_pi5.cpp",
-    "status_bcm2712.cpp",
-    "led_bcm2712.cpp",
-    "rtc_bcm2712.cpp",
-    "nvram_controller.cpp",
-    "nvram_persist.cpp",
-    "nvram_store.cpp",
-    "apple_block_raw.cpp",
-    "sdhci_bcm2712.cpp",
-    "pcie_bcm2712.cpp",
-    "nvme_bcm2712.cpp",
-    "nvme_smart_uc.cpp",
-    "v3d71_hw.cpp",
-    "malum_v3d_service.cpp",
-    "display_bcm2712.cpp",
-    "hdmi_kms_bcm2712.cpp",
-    "display_edid.cpp",
-    "eth_registry.cpp",
-    "eth_rp1_macb.cpp",
-    "netdisk.cpp",
-    "usb_storage_rp1.cpp",
-    "xhci_rp1.cpp",
-    "sdio_bcm2712.cpp",
-    "wifi_bcm43455.cpp",
-    "bluetooth_cyw43455.cpp",
-    "wifi_sdio_bcm2712.cpp",
-    "wifi_sdio_dat1.cpp",
-    "cyw43455_firmware.cpp",
-    "cyw43455_link.cpp",
-    "wifi_native_wcl_scan.cpp",
-    "wifi_native_scan_worker.cpp",
-    "wifi_native_scan_events.cpp",
-    "wifi_native_wcl_kernel.cpp",
-    "wifi_native_wcl_join.cpp",
-    "wifi_native_join_worker.cpp",
-    "wifi_native_skywalk.cpp",
-    "wifi_native_skywalk_radio.cpp",
-    "wifi_native_wpa2.cpp",
-    "wifi_native_sae.cpp",
-    "wifi_native_sae_join.cpp",
-    "wifi_native_registry.cpp",
-    "wifi_native_boot.cpp",
-    "radio_pins.cpp",
-    "wifi_native.cpp",
-    "pwrbtn_bcm2712.cpp",
-    "smc_pi5.cpp",
-    "hdmi_audio_hw.cpp",
-    "hdmi_audio_engine.cpp",
-    "apple_usb.cpp",
-    "rp1_bus.cpp",
-    "rp1_msi.cpp",
-    "serial_pl011.cpp",
-    "header_rp1.cpp",
-    "osmetaclass_lock.cpp",
-    "shutdown_pi5.cpp",
-    "pcie2_diag_log.cpp",
-    "freeze_probe.cpp",
-    "trap_census.cpp",
-    "malum_pi5_entry.cpp",
-]
+DEFAULT_BOARD = "raspberry-pi-5"
 
-# Per-file optimisation policy (all units also pass -fno-unroll-loops):
-# - -O2 for hot-path block I/O, Ethernet, xHCI, and SDHCI.
-# - -Oz for cold, init-only, and opt-in modules.
-# - -Os for the remaining active drivers (GPU, display).
-SPEED_OPT_SOURCES: frozenset[str] = frozenset({
-    "sdhci_bcm2712.cpp",
-    "nvme_bcm2712.cpp",
-    "eth_rp1_macb.cpp",
-    "usb_storage_rp1.cpp",
-    "xhci_rp1.cpp",
-    "apple_usb.cpp",
-})
 
-COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
-    "vc_mailbox.cpp",
-    "hdmi_ddc.cpp",
-    "fan_pi5.cpp",
-    "sdio_bcm2712.cpp",  # these two: malum_wifi=legacy only
-    "wifi_bcm43455.cpp",
-    "boot_device.cpp",
-    "shutdown_pi5.cpp",
-    "cpu_report.cpp",
-    "sysinfo_pi5.cpp",
-    "status_bcm2712.cpp",
-    "led_bcm2712.cpp",
-    "rtc_bcm2712.cpp",
-    "nvram_controller.cpp",
-    "nvram_persist.cpp",
-    "nvram_store.cpp",
-    "apple_block_raw.cpp",
-    "pcie_bcm2712.cpp",
-    "nvme_smart_uc.cpp",
-    "bluetooth_cyw43455.cpp",
-    "wifi_sdio_bcm2712.cpp",
-    "wifi_sdio_dat1.cpp",
-    "cyw43455_firmware.cpp",
-    "cyw43455_link.cpp",
-    "wifi_native_wcl_scan.cpp",
-    "wifi_native_scan_worker.cpp",
-    "wifi_native_scan_events.cpp",
-    "wifi_native_wcl_kernel.cpp",
-    "wifi_native_wcl_join.cpp",
-    "wifi_native_join_worker.cpp",
-    "wifi_native_skywalk.cpp",
-    "wifi_native_skywalk_radio.cpp",
-    "wifi_native_wpa2.cpp",
-    "wifi_native_sae.cpp",
-    "wifi_native_sae_join.cpp",
-    "wifi_native_registry.cpp",
-    "wifi_native_boot.cpp",
-    "radio_pins.cpp",
-    "wifi_native.cpp",
-    "pwrbtn_bcm2712.cpp",
-    "smc_pi5.cpp",
-    "hdmi_audio_hw.cpp",
-    "hdmi_audio_engine.cpp",
-    "rp1_bus.cpp",
-    "rp1_msi.cpp",
-    "serial_pl011.cpp",
-    "header_rp1.cpp",
-    "pcie2_diag_log.cpp",
-    "freeze_probe.cpp",
-    "trap_census.cpp",
-    "malum_pi5_entry.cpp",
-    "eth_registry.cpp",
-    "netdisk.cpp",
-    "display_edid.cpp",
-    "hdmi_kms_bcm2712.cpp",
-})
+def use_board(board: board_file.Board) -> None:
+    """Build this board's files from now on."""
+    global BOARD, SOURCES, SPEED_OPT_SOURCES, COMPACT_OPT_SOURCES, FAR_TEXT_SOURCES, FAR_BSS_SOURCES
+    BOARD = board
+    SOURCES = board.sources
+    SPEED_OPT_SOURCES, COMPACT_OPT_SOURCES = frozenset(board.fast), frozenset(board.small)
+    FAR_TEXT_SOURCES, FAR_BSS_SOURCES = board.far_text, board.far_bss
 
-# Code linked into RX2 instead of RX. Not for files with .text.malum_hooks or the trap census: the EL1 shim and
-# apple_usb_patches.py only accept addresses in RX.
-FAR_TEXT_SOURCES: tuple[str, ...] = (
-    "sdio_bcm2712.cpp",
-    "wifi_bcm43455.cpp",
-    "bluetooth_cyw43455.cpp",
-    "wifi_sdio_bcm2712.cpp",
-    "wifi_sdio_dat1.cpp",
-    "cyw43455_firmware.cpp",
-    "cyw43455_link.cpp",
-    "wifi_native_wcl_scan.cpp",
-    "wifi_native_scan_worker.cpp",
-    "wifi_native_scan_events.cpp",
-    "wifi_native_wcl_kernel.cpp",
-    "wifi_native_wcl_join.cpp",
-    "wifi_native_join_worker.cpp",
-    "wifi_native_skywalk.cpp",
-    "wifi_native_skywalk_radio.cpp",
-    "wifi_native_wpa2.cpp",
-    "wifi_native_registry.cpp",
-    "wifi_native_boot.cpp",
-    "wifi_native.cpp",
-)
 
-# Zero-initialised data linked into RW2 instead of RW: the three largest users. Initialised data stays in RW.
-FAR_BSS_SOURCES: tuple[str, ...] = (
-    "display_bcm2712.cpp",
-    "sdhci_bcm2712.cpp",
-    "v3d71_hw.cpp",
-)
+use_board(board_file.find(DEFAULT_BOARD))
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
 REGIONS: tuple[tuple[str, int, int, str, str | None], ...] = (
@@ -643,6 +491,9 @@ def main() -> None:
     ap.add_argument("--brk-test-ro", action="store_true",
                     help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
                          "to prove the RO slot is dead on hardware")
+    ap.add_argument("--board", default=DEFAULT_BOARD, help="a folder in boards/")
+    ap.add_argument("--experimental", action="store_true",
+                    help="allow a board from boards/experimental/, which may not start at all")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="compilers to run at once")
     args = ap.parse_args()
 
@@ -652,6 +503,7 @@ def main() -> None:
             "and cannot patch or emit deployable hardware images."
         )
 
+    use_board(board_file.find(args.board, args.experimental))
     unknown_opt = sorted((SPEED_OPT_SOURCES | COMPACT_OPT_SOURCES) - set(SOURCES))
     if unknown_opt:
         raise SystemExit(f"ERROR: optimisation sets contain unknown files: {unknown_opt}")
@@ -707,7 +559,7 @@ def main() -> None:
         "-Wall",
         "-Wextra",
         "-Werror",
-        f"-I{here}",
+        *(f"-I{folder}" for folder in BOARD.folders),
         f"-I{build}",
     ]
     if os.environ.get("MALUM_BT_TEST") == "1":  # Bluetooth UART self-test at start-up, for test images
@@ -715,7 +567,7 @@ def main() -> None:
     commands = []
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        commands.append([*cflags, opt_flag_for_source(src_name), "-c", str(here / src_name), "-o", str(obj)])
+        commands.append([*cflags, opt_flag_for_source(src_name), "-c", str(BOARD.path(src_name)), "-o", str(obj)])
         objs.append(obj)
     compile_all(commands, args.jobs)
 

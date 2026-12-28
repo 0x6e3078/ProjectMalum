@@ -87,8 +87,8 @@ class TestPcie2Diag(unittest.TestCase):
     def test_entry_calls_diag_and_build_lists_it(self) -> None:
         entry = (KEXT / "malum_pi5_entry.cpp").read_text(encoding="utf-8")
         self.assertEqual(entry.count("pcie2diag::log_state("), 2)
-        build = (KEXT / "build_malum_kext.py").read_text(encoding="utf-8")
-        self.assertEqual(build.count('"pcie2_diag_log.cpp"'), 2)
+        board = (KEXT.parent / "boards/raspberry-pi-5/board.toml").read_text(encoding="utf-8")
+        self.assertEqual(board.count('"pcie2_diag_log.cpp"'), 2)
 
 
 def _make_case(name: str):
