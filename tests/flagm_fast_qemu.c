@@ -4,7 +4,7 @@
  *
  * Each case runs one instruction at EL0, followed by SVC #0, with random x0..x30, NZCV, q0..q31, FPSR and
  * FPCR (rounding mode, FZ), and checks that the state at the SVC equals the C shim's emulation of the
- * instruction on XNU's saved context (malum-xlate/el0_translate.h: fp_fast_emulate, then flagm_emulate;
+ * instruction on XNU's saved context (core/kernel/el0_translate.h: fp_fast_emulate, then flagm_emulate;
  * themselves checked against the Arm pseudocode by tests/test_flagm_emulate.c and against an M1 by
  * insncheck/fpcheck.c): every general and FP register, NZCV, FPSR, and the PC past the instruction. It also
  * checks which path took the trap: the fast path when the ABI word, the thread, CPACR_EL1 and the kept table

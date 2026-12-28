@@ -6,9 +6,12 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
-sys.path[:0] = [str(XLATE), str(TESTS)]
+XLATE = source_tree.XLATE
+sys.path[:0] = [str(TESTS)]
 import build_rosetta_hook  # noqa: E402
 import rosetta_nep_patch as rp  # noqa: E402
 from test_rosetta_nep_patch import build_macho  # noqa: E402
@@ -21,7 +24,7 @@ class TestHook(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe, patched = Path(td) / "test_rosetta_hook", Path(td) / "patched"
             subprocess.run(["aarch64-linux-gnu-gcc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-static",
-                            "-I", str(XLATE), "-o", str(exe), str(TESTS / "test_rosetta_hook.c")], check=True)
+                            *XLATE.includes, "-o", str(exe), str(TESTS / "test_rosetta_hook.c")], check=True)
             data, _, emitter, cave = rp.patch_bytes(build_macho())
             hook = rp.cave_bytes(cave, emitter, words)
             patched.write_bytes(data[:cave] + hook + data[cave + len(hook) :])

@@ -1,4 +1,4 @@
-"""EL2's interrupt modes (malum-xlate/malum_el2.c) on QEMU: native delivery, malum_native_irq=0, and the automatic
+"""EL2's interrupt modes (boards/raspberry-pi-5/boot/malum_el2.c) on QEMU: native delivery, malum_native_irq=0, and the automatic
 fallback when a pending interrupt does not reach the core.
 
 QEMU's GIC always raises nIRQ, so the broken-delivery case builds EL2 with ISR_EL1 reads that return 0: the state
@@ -12,8 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
+XLATE = source_tree.XLATE
 CC = "aarch64-linux-gnu-gcc"
 QEMU = "qemu-system-aarch64"
 
@@ -56,7 +58,7 @@ class TestEl2Interrupts(unittest.TestCase):
             objects = []
             for i, (src, defines) in enumerate(jobs):
                 objects.append(str(tmp / (f"malum_el2_{i}.o" if i < 2 else "payload.o")))
-                subprocess.run([CC, *CFLAGS, *defines, "-I", str(XLATE), "-c", str(src), "-o", objects[-1]], check=True)
+                subprocess.run([CC, *CFLAGS, *defines, *XLATE.includes, "-c", str(src), "-o", objects[-1]], check=True)
             elf = tmp / "el2_irq.elf"
             subprocess.run([CC, "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments",
                             f"-Wl,-T,{tmp / 'link.ld'}", *objects, "-o", str(elf)], check=True)

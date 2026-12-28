@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ensure_rosetta_aot_supplement (malum-xlate/inject_el1_shim.py) on a synthetic kernelcache."""
+"""ensure_rosetta_aot_supplement (core/kernel/inject_el1_shim.py) on a synthetic kernelcache."""
 from __future__ import annotations
 
 import struct
@@ -7,7 +7,8 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import inject_el1_shim as ij  # noqa: E402
 

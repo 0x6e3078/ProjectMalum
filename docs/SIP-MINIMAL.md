@@ -4,16 +4,16 @@ Project Malum currently boots macOS 27.2.1 (`26B131`) with `csr_active_config = 
 
 ## 1. Where Malum Sets `csr_active_config`
 
-Malum does **not** set `csr-active-config` via the Apple DeviceTree (`/chosen/asmb/lp-sip0` is absent in Malum's DeviceTree), XNU `boot-args`, or CHRP NVRAM (`malum-xlate/nvram.py` emits an empty bank).
+Malum does **not** set `csr-active-config` via the Apple DeviceTree (`/chosen/asmb/lp-sip0` is absent in Malum's DeviceTree), XNU `boot-args`, or CHRP NVRAM (`core/kernel/nvram.py` emits an empty bank).
 
-Instead, `csr_active_config` is patched directly into the translated `vma2` (`26B131`) kernelcache in **`malum-xlate/inject_el1_shim.py`** via `patch_csr_config()` (called from `one_time_patches()` on fresh injection, and optionally on `--reinject` when `--csr-config` is supplied):
+Instead, `csr_active_config` is patched directly into the translated `vma2` (`26B131`) kernelcache in **`core/kernel/inject_el1_shim.py`** via `patch_csr_config()` (called from `one_time_patches()` on fresh injection, and optionally on `--reinject` when `--csr-config` is supplied):
 
 | Site | Kernelcache VA (`26B131`) | Original | Patched | Purpose |
 |---|---|---|---|---|
 | `csr_active_config` global | `0xFFFFFE000794A3F8` (`CSR_ACTIVE_CONFIG_VA`) | `0x00000000` | `<csr_config>` (default `0x1FF7`) | Sets the active `csr_config_t` bitmask read by `csr_check()` |
 | `csr_bootstrap` zero-store | `0xFFFFFE000A84A814` (`CSR_BOOTSTRAP_ZERO_VA`) | `0xB903FA9F` (`str wzr, [x20, #0x3f8]`) | `0xD503201F` (`nop`) | Prevents `csr_bootstrap` from clearing `csr_active_config` when `/chosen/asmb/lp-sip0` is absent (PR #12) |
 
-Related APFS root-authentication patches live immediately after `patch_csr_config()` in `one_time_patches()` (`malum-xlate/inject_el1_shim.py`):
+Related APFS root-authentication patches live immediately after `patch_csr_config()` in `one_time_patches()` (`core/kernel/inject_el1_shim.py`):
 - `0xFFFFFE0009BCC3EC`: `_is_root_hash_authentication_required` -> `mov w0, #0; ret`
 - `0xFFFFFE0009BD431C`: `_apfs_vfsop_mount` sealed-snapshot lookup branch -> `nop`
 
@@ -41,25 +41,25 @@ Note: Older documentation (`README.md`, `docs/MACOS-27-PI5-PORTING-GUIDE.md`) pr
 
 ## 3. Host-Side Tooling (`inject_el1_shim.py --csr-config`)
 
-`malum-xlate/inject_el1_shim.py` accepts `--csr-config` on both fresh injection and `--reinject`:
+`core/kernel/inject_el1_shim.py` accepts `--csr-config` on both fresh injection and `--reinject`:
 
 ```bash
 # Fresh inject with the current baseline (0x1ff7)
-python3 malum-xlate/inject_el1_shim.py
+python3 core/kernel/inject_el1_shim.py
 
 # Fast bisect on an already-injected kernelcache using a per-run copy
-python3 malum-xlate/inject_el1_shim.py --reinject \
+python3 core/kernel/inject_el1_shim.py --reinject \
     --kc-in build/work/vma2_arm64_e.img \
     --kc-out build/work/vma2_arm64_e.csr_0x802.img \
     --csr-config minimal
 
 # Explicit hex mask or comma-separated flag names
-python3 malum-xlate/inject_el1_shim.py --reinject \
+python3 core/kernel/inject_el1_shim.py --reinject \
     --kc-in build/work/vma2_arm64_e.img \
     --kc-out build/work/vma2_arm64_e.csr_0x0.img \
     --csr-config strict
 
-python3 malum-xlate/inject_el1_shim.py --reinject \
+python3 core/kernel/inject_el1_shim.py --reinject \
     --kc-in build/work/vma2_arm64_e.img \
     --kc-out build/work/vma2_arm64_e.csr_custom.img \
     --csr-config unrestricted_fs,unauthenticated_root
@@ -81,4 +81,4 @@ Never modify the TFTP baseline `config.txt` or overwrite the baseline kernelcach
    - Test `0x0002` (`unrestricted_fs` only) and `0x0800` (`unauthenticated_root` only) to prove whether each bit is individually necessary.
    - If `0x0802` fails any check above, binary-search the remaining 10 bits (`0x17f5`) to identify the exact required bit(s) and document the failing subsystem/log line for each retained bit.
 4. **Final Part 1 soak**:
-   - Once the smallest working mask is proven, update `CSR_BASELINE` in `malum-xlate/inject_el1_shim.py` and run the full Part 1 bench (desktop boot, 0 panics, 10-minute soak, 0 mailbox timeouts, 0 thermal events, clocks 3100/1200, SD & Ethernet within 5% of baseline, USB keyboard/mouse enumeration, 60 fps display).
+   - Once the smallest working mask is proven, update `CSR_BASELINE` in `core/kernel/inject_el1_shim.py` and run the full Part 1 bench (desktop boot, 0 panics, 10-minute soak, 0 mailbox timeouts, 0 thermal events, clocks 3100/1200, SD & Ethernet within 5% of baseline, USB keyboard/mouse enumeration, 60 fps display).

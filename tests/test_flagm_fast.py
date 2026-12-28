@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FEAT_FlagM fast path in the EL0 vector (malum-xlate/flagm_fast.S) and how inject_el1_shim.py installs it.
+"""FEAT_FlagM fast path in the EL0 vector (core/kernel/flagm_fast.S) and how inject_el1_shim.py installs it.
 
 The bare-metal test boots tests/flagm_fast_qemu.{S,c} on qemu-system-aarch64 -cpu cortex-a76 (no FEAT_FlagM,
 like the Pi): every FlagM encoding through the fast path and through the XNU stand-in, register
@@ -15,10 +15,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
-XLATE = REPO / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+XLATE = source_tree.XLATE
 
 import inject_el1_shim as m  # noqa: E402
 
@@ -179,7 +181,7 @@ class TestFastPathOnCortexA76(unittest.TestCase):
             subprocess.run(
                 ["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-static", "-O2", "-Wall", "-Wextra",
                  "-Werror", "-mgeneral-regs-only", "-ffixed-x18", "-mstrict-align", "-fno-pic", "-no-pie", "-fno-stack-protector",
-                 "-march=armv8.2-a", "-I", str(XLATE), "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments",
+                 "-march=armv8.2-a", *XLATE.includes, "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments",
                  f"-Wl,-T,{ld}", str(TESTS / "flagm_fast_qemu.S"), str(TESTS / "flagm_fast_qemu.c"),
                  str(XLATE / "flagm_fast.S"), "-o", str(elf)],
                 check=True,

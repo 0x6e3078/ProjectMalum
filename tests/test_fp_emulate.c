@@ -3,7 +3,7 @@
  * The reference rounds with the host FPU (rint/rintf under fesetround, trunc, fmod), so it shares no code with
  * the shim's integer-only implementation. Every scalar and vector form runs on every FPCR.RMode with FZ off and
  * on, over edge values and a fixed pseudo-random sequence. The edge results were also checked on an M1
- * (malum-xlate/insncheck/fpcheck.c runs the real instructions).
+ * (core/kernel/insncheck/fpcheck.c runs the real instructions).
  *
  * Usage: test_fp_emulate [CASES]   (random inputs per form and FPCR setting, default 4000)
  * Prints one line per section and "PASS" at the end; exits non-zero on the first mismatch. */

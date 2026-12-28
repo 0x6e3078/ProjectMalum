@@ -12,8 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-XLATE = Path(__file__).resolve().parent.parent / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
+XLATE = source_tree.XLATE
 
 import install_drive as drv  # noqa: E402
 import install_events as events  # noqa: E402
@@ -57,7 +59,7 @@ class HelperTest(unittest.TestCase):
         code = ("import sys, time; from pathlib import Path; import install_media; "
                 "lock = install_media.Lock(Path(sys.argv[1])); lock.__enter__(); print('up', flush=True); time.sleep(60)")
         process = self.process(sys.executable, "-c", code, str(self.cache), stdout=subprocess.PIPE, text=True,
-                               env={**os.environ, "PYTHONPATH": str(XLATE)})
+                               env={**os.environ, "PYTHONPATH": XLATE.python_path})
         self.assertEqual(process.stdout.readline(), "up\n")
         return process
 

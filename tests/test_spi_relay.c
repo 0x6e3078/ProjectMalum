@@ -1,4 +1,4 @@
-/* Host test for malum-xlate/spi_relay.h: neighbouring interrupts set from four threads at once. */
+/* Host test for boards/raspberry-pi-5/boot/spi_relay.h: neighbouring interrupts set from four threads at once. */
 #include "spi_relay.h"
 
 #include <pthread.h>

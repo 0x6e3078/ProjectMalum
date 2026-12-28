@@ -1,4 +1,4 @@
-"""Unaligned atomics inside 16 bytes (malum-xlate/lse2_emulate.h, lse2_ops.S) and how they get into the kernel."""
+"""Unaligned atomics inside 16 bytes (core/kernel/lse2_emulate.h, lse2_ops.S) and how they get into the kernel."""
 
 import shutil
 import struct
@@ -8,9 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+XLATE = source_tree.XLATE
 
 import inject_el1_shim as inj  # noqa: E402
 
@@ -30,7 +32,7 @@ class TestEmulation(unittest.TestCase):
     def test_on_a_cortex_a76(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             elf = Path(td) / "lse2.elf"
-            subprocess.run([CC, *CFLAGS, "-I", str(XLATE), str(TESTS / "lse2_qemu.c"), str(XLATE / "fcma_fp.S"),
+            subprocess.run([CC, *CFLAGS, *XLATE.includes, str(TESTS / "lse2_qemu.c"), str(XLATE / "fcma_fp.S"),
                             str(XLATE / "lse2_ops.S"), "-o", str(elf)], check=True)
             res = subprocess.run(
                 [QEMU, "-M", "virt,gic-version=2", "-cpu", "cortex-a76", "-smp", "4", "-m", "256", "-display", "none",

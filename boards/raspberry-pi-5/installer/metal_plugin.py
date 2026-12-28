@@ -71,7 +71,7 @@ def main() -> None:
     if len(sys.argv) in (2, 3) and sys.argv[1] == "fetch":
         import install_media
 
-        where = Path(sys.argv[2]) if len(sys.argv) == 3 else Path(__file__).resolve().parents[1] / "build/downloads"
+        where = Path(sys.argv[2]) if len(sys.argv) == 3 else Path(__file__).resolve().parents[3] / "build/downloads"
         try:
             print(install_media.fetch_plugin(where))
         except (install_media.MediaError, OSError) as error:

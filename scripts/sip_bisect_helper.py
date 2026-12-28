@@ -3,7 +3,7 @@
 
 Supports Round 3 Phase 1.D (SIP back on) by automating:
   1. Ordered single-bit and preset CSR bisect plans (never enabling CSR_ALLOW_KERNEL_DEBUGGER 0x8).
-  2. Staging per-mask reinjected kernelcache copies via malum-xlate/inject_el1_shim.py
+  2. Staging per-mask reinjected kernelcache copies via core/kernel/inject_el1_shim.py
      without modifying the baseline kernelcache in place.
   3. Evaluating pi_bench JSON run results (boot, desktop, Wi-Fi, GPU plug-in load, panics, UDF)
      to compute the minimal required CSR bitmask and render the SIP_BISECT.md table.
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-XLATE_DIR = REPO_ROOT / "malum-xlate"
+XLATE_DIR = REPO_ROOT / "core/kernel"
 if str(XLATE_DIR) not in sys.path:
     sys.path.insert(0, str(XLATE_DIR))
 
@@ -287,7 +287,7 @@ def stage_candidates(kc_in: Path, out_dir: Path, masks: list[str], dry_run: bool
                 "flags": shim.format_csr_flags(val),
                 "kc_out": str(kc_out),
                 "reinject_cmd": " ".join(cmd),
-                "pack_hint": f"python3 malum-xlate/malum_pack.py --kc {kc_out} --out {out_dir}/kernel_2712.malum_csr_{val:04x}.img",
+                "pack_hint": f"python3 boards/raspberry-pi-5/boot/malum_pack.py --kc {kc_out} --out {out_dir}/kernel_2712.malum_csr_{val:04x}.img",
                 "bench_hint": f"scripts/pi_bench.sh {out_dir}/kernel_2712.malum_csr_{val:04x}.img --label sip_{val:04x}",
             }
         )

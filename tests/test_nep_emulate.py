@@ -6,7 +6,9 @@ import subprocess
 import tempfile
 import unittest
 
-XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
+import source_tree
+
+XLATE = source_tree.XLATE
 SOURCE = Path(__file__).with_suffix(".c")
 
 
@@ -17,7 +19,7 @@ class TestNepEmulate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "test_nep_emulate"
             subprocess.run(
-                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-msse4.1", "-I", str(XLATE), str(SOURCE),
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-msse4.1", *XLATE.includes, str(SOURCE),
                  "-o", str(exe), "-lm"],
                 check=True,
             )

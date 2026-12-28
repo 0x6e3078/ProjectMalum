@@ -16,7 +16,7 @@ power supply, which makes them low.
 | NVMe, 4 KB random reads | 12,700 a second one at a time, 85,100 with 8 at once, 162,900 with 32 |
 | Ethernet | 941 Mbit/s one way, about 910 Mbit/s each way at once |
 | Wi-Fi | 113 to 135 Mbit/s, WPA2 |
-| Instruction traps during boot | about 1.7 million, down from about 59 million, now that corecrypto's PAC instructions are rewritten instead of emulated on every call ([details](../malum-xlate/README.md#preserving-the-userspace-corecrypto-self-test-on-26b131)) |
+| Instruction traps during boot | about 1.7 million, down from about 59 million, now that corecrypto's PAC instructions are rewritten instead of emulated on every call ([details](../core/kernel/README.md#preserving-the-userspace-corecrypto-self-test-on-26b131)) |
 
 ## Taken back
 

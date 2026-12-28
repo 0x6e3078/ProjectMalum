@@ -110,7 +110,7 @@ struct InterruptStats {
     static constexpr uint32_t kCpus = 4u;
     uint64_t uptime_us;
     struct Cpu {
-        uint64_t mode;    /* IRQ_MODE_* in malum-xlate/malum_el2.c: 1 native, 2 relay forced, 4/8/16 checks */
+        uint64_t mode;    /* IRQ_MODE_* in malum_el2.c: 1 native, 2 relay forced, 4/8/16 checks */
         uint64_t relayed; /* interrupts EL2 had to pass on */
         uint64_t wfi_traps;
         uint64_t irqs; /* sleh_irq entries */

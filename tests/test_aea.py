@@ -15,7 +15,8 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import aea  # noqa: E402
 import install_events as events  # noqa: E402

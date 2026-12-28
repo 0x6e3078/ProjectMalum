@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 
 
@@ -17,7 +19,7 @@ class TestSpiRelay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "spi_relay"
             subprocess.run([cc, "-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
-                            "-I", TESTS.parent / "malum-xlate", TESTS / "test_spi_relay.c", "-o", exe], check=True)
+                            *source_tree.XLATE.includes, TESTS / "test_spi_relay.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
 

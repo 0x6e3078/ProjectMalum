@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AppleFairplayTextCrypter::start stub in malum-xlate/inject_el1_shim.py: checked, idempotent on reinject."""
+"""AppleFairplayTextCrypter::start stub in core/kernel/inject_el1_shim.py: checked, idempotent on reinject."""
 from __future__ import annotations
 
 import struct
@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import inject_el1_shim as m  # noqa: E402
 

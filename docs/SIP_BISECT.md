@@ -3,7 +3,7 @@
 Host-side bisect matrix, Pi 5 execution playbook, and stretch roadmap for re-enabling
 System Integrity Protection (SIP) on Raspberry Pi 5 (macOS 27.2.1 `26B131`).
 
-> **Honesty / Status Notice:** Host-side tooling (`malum-xlate/inject_el1_shim.py --csr-config`
+> **Honesty / Status Notice:** Host-side tooling (`core/kernel/inject_el1_shim.py --csr-config`
 > and `scripts/sip_bisect_helper.py`) is implemented and unit-tested. All 12 testable CSR bits
 > below remain **PENDING** physical Pi 5 `pi_bench` verification by the Pi driver.
 
@@ -59,7 +59,7 @@ python3 scripts/sip_bisect_helper.py summarize --results /tmp/sip-bisect/sip_res
 ```
 
 Once the smallest passing mask is proven on hardware (and verified with a 30-minute soak), update
-`CSR_BASELINE` in `malum-xlate/inject_el1_shim.py` on this branch and record the final `pi_bench`
+`CSR_BASELINE` in `core/kernel/inject_el1_shim.py` on this branch and record the final `pi_bench`
 run ID above.
 
 ## 3. Stretch Goal: SIP Fully ON (`0x0000`)

@@ -10,7 +10,7 @@ import source_tree
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KEXT_DIR = source_tree.KEXT
-PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
+PACK_PATH = REPO_ROOT / "boards/raspberry-pi-5/boot/malum_pack.py"
 
 
 def _load_malum_pack():
@@ -87,7 +87,7 @@ class TestMalumPackCli(unittest.TestCase):
 class TestPlatformProfilesAndPacker(unittest.TestCase):
     def test_config_profiles_exist(self):
         for name in ("cm5-nvme.txt", "pi5-usb.txt"):
-            p = REPO_ROOT / "config" / name
+            p = REPO_ROOT / "boards/raspberry-pi-5/config" / name
             self.assertTrue(p.is_file(), f"missing config profile: {p}")
             text = p.read_text(encoding="utf-8")
             self.assertIn("kernel=kernel_2712.img", text)

@@ -13,7 +13,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APPLY = REPO_ROOT / "scripts/malum-polish.sh"
 CHECK = REPO_ROOT / "scripts/malum-polish-check.sh"
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import build_nvme_image as bni  # noqa: E402
 import macos_account as acct  # noqa: E402
 

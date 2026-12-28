@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for malum-xlate/appledt.py and malum-xlate/nvram.py."""
+"""Deterministic unit tests for core/kernel/appledt.py and core/kernel/nvram.py."""
 from __future__ import annotations
 
 import struct
@@ -9,7 +9,8 @@ import zlib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import appledt  # noqa: E402
 import nvram  # noqa: E402

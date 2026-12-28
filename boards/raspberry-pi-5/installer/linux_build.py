@@ -28,7 +28,8 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+import malum_paths  # noqa: E402,F401
 
 import apfs_write as aw  # noqa: E402
 import build_nvme_image as builder  # noqa: E402

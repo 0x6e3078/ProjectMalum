@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test for malum-xlate/tlb_pages.h: the boot-arg, and that the kernel is patched at all sites or none. */
+/* Host test for boards/raspberry-pi-5/boot/tlb_pages.h: the boot-arg, and that the kernel is patched at all sites or none. */
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* malum_gicv2_sleh_irq_hook (malum-xlate/malum_el1_shim.c) before and after AppleARMGIC registers its handler.
+/* malum_gicv2_sleh_irq_hook (core/kernel/malum_el1_shim.c) before and after AppleARMGIC registers its handler.
  * Runs at EL1 on qemu-system-aarch64 -M virt with the MMU off. The GIC registers are plain memory, so each case
  * can set what HPPIR and IAR return. tests/test_early_irq.py builds and runs it. */
 #include <stdint.h>

@@ -6,8 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 
-XLATE = Path(__file__).resolve().parent.parent / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
+XLATE = source_tree.XLATE
 
 import inject_el1_shim as inj  # noqa: E402
 

@@ -99,7 +99,7 @@ void log_event(const char *what, uint32_t n, uint32_t up_s, uint32_t detail, con
          s.pmr, s.cntv_ctl, s.timer_overdue_us);
 }
 
-/* EL2's counters for one CPU (MALUM_HVC_IRQ_STATS in malum-xlate/malum_el2.c); zeros from an older EL2. */
+/* EL2's counters for one CPU (MALUM_HVC_IRQ_STATS in boards/raspberry-pi-5/boot/malum_el2.c); zeros from an older EL2. */
 void read_el2(uint32_t cpu, InterruptStats::Cpu &out) noexcept {
 #if defined(__aarch64__)
     register uint64_t x0 __asm__("x0") = 0x77770020ULL;

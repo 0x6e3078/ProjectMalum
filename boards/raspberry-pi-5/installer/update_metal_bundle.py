@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put a Metal plug-in build on an installed Malum drive that is attached to a Mac.
 
-    sudo malum-xlate/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle
+    sudo boards/raspberry-pi-5/installer/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle
 
 The bundle goes to the drive's System volume, the one place every process can load it from, Safari's GPU
 process included (see METAL_BUNDLE_DIR in build_nvme_image.py). The running Malum system can't write that volume.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cortex-A76 cache-maintenance hooks in malum-xlate/inject_el1_shim.py (a76_cache.S)."""
+"""Cortex-A76 cache-maintenance hooks in core/kernel/inject_el1_shim.py (a76_cache.S)."""
 from __future__ import annotations
 
 import shutil
@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import inject_el1_shim as m  # noqa: E402
 

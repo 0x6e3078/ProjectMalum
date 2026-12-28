@@ -3,7 +3,7 @@
 /* Trap census: what the EL1 shim's undefined-instruction path is being asked to do, and by whom.
  *
  * The Cortex-A76 is an ARMv8.2 core. macOS 27 userland is built for ARMv8.3 and later cores, so some of its
- * instructions trap and malum-xlate/malum_el1_shim.c rewrites or emulates them. With malum_trapstat=1 the
+ * instructions trap and core/kernel/malum_el1_shim.c rewrites or emulates them. With malum_trapstat=1 the
  * shim calls record() for every trap it sees and this module counts them
  *   - by instruction class (classify()),
  *   - by what the shim did with the trap (Disp),
@@ -24,7 +24,7 @@ namespace malum::trap_census {
 /* First three words of the kext's RW region. The shim (which has no data of its own) reads them on every trap
  * and calls `record` when the magic matches and the pointer lies inside the kext's code. The magic keeps a
  * kernel built without the kext, where FairPlayIOKit's own data is still at that address, switched off.
- * Mirrored by TRAP_ABI_* in malum-xlate/malum_el1_shim.c; tests/test_trap_census.py checks the two agree. */
+ * Mirrored by TRAP_ABI_* in core/kernel/malum_el1_shim.c; tests/test_trap_census.py checks the two agree. */
 inline constexpr uint64_t kAbiMagic = 0x32534e4350415254ULL; /* "TRAPCNS2" */
 /* flags: rewrite PAC instructions in libcorecrypto's pages too (pac_rewrite_policy()). */
 inline constexpr uint64_t kFlagCorecryptoRw = 1ULL;
@@ -70,10 +70,10 @@ struct Abi {
 };
 
 /* Trap fast-path policy from malum_flagm_patch, a bit mask; absent = kFlagmPatchDefault, 0 = all off:
- *   1  emulate in the EL0 vector (malum-xlate/flagm_fast.S) the traps it can do without XNU: CFINV RMIF SETF8
+ *   1  emulate in the EL0 vector (core/kernel/flagm_fast.S) the traps it can do without XNU: CFINV RMIF SETF8
  *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
  *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
- *      (malum-xlate/flagm_sites.h)
+ *      (core/kernel/flagm_sites.h)
  * Other bits are ignored. */
 inline constexpr uint32_t kFlagmPatchDefault = 3u;
 constexpr uint32_t flagm_patch_arg(bool has_arg, uint32_t arg) noexcept {

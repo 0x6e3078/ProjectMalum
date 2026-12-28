@@ -7,7 +7,8 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import rosetta_nep_patch as rp  # noqa: E402
 
 def build_macho(n_emitters=1, cave_room=0x1000, junk_in_cave=False, fat=False, allocator=True):

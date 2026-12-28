@@ -38,9 +38,10 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
+ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
 
+import malum_paths  # noqa: E402
 import build_armstub  # noqa: E402
 import build_kernel  # noqa: E402
 import fat32  # noqa: E402
@@ -57,7 +58,7 @@ from install_events import InstallError, usage  # noqa: E402
 
 DEFAULT_KERNEL = ROOT / "build/work/kernel_2712_macos27.img"
 DEFAULT_ARMSTUB = ROOT / "build/work" / build_armstub.STUB
-DEFAULT_CONFIG = ROOT / "config/pi5-usb.txt"
+DEFAULT_CONFIG = ROOT / "boards/raspberry-pi-5/config/pi5-usb.txt"
 DEFAULT_CACHE = ROOT / "build/install"
 KERNEL_LIMIT = 0x06000000 - 0x80000  # malum_pack.py: the image must end below the mailbox buffer
 ROOT_MATCH_SYSTEM = b"<key>Role</key><array><string>System</string></array>"
@@ -371,7 +372,7 @@ def check_trusts(kernel: Path, cdhashes: list) -> None:
     data = kernel_bytes(kernel)
     if not all(bytes.fromhex(h) in data for h in cdhashes):
         raise InstallError("the kernel's TrustCache lacks the Metal bundle's CDHashes. Repack with "
-                           "--extra-bins <bundle executable> (malum-xlate/README.md)", events.PREFLIGHT)
+                           "--extra-bins <bundle executable> (core/kernel/README.md)", events.PREFLIGHT)
 
 
 def read_password(args) -> str:
@@ -483,7 +484,8 @@ def sudo_prefix(args) -> list:
 
 def helper(args, script: str, root: bool = True) -> list:
     """The start of a command that runs one of our scripts, mostly as root, but no longer than this process."""
-    return (sudo_prefix(args) if root else []) + [sys.executable, str(HERE / "install_helper.py"), str(args.cache), str(HERE / script)]
+    return (sudo_prefix(args) if root else []) + [sys.executable, str(malum_paths.find("install_helper.py")), str(args.cache),
+                               str(malum_paths.find(script))]
 
 
 def check_sudo(args) -> str | None:
@@ -608,8 +610,8 @@ def inputs_for(args, mode: str, kernel: dict | None, size: int, base_digest: str
                cdhashes: list = (), kernel_source: str | None = None) -> dict:
     """What a built image depends on. An image with equal inputs is reused instead of rebuilt."""
     code = CODE_FILES + (install_linux.CODE_FILES if mode == "direct" else ())
-    files = {"code": sha256_text(b"".join((HERE / n).read_bytes() for n in code)),
-             "cmdline_template": sha256_text((ROOT / "config/cmdline.txt").read_bytes())}
+    files = {"code": sha256_text(b"".join(malum_paths.find(n).read_bytes() for n in code)),
+             "cmdline_template": sha256_text((ROOT / "boards/raspberry-pi-5/config/cmdline.txt").read_bytes())}
     if kernel_source:
         files.update(kernel_source=kernel_source)
     elif kernel:
@@ -1264,7 +1266,7 @@ def make_kernel(args, rep, p: Plan, ipsw: Path, out: Path) -> None:
     else:
         log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-kernel.log")
         rep.start("kernel", f"Building the kernel (about 2 minutes; log: {log})")
-        cmd = [sys.executable, str(HERE / "build_kernel.py"), str(ipsw), "--out-dir", str(out), "--console",
+        cmd = [sys.executable, str(malum_paths.find("build_kernel.py")), str(ipsw), "--out-dir", str(out), "--console",
                args.console, "--boot-args", args.boot_args, "--cdhashes", ",".join(p.cdhashes),
                *(["--mem-gb", str(args.mem_gb)] if args.mem_gb else [])]
         if run_logged(cmd, log, rep, "kernel", args.verbose, "[KERNEL]"):

@@ -27,6 +27,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import malum_paths  # noqa: E402,F401
 import fetch_macos27_rootfs as wkms
 import install_events as events
 import metal_plugin  # noqa: E402

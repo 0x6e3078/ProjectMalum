@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The AppleImage4 start gate (malum-xlate/image4_gate.S) and how inject_el1_shim.py installs it."""
+"""The AppleImage4 start gate (core/kernel/image4_gate.S) and how inject_el1_shim.py installs it."""
 from __future__ import annotations
 
 import shutil
@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-XLATE = Path(__file__).resolve().parent.parent / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
+XLATE = source_tree.XLATE
 
 import inject_el1_shim as m  # noqa: E402
 

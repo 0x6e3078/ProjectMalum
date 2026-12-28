@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 [tool.ruff]
 line-length = 110
 target-version = "py310"
-include = ["core/*/*.py", "drivers/*/*.py", "boards/*/*.py", "boards/*/*/*.py", "malum-xlate/*.py", "malum-metal/*.py", "malum-bmc/**/*.py", "scripts/*.py", "tests/*.py"]
+include = ["core/*/*.py", "drivers/*/*.py", "boards/*/*.py", "boards/*/*/*.py", "malum-metal/*.py", "malum-bmc/**/*.py", "scripts/*.py", "tests/*.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]

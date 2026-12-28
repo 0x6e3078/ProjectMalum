@@ -9,7 +9,8 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import build_armstub as stub  # noqa: E402
 
 
@@ -28,8 +29,8 @@ class ArmstubTests(unittest.TestCase):
             for name in ("tf-a.txt", "tf-a-runtime.txt"):
                 self.assertIn((stub.PLATFORM / name).read_bytes(), required)
             (boot / stub.NOTICES).write_bytes(required)
-            for profile in ("config/pi5-usb.txt", "config/cm5-nvme.txt", "malum-xlate/config.pi5.txt",
-                            "malum-xlate/tryboot.txt"):
+            for profile in ("boards/raspberry-pi-5/config/pi5-usb.txt", "boards/raspberry-pi-5/config/cm5-nvme.txt", "boards/raspberry-pi-5/config/config.pi5.txt",
+                            "boards/raspberry-pi-5/config/tryboot.txt"):
                 with self.subTest(profile=profile):
                     (boot / "config.txt").write_bytes((stub.PROJECT / profile).read_bytes())
                     stub.verify_boot_files(boot, work)

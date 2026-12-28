@@ -17,7 +17,9 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
+import source_tree
+
+XLATE = source_tree.XLATE
 M64 = (1 << 64) - 1
 IOC, IXC, IDC = 1, 1 << 4, 1 << 7
 
@@ -379,7 +381,7 @@ class El1SimdTest(unittest.TestCase):
         src.write_text(DRIVER)
         exe = Path(cls.td.name) / "driver"
         cc = ["gcc"] if NATIVE else ["aarch64-linux-gnu-gcc", "-static"]
-        subprocess.run([*cc, "-O1", "-DMALUM_FP_AT_EL0", "-I", str(XLATE), str(src), str(XLATE / "fcma_fp.S"), "-o", str(exe)], check=True)
+        subprocess.run([*cc, "-O1", "-DMALUM_FP_AT_EL0", *XLATE.includes, str(src), str(XLATE / "fcma_fp.S"), "-o", str(exe)], check=True)
         cls.cmd = [str(exe)] if NATIVE else [QEMU, str(exe)]
 
     @classmethod

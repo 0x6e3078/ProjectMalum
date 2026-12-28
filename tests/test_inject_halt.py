@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HALT_PSCI in malum-xlate/inject_el1_shim.py must match its assembly source and be idempotent."""
+"""HALT_PSCI in core/kernel/inject_el1_shim.py must match its assembly source and be idempotent."""
 from __future__ import annotations
 
 import shutil
@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import inject_el1_shim  # noqa: E402
 
@@ -130,7 +131,7 @@ class TestEnsureHaltPsci(unittest.TestCase):
 
 class TestEl2PsciShutdown(unittest.TestCase):
     def test_el2_forwards_and_flushes_psci_system_off_and_reset(self) -> None:
-        src = (REPO_ROOT / "malum-xlate" / "malum_el2.c").read_text()
+        src = (REPO_ROOT / "boards/raspberry-pi-5/boot/malum_el2.c").read_text()
         self.assertIn("0x84000008ULL", src)
         self.assertIn("0x84000009ULL", src)
         self.assertIn("uart_flush();", src)

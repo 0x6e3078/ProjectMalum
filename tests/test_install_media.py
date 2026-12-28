@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/install_media.py. No network; the openssl CLI must be on PATH."""
+"""Tests for boards/raspberry-pi-5/installer/install_media.py. No network; the openssl CLI must be on PATH."""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +16,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import install_media as media  # noqa: E402
 

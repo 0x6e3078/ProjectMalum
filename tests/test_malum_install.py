@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/malum_install.py checks that run without a Mac."""
+"""Tests for boards/raspberry-pi-5/installer/malum_install.py checks that run without a Mac."""
 from __future__ import annotations
 
 import errno
@@ -14,7 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import malum_install as mi  # noqa: E402
 import metal_plugin  # noqa: E402
@@ -270,7 +271,6 @@ class TestAccountQuestion(unittest.TestCase):
         source = Path(mi.__file__).read_text(encoding="utf-8")
         body = source[source.index("def prepare("):]
         self.assertLess(body.index("ask_account(args, rep)"), body.index("p.inputs = inputs_for("))
-
 
 
 class TestLeftPrivateFolders(unittest.TestCase):

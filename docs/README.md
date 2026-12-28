@@ -24,7 +24,7 @@ For people working on the code: the [porting guide](MACOS-27-PI5-PORTING-GUIDE.m
 
 | Directory | Contents |
 |---|---|
-| [`malum-xlate/`](../malum-xlate/README.md) | Kernelcache translator, EL2 stub, trust cache and `kernel_2712.img` packer. Needs the [24 MHz firmware](../malum-xlate/README.md#pi-5-system-counter). |
+| [`malum-xlate/`](../core/kernel/README.md) | Kernelcache translator, EL2 stub, trust cache and `kernel_2712.img` packer. Needs the [24 MHz firmware](../core/kernel/README.md#pi-5-system-counter). |
 | [`malum-kext/`](../drivers/README.md) | Pi 5 kernel drivers and the boot arguments they take |
 | [`malum-metal/`](../malum-metal/README.md) | Metal driver plug-in and the 3D benchmark |
 | [`malum-air2v3d/`](../malum-air2v3d/README.md) | AIR to V3D shader compiler |

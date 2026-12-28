@@ -1,4 +1,4 @@
-"""Page-sized TLB flushes (malum-xlate/tlb_pages.h): the boot-time patch, and the patched kernel routine.
+"""Page-sized TLB flushes (boards/raspberry-pi-5/boot/tlb_pages.h): the boot-time patch, and the patched kernel routine.
 
 The second test needs a local kernelcache.release.vma2.macho of 26B131 (MALUM_KC_MACHO) and qemu-aarch64.
 """
@@ -13,9 +13,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+XLATE = source_tree.XLATE
 from malum_xlate import translate_insn  # noqa: E402
 
 KC_VA = 0xFFFFFE0007004000
@@ -44,7 +46,7 @@ class TestTlbPages(unittest.TestCase):
             raise unittest.SkipTest("no host C compiler")
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "tlb_pages_driver"
-            subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", XLATE,
+            subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", *XLATE.includes,
                             TESTS / "tlb_pages_driver.c", "-o", exe], check=True)
             subprocess.run([exe], check=True)
 

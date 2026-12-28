@@ -16,7 +16,6 @@ ACTIVE_PY_DIRS = (
     "core",
     "drivers",
     "boards",
-    "malum-xlate",
     "malum-metal",
     "malum-air2v3d",
     "malum-bmc",
@@ -56,7 +55,7 @@ class TestRepoPortability(unittest.TestCase):
         """Mutation test proving audit_repo.py actively catches injected defects."""
         audit = str(REPO_ROOT / "scripts" / "audit_repo.py")
         cases: list[tuple[str, str, bytes, str]] = [
-            ("private_home_path", "malum-xlate/bad.py", b'p = "/home/alice/secret/kc.img"\n', "Linux home"),
+            ("private_home_path", "core/kernel/bad.py", b'p = "/home/alice/secret/kc.img"\n', "Linux home"),
             ("secret_token", "docs/leaked.txt", b"token = ghp_" + b"A" * 36 + b"\n", "GitHub personal access token"),
             ("macho_binary", "malum-metal/fake.bin", b"\xcf\xfa\xed\xfe\x00\x00\x00\x00", "Mach-O binary"),
             ("ndebug_assert", "malum-air2v3d/tests/bad.cpp", b"int main() { assert(1 == 1); }\n", "bare assert()"),

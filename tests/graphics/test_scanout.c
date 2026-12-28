@@ -2,7 +2,7 @@
 #define main inspect
 #define dlopen test_open
 #define dlsym test_symbol
-#include "../../malum-xlate/fb_inspect.c"
+#include "../../drivers/v3d71/fb_inspect.c"
 #undef main
 #undef dlopen
 #undef dlsym

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The radio firmware slot (malum-xlate/radio_firmware.py), its delivery by the installer, and the boot policy."""
+"""The radio firmware slot (drivers/cyw43455/radio_firmware.py), its delivery by the installer, and the boot policy."""
 from __future__ import annotations
 
 import gzip
@@ -16,13 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
 
 import install_media as media  # noqa: E402
 import malum_install as mi  # noqa: E402
 import radio_firmware as rf  # noqa: E402
 
-import source_tree
 
 WIFI_DESC, HCD_DESC = 0x100, 0x200
 

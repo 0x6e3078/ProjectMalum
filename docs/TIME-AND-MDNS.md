@@ -44,12 +44,12 @@ sudo bash scripts/malum-time-mdns.sh --install-daemon --hostname malum --ntp-ser
 sudo bash scripts/malum-time-mdns.sh --uninstall-daemon
 ```
 
-### Fresh NVMe Image Provisioning (`malum-xlate/build_nvme_image.py`)
+### Fresh NVMe Image Provisioning (`boards/raspberry-pi-5/installer/build_nvme_image.py`)
 
 `build_nvme_image.py` now enables network time by default (`--ntp-server time.apple.com`, opt out with `--no-ntp`) inside `local.malum.netsetup.plist` alongside `networksetup -detectnewhardware` and `--hostname`:
 
 ```bash
-sudo python3 malum-xlate/build_nvme_image.py \
+sudo python3 boards/raspberry-pi-5/installer/build_nvme_image.py \
   --root-ssh-key ~/.ssh/id_ed25519.pub \
   --hostname malum \
   --timezone America/Chicago \

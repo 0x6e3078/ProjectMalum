@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
+XLATE = source_tree.XLATE
 CC = "aarch64-linux-gnu-gcc"
 QEMU = "qemu-system-aarch64"
 CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-no-pie", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -21,7 +23,7 @@ class TestEarlyIrq(unittest.TestCase):
     def test_hook_before_and_after_the_gic_driver(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             elf = Path(td) / "early_irq.elf"
-            subprocess.run([CC, *CFLAGS, "-I", str(XLATE), str(TESTS / "early_irq_qemu.c"), str(XLATE / "fcma_fp.S"),
+            subprocess.run([CC, *CFLAGS, *XLATE.includes, str(TESTS / "early_irq_qemu.c"), str(XLATE / "fcma_fp.S"),
                             "-DMALUM_LSE2_TEST", str(XLATE / "lse2_ops.S"),
                             "-o", str(elf)], check=True)
             res = subprocess.run(

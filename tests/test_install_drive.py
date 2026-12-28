@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/install_drive.py with fake diskutil output and temporary files only."""
+"""Tests for core/installer/install_drive.py with fake diskutil output and temporary files only."""
 from __future__ import annotations
 
 import errno
@@ -13,7 +13,8 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import install_drive as drv  # noqa: E402
 import install_events as events  # noqa: E402

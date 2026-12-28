@@ -9,6 +9,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-metal"))
 from notices import PROJECT, RESOURCE, runtime_notices, verify_notices  # noqa: E402
 
+import source_tree
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
@@ -138,7 +140,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
             "patches/ravynos-macos-bringup-xnu.patch": "APSL-1.1",
             "patches/monterey-mac-v80-initial.patch": "APSL-2.0",
             "patches/efiloader-vmware.patch": "BSD-2-Clause-Patent",
-            "malum-xlate/rpi5/syscnt.patch": "BSD-3-Clause",
+            "boards/raspberry-pi-5/boot/rpi5/syscnt.patch": "BSD-3-Clause",
             "tools/prepare-mac-v80-backport.py": "APSL-2.0",
         }
         for rel, spdx in expected.items():
@@ -200,7 +202,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
         self.assertIn("HakiOS contributors", self.notices)
 
     def test_radio_firmware_is_documented_and_not_tracked(self):
-        pack = "".join((PROJECT / "malum-xlate" / n).read_text(encoding="utf-8")
+        pack = "".join((source_tree.XLATE / n).read_text(encoding="utf-8")
                        for n in ("malum_pack.py", "radio_firmware.py"))
         for needle in ("--wifi-firmware-dir", "--bt-hcd", "brcmfmac43455-sdio", "BCM4345C0.hcd"):
             with self.subTest(needle=needle):

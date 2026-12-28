@@ -5,7 +5,7 @@
 
 > [!NOTE]
 > The 54 MHz measurements below describe earlier boots with stock firmware.
-> For the current Pi 5 kernel, build and install the [24 MHz armstub](../malum-xlate/README.md#pi-5-system-counter).
+> For the current Pi 5 kernel, build and install the [24 MHz armstub](../core/kernel/README.md#pi-5-system-counter).
 
 > **Status at Boot 56 (`MalumV3DMetal v32`), kept as a record. For the current state see [ROADMAP.md](../ROADMAP.md).**
 >
@@ -43,7 +43,7 @@ A core design rule of this port is **Stage-2 virtualization stays OFF (`HCR_EL2.
 - **Tiny EL2 Firmware Boot Stub (`malum_el2.S` + `malum_el2.c`, ~9 KB):** Only configures `CNTVOFF_EL2=0`, drops CPUs 0..N-1 into native EL1, forwards `PSCI_CPU_ON`, and answers the 3 Apple `vma2` boot HVCs (`0xc1000000/1/f0`). Every kernel and userspace instruction runs directly on the CPU with single-stage hardware page tables.
 
 ### Kernel `arm64e` → ARMv8.2-A (Static 1-to-1 Same-PC Rewrite — 0% Overhead)
-`malum-xlate/malum_xlate.py` rewrites all **538,696** ARMv8.3/8.4/8.5 instructions in `vma2`'s `__TEXT_EXEC` statically in place in ~1.5 seconds (0 `LDRAA`, 0 trampolines):
+`core/kernel/malum_xlate.py` rewrites all **538,696** ARMv8.3/8.4/8.5 instructions in `vma2`'s `__TEXT_EXEC` statically in place in ~1.5 seconds (0 `LDRAA`, 0 trampolines):
 - `RETAA` / `RETAB` (`83,768`) → `RET`
 - `BLRAA*` / `BLRAB*` (`171,395`) → `BLR Xn`
 - `BRAA*` / `BRAB*` (`38,127`) → `BR Xn`
@@ -121,7 +121,7 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 
 ---
 
-## 5. Repository Layout ([`malum-xlate/`](../malum-xlate/README.md))
+## 5. Repository Layout ([`malum-xlate/`](../core/kernel/README.md))
 - `probe_macos27_ipsw.py` — Range-downloads kernelcaches, DeviceTrees, Restore Ramdisk & TrustCache from Apple's official CDN.
 - `malum_audit.py` — Automated ISA/PAC/SPTM/sysreg census across `vma2`, `mac13g`, `mac17p`, `mac18g`.
 - `malum_xlate.py` — Static 1-to-1 `arm64e` → ARMv8.2-A kernelcache rewriter (538,696 insns in 1.5s) + `corecrypto`/`FairPlay` init fixes.
@@ -154,7 +154,7 @@ hw.ncpu: 4
 
 ### Portable Bring-Up Fixes Required on Non-Apple ARM64 Platforms (QEMU / Pi 5 / RK3588 / Snapdragon)
 
-When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four platform-independent bugs/assumptions in stock macOS 27.2.1 must be addressed (all cleanly implemented in `malum-xlate/inject_el1_shim.py` and `malum_el1_shim.c`):
+When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four platform-independent bugs/assumptions in stock macOS 27.2.1 must be addressed (all cleanly implemented in `core/kernel/inject_el1_shim.py` and `malum_el1_shim.c`):
 
 1. **Standard ARM GICv2m `MSI_TYPER` Bit 31 (`patch 3h`, `0xfffffe0008aaca64`)**
    - `AppleVirtualPlatformPCIEMSIController` tests custom bit 31 (`kTypeRegisterValidMask`) on `MSI_TYPER (+0x08)`, whereas standard ARM GICv2m hardware (QEMU `v2m`, BCM2712/RK3588 MSI frames) leaves bit 31 clear while using the exact same `[28:16]` SPI base and `[12:0]` count layout. NOPing the bit-31 panic check enables native MSI/MSI-X on any standard GICv2m controller.
@@ -168,8 +168,8 @@ When booting `vma2` (`26B131`) outside Apple's Virtualization.framework, four pl
    - macOS 27.2.1 `dyld` emits `MRS Xt, CNTVCTSS_EL0` (`0xd53be0c0`) and `CNTPCTSS_EL0` (`0xd53be0a0`). Rewriting them 1-to-1 in Tier 1 to standard ARMv8.0 `CNTVCT_EL0` (`0xd53be040`) and `CNTPCT_EL0` (`0xd53be020`) keeps ARMv8.2-A cores (Cortex-A76, Cortex-A72, Kryo) at 100% native speed.
 
 ### Helper Tools Added
-- `malum-xlate/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
-- `malum-xlate/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.
+- `core/kernel/dmg_to_raw.py` — Clean UDIF `.dmg` (ZLIB / LZFSE / RAW / ZERO) to raw GPT/APFS converter.
+- `boards/raspberry-pi-5/boot/boot_vma2_pcie.py` — Reproducible PCIe ECAM + GICv2m + `AppleVirtIOBlockStorageDevice` macOS 27.2.1 boot harness.
 
 ---
 
@@ -236,7 +236,7 @@ hw.memsize: 7449083904
 2. **SMP-Safe, DAIF.I-Safe EL2 `WFx` Timer/SGI Relay (`malum_el2.S`, `malum_el2.c`, `malum_el1_shim.c`):**
    - Fixed `VBAR_EL2` vector slot alignment (`b el2_sync_a64` strictly at `+0x400`, `b el2_irq_a64` strictly at `+0x480`).
    - With `HCR_EL2.VM = 0` preserved, setting `HCR_EL2.TWI | TWE` traps idle `WFI`/`WFE` per-CPU (crucially *without* bailing out when `PSTATE.I == 1`, since XNU's `machine_idle()` executes `WFx` with `DAIF.I = 1` and unmasks IRQs on the next instruction). When GIC-400 holds a pending PPI 27 (`CNTV_CTL == 5`) or SGI (`HPPIR < 16`) while `ISR_EL1.I == 0`, EL2 pulses `HCR_EL2.IMO | VI`; EL1 clears it immediately on `sleh_irq` entry via `HVC #0` (`0x77770007`), and `el2_irq_a64` clears it if a physical IRQ arrives first.
-   - This is now the fallback. Cores take GIC-400 interrupts natively and WFI isn't trapped unless the delivery check fails or `malum_native_irq=0` is set; see "Interrupts" in `malum-xlate/README.md`.
+   - This is now the fallback. Cores take GIC-400 interrupts natively and WFI isn't trapped unless the delivery check fails or `malum_native_irq=0` is set; see "Interrupts" in `core/kernel/README.md`.
 3. **1-Instruction Shared-Page Code-Signing Fix (`patch 3l`, `0xfffffe000a52fe20` in `inject_el1_shim.py`):**
    - Our Pure-EL1 `(e)` shim rewrites `arm64e` instructions in-place to ARMv8.2-A on first fault (`PID 1`). When `PID 2+` (`/bin/sh`, `sw_vers`, `uname`, `sysctl`, `ioreg`, `ls`) maps the same shared `/usr/lib/dyld` or shared-cache page, `cs_validate_page` re-hashes it and previously flagged `*tainted |= 1` -> `EBADMACHO (errno 85)`. Patching `0xfffffe000a52fe20` (`cbz w0, 0xfffffe000a52fe98` -> `b 0xfffffe000a52fe98`) accepts Pure-EL1 `(e)`-rewritten shared pages while keeping TrustCache/entitlement enforcement intact and running **all processes at 100% native 2.7 GHz CPU speed**.
 4. **256 GB SDXC Multi-Container Layout + PCIe Gen 3 + Quiet 30°C–48°C Fan Curve (`malum-bmc/pi5-tftp/config.txt`):**
@@ -290,7 +290,7 @@ We brought up the complete multi-process **macOS 27.2.1 Golden Gate (`26B131`)**
 | `WindowManager` | 501 | 36 MB | macOS window/stage manager |
 
 ### Critical Kernel, EL1 Shim, and Metal (`MalumV3DMetal v25`) Breakthroughs (Boots 26–46)
-1. **Pure-EL1 `arm64e` + `FEAT_SHA3` + `FEAT_DIT` + `FEAT_JSCVT` + PAC-Stripped `LDRAA/LDRAB` (`malum-xlate/malum_el1_shim.c`, `5,104` bytes):**
+1. **Pure-EL1 `arm64e` + `FEAT_SHA3` + `FEAT_DIT` + `FEAT_JSCVT` + PAC-Stripped `LDRAA/LDRAB` (`core/kernel/malum_el1_shim.c`, `5,104` bytes):**
    - Added `FEAT_SHA3` (`EOR3`, `BCAX`, `RAX1`, `XAR`) emulation in Tier 3 for Apple `arm64e` crypto (`SecurityAgent`, `apsd`, `MobileAsset`).
    - Added **PAC-bit stripping (`base &= 0x0000ffffffffffffULL` when bit 55 == 0)** in Tier 3 `LDRAA`/`LDRAB` (including pre-indexed writeback `W=1`), eliminating the last `SIGILL` in `Finder` (`libc++abi.dylib:__dynamic_cast` `ldraa x10, [x9, #40]!`, `0xf8205d2a`).
    - Added Tier 1 1:1 rewrite of `MSR DIT, #imm` (`0xd503405f` mask `0xfffff0ff` → `NOP`) and Tier 3 `FEAT_JSCVT` (`FJCVTZS Wd, Dn`) for JavaScriptCore.

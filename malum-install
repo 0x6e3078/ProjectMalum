@@ -34,4 +34,4 @@ if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
     msg="$python is older than 3.9"
     fail "$@"
 fi
-exec "$python" "$here/malum-xlate/malum_install.py" "$@"
+exec "$python" "$here/boards/raspberry-pi-5/installer/malum_install.py" "$@"

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
+PACK_PATH = REPO_ROOT / "boards/raspberry-pi-5/boot/malum_pack.py"
 
 
 def _load_pack():

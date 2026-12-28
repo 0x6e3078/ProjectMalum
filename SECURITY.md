@@ -28,7 +28,7 @@ Known gaps:
    - Rosetta's translated files no longer need a trust cache entry in `supplementalVnodeCheckSignature`. They still need
      AMFI's own local signature ([docs/ROSETTA.md](docs/ROSETTA.md)).
 6. Keychain and saved passwords. A Pi has no Secure Enclave and no hardware key. The AES step of the key store
-   (`malum-xlate/hw_crypt.S`) uses one fixed key that's the same in every install and public in this repo, and the xART
+   (`core/kernel/hw_crypt.S`) uses one fixed key that's the same in every install and public in this repo, and the xART
    seeds are kept in memory only, with an all-zero key. Nothing ties the keychain to your board: somebody with a copy of the drive only has
    your password left to guess.
 

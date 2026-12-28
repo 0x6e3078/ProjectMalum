@@ -73,7 +73,7 @@ def _load_build_mod():
 
 def _load_shim_mod():
     spec = importlib.util.spec_from_file_location("inject_el1_shim_halt_test",
-                                                  REPO_ROOT / "malum-xlate" / "inject_el1_shim.py")
+                                                  REPO_ROOT / "core/kernel/inject_el1_shim.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

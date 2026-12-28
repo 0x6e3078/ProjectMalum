@@ -9,8 +9,10 @@ import sys
 import tempfile
 import unittest
 
-XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
-sys.path.insert(0, str(XLATE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
+XLATE = source_tree.XLATE
 import corecrypto_pages as pages  # noqa: E402
 import inject_el1_shim  # noqa: E402
 
@@ -19,16 +21,16 @@ class TestTranslation(unittest.TestCase):
     def exercise(self, data: bytes, synthetic: bool) -> bytes:
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            include = XLATE
+            includes = XLATE.includes
             if synthetic:
-                include = work
+                includes = [f"-I{work}"]
                 for header in ("el0_translate.h", "flagm_emulate.h", "nep_emulate.h"):
                     shutil.copy(XLATE / header, work)
                 (work / "corecrypto_pages.h").write_text(pages.render_header(data))
             exe = work / "el0_translate"
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DNDEBUG",
-                "-I", str(include), str(Path(__file__).with_suffix(".c")), "-o", str(exe),
+                *includes, str(Path(__file__).with_suffix(".c")), "-o", str(exe),
             ], check=True)
             out = subprocess.run([exe], input=data, stdout=subprocess.PIPE, check=True).stdout
         size = pages.PAGE_SIZE

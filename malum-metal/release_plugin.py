@@ -20,12 +20,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
-sys.path.insert(0, str(PROJECT / "malum-xlate"))
+sys.path.insert(0, str(PROJECT / "boards/raspberry-pi-5/installer"))
 import metal_plugin  # noqa: E402
 
 BUNDLE = PROJECT / "build/malum-metal" / metal_plugin.NAME
 LINK_MAP = PROJECT / "build/graphics/MalumV3DMetal/link.map"
-PINS = PROJECT / "malum-xlate/metal_plugin.py"
+PINS = PROJECT / "boards/raspberry-pi-5/installer/metal_plugin.py"
 COMPILER_RT = re.compile(r"/lib/clang/[\w.]+/lib/darwin/libclang_rt\.osx\.a$")
 PRIVATE = {
     "a home directory": rb"/Users/(?!Shared/)[^\0\n ]{1,120}|/home/[a-z][^\0\n ]{1,120}",

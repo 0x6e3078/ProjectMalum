@@ -15,11 +15,11 @@ import uuid
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
 
 import nvram  # noqa: E402
 
-import source_tree
 
 FILE = 64 * 1024
 NAME = b"PI5NVRAMBIN"

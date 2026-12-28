@@ -16,7 +16,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "malum-quiet.sh"
 DOC = REPO_ROOT / "docs" / "DAEMON-DIET.md"
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import build_nvme_image as bni  # noqa: E402
 
 EXPECTED = [f"system/{label}" for label in bni.IDLE_DAEMONS] + [f"gui/501/{label}" for label in bni.IDLE_AGENTS]

@@ -170,7 +170,7 @@ On the Mac:
 
 - The Xcode command line tools (`xcode-select --install`). The installer uses the system
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
-  stops if one is missing. It links the kernel's own parts with `malum-xlate/elflink.py`, because Apple's
+  stops if one is missing. It links the kernel's own parts with `core/kernel/elflink.py`, because Apple's
   linker can't write ELF. Nothing from Homebrew or pip.
 - macOS 26.6.2 or 27.4 beta, to be on the safe side. The installer has run completely on 27.4 beta (a real Mac, onto a
   disk image) and on 26.6.2 (a virtual Mac, onto a virtual USB drive, with every question answered in Terminal). Older
@@ -205,7 +205,7 @@ Both:
 ## 1. Building the kernel by hand
 
 **You can skip this section.** Without `--base-image`, `malum-install` builds the kernel from its own checkout and the IPSW, and
-uses the armstub that comes with the checkout (`malum-xlate/rpi5/`, with its source revision, SHA-256 and
+uses the armstub that comes with the checkout (`boards/raspberry-pi-5/boot/rpi5/`, with its source revision, SHA-256 and
 licences; a test rebuilds it and compares). It takes:
 
 - `--console debug` for a serial console on the 3-pin debug connector instead of GPIO14/15.
@@ -219,11 +219,11 @@ licences; a test rebuilds it and compares). It takes:
 
 For your own kernel, or on Linux with `--base-image`, you need an `aarch64-linux-gnu` toolchain (a Raspberry Pi running Raspberry
 Pi OS works). Follow
-[malum-xlate/README.md](../malum-xlate/README.md#preparing-the-kernelcache-from-a-local-ipsw), steps
+[core/kernel/README.md](../core/kernel/README.md#preparing-the-kernelcache-from-a-local-ipsw), steps
 1 to 3 and 5. Then pack the kernel without `--root-dev` and without `-s`:
 
 ```bash
-python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
+python3 boards/raspberry-pi-5/boot/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-args "malum_pi5=1 malum_sdhci_rw=1 fips_mode=4"
 ```
 
@@ -249,7 +249,7 @@ The installer looks for these in `build/work/` (or pass `--kernel` and `--armstu
 Build them from the same commit as the checkout that runs the installer: it refuses an armstub whose notices
 file differs from the checkout's.
 
-`python3 malum-xlate/metal_plugin.py fetch` downloads the released Metal plug-in, checks it and prints its path.
+`python3 boards/raspberry-pi-5/installer/metal_plugin.py fetch` downloads the released Metal plug-in, checks it and prints its path.
 It's the one the installer uses, so a kernel for a base image has to trust the same file.
 
 ## 2. What a run does
@@ -270,10 +270,10 @@ On the Mac without `--base-image`:
 5. Fetches the five Pi 5 device trees from raspberrypi/firmware at a pinned commit and checks
    their SHA-256.
 6. Stages BOOT: the kernel as `kernel_2712.img`, the armstub and its notices, `config.txt` from
-   `config/pi5-usb.txt` (change it with `--config`) and the device trees. It downloads the Wi-Fi and
+   `boards/raspberry-pi-5/config/pi5-usb.txt` (change it with `--config`) and the device trees. It downloads the Wi-Fi and
    Bluetooth firmware that Raspberry Pi OS uses (0.7 MB, pinned commits and SHA-256s) and writes it
    into the staged kernel. See [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth).
-7. Builds the disk image with `sudo` and `malum-xlate/build_nvme_image.py` (log in
+7. Builds the disk image with `sudo` and `boards/raspberry-pi-5/installer/build_nvme_image.py` (log in
    `<cache>/logs/`). This sets the xART volume role and the System+Data volume group on the Mac, so
    the Pi needs no single-user pass. It writes the first partition as FAT32 `BOOT` (`fat32.py`) with the
    staged files and writes `cmdline.txt` with `root=PARTUUID=` set to the new APFS partition.
@@ -323,7 +323,7 @@ yours alone. It only matters with the graphics desktop.
 PATH` does the same for root. Without either, SSH stays off.
 
 `--hostname`, `--timezone`, `--ip`, `--ntp-server` and `--no-ntp` are passed to
-`build_nvme_image.py`. See [malum-xlate/README.md](../malum-xlate/README.md#full-macos-on-the-nvme-ssd)
+`build_nvme_image.py`. See [core/kernel/README.md](../core/kernel/README.md#full-macos-on-the-nvme-ssd)
 for what they do and for the other changes the build makes to the system.
 
 ## Which drives can be written
@@ -485,7 +485,7 @@ in the bootloader configuration decides which one starts. The installer does not
 For a serial console, connect a 3.3 V adapter at 115200 8N1. The UART is chosen when the kernel is
 packed: `--console rp1` (default) uses GPIO14/15 on the 40-pin header, `--console debug` uses the
 3-pin debug connector. `malum-install` takes the same option. The wiring is in
-[malum-xlate/README.md](../malum-xlate/README.md#booting-from-raspberry-pi-os-with-tryboot). Changing
+[core/kernel/README.md](../core/kernel/README.md#booting-from-raspberry-pi-os-with-tryboot). Changing
 the console means repacking the kernel; `cmdline.txt` does not select it, but `quiet` there turns
 the macOS serial log off. To capture a boot log,
 see [UART debugging](uart.md).

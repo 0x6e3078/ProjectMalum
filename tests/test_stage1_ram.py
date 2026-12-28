@@ -1,4 +1,4 @@
-"""Stage-1's RAM size detection (malum-xlate/stage1_ram.c): firmware device trees in, boot_args and DeviceTree out."""
+"""Stage-1's RAM size detection (boards/raspberry-pi-5/boot/stage1_ram.c): firmware device trees in, boot_args and DeviceTree out."""
 
 from __future__ import annotations
 
@@ -12,13 +12,14 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import malum_pack as mp  # noqa: E402
 from test_stage1_console import build_fdt  # noqa: E402
 
-SOURCE = REPO_ROOT / "malum-xlate" / "stage1_ram.c"
+SOURCE = REPO_ROOT / "boards/raspberry-pi-5/boot/stage1_ram.c"
 GIB = 1 << 30
 CHANGED, AS_PACKED = 1, 2
 NO_FDT, BAD_FDT, NO_REVISION, BAD_REVISION, NOT_COVERED, TOO_MUCH, RESERVED, BAD_LAYOUT = range(16, 24)

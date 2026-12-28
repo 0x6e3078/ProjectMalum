@@ -50,7 +50,7 @@ class TestIrqWait(unittest.TestCase):
             subprocess.run([exe], check=True, timeout=60)
 
     def test_numbers_match_the_device_tree(self):
-        pack = (TESTS.parent / "malum-xlate/malum_pack.py").read_text()
+        pack = (TESTS.parent / "boards/raspberry-pi-5/boot/malum_pack.py").read_text()
         sd = (KEXT / "sdhci_bcm2712.cpp").read_text()
         self.assertIn("kIntId = 305u", sd)
         self.assertIn('struct.pack("<II", 273 + 32, 1)', pack)

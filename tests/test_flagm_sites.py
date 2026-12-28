@@ -1,4 +1,4 @@
-"""FEAT_FlagM dead-flag analysis (malum-xlate/flagm_sites.h): host unit tests and a differential test.
+"""FEAT_FlagM dead-flag analysis (core/kernel/flagm_sites.h): host unit tests and a differential test.
 
 The differential test (tests/flagm_sites_diff.c) runs random code with and without the NOPs the analysis
 allows and compares the results, so it needs an AArch64 CPU with FEAT_FlagM2: qemu-aarch64 -cpu max here,
@@ -11,8 +11,10 @@ import subprocess
 import tempfile
 import unittest
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
-XLATE = TESTS.parent / "malum-xlate"
+XLATE = source_tree.XLATE
 
 
 class TestFlagmSites(unittest.TestCase):
@@ -21,7 +23,7 @@ class TestFlagmSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "test_flagm_sites"
             subprocess.run(
-                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(XLATE),
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", *XLATE.includes,
                  str(TESTS / "test_flagm_sites.c"), "-o", str(exe)],
                 check=True,
             )
@@ -39,7 +41,7 @@ class TestFlagmSites(unittest.TestCase):
             exe = Path(td) / "flagm_sites_diff"
             subprocess.run(
                 ["aarch64-linux-gnu-gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-static",
-                 "-I", str(XLATE), str(TESTS / "flagm_sites_diff.c"), "-o", str(exe)],
+                 *XLATE.includes, str(TESTS / "flagm_sites_diff.c"), "-o", str(exe)],
                 check=True,
             )
             outs = [
@@ -59,7 +61,7 @@ class TestFlagmSites(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe, dump = Path(td) / "flagmscan", Path(td) / "page.bin"
             subprocess.run(
-                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(XLATE),
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", *XLATE.includes,
                  str(XLATE / "insncheck" / "flagmscan.c"), "-o", str(exe)],
                 check=True,
             )

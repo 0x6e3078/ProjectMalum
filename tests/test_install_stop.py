@@ -16,7 +16,9 @@ import time
 import unittest
 from pathlib import Path
 
-XLATE = Path(__file__).resolve().parent.parent / "malum-xlate"
+import source_tree
+
+XLATE = source_tree.XLATE
 
 # A Mac build with everything but the installer itself replaced. In the environment: SECOND are signals that arrive
 # while the folder is being removed, one per try, and BORN is one that arrives as soon as the folder exists.
@@ -25,7 +27,6 @@ import os, signal, sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-sys.path.insert(0, os.environ["XLATE"])
 import install_drive as drv, install_media as media, installer_ui as ui, malum_install as mi
 here = Path(os.environ["HERE"])
 rmtree, mkdir, second = mi.shutil.rmtree, os.mkdir, [int(n) for n in os.environ["SECOND"].split()]
@@ -79,7 +80,6 @@ sys.exit(mi.main(sys.argv[1:]))
 HELPER = """
 import json, os, sys, time
 from pathlib import Path
-sys.path.insert(0, os.environ["XLATE"])
 import build_nvme_image
 private, image, receipt, here = map(Path, sys.argv[1:])
 build_nvme_image.handle_stops()
@@ -144,7 +144,7 @@ class StopTest(unittest.TestCase):
             signal.signal(INT, signal.default_int_handler)
             signal.signal(HUP, signal.SIG_IGN if nohup else signal.SIG_DFL)
 
-        env = {**os.environ, "XLATE": str(XLATE), "HERE": str(self.dir), "SECOND": " ".join(str(int(n)) for n in second),
+        env = {**os.environ, "PYTHONPATH": XLATE.python_path, "HERE": str(self.dir), "SECOND": " ".join(str(int(n)) for n in second),
                "BORN": str(int(born)) if born else "", "SYSTEM": self.SYSTEM, "TERM": "xterm-256color"}
         self.proc = subprocess.Popen(
             [sys.executable, str(self.dir / "installer.py"), "--cache", str(self.dir / "cache"), "--out",

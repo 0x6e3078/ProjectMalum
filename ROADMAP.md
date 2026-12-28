@@ -46,7 +46,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
   (`drivers/bcm2712/rtc_bcm2712.cpp`). It replaced the read-only `SYS_TIMER` shim.
 - [ ] Automatic `timed` NTP sync once Ethernet is up (boards without the optional RTC battery need it), and
   mDNS/Bonjour `.local` on `en0`. The host tooling and LaunchDaemon are in `scripts/malum-time-mdns.sh`,
-  `malum-xlate/build_nvme_image.py` and `docs/TIME-AND-MDNS.md`. Not verified on the Pi yet.
+  `boards/raspberry-pi-5/installer/build_nvme_image.py` and `docs/TIME-AND-MDNS.md`. Not verified on the Pi yet.
 
 ## P1: runtime shader compilation and UIF textures
 
@@ -78,7 +78,7 @@ on a Raspberry Pi 5 (`BCM2712`), with `HCR_EL2.VM = 0`. Metal runs on the Broadc
 
 ### 7. PCIe Gen 3 NVMe boot
 
-- [x] macOS boots from NVMe over Pi 5 PCIe (Gen 1 to 3, and `malum-xlate/config.pi5.txt` already sets
+- [x] macOS boots from NVMe over Pi 5 PCIe (Gen 1 to 3, and `boards/raspberry-pi-5/config/config.pi5.txt` already sets
   `dtparam=pciex1_gen=3`), through `malum-kext`'s own NVMe block driver rather than `IONVMeFamily`.
 - [ ] Speed. It does about 90 MB/s read and 40 MB/s write at Gen 3. The target is 800+ MB/s.
 

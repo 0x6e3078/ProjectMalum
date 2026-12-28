@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent
-PROJECT = SOURCE.parent
+PROJECT = SOURCE.parents[2]
 PLATFORM = SOURCE / "rpi5"
 WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
 REVISION = "87cc230066271910096e025cf07376dba6c361d8"

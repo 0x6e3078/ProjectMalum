@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* malum-xlate/lse2_emulate.h and lse2_ops.S on qemu-system-aarch64 -M virt -cpu cortex-a76, which raises the same
+/* core/kernel/lse2_emulate.h and lse2_ops.S on qemu-system-aarch64 -M virt -cpu cortex-a76, which raises the same
  * alignment faults as the real one. Programs run at EL0 behind page tables, and this file stands in for the parts of
  * XNU that the code meets: exception entry, vm_fault, copyin and the table of code that may fault.
  * tests/test_lse2.py builds and runs it. */

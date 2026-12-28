@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE = REPO_ROOT / "malum-xlate" / "stage1_console.c"
-PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
+SOURCE = REPO_ROOT / "boards/raspberry-pi-5/boot/stage1_console.c"
+PACK_PATH = REPO_ROOT / "boards/raspberry-pi-5/boot/malum_pack.py"
 sys.path.insert(0, str(PACK_PATH.parent))
 
 FDT_BEGIN_NODE, FDT_END_NODE, FDT_PROP, FDT_NOP, FDT_END = 1, 2, 3, 4, 9

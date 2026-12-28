@@ -18,7 +18,7 @@ bare-metal at EL1 on the Pi 5's Cortex-A76 cores (ARMv8.2-A, `BCM2712`). Stage-2
 | `insncheck/` | Guest-side check that instructions the EL1 shim emulates or rewrites give the same results as real Apple hardware (below). |
 | `malum_audit.py` | Checks that no untranslated Apple-only encodings are left, branch fixups are valid and the TrustCache is sorted. |
 | `extract_ipsw.py` | Pulls the `vma2` kernelcache, DeviceTree and TrustCaches (and optionally the OS/Cryptex images) out of a local IPSW into the `build/` paths the other tools read by default. |
-| `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and an empty CHRP NVRAM bank builder, both used by `malum_pack.py`. `python3 malum-xlate/appledt.py DT.bin` dumps a DeviceTree. |
+| `appledt.py` / `nvram.py` | Apple flattened DeviceTree reader/writer and an empty CHRP NVRAM bank builder, both used by `malum_pack.py`. `python3 core/kernel/appledt.py DT.bin` dumps a DeviceTree. |
 | `build_nvme_image.py` / `gpt.py` | Builds the NVMe disk image on a Mac (below). `gpt.py` appends the iSC partition to its GPT. |
 | `tryboot.txt` | Bootloader config read instead of `config.txt` for one `tryboot` reboot. Boots `malum/kernel_2712.img`. |
 | `config.pi5.txt` | Pi 5 EEPROM/firmware config (`arm_64bit=1`, PCIe Gen 3, UART, VideoCore HDMI). |
@@ -30,7 +30,7 @@ Requires Python 3.10+. Run from the repository root.
 1. Extract the `vma2` inputs (macOS, or Linux with `liblzfse1` installed):
 
    ```bash
-   python3 malum-xlate/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw
+   python3 core/kernel/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw
    ```
 
    This writes `build/downloads/macos27-27.2.1-26B131/` (kernelcache Mach-O, `DeviceTree.vma2macosap.bin`),
@@ -43,8 +43,8 @@ Requires Python 3.10+. Run from the repository root.
    on Raspberry Pi OS: `sudo apt install gcc binutils`):
 
    ```bash
-   python3 malum-xlate/malum_xlate.py        # build/work/vma2_raw.img -> vma2_arm64.img
-   python3 malum-xlate/inject_el1_shim.py    # vma2_arm64.img -> vma2_arm64_e.img
+   python3 core/kernel/malum_xlate.py        # build/work/vma2_raw.img -> vma2_arm64.img
+   python3 core/kernel/inject_el1_shim.py    # vma2_arm64.img -> vma2_arm64_e.img
    ```
 
    Pass `--csr-config <mask|preset|flags>` (default `0x1ff7`, presets `baseline`/`minimal`/`strict`) to
@@ -57,7 +57,7 @@ Requires Python 3.10+. Run from the repository root.
    python3 core/kext/build_malum_kext.py    # rewrites vma2_arm64_e.img in place
    ```
 
-4. For the graphics desktop, build [MalumV3DMetal](../malum-metal/README.md) on
+4. For the graphics desktop, build [MalumV3DMetal](../../malum-metal/README.md) on
    an Apple silicon Mac from the same commit. Make the signed bundle available
    to the packer and stage it intact in the target System volume's
    `/System/Library/Extensions/` (Safari can't load it from
@@ -66,7 +66,7 @@ Requires Python 3.10+. Run from the repository root.
 
    ```bash
    binary=build/malum-metal/MalumV3DMetal.bundle/Contents/MacOS/MalumV3DMetal
-   python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
+   python3 boards/raspberry-pi-5/boot/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
      --extra-bins "$binary"
    ```
 
@@ -90,7 +90,7 @@ extracting it.
 mkdir -p build/downloads
 curl -fL https://codeload.github.com/ARM-software/arm-trusted-firmware/tar.gz/87cc230066271910096e025cf07376dba6c361d8 \
   -o build/downloads/tf-a-2.16.0.tar.gz
-python3 malum-xlate/build_armstub.py build/downloads/tf-a-2.16.0.tar.gz
+python3 boards/raspberry-pi-5/boot/build_armstub.py build/downloads/tf-a-2.16.0.tar.gz
 python3 -m unittest discover -s tests -p test_armstub.py -v
 ```
 
@@ -174,7 +174,7 @@ OS cryptex. The generator checks the SHA-256 of the whole page span before it wr
 
 ```bash
 export MALUM_DYLD_01=/path/to/dyld_shared_cache_arm64e.01
-python3 malum-xlate/corecrypto_pages.py "$MALUM_DYLD_01" | cmp - malum-xlate/corecrypto_pages.h
+python3 core/kernel/corecrypto_pages.py "$MALUM_DYLD_01" | cmp - core/kernel/corecrypto_pages.h
 python3 tests/test_el0_translate.py -v
 ```
 
@@ -207,7 +207,7 @@ Raspberry Pi OS stays the default. After `sudo reboot '0 tryboot'` the bootloade
    sudo cp /boot/firmware/bcm2712*rpi-5-b.dtb /boot/firmware/malum/
    sudo cp build/work/malum-24mhz.bin build/work/malum-24mhz-notices.txt /boot/firmware/
    sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
-   sudo cp malum-xlate/tryboot.txt /boot/firmware/tryboot.txt
+   sudo cp boards/raspberry-pi-5/config/tryboot.txt /boot/firmware/tryboot.txt
    ```
 
 3. Boot it once: `sudo reboot '0 tryboot'`. Power-cycle to return to Raspberry Pi OS.
@@ -229,15 +229,15 @@ Fletcher-64 at the firmware's load address and after its copy, and prints where 
 ## Full macOS on the NVMe SSD
 
 To write an SD card, USB drive or NVMe drive from a Mac in one command, use `malum-install`
-([docs/INSTALL.md](../docs/INSTALL.md)). It runs `build_nvme_image.py` with `--boot-dir`, so the drive
+([docs/INSTALL.md](../../docs/INSTALL.md)). It runs `build_nvme_image.py` with `--boot-dir`, so the drive
 gets its own BOOT partition with `cmdline.txt` `root=PARTUUID=`, and it sets the xART role on the Mac.
 The steps below build the image by hand.
 
 On your Mac (needs Xcode's command line tools, `brew install lzfse` and Python's `cryptography` for `--decrypt`):
 
 ```bash
-python3 malum-xlate/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw --images --decrypt
-sudo python3 malum-xlate/build_nvme_image.py --root-ssh-key ~/.ssh/id_ed25519.pub --ip 10.0.2.250/24 --hostname malum --timezone America/Chicago
+python3 core/kernel/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw --images --decrypt
+sudo python3 boards/raspberry-pi-5/installer/build_nvme_image.py --root-ssh-key ~/.ssh/id_ed25519.pub --ip 10.0.2.250/24 --hostname malum --timezone America/Chicago
 gzip -1 -c build/work/malum-nvme.img | ssh PI 'gunzip -c | sudo dd of=/dev/nvme0n1 bs=4M conv=fsync status=progress'
 scp build/work/apfs_grow build/work/apfs_grow_xart PI:ProjectMalum/build/work/
 ```
@@ -259,10 +259,10 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   `parsecd`, `axassetsd`, `intelligenceflowd`, `intelligenceplatformd`, `imagent`, `promotedcontentd` and
   `adprivacyd`. It also disables `peakpowermanagerd` and `iomfb_fdr_loader`, which exit with an error
   because the Pi has no battery and no built-in panel, and `lskdd` (FairPlay streaming keys), which exits and
-  restarts every 10 seconds ([details](../docs/DAEMON-DIET.md#lskdd-and-protected-video)). It disables `fairplayd` too,
-  which Music would otherwise wait for forever ([details](../docs/DAEMON-DIET.md#fairplayd-and-music)). `mobileactivationd`
+  restarts every 10 seconds ([details](../../docs/DAEMON-DIET.md#lskdd-and-protected-video)). It disables `fairplayd` too,
+  which Music would otherwise wait for forever ([details](../../docs/DAEMON-DIET.md#fairplayd-and-music)). `mobileactivationd`
   isn't on the list: launchd ignores a disable for it, and it runs as long as the kext's NVRAM controller is on
-  ([why](../docs/DAEMON-DIET.md#labels-launchd-wont-disable)). Re-enable one with
+  ([why](../../docs/DAEMON-DIET.md#labels-launchd-wont-disable)). Re-enable one with
   `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
 - disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
   time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
@@ -301,7 +301,7 @@ When the build prints `no single-user pass needed`, skip the rest of this sectio
 single-user pass. On the Pi, pack with `-s` and both tools' CDHashes:
 
 ```bash
-python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
+python3 boards/raspberry-pi-5/boot/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
   --extra-args "malum_pi5=1 pi5_pcie_gen=3 -s"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
@@ -321,7 +321,7 @@ reboot
 Then repack without `-s` and boot; `ssh root@10.0.2.250` comes up on its own:
 
 ```bash
-python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
+python3 boards/raspberry-pi-5/boot/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
   --extra-args "malum_pi5=1 pi5_pcie_gen=3"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
@@ -334,13 +334,13 @@ sudo reboot '0 tryboot'
 
 ```bash
 # On an Apple Silicon Mac (reference). The binary is plain arm64, so it also runs on the target.
-python3 malum-xlate/insncheck/gen_stubs.py > build/work/insncheck_stubs.s
-clang -arch arm64 -O1 malum-xlate/insncheck/insncheck.c malum-xlate/insncheck/run.s \
+python3 core/kernel/insncheck/gen_stubs.py > build/work/insncheck_stubs.s
+clang -arch arm64 -O1 core/kernel/insncheck/insncheck.c core/kernel/insncheck/run.s \
   build/work/insncheck_stubs.s -o build/work/insncheck
 build/work/insncheck build/work/insncheck_mac.out
 
 # Copy build/work/insncheck to the system under test, run it there, copy the result back, then:
-python3 malum-xlate/insncheck/compare.py build/work/insncheck_mac.out build/work/insncheck_test.out
+python3 core/kernel/insncheck/compare.py build/work/insncheck_mac.out build/work/insncheck_test.out
 ```
 
 `compare.py` lists the instruction kinds that match in every case and, for each that does not, how many cases differ and whether the difference is a signal, FPSR only, or register/memory values. Each result file is about 200 MB at the default 200 cases per stub; pass a smaller count as the second argument to `insncheck` for a quick run.
@@ -358,11 +358,11 @@ insncheck runs with the default FPCR. `insncheck/fpcheck.c` goes further for FEA
 
 ```bash
 # On an Apple Silicon Mac:
-clang -O2 -I malum-xlate malum-xlate/insncheck/fpcheck.c malum-xlate/insncheck/fprun.s -o build/work/fpcheck
+clang -O2 -I malum-xlate core/kernel/insncheck/fpcheck.c core/kernel/insncheck/fprun.s -o build/work/fpcheck
 build/work/fpcheck            # prints PASS, or the first mismatches and a count per form
-clang -O2 -DMALUM_FP_AT_EL0 -I malum-xlate malum-xlate/insncheck/fcmacheck.c malum-xlate/fcma_fp.S -o build/work/fcmacheck
+clang -O2 -DMALUM_FP_AT_EL0 -I malum-xlate core/kernel/insncheck/fcmacheck.c core/kernel/fcma_fp.S -o build/work/fcmacheck
 build/work/fcmacheck          # the same
-clang -O2 malum-xlate/insncheck/trapbench.c malum-xlate/insncheck/tbrun.s -o build/work/trapbench
+clang -O2 core/kernel/insncheck/trapbench.c core/kernel/insncheck/tbrun.s -o build/work/trapbench
 # Copy build/work/trapbench to the system under test and run it there with the trap census off.
 ```
 
@@ -375,5 +375,5 @@ clang -O2 malum-xlate/insncheck/trapbench.c malum-xlate/insncheck/tbrun.s -o bui
   `malum_el2.c` flushes the PL011 UART, then forwards the call to the Pi 5 firmware with `SMC #0`.
 - No Apple binaries are distributed. Every script works on a legally obtained macOS 27.2.1 IPSW / `vma2`
   kernelcache that you supply.
-- Together with [`malum-kext`](../malum-kext/), every kernel hook is resolved from the target kernelcache's
+- Together with [`malum-kext`](../../malum-kext/), every kernel hook is resolved from the target kernelcache's
   symbols and Mach-O layout.

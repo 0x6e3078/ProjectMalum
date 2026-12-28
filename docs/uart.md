@@ -13,7 +13,7 @@ macOS log off with `quiet` (see [How much is logged](#how-much-is-logged)).
    recording before you power on the Pi.
 3. For the firmware's own messages before the kernel starts, keep
    [`uart_2ndstage=1`](https://www.raspberrypi.com/documentation/computers/config_txt.html#uart_2ndstage)
-   in `BOOT/config.txt`. `config/pi5-usb.txt` and `config/cm5-nvme.txt` set it. Set it to `0` to
+   in `BOOT/config.txt`. `boards/raspberry-pi-5/config/pi5-usb.txt` and `boards/raspberry-pi-5/config/cm5-nvme.txt` set it. Set it to `0` to
    turn those messages off. [Changing BOOT later](INSTALL.md#changing-boot-later) says how to edit
    the file.
 
@@ -24,9 +24,9 @@ macOS log off with `quiet` (see [How much is logged](#how-much-is-logged)).
 | `--console rp1` (default) | RP1 UART0 on the 40-pin header | Pin 8 (GPIO14, TX) to the adapter's RX, pin 10 (GPIO15, RX) to its TX, pin 6 to GND |
 | `--console debug` | The 3-pin debug connector (J14) | The Debug Probe's 3-pin JST cable. It needs `BOOT_UART=1` in the bootloader config; check with `rpi-eeprom-config`. |
 
-`--console` is an option of `malum-xlate/malum_pack.py`. To change the port, repack the kernel and
+`--console` is an option of `boards/raspberry-pi-5/boot/malum_pack.py`. To change the port, repack the kernel and
 copy the new `kernel_2712.img` to BOOT. The rp1 console uses GPIO14 and GPIO15, so they are not free
-for other uses. [malum-xlate/README.md](../malum-xlate/README.md#booting-from-raspberry-pi-os-with-tryboot)
+for other uses. [core/kernel/README.md](../core/kernel/README.md#booting-from-raspberry-pi-os-with-tryboot)
 has the Debug Probe colours.
 
 ## How much is logged

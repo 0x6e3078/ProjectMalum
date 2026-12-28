@@ -4,6 +4,8 @@ and boot REAL Apple macOS 27.2.1 (26B131) kernelcache.release.vma2 + Restore RAM
 import os, struct, subprocess, sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import malum_paths  # noqa: E402,F401
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank

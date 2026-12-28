@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/apfs_xart.py against synthetic APFS blocks."""
+"""Tests for core/installer/apfs_xart.py against synthetic APFS blocks."""
 from __future__ import annotations
 
 import struct
@@ -9,7 +9,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import apfs_xart  # noqa: E402
 

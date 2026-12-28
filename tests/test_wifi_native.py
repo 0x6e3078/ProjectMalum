@@ -12,14 +12,15 @@ import unittest
 import zlib
 from pathlib import Path
 
-import source_tree
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 KEXT = source_tree.KEXT
-XLATE = REPO_ROOT / "malum-xlate"
+XLATE = source_tree.XLATE
 TESTS = Path(__file__).resolve().parent
 
-sys.path.insert(0, str(XLATE))
 import malum_pack  # noqa: E402
 import radio_firmware  # noqa: E402
 

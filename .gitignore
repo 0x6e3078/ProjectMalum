@@ -92,4 +92,4 @@
 !pico-pi5-bmc/j2-under-cooler-guide.png
 /scripts/malum-display-keep
 # The armstub that comes with the checkout (build_armstub.py PREBUILT)
-!malum-xlate/rpi5/malum-24mhz.bin
+!boards/raspberry-pi-5/boot/rpi5/malum-24mhz.bin

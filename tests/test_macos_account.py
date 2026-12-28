@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/macos_account.py (account record and Data volume install)."""
+"""Tests for core/installer/macos_account.py (account record and Data volume install)."""
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import macos_account as acct  # noqa: E402
 

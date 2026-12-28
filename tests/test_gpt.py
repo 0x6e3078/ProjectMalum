@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for malum-xlate/gpt.py against a GPT image built here from the UEFI layout."""
+"""Tests for core/installer/gpt.py against a GPT image built here from the UEFI layout."""
 from __future__ import annotations
 
 import io
@@ -10,7 +10,8 @@ import uuid
 import zlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import gpt  # noqa: E402
 

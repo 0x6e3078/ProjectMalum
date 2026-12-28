@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * Differential test for malum-xlate/flagm_sites.h, run on an AArch64 CPU that has FEAT_FlagM2
+ * Differential test for core/kernel/flagm_sites.h, run on an AArch64 CPU that has FEAT_FlagM2
  * (qemu-aarch64 -cpu max, or an Apple M1 or later).
  *
  * Generates random code of the kind the analysis sees in Rosetta 2 output: flag-setting arithmetic, the six

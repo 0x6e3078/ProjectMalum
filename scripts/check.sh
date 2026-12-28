@@ -55,7 +55,7 @@ fi
 
 echo "=== [3/8] Python static lint (ruff) ==="
 if command -v ruff >/dev/null 2>&1; then
-    ruff check core drivers boards malum-xlate malum-metal malum-air2v3d malum-bmc scripts tests
+    ruff check core drivers boards malum-metal malum-air2v3d malum-bmc scripts tests
 elif [ -n "${CI:-}" ]; then
     echo "ERROR: ruff is required in CI" >&2
     exit 1
@@ -95,8 +95,8 @@ for target in pi5 qemu; do
     fi
     aarch64-linux-gnu-gcc -ffreestanding -nostdlib -Os -Wall -Wextra -Werror \
         -mcpu=cortex-a76 ${extra_defs[@]+"${extra_defs[@]}"} \
-        -Wl,--build-id=none -Wl,--fatal-warnings -Wl,-T,malum-xlate/malum_el2.ld \
-        malum-xlate/malum_el2.S malum-xlate/malum_el2.c \
+        -Wl,--build-id=none -Wl,--fatal-warnings -Wl,-T,boards/raspberry-pi-5/boot/malum_el2.ld \
+        boards/raspberry-pi-5/boot/malum_el2.S boards/raspberry-pi-5/boot/malum_el2.c \
         -o "$TMP_WORK/malum_el2_${target}.elf"
     if aarch64-linux-gnu-readelf -lW "$TMP_WORK/malum_el2_${target}.elf" | grep -E 'LOAD.*RWE'; then
         echo "ERROR: EL2 ${target} ELF contains an RWX LOAD segment!" >&2

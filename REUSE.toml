@@ -108,7 +108,7 @@ SPDX-FileCopyrightText = ["Mesa contributors", "2026 cam396"]
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = "malum-xlate/rpi5/syscnt.patch"
+path = "boards/raspberry-pi-5/boot/rpi5/syscnt.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["Arm Limited and Contributors", "2026 pectin contributors", "2026 cam396"]
 SPDX-License-Identifier = "BSD-3-Clause AND MIT"

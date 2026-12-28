@@ -36,7 +36,7 @@ import macos_account
 import metal_plugin
 from installer_mascot import GREEN, RED, Paint
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 HOME = "github.com/Cam396/ProjectMalum"
 HELP = HOME + "/issues"
 IMAGE_DATA = 18.1e9  # what a finished image holds; the build has no byte count of its own

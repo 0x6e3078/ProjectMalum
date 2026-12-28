@@ -72,7 +72,7 @@ class TestNvmeIrq(unittest.TestCase):
             subprocess.run([exe], check=True, timeout=120)
 
     def test_numbers_match_the_device_tree(self):
-        pack = (TESTS.parent / "malum-xlate/malum_pack.py").read_text()
+        pack = (TESTS.parent / "boards/raspberry-pi-5/boot/malum_pack.py").read_text()
         msi = (KEXT / "rp1_msi.hpp").read_text()
         self.assertIn("nvmeVector = 8, nvmeIntid = 32 + 247 + nvmeVector", msi)
         self.assertIn('struct.pack("<II", 255 + 32, 0)', pack)

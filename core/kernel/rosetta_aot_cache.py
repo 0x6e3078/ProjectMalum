@@ -6,7 +6,7 @@ Apple's translator made them, so they lack the changes of rosetta_nep_patch.py a
 compute wrong values on the Cortex-A76. This runs the Mac's own oahd-helper with the patched libRosettaAot.dylib
 over the caches in your copy of the cryptex and writes replacements. Nothing of Apple's is included or fetched.
 
-    python3 malum-xlate/rosetta_aot_cache.py --translator libRosettaAot.dylib CRYPTEX OUT
+    python3 core/kernel/rosetta_aot_cache.py --translator libRosettaAot.dylib CRYPTEX OUT
 
 CRYPTEX is the cryptex's disk image, or a folder with its files. See docs/ROSETTA.md for putting OUT on the Pi.
 The method is Pectin's (github.com/Cosmo/pectin, tools/rosetta/adapt.py, MIT).

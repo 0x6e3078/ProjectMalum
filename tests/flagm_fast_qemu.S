@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// Bare-metal harness for malum-xlate/flagm_fast.S on qemu-system-aarch64 -M virt -cpu cortex-a76 (which,
+// Bare-metal harness for core/kernel/flagm_fast.S on qemu-system-aarch64 -M virt -cpu cortex-a76 (which,
 // like the Pi's A76, has no FEAT_FlagM, FEAT_JSCVT or FEAT_FRINTTS). Runs at EL1 with the MMU off, so
 // AT S1E1R returns PA == VA. tests/flagm_fast_qemu.c is the driver; tests/test_flagm_fast.py builds and
 // runs it.

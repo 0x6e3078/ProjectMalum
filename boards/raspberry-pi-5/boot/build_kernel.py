@@ -3,9 +3,9 @@
 
 Runs extract_ipsw.py, malum_xlate.py, inject_el1_shim.py, build_malum_kext.py and malum_pack.py one after the other
 in OUT/work and puts the kernel, the armstub and its notices into OUT. malum-install does this on a Mac, where the
-Xcode command line tools are enough; on Linux it uses the toolchain malum-xlate/README.md lists.
+Xcode command line tools are enough; on Linux it uses the toolchain core/kernel/README.md lists.
 
-    python3 malum-xlate/build_kernel.py UniversalMac_27.2.1_26B131_Restore.ipsw --out-dir OUT
+    python3 boards/raspberry-pi-5/boot/build_kernel.py UniversalMac_27.2.1_26B131_Restore.ipsw --out-dir OUT
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 
 import build_armstub  # noqa: E402
@@ -37,7 +37,8 @@ def merged_boot_args(extra: str | None) -> str:
     words = (extra or "").split()
     names = {w.split("=")[0] for w in words}
     return " ".join([w for w in DEFAULT_BOOT_ARGS.split() if w.split("=")[0] not in names] + words)
-SOURCES = ("malum-xlate", "core", "drivers", "boards/raspberry-pi-5")
+SOURCES = ("core", "drivers", "boards/raspberry-pi-5")
+NOT_KERNEL = ("boards/raspberry-pi-5/config",)
 
 
 def sha256_file(path: Path) -> str:
@@ -53,7 +54,9 @@ def identity(console: str, boot_args: str, cdhashes: list, mem_gb: int | None = 
     h = hashlib.sha256()
     for top in SOURCES:
         for path in sorted(p for p in (ROOT / top).rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-            h.update(f"{path.relative_to(ROOT).as_posix()}\0{sha256_file(path)}\n".encode())
+            name = path.relative_to(ROOT).as_posix()
+            if not name.startswith(NOT_KERNEL):
+                h.update(f"{name}\0{sha256_file(path)}\n".encode())
     try:
         compiler = subprocess.run(["clang", "--version"], capture_output=True, text=True).stdout
     except OSError:
@@ -93,9 +96,9 @@ def build(ipsw: Path, out: Path, console: str, boot_args: str, cdhashes: list, m
         if subprocess.run([sys.executable, str(script), *options], env=env).returncode:
             raise SystemExit(f"{script.name} failed")
 
-    step("Reading the kernelcache, DeviceTree and trust caches from the IPSW", HERE / "extract_ipsw.py", str(ipsw))
-    step("Translating the kernelcache", HERE / "malum_xlate.py")
-    step("Adding the EL1 shim", HERE / "inject_el1_shim.py")
+    step("Reading the kernelcache, DeviceTree and trust caches from the IPSW", ROOT / "core/kernel/extract_ipsw.py", str(ipsw))
+    step("Translating the kernelcache", ROOT / "core/kernel/malum_xlate.py")
+    step("Adding the EL1 shim", ROOT / "core/kernel/inject_el1_shim.py")
     step("Building the drivers", ROOT / "core/kext/build_malum_kext.py")
     trust = ",".join(str(p) for p in sorted(apple.glob("*.trustcache")))
     step("Packing the image", HERE / "malum_pack.py", "--trustcaches", trust, "--console", console,

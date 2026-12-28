@@ -68,7 +68,7 @@ class TestInstallSh(unittest.TestCase):
             (bin_ / "shasum").chmod(0o755)
         self.archive = self.dir / release_source.name(VERSION)
         with tarfile.open(self.archive, "w:gz") as tar:
-            for name, text in (("malum-install", PROGRAM), ("malum-xlate/install_linux.py", CHECK)):
+            for name, text in (("malum-install", PROGRAM), ("boards/raspberry-pi-5/installer/install_linux.py", CHECK)):
                 entry = tarfile.TarInfo(f"malum-{VERSION}/{name}")
                 entry.size, entry.mode = len(text), 0o755
                 tar.addfile(entry, io.BytesIO(text.encode()))
@@ -247,7 +247,7 @@ class TestReleaseSource(unittest.TestCase):
             for name in release_source.NEEDED:
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_text("$Format:%H$\n")
-            (repo / ".gitattributes").write_text("malum-xlate/COMMIT export-subst\n")
+            (repo / ".gitattributes").write_text("boards/raspberry-pi-5/installer/COMMIT export-subst\n")
             git = ["git", "-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@b"]
             subprocess.run(textwrap.dedent("""\
                 git init -q .; git add -A; git -c user.name=a -c user.email=a@b commit -q -m x; git tag v1.0.0
@@ -259,7 +259,7 @@ class TestReleaseSource(unittest.TestCase):
             two = release_source.make("v1.0.0", Path(tmp) / "two").read_bytes()
             self.assertEqual(one, two)
             with tarfile.open(fileobj=io.BytesIO(one)) as tar:
-                self.assertEqual(tar.extractfile("malum-v1.0.0/malum-xlate/COMMIT").read().decode().strip(), commit)
+                self.assertEqual(tar.extractfile("malum-v1.0.0/boards/raspberry-pi-5/installer/COMMIT").read().decode().strip(), commit)
 
 
 if __name__ == "__main__":

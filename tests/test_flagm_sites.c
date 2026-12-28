@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * Host unit tests for malum-xlate/flagm_sites.h: the decoder's flag effects for one instruction of each kind
+ * Host unit tests for core/kernel/flagm_sites.h: the decoder's flag effects for one instruction of each kind
  * it knows, and flagm_site_nop() on hand-written sequences in the shapes Rosetta 2 emits. Encodings are from
  * aarch64-linux-gnu-as. tests/flagm_sites_diff.c runs the same analysis against real execution. */
 #include <stdio.h>

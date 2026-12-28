@@ -20,7 +20,6 @@ ACTIVE_DIRS = (
     "core",
     "drivers",
     "boards",
-    "malum-xlate",
     "malum-metal",
     "malum-air2v3d",
     "malum-audio",

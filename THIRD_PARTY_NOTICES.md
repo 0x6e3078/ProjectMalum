@@ -12,8 +12,8 @@ whose header says it was ported from Pectin, at the commit it names (for example
 the power button, NVMe host memory buffer, SD hot-plug, Wi-Fi and `tools/boot/`
 ports). Ports into existing files that do not carry a header credit name the Pectin
 commit in their commit message instead: the FairPlay text-crypter stub in
-`malum-xlate/inject_el1_shim.py` and the `/product/util`, `machine-timeouts` and `/pram`
-device-tree changes in `malum-xlate/malum_pack.py` (Pectin 967b21c). They include work derived from
+`core/kernel/inject_el1_shim.py` and the `/product/util`, `machine-timeouts` and `/pram`
+device-tree changes in `boards/raspberry-pi-5/boot/malum_pack.py` (Pectin 967b21c). They include work derived from
 [Cam396's original Project Malum](LICENSE).
 The shared request definitions live in `drivers/v3d71/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
@@ -70,8 +70,8 @@ Jeff Geerling. It is a test input and is not part of any Malum binary.
 
 ## Pectin installer
 
-The guided installer (`malum-install`, `malum-xlate/malum_install.py`, `install_drive.py`,
-`install_media.py`, `apfs_xart.py`, `macos_account.py`, `config/cmdline.txt` and parts of
+The guided installer (`malum-install`, `boards/raspberry-pi-5/installer/malum_install.py`, `install_drive.py`,
+`install_media.py`, `apfs_xart.py`, `macos_account.py`, `boards/raspberry-pi-5/config/cmdline.txt` and parts of
 `build_nvme_image.py`) follows Pectin's drive preparation tools at
 [Pectin 093ac1c](https://github.com/Cosmo/pectin/tree/093ac1ca17d12e8eb33db763c7900bfa6a80cdea)
 through efaf062, copyright 2026 pectin
@@ -89,7 +89,7 @@ who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_
 ## NVMe MSI-X interrupt
 
 `core/kext/nvme_msix.hpp`, the MIP1 wiring in `rp1_msi.hpp` and `rp1_interrupts.hpp`, and the `/arm-io/nvme-msi`
-node in `malum-xlate/malum_pack.py` are ported from
+node in `boards/raspberry-pi-5/boot/malum_pack.py` are ported from
 [Pectin b4afe8d](https://github.com/Cosmo/pectin/commit/b4afe8d39e1a793d5db9cbe1bb34adf363bde7c8) by Cosmo, under
 the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined memory (`malum_platform.hpp`,
 `nvme_bcm2712.cpp`) follows
@@ -102,8 +102,8 @@ with a Pi 5 counter calibration adapted from
 [Pectin 0e524ef](https://github.com/Cosmo/pectin/tree/0e524ef320dfef59f156afc9498116176a9d281d/third_party/tf-a)
 under the [MIT license](licenses/pectin.txt). The builder patches a temporary
 source tree. Distribute `malum-24mhz-notices.txt` alongside `malum-24mhz.bin`.
-It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
-[runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
+It includes the [TF-A BSD-3-Clause license](boards/raspberry-pi-5/boot/rpi5/tf-a.txt),
+[runtime notices](boards/raspberry-pi-5/boot/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
 ## Raspberry Pi icons
@@ -149,7 +149,7 @@ notice.
 The CYW43455 drivers need Infineon (Cypress) / Broadcom firmware. No firmware is in
 this repository. `malum-install` downloads it to the user's machine from the
 Raspberry Pi repositories below, at pinned commits and SHA-256s
-(`malum-xlate/radio_firmware.py`), and writes it into that user's kernel image.
+(`drivers/cyw43455/radio_firmware.py`), and writes it into that user's kernel image.
 `--radio-firmware <dir>` takes the user's own copy and `--no-radio-firmware`
 leaves it out.
 
@@ -237,14 +237,14 @@ patch's context lines do not change the result. Summary:
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
-| `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
+| `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
 Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
 x86-64 and QEMU bring-up records.
 
 Files with their own `SPDX-License-Identifier` header, such as
-`malum-xlate/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else
+`boards/raspberry-pi-5/boot/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else
 is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
 is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
 covers every tracked patch and names only files that exist.

@@ -1,4 +1,4 @@
-"""Deterministic unit tests for malum-xlate/apfs_isc.py."""
+"""Deterministic unit tests for core/installer/apfs_isc.py."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,14 +8,14 @@ import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 from apfs_isc import APFS_NXSB_MAGIC  # noqa: E402
 
 
 class TestApfsIscRoleTagger(unittest.TestCase):
     def test_tags_xart_role_and_updates_fletcher64(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
         from apfs_isc import (
             APFS_APSB_MAGIC,
             APFS_ROLE_OFF,

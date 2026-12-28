@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for malum-xlate/extract_ipsw.py (synthetic inputs only)."""
+"""Deterministic unit tests for core/kernel/extract_ipsw.py (synthetic inputs only)."""
 from __future__ import annotations
 
 import ctypes
@@ -12,7 +12,8 @@ import zlib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import extract_ipsw as ex  # noqa: E402
 

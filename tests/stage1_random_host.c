@@ -1,4 +1,4 @@
-/* Host driver for malum-xlate/stage1_random.c, built with -DMALUM_STAGE1_RANDOM_HOST so
+/* Host driver for boards/raspberry-pi-5/boot/stage1_random.c, built with -DMALUM_STAGE1_RANDOM_HOST so
  * the four functions below stand for the RNG200 and the counter. tests/test_stage1_random.py
  * builds it and runs one scenario per invocation.
  *

@@ -5,6 +5,8 @@ with Pure-EL1 (e) shim (HCR_EL2.VM = 0)!"""
 import argparse, os, struct, subprocess, sys, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import malum_paths  # noqa: E402,F401
 if os.environ.get("MALUM_PROBES_DIR"): sys.path.insert(0, os.environ["MALUM_PROBES_DIR"])
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank

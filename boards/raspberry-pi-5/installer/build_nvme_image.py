@@ -29,6 +29,8 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import malum_paths  # noqa: E402,F401
 import apfs_xart
 import fat32
 import gpt
@@ -36,8 +38,8 @@ import macos_account
 
 ROOTFS = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
 OS_DMG, SYSTEMOS_DMG, APPOS_DMG = "141-12228-174.dmg", "141-12293-176.dmg", "141-12233-179.dmg"
-APFS_GROW_SRC = Path(__file__).with_name("apfs_grow.c")
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+APFS_GROW_SRC = Path(__file__).resolve().parents[3] / "core/installer/apfs_grow.c"
+SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 ISC_TYPE = "69646961-6700-11AA-AA11-00306543ECAC"
 ISC_BYTES = 2 << 30
 ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART's role: apfs_xart.assign_xart
@@ -48,7 +50,7 @@ DETACH_TRIES = 20  # one second apart
 STOPPED = []  # the signal, if one ended this
 APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
-CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
+CMDLINE_TEMPLATE = Path(__file__).resolve().parents[3] / "boards/raspberry-pi-5/config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 NO_INDEX = ".metadata_never_index"  # an empty file with this name keeps Spotlight from indexing a volume
 # Where the kext keeps NVRAM variables (core/kext/nvram_store.hpp); zeros are an empty store.
@@ -62,7 +64,7 @@ NVRAM_STORE = "PI5NVRAM.BIN"
 # than WebKit waits and stays blank, which is worse than the missing icons.
 METAL_BUNDLE_DIR = "System/Library/Extensions"
 METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
-TYPES_BUNDLE = Path(__file__).resolve().parent.parent / "malum-metal/types/MalumTypes.bundle"
+TYPES_BUNDLE = Path(__file__).resolve().parents[3] / "malum-metal/types/MalumTypes.bundle"
 TYPES_DIR = "System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
 TYPES_NAME = "MalumTypes.bundle"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
@@ -324,7 +326,7 @@ def boot_command(template: str, root: str) -> str:
     roots = [word for word in template.split() if word.startswith("root=")]
     if (len(template.splitlines()) != 1 or "\0" in template or
             roots != ["root=PARTUUID={root_uuid}"] or template.count("{root_uuid}") != 1):
-        raise ValueError("expected one line with a single root=PARTUUID={root_uuid} in config/cmdline.txt")
+        raise ValueError("expected one line with a single root=PARTUUID={root_uuid} in boards/raspberry-pi-5/config/cmdline.txt")
     return template.strip().replace("{root_uuid}", str(uuid.UUID(root)).upper()) + "\n"
 
 

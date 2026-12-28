@@ -1,4 +1,4 @@
-"""Stage-1 mixing the RNG200's numbers into /chosen/random-seed (malum-xlate/stage1_random.c).
+"""Stage-1 mixing the RNG200's numbers into /chosen/random-seed (boards/raspberry-pi-5/boot/stage1_random.c).
 
 A strict model of the generator stands for the hardware (tests/stage1_random_host.c): it
 gives nothing before the two resets and the enable, notes a read of an empty FIFO, and
@@ -18,9 +18,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE = REPO_ROOT / "malum-xlate" / "stage1_random.c"
+SOURCE = REPO_ROOT / "boards/raspberry-pi-5/boot/stage1_random.c"
 DRIVER = REPO_ROOT / "tests" / "stage1_random_host.c"
-PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
+PACK_PATH = REPO_ROOT / "boards/raspberry-pi-5/boot/malum_pack.py"
 sys.path.insert(0, str(PACK_PATH.parent))
 
 MASK = (1 << 64) - 1

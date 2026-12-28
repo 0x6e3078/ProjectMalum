@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* EL1 payload that runs under malum-xlate/malum_el2.{S,c} on qemu-system-aarch64 -M virt,gic-version=2 with four
+/* EL1 payload that runs under boards/raspberry-pi-5/boot/malum_el2.{S,c} on qemu-system-aarch64 -M virt,gic-version=2 with four
  * Cortex-A76 cores. tests/test_el2_irq.py builds it once per case and passes what EL2 must have chosen:
  *   EXPECT_NATIVE 1  every core takes its interrupts itself: WFI never enters EL2
  *   EXPECT_NATIVE 0  the relay: WFI traps, by malum_native_irq=0 or because the delivery check failed

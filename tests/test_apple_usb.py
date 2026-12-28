@@ -99,7 +99,6 @@ class TestAppleUsbDt(unittest.TestCase):
             dt.patch_image(sample_image(sample_tree()) + bytes(64), VIRT_BASE + 0x200000)
 
     def test_pack_adds_bridge_and_reindexes(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
         import malum_pack
         from appledt import DeviceTree
         tree = sample_tree()

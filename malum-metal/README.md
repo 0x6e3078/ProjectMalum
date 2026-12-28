@@ -35,7 +35,7 @@ releases.
 
 ## Pairing it with the image
 
-Do the [kernel build](../drivers/README.md) and the [packing steps](../malum-xlate/README.md). The packer
+Do the [kernel build](../drivers/README.md) and the [packing steps](../core/kernel/README.md). The packer
 registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with `--extra-bins "$binary"`, and
 check that both final CDHashes show up in the packer output. If other executables are already listed, append
 the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
@@ -43,7 +43,7 @@ the path to the comma-separated list. Repack every time you change or re-sign th
 The bundle belongs in `/System/Library/Extensions/MalumV3DMetal.bundle` on the target's System volume. The
 installer's `--metal-bundle` puts it there on a new drive. On an installed one, the running system can't write its
 own System volume: attach the drive to a Mac and run
-`sudo malum-xlate/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle` there. It replaces the copy on the System
+`sudo boards/raspberry-pi-5/installer/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle` there. It replaces the copy on the System
 volume first and only then removes `/Library/GPUBundles/MalumV3DMetal.bundle` from the Data volume. Drives set up by
 hand often have an old build on the System volume, and that one loads as soon as the `/Library` copy is gone. Keep a
 working image and its matching bundle together so you can roll back.

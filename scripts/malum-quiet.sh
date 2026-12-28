@@ -2,7 +2,7 @@
 # malum-quiet.sh — apply or undo the Pi 5 daemon diet on a running Malum install.
 #
 # The daemon list is not kept here. It is read from IDLE_DAEMONS (system domain) and
-# IDLE_AGENTS (per-user gui/<uid> domain) in malum-xlate/build_nvme_image.py, the same
+# IDLE_AGENTS (per-user gui/<uid> domain) in boards/raspberry-pi-5/installer/build_nvme_image.py, the same
 # launchd labels that build_nvme_image.py writes into launchd's disabled overrides when
 # it builds an image. Use this script on an image built before those lists existed or
 # changed, or to --undo them for a before/after load benchmark.
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SOURCE_FILE="${SCRIPT_DIR}/../malum-xlate/build_nvme_image.py"
+SOURCE_FILE="${SCRIPT_DIR}/../boards/raspberry-pi-5/installer/build_nvme_image.py"
 
 # Print the string items of a Python tuple assignment "NAME = (...)", one per line.
 read_label_tuple() {
@@ -77,7 +77,7 @@ usage() {
 Usage: malum-quiet.sh [OPTIONS]
 
 Disable (or re-enable) the background daemons and agents listed in IDLE_DAEMONS and
-IDLE_AGENTS in malum-xlate/build_nvme_image.py, with launchctl in the system domain
+IDLE_AGENTS in boards/raspberry-pi-5/installer/build_nvme_image.py, with launchctl in the system domain
 (daemons) and the gui/<uid> domain (agents).
 
 Options:
@@ -87,7 +87,7 @@ Options:
   --only <a,b,...>     Comma-separated subset of the listed labels to target
   --uid <uid>          Console user UID for the agents (default: auto-detect, else 501)
   --source <path>      build_nvme_image.py to read the lists from
-                       (default: ../malum-xlate/build_nvme_image.py next to this script)
+                       (default: ../boards/raspberry-pi-5/installer/build_nvme_image.py next to this script)
   --system-root <dir>  Root prefix for /System/Library/Launch* in --list (default: /)
   -h, --help           Show this help message
 

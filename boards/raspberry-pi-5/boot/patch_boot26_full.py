@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 TFTP_DIR   = Path(os.environ.get("MALUM_TFTP_DIR", "build/tftp"))
-SHIM_SRC   = Path(__file__).resolve().parent / "malum_el1_shim.c"
+SHIM_SRC   = Path(__file__).resolve().parents[3] / "core/kernel/malum_el1_shim.c"
 SRC_IMG    = TFTP_DIR / "kernel_2712.boot12.img"
 OUT_IMG    = TFTP_DIR / "kernel_2712.boot32.img"
 ACTIVE_IMG = TFTP_DIR / "kernel_2712.img"

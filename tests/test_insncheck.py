@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""malum-xlate/insncheck: stub generation and result comparison, and the EL1 shim's x18 contract."""
+"""core/kernel/insncheck: stub generation and result comparison, and the EL1 shim's x18 contract."""
 from __future__ import annotations
 
 import re
@@ -11,8 +11,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
-sys.path.insert(0, str(REPO_ROOT / "malum-xlate" / "insncheck"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
+sys.path.insert(0, str(REPO_ROOT / "core/kernel/insncheck"))
 
 import compare  # noqa: E402
 import gen_stubs  # noqa: E402
@@ -116,7 +117,7 @@ class TestShimLeavesX18Alone(unittest.TestCase):
             obj = Path(td) / "shim.o"
             subprocess.run(
                 ["aarch64-linux-gnu-gcc", *inject_el1_shim.SHIM_CFLAGS, "-c",
-                 str(REPO_ROOT / "malum-xlate" / "malum_el1_shim.c"), "-o", str(obj)],
+                 str(REPO_ROOT / "core/kernel/malum_el1_shim.c"), "-o", str(obj)],
                 check=True,
             )
             listing = subprocess.run(

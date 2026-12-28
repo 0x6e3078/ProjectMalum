@@ -5,7 +5,9 @@ import subprocess
 import tempfile
 import unittest
 
-XLATE = Path(__file__).resolve().parents[1] / "malum-xlate"
+import source_tree
+
+XLATE = source_tree.XLATE
 SOURCE = Path(__file__).with_suffix(".c")
 
 
@@ -15,7 +17,7 @@ class TestFlagmEmulate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "test_flagm_emulate"
             subprocess.run(
-                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(XLATE), str(SOURCE), "-o", str(exe)],
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", *XLATE.includes, str(SOURCE), "-o", str(exe)],
                 check=True,
             )
             out = subprocess.run([str(exe)], capture_output=True, text=True)

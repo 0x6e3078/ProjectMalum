@@ -11,11 +11,11 @@ The Cortex-A76 lacks several things Rosetta relies on. Malum supplies them:
 | Rosetta needs | The A76 | Malum |
 |---|---|---|
 | The kernel's x86_64 exec gate (AIDR_EL1 bits) | No Apple bits | The EL2 stub answers AIDR_EL1 reads with the bits the gate checks. On by default; build with `MALUM_EL2_ROSETTA_AIDR=0` to leave it out. |
-| FEAT_FlagM / FlagM2 (CFINV, RMIF, SETF8/16, AXFLAG, XAFLAG) | Missing | Emulated in the EL1 shim (`malum-xlate/flagm_emulate.h`) |
-| FEAT_FRINTTS, FEAT_JSCVT | Missing | Emulated in the EL1 shim (`malum-xlate/el0_translate.h`), also used by native JavaScriptCore |
+| FEAT_FlagM / FlagM2 (CFINV, RMIF, SETF8/16, AXFLAG, XAFLAG) | Missing | Emulated in the EL1 shim (`core/kernel/flagm_emulate.h`) |
+| FEAT_FRINTTS, FEAT_JSCVT | Missing | Emulated in the EL1 shim (`core/kernel/el0_translate.h`), also used by native JavaScriptCore |
 | Apple's TSO memory-ordering mode | Missing | Every translated thread runs on CPU 3, so translated threads never run in parallel and can't see each other's reordering |
 | Apple IMPDEF registers on translated threads' kernel entry/exit | Missing | Reads return 0 and writes are ignored |
-| AFPCR_EL0, which holds MXCSR's FTZ and DAZ | Missing | FPCR.FZ is set when both are on (`nep_afpcr` in `malum-xlate/nep_emulate.h`) |
+| AFPCR_EL0, which holds MXCSR's FTZ and DAZ | Missing | FPCR.FZ is set when both are on (`nep_afpcr` in `core/kernel/nep_emulate.h`) |
 
 You also need Apple's Rosetta software, which Malum doesn't ship:
 
@@ -44,7 +44,7 @@ FPCR.AH do) in which such instructions keep the rest of the register and follow 
 The Cortex-A76 has no such mode, and Rosetta on macOS has no other code path: at startup it requires either
 Apple's mode or FEAT_AFP and stops with "Unsupported floating point mode" otherwise.
 
-`malum-xlate/rosetta_nep_patch.py` patches your copy of the two translators. It hooks the function both use to
+`core/kernel/rosetta_nep_patch.py` patches your copy of the two translators. It hooks the function both use to
 append each AArch64 instruction word to the translated code, and replaces the words that depend on Apple's FP mode or
 that the A76 lacks with a few ordinary instructions:
 
@@ -56,20 +56,20 @@ that the A76 lacks with a few ordinary instructions:
 | `cvttsd2si` and others that use FRINT32/FRINT64 | FCVTZS, FRINT and a range check |
 | `ucomisd`, `comisd` | AXFLAG becomes three instructions that keep V set for "unordered" |
 
-The method and most of the hook (`malum-xlate/rosetta_hook.c`) are Pectin's (github.com/Cosmo/pectin, MIT). The
+The method and most of the hook (`core/kernel/rosetta_hook.c`) are Pectin's (github.com/Cosmo/pectin, MIT). The
 replacements borrow v30 and v31, and only if the translator's register allocator lists them as free at that point, and
-x30, which translated code uses only for calls. `malum-xlate/build_rosetta_hook.py` compiles the hook and writes it into
+x30, which translated code uses only for calls. `core/kernel/build_rosetta_hook.py` compiles the hook and writes it into
 the patch script; it is needed only after a change to the hook.
 
 What the hook can't replace it marks: the instruction becomes an UNALLOCATED variant with the same register fields and
-traps to the EL1 shim, which computes what an M1 computes (`malum-xlate/nep_emulate.h`). That happens when
+traps to the EL1 shim, which computes what an M1 computes (`core/kernel/nep_emulate.h`). That happens when
 
 - the result is NaN, since x86 and Arm choose different ones,
 - v30 or v31 is taken,
 - the instruction is FRECPE or FRSQRTE, which `rcpps`, `rsqrtps`, `rcpss` and `rsqrtss` become. In Apple's mode they have
   12 correct bits, as x86 promises; on the A76 they have 8, and code that refines them with one Newton step (Accelerate's
   `vDSP_vdiv`, for example) ends up with about 16 bits instead of 23. The emulation gives an M1's results bit for bit,
-  for every input fraction, and runs in the EL0 exception vector (`malum-xlate/flagm_fast.S`), not in XNU's full
+  for every input fraction, and runs in the EL0 exception vector (`core/kernel/flagm_fast.S`), not in XNU's full
   exception path.
 
 On any other machine a marker raises SIGILL, so a patched Rosetta is only for the Pi. Native code is not affected: the
@@ -84,18 +84,18 @@ Copy `/Library/Apple/usr/libexec/oah/libRosettaRuntime` and `/Library/Apple/usr/
 Pi to a Mac (the patching itself works anywhere Python 3 runs; the signing needs macOS `codesign`) and patch them:
 
 ```sh
-python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaRuntime     # keeps libRosettaRuntime.nep-orig
-python3 malum-xlate/rosetta_nep_patch.py --sign libRosettaAot.dylib
+python3 core/kernel/rosetta_nep_patch.py --sign libRosettaRuntime     # keeps libRosettaRuntime.nep-orig
+python3 core/kernel/rosetta_nep_patch.py --sign libRosettaAot.dylib
 ```
 
 `--sign` re-signs the file ad hoc (keeping its identifier) and prints its CDHash. A file patched by an older
 version of the script is upgraded in place; `--check` exits 0 only for the current version. The
 Rosetta runtime and `oahd-helper` only load libraries the kernel trusts, so build the next boot image with both
 patched files in the TrustCache (add them to any `--extra-bins` list you already pass; the single-module `--trustcache` path ignores
-`--extra-bins`, see [malum-xlate/README.md](../malum-xlate/README.md)):
+`--extra-bins`, see [core/kernel/README.md](../core/kernel/README.md)):
 
 ```sh
-python3 malum-xlate/malum_pack.py --trustcaches ... --extra-bins libRosettaRuntime,libRosettaAot.dylib
+python3 boards/raspberry-pi-5/boot/malum_pack.py --trustcaches ... --extra-bins libRosettaRuntime,libRosettaAot.dylib
 ```
 
 Then, on the Pi with SIP off, put the files in place and throw away the translations the old translator made:
@@ -146,7 +146,7 @@ translator, 25 of 117 library functions still differ from an M1, and `sinf` retu
 Make new ones on a Mac with Rosetta, from your own copy of the cryptex and the patched `libRosettaAot.dylib`:
 
 ```sh
-python3 malum-xlate/rosetta_aot_cache.py --translator libRosettaAot.dylib 141-12278-177.dmg aot
+python3 core/kernel/rosetta_aot_cache.py --translator libRosettaAot.dylib 141-12278-177.dmg aot
 ```
 
 It runs the Mac's own `oahd-helper` with the patched library, one cache at a time, and stops if the Mac's Rosetta is
@@ -180,7 +180,7 @@ copy Apple's files from the cryptex image back.
 The method is Pectin's (github.com/Cosmo/pectin). The tool is tested on a Mac, where Apple's translator run this way
 gives Apple's file byte for byte. The new files have not run under Malum on the Pi yet.
 
-`malum-xlate/insncheck/x86libs.c` compares 117 results of libm, libc and Accelerate with an M1
+`core/kernel/insncheck/x86libs.c` compares 117 results of libm, libc and Accelerate with an M1
 (`./x86libs x86libs_m1.txt`), and three of its own code, which tell a wrong library from a wrong translator.
 
 ## Tests
@@ -188,13 +188,13 @@ gives Apple's file byte for byte. The new files have not run under Malum on the 
 `tests/test_rosetta_hook.py` runs the hook out of a patched file, and the code it writes, in QEMU as a Cortex-A76 and
 compares each replacement with the emulation of an M1, with v30 and v31 free and taken.
 
-`malum-xlate/insncheck/sselanes.c` tests the scalar instructions from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
-are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`). `malum-xlate/insncheck/pfcheck.c` does
+`core/kernel/insncheck/sselanes.c` tests the scalar instructions from the x86 side; `sselanes_m1.txt` and `sselanes_m1_avx.txt`
+are its output on an M1 (`./sselanes`, `ROSETTA_ADVERTISE_AVX=1 ./sselanes`). `core/kernel/insncheck/pfcheck.c` does
 the same for PF after FP compares (`pfcheck_m1.txt`, identical to a real x86 CPU). On the Pi, with the patched
 translator, expect its `OF=` column to read 1 for unordered compares, and its `int` lines (PF after `test`/`add`)
 and the `lahf` AF bit to differ.
 
-`malum-xlate/insncheck/x86signal.c` computes while a timer signal arrives every 50 microseconds and its handler uses the
+`core/kernel/insncheck/x86signal.c` computes while a timer signal arrives every 50 microseconds and its handler uses the
 same registers. It must report 0 wrong rounds and the hash 77916ce61f4fe149 on an M1, 3890ea4d6e47fd1e on the Pi. The only
 difference behind it: `sqrtsd` and `sqrtss` of a negative number give a NaN with the sign clear, x86 one with the sign set.
 
@@ -235,12 +235,12 @@ a second). Patching those sites once instead of trapping on each execution is th
 Two pieces of that are in the kernel, both on by default; the boot-arg `malum_flagm_patch` (a bit mask, default
 `3`) selects them, and `malum_flagm_patch=0` turns both off:
 
-- `1`: the EL0 synchronous vector emulates the six FlagM instructions itself (`malum-xlate/flagm_fast.S`), before
+- `1`: the EL0 synchronous vector emulates the six FlagM instructions itself (`core/kernel/flagm_fast.S`), before
   XNU saves any state, instead of going through XNU's full exception path to the shim. It does the same for
   FJCVTZS and FRINT32Z/32X/64Z/64X, which JavaScriptCore and V8 use for JavaScript number-to-integer conversions,
-  with the shim's own code (`fp_fast_regs` in `malum-xlate/el0_translate.h`).
+  with the shim's own code (`fp_fast_regs` in `core/kernel/el0_translate.h`).
 - `2`: the shim replaces a FlagM instruction by a NOP the first time it traps when the flags it writes are
-  overwritten before anything reads them (`malum-xlate/flagm_sites.h`). That decision assumes no flag is passed
+  overwritten before anything reads them (`core/kernel/flagm_sites.h`). That decision assumes no flag is passed
   across a call or a return (true of compiled x86-64 and arm64 code); pages user code can write are left alone.
 - `3`: both. With `malum_trapstat=1` the vector path is off, so the census still counts every trap; NOPs show up
   as `word` rewrites.

@@ -4,7 +4,7 @@ On a Raspberry Pi 5, stock macOS 27.2.1 (`26B131`) desktop sessions can see load
 
 ## One list, two tools
 
-The list lives in one place: `IDLE_DAEMONS` (system LaunchDaemons) and `IDLE_AGENTS` (per-user LaunchAgents) in `malum-xlate/build_nvme_image.py`. Both are launchd labels.
+The list lives in one place: `IDLE_DAEMONS` (system LaunchDaemons) and `IDLE_AGENTS` (per-user LaunchAgents) in `boards/raspberry-pi-5/installer/build_nvme_image.py`. Both are launchd labels.
 
 - **New images:** `build_nvme_image.py` writes the labels into launchd's disabled overrides when it builds the image: `disabled.plist` for daemons, `disabled.501.plist` for the first user's agents. Nothing else is needed.
 - **Running installs:** `scripts/malum-quiet.sh` reads the same two tuples out of `build_nvme_image.py` and runs `launchctl disable system/<label>` / `launchctl disable gui/<uid>/<label>`. Use it on an image built before the lists existed or changed, or with `--undo` to re-enable them for an A/B benchmark.
