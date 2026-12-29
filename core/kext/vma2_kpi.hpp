@@ -390,6 +390,16 @@ void kpi_IOUserClient_setAsyncReference64(uint64_t *asyncRef, void *wakePort, ui
                                           uint64_t refcon, malum::task_t task);
 void kpi_ipc_port_release_send(void *port);
 int kpi_copyout(const void *kaddr, uint64_t uaddr, size_t nbytes);
+malum::task_t kpi_current_task(void);
+void *kpi_get_task_map(malum::task_t task);
+/* flavor and info: mach/vm_region.h; the region at or after *address. A kern_return_t, 0 for success. */
+int kpi_mach_vm_region(void *map, uint64_t *address, uint64_t *size, int flavor, void *info, uint32_t *count,
+                       void **object_name);
+int32_t kpi_proc_selfpid(void);
+void *kpi_proc_find(int32_t pid); /* with a reference, which kpi_proc_rele() gives back */
+int32_t kpi_proc_rele(void *proc);
+/* Whether the program is one of Apple's own (bsd/sys/codesign.h) */
+int kpi_csproc_get_platform_binary(void *proc);
 uint32_t kpi_kauth_getuid(void);
 void *kpi_kauth_cred_get(void);
 uint32_t kpi_kauth_cred_getuid(void *cred);

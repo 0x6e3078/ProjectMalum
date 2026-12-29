@@ -185,7 +185,9 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * it those 36 pages stay pristine and every PAC instruction in them is emulated.
  * TRAP_ABI_FLAG_FLAGM_FAST and TRAP_ABI_FLAG_FLAGM_NOP: malum_flagm_patch bits 1 and 2. FAST is read only by
  * flagm_fast.S in the EL0 vector; NOP makes flagm_site_rewrite() below replace dead FlagM instructions. The
- * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read.
+ * fourth word is then the kept-site table, TRAP_ABI_FLAGM_KEPT_SLOTS words that both of them read. Bit 4 has no flag: with it
+ * the sixth word (TRAP_ABI_FRINT) points to jit_code::replace_frint(), which frint_replaced() below calls for a FRINT32Z, and
+ * which has its kept sites in the same table.
  * Bits 15:8 (TRAP_ABI_ROSETTA_CPU_MASK): malum_rosetta_cpu + 1, the CPU bind_translated_thread() uses; 0 leaves
  * TRANSLATED_CPU.
  *
@@ -195,6 +197,7 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
 #define TRAP_ABI_T1_LOGS 4u /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
+#define TRAP_ABI_FRINT 5u   /* word index: jit_code::replace_frint(), or null */
 #define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
@@ -206,8 +209,10 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_FLAGM_KEPT_SLOTS 16384u
 #define TRAP_ABI_ROSETTA_CPU_SHIFT 8u
 #define TRAP_ABI_ROSETTA_CPU_MASK 0xff00ULL
+#ifndef TRAP_KEXT_RX_VA /* tests/lse2_qemu.c has its own */
 #define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
 #define TRAP_KEXT_RX_MAX 0x6f000ULL
+#endif
 
 #define CENSUS_PAGE_REWRITE 0u /* Tier 1: whole page rewritten */
 #define CENSUS_WORD_REWRITE 1u /* one word rewritten: Tier 1 on an execute-only page, or a dead FlagM */
@@ -227,12 +232,19 @@ struct shim_note {
 };
 
 typedef void (*trap_census_fn_t)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
+typedef _Bool (*frint_fn_t)(uint64_t pc, uint64_t pa, uint64_t kva);
+
+/* The kext's function that word `index` of the ABI points to, or 0. */
+static __attribute__((noinline)) uint64_t kext_function(uint32_t index) {
+    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
+    if (abi[0] != TRAP_ABI_MAGIC) return 0;
+    const uint64_t fn = abi[index];
+    return fn - TRAP_KEXT_RX_VA < TRAP_KEXT_RX_MAX ? fn : 0ULL; /* null, or not kext code */
+}
 
 static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
-    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
-    if (abi[0] != TRAP_ABI_MAGIC) return;
-    uint64_t fn = abi[1];
-    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return; /* null, or not kext code */
+    const uint64_t fn = kext_function(1u);
+    if (fn == 0ULL) return;
     uint32_t disp = note->disp;
     if (rc == SHIM_DATA_ABORT)
         disp = CENSUS_DATA_ABORT;
@@ -245,6 +257,12 @@ static inline void census_record(uint64_t pc, const struct shim_note *note, int 
 static inline uint64_t abi_flags(void) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
     return abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL;
+}
+
+/* Has the kext put another instruction in the place of the FRINT32Z at pc? Not for x86 programs: their code is never replaced. */
+static __attribute__((noinline, cold)) int frint_replaced(uint64_t pc, uint64_t pa, uint64_t kva) {
+    const uint64_t fn = current_thread_translated() ? 0ULL : kext_function(TRAP_ABI_FRINT);
+    return fn != 0ULL && ((frint_fn_t)fn)(pc, pa, kva);
 }
 
 /* FEAT_FlagM sites (malum_flagm_patch=2, TRAP_ABI_FLAG_FLAGM_NOP).
@@ -354,7 +372,11 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* FEAT_FRINTTS / FEAT_JSCVT first (el0_translate.h): emulated on every execution, the largest
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
-    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED;
+    if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
+        /* FRINT32Z Dd, Dn: the kext may put a SCVTF there that does as well (core/kext/frint_site.h). */
+        if ((w & 0xfffffc00u) == 0x1e684000u && frint_replaced(pc, pa, kva)) note->disp = CENSUS_WORD_REWRITE;
+        return SHIM_HANDLED;
+    }
     const uint32_t cpsr_before = ss->cpsr;
     if (flagm_emulate(ss, w)) { /* CFINV RMIF SETF8/16 AXFLAG XAFLAG (Rosetta 2) */
         /* x86 PF after ucomisd: V keeps "unordered" for the patched translator (nep_emulate.h). */
@@ -525,10 +547,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     /* SMP race guard: another core may have just finished Tier-1 page rewriting
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
-     * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL! */
-    if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
-        (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
-        (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
+     * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL!
+     * SCVTF Dd, Wn is there from frint_fn_t; no processor traps on it otherwise. */
+    if ((w & 0xfffffc00u) == 0x1e620000u || w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
+        (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
+        (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
+        (w & 0xffffffe0u) == 0xd53be020u) {
         flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;

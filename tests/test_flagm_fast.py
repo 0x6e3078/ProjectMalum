@@ -87,7 +87,8 @@ class TestLayout(unittest.TestCase):
         self.assertEqual(_equ(asm, "THREAD_TRANSLATED_OFF"), _define(shim, "VMA2_THREAD_TRANSLATED_OFF"))
         self.assertEqual(_equ(asm, "THREAD_BOUND_PROCESSOR_OFF"), _define(shim, "VMA2_THREAD_BOUND_PROCESSOR_OFF"))
         # Abi words: magic, record, flags, flagm_kept (the shim reads abi[3]).
-        self.assertEqual([_equ(asm, f"ABI_{n}_OFF") for n in ("MAGIC", "RECORD", "FLAGS", "KEPT")], [0, 8, 16, 24])
+        self.assertEqual([_equ(asm, f"ABI_{n}_OFF") for n in ("MAGIC", "RECORD", "FLAGS", "KEPT", "FRINT")],
+                         [0, 8, 16, 24, 8 * _define(shim, "TRAP_ABI_FRINT")])
         self.assertRegex(re.search(r"struct Abi \{(.*?)\n\};", header, re.S).group(1),
                          r"uint64_t flags;[^\n]*\n\s*uint64_t \*flagm_kept;")
         self.assertIn("(volatile uint64_t *)abi[3]", shim)
@@ -187,7 +188,9 @@ class TestFastPathOnCortexA76(unittest.TestCase):
                 check=True,
             )
             out = subprocess.run(
-                ["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a76", "-m", "256", "-nographic",
+                # Memory up to 0x280002000, for code at the borders of the shared cache. Only what is touched is taken.
+                ["qemu-system-aarch64", "-M", "virt,memory-backend=ram", "-cpu", "cortex-a76", "-m", "9218M",
+                 "-object", "memory-backend-ram,id=ram,size=9218M,reserve=off", "-nographic",
                  "-no-reboot", "-kernel", str(elf)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
             )

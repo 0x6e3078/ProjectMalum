@@ -12,6 +12,10 @@ uint64_t fake_phystokv(uint64_t pa);
 void before_store(uint64_t va);
 extern uint64_t fake_abi[];
 #define TRAP_ABI_VA (&fake_abi[0])
+/* What stands in for the kext is in a section of its own, so that the shim can tell a pointer to it from others. */
+extern const uint8_t __start_fake_kext[], __stop_fake_kext[];
+#define TRAP_KEXT_RX_VA ((uint64_t)__start_fake_kext)
+#define TRAP_KEXT_RX_MAX ((uint64_t)(__stop_fake_kext - __start_fake_kext))
 #define VMA2_PHYSTOKV_VA ((uint64_t) & fake_phystokv)
 extern const uint64_t fake_phys_base, fake_phys_size;
 #define VMA2_GPHYS_BASE_VA (&fake_phys_base)
@@ -527,6 +531,92 @@ static void test_passed_on(void) {
     }
 }
 
+/* FRINT32Z in generated JavaScript: when the shim calls the kext (core/kext/jit_code.cpp), and what a slower core does that finds
+ * the SCVTF in its place already. */
+#define IN_FAKE_KEXT __attribute__((section("fake_kext"), noinline, used))
+static uint64_t frint_seen[3], frint_calls, census_insn, census_disp, census_calls;
+static _Bool frint_answer;
+IN_FAKE_KEXT static _Bool fake_replace_frint(uint64_t pc, uint64_t pa, uint64_t kva) {
+    frint_seen[0] = pc;
+    frint_seen[1] = pa;
+    frint_seen[2] = kva;
+    ++frint_calls;
+    return frint_answer;
+}
+IN_FAKE_KEXT static void fake_record(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail) {
+    (void)pc;
+    (void)detail;
+    census_insn = insn;
+    census_disp = disp;
+    ++census_calls;
+}
+static uint64_t outside_calls;
+static _Bool outside_the_kext(uint64_t pc, uint64_t pa, uint64_t kva) {
+    (void)pc, (void)pa, (void)kva;
+    ++outside_calls;
+    return 1;
+}
+static void test_frint(void) {
+    static uint64_t context[0x350 / 8]; /* arm_context_t: with the FP registers behind the others */
+    arm_saved_state64_t *const ss = (arm_saved_state64_t *)context;
+    uint64_t *const q = (uint64_t *)((uint8_t *)context + CTX_NEON_Q_OFF);
+    const uint64_t at = 8u, pc = USER + CODE * PAGE + at;
+    static const struct {
+        uint32_t insn;
+        int magic, function, translated, answer, rc, call;
+        uint64_t disp;
+        const char *name;
+    } cases[] = {
+        {0x1e684043u, 1, 1, 0, 1, SHIM_HANDLED, 1, CENSUS_WORD_REWRITE, "FRINT32Z replaced"},
+        {0x1e684043u, 1, 1, 0, 0, SHIM_HANDLED, 1, CENSUS_EMUL_TIER3, "FRINT32Z kept"},
+        {0x1e684043u, 1, 0, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT32Z, switched off"},
+        {0x1e684043u, 1, 2, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT32Z, not a function of the kext"},
+        {0x1e684043u, 0, 1, 0, 1, SHIM_HANDLED, 0, 0, "FRINT32Z without a kext"},
+        {0x1e684043u, 1, 1, 1, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT32Z of an x86 program"},
+        {0x1e284043u, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT32Z of a float"},
+        {0x1e68c043u, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT32X"},
+        {0x1e694043u, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FRINT64Z"},
+        {0x1e7e0043u, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_EMUL_TIER3, "FJCVTZS"},
+        /* another core has just put it there: fetch it again, no SIGILL */
+        {0x1e6200a3u, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_RETRY, "SCVTF of a faster core"},
+        {0x1e6203ffu, 1, 1, 0, 1, SHIM_HANDLED, 0, CENSUS_RETRY, "SCVTF D31, WZR of a faster core"},
+        {0x00000000u, 1, 1, 0, 1, SHIM_UNHANDLED, 0, CENSUS_UNHANDLED, "UDF"},
+    };
+    for (uint32_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint32_t code[4] = {0xd503201fu, 0x1e780045u, cases[i].insn, 0xd4000001u};
+        set_code(code, 4);
+        memset(context, 0, sizeof context);
+        ss->flavor = 0x15u;
+        ss->pc = pc;
+        *(uint32_t *)((uint8_t *)context + CTX_NEON_FLAVOR_OFF) = ARM_NEON_SAVED_STATE64;
+        q[4] = 0xc01e000000000000ull; /* d2 = -7.5 */
+        fake_abi[0] = cases[i].magic ? TRAP_ABI_MAGIC : 1u;
+        fake_abi[1] = (uint64_t)&fake_record;
+        fake_abi[TRAP_ABI_FRINT] = cases[i].function == 1   ? (uint64_t)&fake_replace_frint
+                                   : cases[i].function == 2 ? (uint64_t)&outside_the_kext
+                                                            : 0u;
+        self()->translated = (uint64_t)cases[i].translated;
+        self()->bound = 1;
+        frint_answer = cases[i].answer != 0;
+        frint_calls = census_calls = outside_calls = 0;
+        const int rc = malum_arm64e_el1_shim(ss, 0);
+        const int again = cases[i].disp == CENSUS_RETRY;
+        check(rc == cases[i].rc && ss->pc == pc + (rc == SHIM_HANDLED && !again ? 4u : 0u), cases[i].name);
+        check(frint_calls == (uint64_t)cases[i].call && outside_calls == 0u, cases[i].name);
+        check(census_calls == (uint64_t)cases[i].magic, cases[i].name);
+        if (cases[i].magic)
+            check(census_disp == cases[i].disp && census_insn == cases[i].insn, cases[i].name);
+        if (cases[i].call)
+            check(frint_seen[0] == pc && frint_seen[1] == (uint64_t)phys[CODE] + at &&
+                      frint_seen[2] == frint_seen[1],
+                  "what the kext is told");
+        if (cases[i].insn == 0x1e684043u)
+            check(q[6] == 0xc01c000000000000ull && q[7] == 0u, "-7.5 becomes -7");
+    }
+    memset(fake_abi, 0, sizeof fake_abi);
+    self()->translated = 0;
+}
+
 /* Several CPUs. Programs: x0 address, x2 how often. */
 extern const uint32_t adder[], byte_adder[], store_loop[], load_loop[], programs_end[];
 static uint32_t phase, finished, workers;
@@ -647,6 +737,8 @@ void test_main(void) {
     test_device();
     test_passed_on();
     print("passed on\n");
+    test_frint();
+    print("frint\n");
     for (uint64_t c = 1; c < CPUS; ++c) {
         register uint64_t x0 __asm__("x0") = 0xc4000003; /* PSCI CPU_ON */
         register uint64_t x1 __asm__("x1") = c;

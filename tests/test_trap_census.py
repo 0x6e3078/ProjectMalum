@@ -98,6 +98,7 @@ class TestTrapCensus(unittest.TestCase):
         # Interrupt words: the shim uses word indices, EL2 a physical address.
         self.assertEqual(_define(shim, "TRAP_ABI_NO_RELAY"), 64 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_T1_LOGS"), 32 // 8)
+        self.assertEqual(_define(shim, "TRAP_ABI_FRINT"), 40 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_IRQS"), 128 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_IRQ_STRIDE"), 64 // 8)
         self.assertIn(

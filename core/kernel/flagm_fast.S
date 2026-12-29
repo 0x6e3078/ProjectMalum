@@ -25,6 +25,9 @@
 //   SPSR_EL1 is AArch64 EL0t and not single-stepping, ELR_EL1 is aligned and translates for EL1
 //   FlagM: with TRAP_ABI_FLAG_FLAGM_NOP set, the site is in the kept table (the C shim has seen it and kept
 //     it); the word is one of the six instructions
+//   FRINT32Z Dd, Dn with the kext's function in the ABI (malum_flagm_patch bit 4), in a native program's own code: the site
+//     is in the kept table. The others go to the C shim, which has the kext put a SCVTF there if it can
+//     (core/kext/frint_site.h), and so does a kept one every 65,536th time
 //   FP: CPACR_EL1.FPEN is 0b11, FP enabled at EL0 and EL1 (XNU sets it at boot and never changes it; its
 //     own EL0 entry stores q0-q31 without touching CPACR_EL1); flagm_fp_regs (fp_fast_regs in
 //     el0_translate.h, the C shim's own implementation) accepts the word
@@ -43,6 +46,7 @@
 .equ ABI_RECORD_OFF, 8
 .equ ABI_FLAGS_OFF, 16
 .equ ABI_KEPT_OFF, 24
+.equ ABI_FRINT_OFF, 40
 .equ ABI_FLAG_FLAGM_FAST_BIT, 1
 .equ ABI_FLAG_FLAGM_NOP_BIT, 2
 .equ KEPT_SLOT_MASK, 0x3fff
@@ -133,6 +137,10 @@ flagm_fast_entry:
     mov     w6, #0x1e7e0000
     cmp     w5, w6
     b.eq    .Lfp
+    mov     w6, #0x1e680000                 // FRINT32Z Dd, Dn
+    orr     w6, w6, #0x4000
+    cmp     w5, w6
+    b.eq    .Lfrint_site
     adr     x0, .Lfp_words
     ldp     w6, w7, [x0]
     and     w5, w4, w6
@@ -276,6 +284,37 @@ flagm_fast_entry:
     ldp     x0, x1, [sp], #64
     b       flagm_xnu_el0_sync
 
+// FRINT32Z Dd, Dn. Each site in a program's own code goes to the C shim and the kext once: they put a SCVTF there
+// (core/kext/frint_site.h), or remember the site as kept. Those in the shared cache stay as they are. x2 = pc, x3 = pa.
+.Lfrint_site:
+    mrs     x0, tpidr_el1                   // x86 code is never replaced: it must not take slots of the table,
+    ldr     x0, [x0, #THREAD_TRANSLATED_OFF] // where Rosetta's FlagM sites are
+    tbnz    x0, #0, .Lfp
+    adrp    x0, flagm_trap_abi
+    add     x0, x0, #:lo12:flagm_trap_abi
+    ldr     x5, [x0, #ABI_FRINT_OFF]     // null: bit 4 of malum_flagm_patch is off
+    cbz     x5, .Lfp
+    lsr     x5, x2, #31                     // in_shared_cache() in trap_census.hpp
+    sub     x5, x5, #3
+    cmp     x5, #2
+    b.lo    .Lfp
+    ldr     x7, [x0, #ABI_KEPT_OFF]
+    cbz     x7, .Lfp
+    lsr     x5, x3, #2
+    eor     x5, x5, x3, lsr #16
+    and     x5, x5, #KEPT_SLOT_MASK
+    add     x7, x7, x5, lsl #3
+    ldr     x6, [x7]
+    orr     x5, x3, #1
+    eor     x5, x5, x6
+    tst     x5, #0xffffffffffff
+    b.ne    .Lxnu
+    // The table knows a site by its physical address, and nothing takes it out when the page gets other code. So bits 63:48 count
+    // how often it came here, and when they are full the kext looks at it again. In a loop that is every few milliseconds.
+    mov     x5, #0x1000000000000
+    adds    x6, x6, x5
+    b.cs    .Lxnu
+    str     x6, [x7]
 // FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1

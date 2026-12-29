@@ -35,6 +35,7 @@ uint64_t harness_cpacr = 3u << 20;
 struct abi {
     uint64_t magic, record, flags;
     uint64_t *kept;
+    uint64_t t1_logs, frint;
 };
 struct abi flagm_trap_abi;
 uint64_t flagm_ptov_table[8 * 3];
@@ -55,6 +56,7 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
 #define CPACR_FP_OFF 0ull
 
 static volatile uint32_t user_code[64] __attribute__((aligned(4096)));
+static volatile uint32_t *code = user_code; /* where the next cases run */
 
 /* The compiler may call these for struct copies. */
 void *memcpy(void *d, const void *s, unsigned long n) {
@@ -230,8 +232,8 @@ static void fail(const char *what, uint32_t insn, uint64_t got, uint64_t want) {
 
 /* Run insn at EL0 once. want_fast: 1 = must not reach the XNU stand-in, 0 = must, -1 = either. */
 static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
-    user_code[0] = insn;
-    user_code[1] = 0xd4000001u; /* svc #0 */
+    code[0] = insn;
+    code[1] = 0xd4000001u; /* svc #0 */
     __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
     struct hframe in;
     memset(&in, 0, sizeof in);
@@ -243,7 +245,7 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
         in.q[i][0] = rnd_f64();
         in.q[i][1] = rnd_f64();
     }
-    in.elr = (uint64_t)(uintptr_t)user_code;
+    in.elr = (uint64_t)(uintptr_t)code;
     in.spsr = ((rnd() & 0xf) << 28) | spsr_extra; /* EL0t */
     in.fpsr = rnd() & 0x9fu;
     in.fpcr = (rnd() & 7u) << 22; /* RMode, FZ */
@@ -341,6 +343,85 @@ static void every_estimate(int want_fast) {
     }
 }
 
+/* FRINT32Z Dd, Dn with the kext's function there: each site goes to XNU, the C shim and the kext until it is in the kept table. */
+static void frint_sites(void) {
+    const uint32_t frint = 0x1e684000u;
+    const uint64_t pa = (uint64_t)(uintptr_t)user_code;
+    uint64_t *const slot = &kept_table[kept_slot(pa)];
+    flagm_trap_abi.kept = kept_table;
+    flagm_trap_abi.flags = FLAG_FAST;
+    *slot = 0;
+    run_case(frint | 1u << 5 | 2u, 0, 1); /* no function: nobody would replace it */
+    flagm_trap_abi.frint = 0x1234;
+    for (uint32_t r = 0; r < 32; ++r) {
+        run_case(frint | r << 5 | (uint32_t)(rnd() & 31), 0, 0);
+        run_case(frint | (uint32_t)(rnd() & 31) << 5 | r, 0, 0);
+    }
+    /* only this instruction */
+    static const uint32_t others[] = {0x1e284000u, 0x1e68c000u, 0x1e694000u, 0x1e69c000u,
+                                      0x1e7e0000u, 0x0e21e800u, 0x4e61e800u};
+    for (uint32_t i = 0; i < sizeof others / sizeof *others; ++i)
+        run_case(others[i] | 3u << 5 | 4u, 0, 1);
+    /* kept: emulated here, and as right as before */
+    *slot = pa; /* without the tag bit: not a hit */
+    run_case(frint | 5u << 5 | 6u, 0, 0);
+    *slot = pa | 1u;
+    for (uint64_t k = 0; k < 300; ++k) {
+        run_case(frint | (uint32_t)(rnd() & 1023), 0, 1);
+        if (*slot != ((pa | 1u) | (k + 1u) << 48)) fail("count", frint, *slot, k + 1u);
+    }
+    /* Its 65,536th time it goes to XNU, so that a mark that was left by other code does not stay. */
+    code[0] = frint | 5u << 5 | 6u;
+    code[1] = 0xf1000400u; /* subs x0, x0, #1 */
+    code[2] = 0x54ffffc1u; /* b.ne code[0] */
+    code[3] = 0xd4000001u; /* svc #0 */
+    __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
+    static struct hframe in;
+    in.x[0] = 65535u - 300u;
+    in.elr = pa;
+    slow_ec0 = 0;
+    harness_run(&in);
+    if (slow_ec0 != 0u) fail("looked at again too early", frint, slow_ec0, 0);
+    in.x[0] = 1u;
+    harness_run(&in);
+    if (slow_ec0 != 1u) fail("a kept site is not looked at again", frint, slow_ec0, 1);
+    if (*slot != ((pa | 1u) | 0xffffull << 48)) fail("only the kext starts the count anew", frint, *slot, 0);
+    *slot = pa | 1u; /* as it does */
+    run_case(frint | 5u << 5 | 6u, 0, 1);
+    *slot = (pa + 4u) | 1u;
+    run_case(frint | 5u << 5 | 6u, 0, 0);
+    *slot = 0;
+    /* no table */
+    flagm_trap_abi.kept = 0;
+    run_case(frint | 7u << 5 | 8u, 0, 1);
+    flagm_trap_abi.kept = kept_table;
+    /* x86 programs never get there */
+    fake_thread[0x120 / 8] = 1;
+    fake_thread[0x270 / 8] = 0xfffffe0012345678ull;
+    run_case(frint | 9u << 5 | 10u, 0, 1);
+    fake_thread[0x120 / 8] = 0;
+    fake_thread[0x270 / 8] = 0;
+    /* nor do libraries in the shared cache, 0x180000000 to 0x27fffffff: its borders */
+    static const struct {
+        uint64_t at;
+        int fast;
+    } places[] = {{0x17ffff000ull, 0},
+                  {0x180000000ull, 1},
+                  {0x200000000ull, 1},
+                  {0x27ffff000ull, 1},
+                  {0x280000000ull, 0}};
+    const uint64_t length = flagm_ptov_table[2];
+    flagm_ptov_table[2] = 0x280000000ull;
+    for (uint32_t i = 0; i < sizeof places / sizeof *places; ++i) {
+        code = (volatile uint32_t *)places[i].at;
+        run_case(frint | 11u << 5 | 12u, 0, places[i].fast);
+    }
+    code = user_code;
+    flagm_ptov_table[2] = length;
+    flagm_trap_abi.frint = 0;
+    flagm_trap_abi.kept = 0;
+}
+
 void harness_main(void) {
     puts_("flagm_fast: start\n");
     flagm_ptov_table[0] = 0x40000000ull; /* pa */
@@ -425,6 +506,8 @@ void harness_main(void) {
     run_case(0xd500401fu, 0, 0);
     flagm_trap_abi.kept = 0; /* NOP flag without a table: the fast path handles everything */
     run_case(0xd500401fu, 0, 1);
+    frint_sites();
+    flagm_trap_abi.flags = FLAG_FAST | FLAG_NOP;
     /* An address the direct map does not cover: to XNU. */
     flagm_ptov_table[2] = 0x1000;
     run_case(0xd500401fu, 0, 0);

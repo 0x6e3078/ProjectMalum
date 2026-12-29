@@ -69,6 +69,7 @@ sources = [
     "pcie2_diag_log.cpp",
     "freeze_probe.cpp",
     "trap_census.cpp",
+    "jit_code.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -133,6 +134,7 @@ small = [
     "pcie2_diag_log.cpp",
     "freeze_probe.cpp",
     "trap_census.cpp",
+    "jit_code.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
     "netdisk.cpp",
