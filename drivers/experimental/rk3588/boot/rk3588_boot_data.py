@@ -18,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "core/kernel"))
-from appledt import DeviceTree  # noqa: E402
+from appledt import DeviceTree, Property  # noqa: E402
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
 UART2 = (0xFEB5_0000, 0x1000)
@@ -103,8 +103,25 @@ FROM_SYSTEM_VOLUME = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume<
                       b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00")
 
 
+def add_gpu(dt: DeviceTree) -> None:
+    # RK3588 TRM Part 1 pp.16,24. Absolute INTIDs, level-high, in job/MMU/GPU order.
+    io = "/device-tree/arm-io"
+    path = f"{io}/mali"
+    parent = dt.nodes[f"{io}/gic"].get("AAPL,phandle")
+    if path in dt.nodes or not parent or len(parent.value) != 4 or not any(parent.value):
+        raise LayoutError("unexpected Mali node or missing GIC phandle")
+    dt.nodes[path] = {"name": Property("name", b"mali\0")}
+    dt.children[io].append(path)
+    dt.children[path] = []
+    dt.put(path, "compatible", b"malum,mali-g610\0")
+    dt.put(path, "reg", struct.pack("<QQ", 0xFB00_0000 - ARM_IO[0], 0x100_0000))
+    dt.put(path, "interrupt-parent", parent.value)
+    dt.put(path, "interrupts", struct.pack("<6I", 124, 1, 125, 1, 126, 1))
+
+
 def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
-                        ramdisk_bytes: int = 0, from_drive: bool = False) -> tuple[bytes, dict[str, int]]:
+                        ramdisk_bytes: int = 0, from_drive: bool = False,
+                        *, gpu: bool = False) -> tuple[bytes, dict[str, int]]:
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
     chosen = "/device-tree/chosen"
@@ -157,6 +174,8 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     for name in NOT_THERE:
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")
+    if gpu:
+        add_gpu(dt)
     blob, locations = dt.serialize_indexed()
     if len(blob) > BA_PA - DT_PA:
         raise LayoutError(f"the device tree has {len(blob)} bytes and would run into boot_args")
@@ -170,8 +189,9 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     return blob, offsets
 
 
-def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0, from_drive: bool = False) -> bytes:
-    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive)[0]
+def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0,
+                from_drive: bool = False, *, gpu: bool = False) -> bytes:
+    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive, gpu=gpu)[0]
 
 
 def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:

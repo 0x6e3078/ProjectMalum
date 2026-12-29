@@ -194,7 +194,7 @@ def trustcache(raw: bytes | None) -> bytes:
 
 
 def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"", trusted: bytes | None = None,
-               extra_args: str = "", nvme_bar: int | None = None) -> bytes:
+               extra_args: str = "", nvme_bar: int | None = None, *, gpu: bool = False) -> bytes:
     data.check_layout(len(ramdisk))
     if nvme_bar is not None:
         extra_args = f"malum_nvme_bar={nvme_bar:#x} {extra_args}"
@@ -203,10 +203,10 @@ def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, 
     trust = trustcache(trusted)
     from_drive = nvme_bar is not None and not ramdisk
     if board.dynamic_ram:
-        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive)
+        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive, gpu=gpu)
         ram_plan = make_ram_plan(dt_offsets, len(tree), len(ramdisk))
     else:
-        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive)
+        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive, gpu=gpu)
         ram_plan = None
     kernel = rk3588_console.patch_image(rk3588_timer_irq.patch_image(kernel))
     pieces = [Piece("EL2 stub", data.EL2_PA, build_el2(RK3588, work, dynamic_ram=board.dynamic_ram)),
@@ -236,6 +236,7 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     if board.nvme:
         ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
                         help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
+    ap.add_argument("--mali", action="store_true", help="add the /arm-io/mali device tree node and its three interrupts")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{name}/{name}.img"))
     args = ap.parse_args(argv)
@@ -245,7 +246,8 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory() as work:
             image = make_image(board, args.kernel.read_bytes(), args.device_tree.read_bytes(), Path(work),
                                args.ramdisk.read_bytes() if args.ramdisk else b"",
-                               args.trustcache.read_bytes() if args.trustcache else None, args.extra_args, args.nvme_bar)
+                               args.trustcache.read_bytes() if args.trustcache else None, args.extra_args,
+                               args.nvme_bar, gpu=args.mali)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -113,6 +113,18 @@ The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp`
 `rk3588-base.dtsi` and `rk3588-extra.dtsi`, Copyright (c) 2021 Rockchip Electronics Co., Ltd., which are
 "GPL-2.0+ OR MIT" and used here under the [MIT license](drivers/experimental/rk3588/rockchip.txt).
 
+## Experimental Mali-G610 driver (Panthor)
+
+The experimental Mali-G610 kernel driver in `drivers/experimental/mali-g610/` follows
+Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
+[MIT license](drivers/experimental/mali-g610/panthor.txt):
+
+- `g610_gpu.hpp` follows `panthor_gpu.c` (Copyright 2018 Marty E. Plummer, Copyright 2019
+  Linaro, Ltd., Rob Herring, Copyright 2019 Collabora ltd.), `panthor_regs.h` and
+  `panthor_device.h` (Copyright 2018 Marty E. Plummer, Copyright 2019 Linaro, Ltd, Rob Herring,
+  Copyright 2023 Collabora ltd.; register definitions based on `mali_kbase_gpu_regmap.h` and
+  `mali_kbase_gpu_regmap_csf.h`, (C) COPYRIGHT 2010-2022 ARM Limited. All rights reserved.).
+
 ## Raspberry Pi icons
 
 `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-/* The drivers of the Orange Pi 5: Ethernet and clock. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
+/* The drivers of the Orange Pi 5: Ethernet, clock and optional GPU. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
 
+#include "g610_device.hpp"
 #include "malum_platform.hpp"
 #include "rk3588_board.hpp"
 #include "rk3588_power_proto.hpp"
@@ -13,11 +14,21 @@ void quiesce_ethernet() noexcept;
 } // namespace malum::rk3588_gmac
 
 namespace malum::rk3588 {
+g610::Device *probe_gpu() noexcept;
+
+static g610::Device *g_gpu = nullptr;
+
+static void start_gpu() noexcept {
+    int enable = 0;
+    if (!kpi_PE_parse_boot_argn("malum_mali", &enable, sizeof(enable)) || enable != 1) return;
+    g_gpu = probe_gpu();
+}
 
 void start_drivers() noexcept {
     using namespace rk3588_power;
     kpi_IOLog("[MALUM-RK3588] Orange Pi 5\n");
     if (!rtc::start_clock()) kpi_IOLog("[MALUM-RK3588] RTC not enabled\n");
+    start_gpu();
     /* A read from a part of the chip without power can hang the bus. */
     MmioRegion pmu;
     if (!pmu.map(kPmuPhys, 0x10000u)) return;
@@ -32,6 +43,8 @@ void stop_drivers() noexcept {
     uint64_t daif = 0u;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     if ((daif & 0x80u) != 0u) return; /* after a panic: the driver's lock may never be free */
+    if (g_gpu && (!g_gpu->disconnect() || g610::reset(g_gpu->regs, kpi_IODelay) != g610::Start::Ready))
+        kpi_IOLog("[MALI] shutdown failed\n");
     rk3588_gmac::quiesce_ethernet();
 }
 

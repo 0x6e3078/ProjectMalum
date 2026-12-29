@@ -26,6 +26,17 @@ python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py
 The image, `build/work/orange-pi-5/orange-pi-5.img`, has 78 MiB. Apple's kernel is in it, so don't
 give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that. Apple's RAM disk has no `ifconfig` or `ping`.
 
+## Optional Mali-G610 probe
+
+The GPU stays off without `malum_mali=1`. To switch it on and read its ID:
+
+```bash
+python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py \
+    --mali --extra-args 'malum_mali=1'
+```
+
+Expect `[MALI] G610 id=a8670005 csf=40a0412 AS=ff IRQ ready` in the serial log.
+
 ## Start
 
 Put the image on a FAT partition that U-Boot can read, together with the board's device tree, `rk3588s-orangepi-5.dtb` from its Linux image: the

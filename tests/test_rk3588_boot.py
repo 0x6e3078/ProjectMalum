@@ -180,6 +180,18 @@ class Patches(unittest.TestCase):
         self.assertEqual(struct.unpack("<Q", tree.get("/device-tree/chosen", "dram-size")), (data.MEM_SIZE,))
         gic = struct.unpack("<6Q", tree.get("/device-tree/arm-io/gic", "reg"))
         self.assertEqual(gic[4] + data.ARM_IO[0], data.GIC_ITS[0])
+        self.assertNotIn("/device-tree/arm-io/mali", tree.nodes)
+
+    @unittest.skipUnless(pack.DEVICE_TREE.is_file(), f"needs {pack.DEVICE_TREE}")
+    def test_mali_interrupts(self) -> None:
+        tree = DeviceTree(pack.DEVICE_TREE.read_bytes())
+        data.add_gpu(tree)
+        with self.assertRaises(data.LayoutError):
+            data.add_gpu(tree)
+        tree = DeviceTree(tree.serialize_indexed()[0])
+        path = "/device-tree/arm-io/mali"
+        self.assertEqual(tree.get(path, "interrupt-parent"), tree.get("/device-tree/arm-io/gic", "AAPL,phandle"))
+        self.assertEqual(struct.unpack("<6I", tree.get(path, "interrupts")), (124, 1, 125, 1, 126, 1))
 
     @unittest.skipUnless(pack.DEVICE_TREE.is_file(), f"needs {pack.DEVICE_TREE}")
     def test_device_tree(self) -> None:
