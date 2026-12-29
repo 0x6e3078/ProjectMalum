@@ -1,0 +1,9 @@
+# The parts of Malum that make the Orange Pi 5's kernel. docs/BOARDS.md explains the fields.
+name = "Orange Pi 5"
+owner = "kuudori"
+drivers = ["experimental/rk3588"]
+boot = "u-boot"
+
+sources = [
+    "orange_pi_5_entry.cpp",
+]

@@ -1,0 +1,47 @@
+# Orange Pi 5
+
+Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. There are no drivers yet. What this board shares with others
+that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
+
+| | |
+|---|---|
+| Tried on | Orange Pi 5, 16 GB, started from an NVMe drive with the vendor's U-Boot 2017.09 and its TF-A v2.3 |
+| Serial console | The board's three-pin debug header, 3.3 V, **1,500,000 baud** 8N1 |
+
+## Build
+
+Apple's files first, as in [core/kernel/README.md](../../../core/kernel/README.md): `build/work/vma2_arm64_e.img`, the translated kernel with the EL1
+shim, and `DeviceTree.vma2macosap.bin`. Then, in the top folder:
+
+```bash
+mkdir -p build/work/orange-pi-5
+python3 core/kext/build_malum_kext.py --board orange-pi-5 --experimental \
+    --kc-out build/work/orange-pi-5/kernel.img
+python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py
+```
+
+The image, `build/work/orange-pi-5/orange-pi-5.img`, has 78 MiB. Apple's kernel is in it, so don't
+give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that (not tried on this board).
+
+## Start
+
+Put the image on a FAT partition that U-Boot can read, together with the board's device tree, `rk3588s-orangepi-5.dtb` from its Linux image: the
+vendor's U-Boot doesn't set `fdtcontroladdr`. With both on the first partition of an NVMe drive, type at its prompt:
+
+```
+pci enum
+nvme scan
+load nvme 0:1 0x28000000 orange-pi-5.img
+load nvme 0:1 0x8300000 rk3588s-orangepi-5.dtb
+booti 0x28000000 - 0x8300000
+```
+
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. After about a minute, in which the kernel looks for a clock chip, these lines are there:
+
+```
+[MALUM-RK3588] Orange Pi 5: no drivers yet
+[MALUM-RK3588] interrupt controller: GICv3
+Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
+```
+
+The board has to be switched off after that.

@@ -31,6 +31,7 @@
 #define HCR_TSC (1ULL << 19)   /* SMC from EL1 comes here */
 #define HCR_TIDCP (1ULL << 20) /* and so do registers that are not Arm's: Apple's own */
 #define HCR_RW (1ULL << 31)    /* EL1 is 64-bit */
+#define ICH_HCR_TALL0 (1u << 11) /* the GIC's registers for Group 0, used at EL1, come here */
 
 #define PSCI_VERSION 0x84000000u
 #define PSCI_SYSTEM_OFF 0x84000008u
@@ -135,7 +136,7 @@ void el2_from_el1(struct regs *r) {
     case 0x17: /* SMC: ELR is at it */
         r->x[0] = answer(r->x, pc);
         break;
-    case 0x18: { /* a register that this CPU does not have: reads 0, ignores writes */
+    case 0x18: { /* a register that this CPU does not have, or one for Group 0: reads 0, ignores writes */
         const uint32_t to = (iss >> 5) & 31u;
         if (again(LINES_REGISTER, 24u))
             line(iss & 1u ? "register read" : "register write", kRegister, iss, pc, 0);
@@ -174,7 +175,9 @@ void el2_main(void) {
     __asm__ volatile("isb");
     /* The boot loader may have left these on, and an interrupt before the kernel's driver is there never ends. */
     WRITE(ICC_IGRPEN1_EL1, 0);
-    WRITE(ICH_HCR_EL2, 0);        /* no virtual interrupts */
+    /* No virtual interrupts. Group 0 is Secure here, so the kernel gets nothing from its registers, and the Orange Pi 5's
+     * TF-A resets the board when it writes one. */
+    WRITE(ICH_HCR_EL2, ICH_HCR_TALL0);
     WRITE(sctlr_el1, 0x30d00800); /* MMU and caches off: the bits that have to be 1 */
     WRITE(cpacr_el1, 3u << 20);   /* FP and SIMD on */
     __asm__ volatile("isb");

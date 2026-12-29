@@ -18,6 +18,9 @@ as an FIQ. The kernel then acknowledges it and does nothing, over and over; `rk3
 numbered in Aff1, the four Cortex-A76 from 4 on, which Apple's driver does not expect. With the one core that the boot loader runs on, number 0, that makes no
 difference yet.
 
+Because of that security Group 0 is not the kernel's. The kernel still writes two of its registers at the start (`ICC_BPR0_EL1`, `ICC_IGRPEN0_EL1`). The
+Orange Pi 5 Plus's TF-A lets that pass, the Orange Pi 5's vendor TF-A v2.3 resets the board without a message. So the EL2 stub takes these accesses and ignores them.
+
 ## Where the details come from
 
 | What | From |

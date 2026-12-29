@@ -11,7 +11,7 @@ Malum runs on one board, the Raspberry Pi 5. The code is sorted so that others c
 | `core/installer/` | Disks, file systems and accounts for the installer |
 | `drivers/<chip>/` | The drivers for one chip: `bcm2712`, `rp1`, `cyw43455`, `v3d71` (with the Metal plug-in and its compiler) |
 | `boards/<board>/` | What only this board has: `board.toml`, its kernel entry (`kext/`), boot code (`boot/`), installer, firmware settings |
-| `drivers/experimental/`, `boards/experimental/` | Ports that don't pass all tests yet: the [Orange Pi 5 Plus](../boards/experimental/orange-pi-5-plus/README.md), whose kernel prints to serial |
+| `drivers/experimental/`, `boards/experimental/` | Ports that don't pass all tests yet: the [Orange Pi 5](../boards/experimental/orange-pi-5/README.md) and [Orange Pi 5 Plus](../boards/experimental/orange-pi-5-plus/README.md), whose kernels print to serial |
 
 The parts keep their names. `malum-xlate` is what makes and packs the kernel, `malum-kext` is all kernel drivers together,
 `malum-metal` is the Metal plug-in and `malum-air2v3d` is its shader compiler.
