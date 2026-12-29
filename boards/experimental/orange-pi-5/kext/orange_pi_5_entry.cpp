@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* The drivers of the Orange Pi 5: Ethernet. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
+/* The drivers of the Orange Pi 5: Ethernet and clock. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
 
 #include "malum_platform.hpp"
 #include "rk3588_board.hpp"
 #include "rk3588_power_proto.hpp"
+#include "rtc_boot.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::rk3588_gmac {
@@ -16,6 +17,7 @@ namespace malum::rk3588 {
 void start_drivers() noexcept {
     using namespace rk3588_power;
     kpi_IOLog("[MALUM-RK3588] Orange Pi 5\n");
+    if (!rtc::start_clock()) kpi_IOLog("[MALUM-RK3588] RTC not enabled\n");
     /* A read from a part of the chip without power can hang the bus. */
     MmioRegion pmu;
     if (!pmu.map(kPmuPhys, 0x10000u)) return;

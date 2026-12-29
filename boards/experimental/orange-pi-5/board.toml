@@ -9,6 +9,8 @@ sources = [
     "osmetaclass_lock.cpp",
     "rk3588_eth_registry.cpp",
     "rk3588_gmac.cpp",
+    "rtc_boot.cpp",
+    "rtc_rk3588.cpp",
     "rk3588_entry.cpp",
     "orange_pi_5_entry.cpp",
 ]

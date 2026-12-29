@@ -1,6 +1,6 @@
 # Orange Pi 5
 
-Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. The only driver so far is the one for Ethernet. What this board
+Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. It uses Ethernet and the HYM8563 clock. What this board
 shares with others that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -39,13 +39,16 @@ load nvme 0:1 0x8300000 rk3588s-orangepi-5.dtb
 booti 0x28000000 - 0x8300000
 ```
 
-The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. After about a minute, in which the kernel looks for a clock chip, these lines are there:
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. With a valid clock the log includes these lines:
 
 ```
 [MALUM-RK3588] interrupt controller: GICv3
 [MALUM-RK3588] Orange Pi 5
+[MALUM-RTC] clock starts at ... from the HYM8563 chip
 [RK3588-ETH] en0 is GMAC1, MAC ...
 Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
 ```
+
+Without a battery the chip can lose the time when power is removed. An invalid date leaves the clock unset until macOS sets it.
 
 The board has to be switched off after that.

@@ -1,7 +1,7 @@
 # RK3588
 
-What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core, for Ethernet on the Orange Pi 5, and for reading an NVMe drive on the
-Orange Pi 5 Plus.
+What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core, for Ethernet and a clock on the Orange Pi 5, and for reading an NVMe drive on
+the Orange Pi 5 Plus.
 
 | File | What it does |
 |---|---|
@@ -17,6 +17,7 @@ Orange Pi 5 Plus.
 | `boot/rk3588_console.py` | Lets the kernel's console use the chip's 16550 instead of a PL011 (7 instructions) |
 | `boot/rk3588_timer_irq.py` | Lets the kernel take the timer as an IRQ |
 | `rk3588_gmac*.?pp`, `rk3588_eth*.?pp` | Ethernet: GMAC1 with a YT8531, as `en0`. The pins and the PHY's reset are the Orange Pi 5's |
+| `rtc_*.?pp`, `i2c_rk3588.hpp` | Orange Pi 5 only. Read the HYM8563 on I2C6 at boot and save calendar corrections |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -52,8 +53,9 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
 | The video decoder's power, clocks and reset, and the memory unit in front of it (`rk3588_vdec_power.hpp`, `rk3588_iommu.hpp`; no driver uses them yet) | The TRM, with page numbers in the code, and measurements on an Orange Pi 5 Plus. An earlier version had them from GPL drivers. These were written again from the manual, by a writer without the earlier code: [docs/clean-room/rk3588-video-decoder](../../../docs/clean-room/rk3588-video-decoder/README.md) |
 | `rk3588_ram.c` | Gemini followed `boards/raspberry-pi-5/boot/stage1_ram.c` and a design based on Apple's published XNU and the kernel image. Its session log shows no Linux or U-Boot source opened. Claude connected it to the loader and reserved memory for drivers. Before that, a Claude session on the first version of this port had read U-Boot's code that loads the device tree and reserves memory for it (`common/image-fdt.c`, parts of `lib/fdtdec.c`). It did not write this file, and a comparison by script with Linux, libfdt and U-Boot found nothing copied. Codex revised the RAM checks without those sources. |
+| I2C6 and the HYM8563 | Written from the TRM, see [docs/clean-room/rk3588-i2c.md](../../../docs/clean-room/rk3588-i2c.md) |
 
-No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's and `rk3588_ram.c` for the board's owner. It has read GPL drivers for
+No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's and `rk3588_ram.c` for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,
 which uses the controller as the boot loader leaves it.
 
@@ -61,7 +63,7 @@ which uses the controller as the boot loader leaves it.
 
 - Writing to the drive, its interrupt, and starting the PCIe link without the boot loader
 - The other seven cores, and on a board without `dynamic_ram` everything above 2.7 GiB
-- A clock chip: the kernel waits about a minute for one and starts in 1970
+- A clock driver on the Orange Pi 5 Plus: the kernel waits about a minute for one and starts in 1970
 - Programs with 4 KiB pages, as x86 ones have, on this core. The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of
   the kernel's own address, and a Cortex-A55's instruction cache is indexed by virtual address. With macOS's 16 KiB pages both addresses have the same index: on
   an Orange Pi 5 Plus with macOS, 15 million changes flushed through another address were all seen on the A55 cores. Not tried with 4 KiB pages

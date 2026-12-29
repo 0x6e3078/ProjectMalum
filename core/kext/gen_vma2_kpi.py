@@ -102,6 +102,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORTC_ctor", "__ZN5IORTCC2EPK11OSMetaClass"),
     ("kpi_gMetaClass_IORTC", "__ZN5IORTC10gMetaClassE"),
     ("kpi_vtable_IORTC", "__ZTV5IORTC"),
+    ("kpi_clock_get_calendar_microtime", "_clock_get_calendar_microtime"),
     # IONVRAMController (nvram_controller.cpp)
     ("kpi_IONVRAMController_ctor", "__ZN17IONVRAMControllerC2EPK11OSMetaClass"),
     ("kpi_IONVRAMController_registerService", "__ZN17IONVRAMController15registerServiceEj"),
