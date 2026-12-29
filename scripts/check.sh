@@ -122,6 +122,14 @@ if [ -e "$TMP_WORK/kext/pi5_kext_ro.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext_rx.b
     echo "ERROR: synthetic KPI build emitted deployable binary artifact!" >&2
     exit 1
 fi
+for board in boards/experimental/*/board.toml; do
+    [ -e "$board" ] || continue
+    board="$(basename "$(dirname "$board")")"
+    python3 core/kext/build_malum_kext.py --board "$board" --experimental \
+        --compile-only \
+        --synthetic-kpi \
+        --build-dir "$TMP_WORK/kext-$board"
+done
 
 echo "=== [8/8] Optional malum-air2v3d CMake + CTest (requires MESA_BUILD_DIR) ==="
 if [ -n "${MESA_BUILD_DIR:-}" ] && [ -d "${MESA_BUILD_DIR}" ]; then

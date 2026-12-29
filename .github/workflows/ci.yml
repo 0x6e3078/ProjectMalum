@@ -48,8 +48,13 @@ jobs:
 
       - name: Run repository verification suite
         env:
-          MALUM_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: ./scripts/check.sh
+          MALUM_DIFF_BASE: ${{ github.event.before }}
+        run: |
+          # A pull request is checked out merged into main. Its first parent is that main; the event's base can be older.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            MALUM_DIFF_BASE="$(git rev-parse HEAD^1)"
+          fi
+          ./scripts/check.sh
 
   air2v3d-ctest:
     name: AIR2V3D Shader Compiler (LLVM + Pinned Mesa V3D 7.1 CTest)
