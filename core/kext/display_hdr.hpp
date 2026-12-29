@@ -79,6 +79,22 @@ constexpr InfoFrameWords infoframe(uint8_t peak) noexcept {
 // The desktop's white until macOS sets the brightness of SDR content.
 inline constexpr uint32_t usual_white = 200;
 
+// How bright the desktop's white is to be, in nits, from a 26B131 0x6e0 swap record: a flag at +0x354
+// and a double at +0x35e (IOMobileFramebufferSwapSetBrightness). 0 when the swap does not say.
+constexpr uint32_t swap_white(const uint32_t *record) noexcept {
+    const auto byte = [record](unsigned at) { return uint64_t{record[at / 4] >> (at % 4 * 8) & 255u}; };
+    if (byte(0x354) != 1u) return 0;
+    uint64_t bits = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        bits |= byte(0x35e + i) << (8 * i);
+    // The driver has no floating point. Not for 0, less than one nit, 16384 and up, negative and NaN.
+    const uint64_t exponent = bits >> 52;
+    if (exponent < 1023u || exponent > 1036u) return 0;
+    const unsigned below = 52u - static_cast<unsigned>(exponent - 1023u);
+    const uint64_t value = (bits & ((1ull << 52) - 1)) | 1ull << 52;
+    return static_cast<uint32_t>((value + (1ull << (below - 1))) >> below);
+}
+
 namespace detail {
 
 constexpr double exponential(double x) noexcept {

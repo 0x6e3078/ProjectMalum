@@ -341,6 +341,7 @@ void kpi_clock_initialize_calendar(void);
 malum::IORegistryEntry *kpi_IORegistryEntry_alloc(const malum::OSMetaClass *mc);
 bool kpi_IORegistryEntry_init(void *self, malum::OSDictionary *props);
 void kpi_IORegistryEntry_setName(void *self, const char *name, const malum::IORegistryPlane *plane);
+void kpi_IORegistryEntry_setLocation(void *self, const char *location, const malum::IORegistryPlane *plane);
 bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val);
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t val, unsigned int bits);
 bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool val);

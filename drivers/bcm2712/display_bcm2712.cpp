@@ -936,14 +936,15 @@ uint8_t hdr_peak(const mbox::EdidMode &mode, uint32_t pclk_hz) noexcept {
     return t.hdr_peak;
 }
 
-/* macOS sets how bright SDR content is on an HDR display, in 1 / 65536 of 100 nits. */
+/* macOS sets how bright SDR content is on an HDR display: with a swap, or with this parameter in 1 / 65536 of
+ * 100 nits. It says so only once, so the value is kept for when HDR comes on. */
 inline constexpr uint64_t kParameterUiScale = 6u;
-void set_hdr_white(DisplayState &d, uint64_t scale) noexcept {
-    const uint64_t nits = (scale * 100u + 0x8000u) >> 16;
-    if (!d.fb_lock) return;
+void set_hdr_white(DisplayState &d, uint64_t nits) noexcept {
+    if (!d.fb_lock || !nits || nits > 10000u) return;
     kpi_IOLockLock(d.fb_lock);
-    if (d.fb.hdr_white && nits && nits <= 10000u && nits != d.fb.hdr_white) {
-        d.hdr_white = d.fb.hdr_white = static_cast<uint32_t>(nits);
+    d.hdr_white = static_cast<uint32_t>(nits);
+    if (d.fb.hdr_white && d.fb.hdr_white != d.hdr_white) {
+        d.fb.hdr_white = d.hdr_white;
         commit_planes_locked(d, true);
     }
     kpi_IOLockUnlock(d.fb_lock);
@@ -1811,6 +1812,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             const uint64_t count = (__atomic_load_n(&g_desktop_swap, __ATOMIC_RELAXED) >> 32) + 1u;
             __atomic_store_n(&g_desktop_swap, count << 32 | sids[0], __ATOMIC_RELEASE);
         }
+        if (const uint32_t white = hdr::swap_white(in)) set_hdr_white(d, white);
         const bool early = (g_display_off & kOffCursorFirst) == 0u;
         const uint64_t begun = st->begun_us;
         const auto move_pointer = [&]() noexcept {
@@ -2056,7 +2058,8 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
         const auto *values = static_cast<const uint64_t *>(args->structureInput);
         if (args->scalarInput && args->scalarInputCount > 0u && values &&
             args->structureInputSize >= sizeof(*values)) {
-            if (args->scalarInput[0] == kParameterUiScale) set_hdr_white(d, values[0]);
+            if (args->scalarInput[0] == kParameterUiScale)
+                set_hdr_white(d, (values[0] * 100u + 0x8000u) >> 16);
         }
         ret = kIOReturnSuccess;
         break;
@@ -2369,6 +2372,8 @@ bool create_mobile_framebuffer(DisplayState &d, IOService *prov) noexcept {
 
     // Not our own name: macOS looks for publish_brightness_caps() under this one.
     kpi_IORegistryEntry_setName(mfb, "AppleParavirtDisplay", nullptr);
+    // Both displays have that name. This gives each its own path.
+    kpi_IORegistryEntry_setLocation(mfb, d.secondary ? "1" : "0", nullptr);
     kpi_IORegistryEntry_setPropStr(mfb, "IOName", d.secondary ? "display1" : "display0");
     kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "MalumPi5MobileFramebuffer");
     kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", kFramebufferClientName);

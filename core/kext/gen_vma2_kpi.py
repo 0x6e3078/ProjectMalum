@@ -112,6 +112,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORegistryEntry_alloc", "__ZNK15IORegistryEntry9MetaClass5allocEv"),
     ("kpi_IORegistryEntry_init", "__ZN15IORegistryEntry4initEP12OSDictionary"),
     ("kpi_IORegistryEntry_setName", "__ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane"),
+    ("kpi_IORegistryEntry_setLocation", "__ZN15IORegistryEntry11setLocationEPKcPK15IORegistryPlane"),
     ("kpi_IORegistryEntry_setPropStr", "__ZN15IORegistryEntry11setPropertyEPKcS1_"),
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
     ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),

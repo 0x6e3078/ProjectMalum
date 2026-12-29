@@ -106,6 +106,20 @@ static void cursor_scaling() {
     assert(mixed.words[11] == 0x02000000 && mixed.words[12] == 32767);
 }
 
+static void swap_brightness() {
+    const auto white = [](double nits, uint8_t given = 1) {
+        uint32_t record[0x6e0 / 4]{};
+        auto *bytes = reinterpret_cast<uint8_t *>(record);
+        bytes[0x354] = given;
+        __builtin_memcpy(bytes + 0x35e, &nits, sizeof(nits));
+        return malum::display::hdr::swap_white(record);
+    };
+    assert(white(172.121) == 172 && white(146.6) == 147 && white(4) == 4 && white(454) == 454);
+    assert(white(1) == 1 && white(1.5) == 2 && white(10000) == 10000);
+    assert(!white(172.121, 0) && !white(0) && !white(0.4) && !white(-172) && !white(1e9));
+    assert(!white(__builtin_nan("")) && !white(__builtin_inf()));
+}
+
 static void cursor_plane() {
     using namespace malum::display::cursor;
     uint32_t record[0x6e0 / 4]{};
@@ -465,6 +479,7 @@ int main() {
     display_scaling();
     cursor_scaling();
     cursor_plane();
+    swap_brightness();
     swap_timing();
     software_frame();
     observations();
