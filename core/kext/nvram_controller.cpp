@@ -2,7 +2,7 @@
  * keeps a copy on the startup disk. See nvram_controller.hpp.
  * Ported from Pectin (github.com/Cosmo/pectin, 342ff47) by Cosmo. */
 #include "nvram_controller.hpp"
-#include "malum_platform.hpp"
+#include "platform_helpers.hpp"
 #include "nvram_persist.hpp"
 #include "vma2_kpi.hpp"
 

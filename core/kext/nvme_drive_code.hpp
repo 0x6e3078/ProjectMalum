@@ -5,8 +5,7 @@
  *
  * This is code and not an interface: the NVMe driver of a chip includes it, once, and is compiled as one piece with it.
  * That file has the PCIe link, the drive's configuration space, and the interrupt. Before the include it has:
- *   - malum_platform.hpp, with phys_to_dma(): the address at which the drive reaches a physical address. Barriers, locks,
- *     waits and the memory for DMA come from that file too
+ *   - malum_platform.hpp, with phys_to_dma(): the address at which the drive reaches a physical address
  *   - MALUM_NVME_LOG, the start of every line in the log
  *   - malum::nvme::chip: kControllerClass, kDriveClass, kProduct, kInfo (names in IOKit's registry), kHmbBootArg,
  *     and busy(), called for every request, for a light on the board
@@ -27,6 +26,7 @@
 #include "nvme_smart_uc.hpp"
 #include "nvme_tail_chunk.hpp"
 #include "partition_map.hpp"
+#include "platform_helpers.hpp"
 #include "quiesce_policy.hpp"
 #include "request_memory.hpp"
 #include "storage_props.hpp"

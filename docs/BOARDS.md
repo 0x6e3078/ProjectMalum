@@ -80,7 +80,8 @@ A few things to know:
 - Start with a serial log: the kernel's first lines, then a disk, then the screen. The GPU comes last.
 - List `kext_runtime.cpp` in `sources`: `klog()` needs it, and so does code in which clang calls `memcpy()` by itself.
 - File names have to be different everywhere, because a header is found by its name alone. Put the chip into the name.
-  `malum_platform.hpp` is the one exception: each main chip has its own, and a board lists only one of them.
+  `malum_platform.hpp` is the one exception: each main chip has its own, and a board lists only one of them. It includes core's
+  `platform_helpers.hpp`: barriers, waits, locks and memory for DMA.
 - If the port needs something from a Pi driver, don't copy it and don't include it. Move the shared part to core in a pull
   request of its own.
 - An NVMe drive: `core/kext/nvme_drive_code.hpp` is the driver, and its first lines say what it needs from the chip's file.
@@ -98,12 +99,11 @@ needs a test on a Pi, because it can change the Pi's kernel.
 
 | File | What is mixed |
 |---|---|
-| `core/kext/nvram_controller.cpp`, `core/kext/nvram_persist.cpp` | Need a lock from the Pi's `malum_platform.hpp` |
 | `core/kext/nvram_store.cpp`, `core/kext/addon_slot.h` | A file name (`PI5NVRAM.BIN`) and a magic number that existing installations use |
 | `core/kext/nvme_smart_uc.cpp` | A class name and a log line |
 | `core/kext/build_malum_kext.py` | The default board, the name of the entry function, names of output files |
 | `core/kernel/hw_crypt.S` | A key text with the chip's name. Changing it makes existing data unreadable |
-| `drivers/bcm2712/malum_platform.hpp` | Registers of BCM2712 and RP1, and helpers that any board needs |
+| `drivers/bcm2712/malum_platform.hpp` | Registers of BCM2712 and RP1 |
 | `drivers/bcm2712/sdhci_bcm2712.cpp`, `display_bcm2712.cpp`, `display_edid.cpp`, `trap_census.cpp`, `freeze_probe.*`, `sd_cid.*` | General logic and this chip's registers or defaults |
 | `drivers/rp1/netdisk.cpp`, `usb_storage_rp1.cpp`, `xhci_rp1.cpp` | The same |
 | `drivers/cyw43455/` | Includes the SDIO header of `bcm2712` |

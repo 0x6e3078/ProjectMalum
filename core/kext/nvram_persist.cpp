@@ -2,7 +2,7 @@
 
 #include "nvram_persist.hpp"
 #include "apple_block_raw.hpp"
-#include "malum_platform.hpp"
+#include "platform_helpers.hpp"
 #include "nvram_controller.hpp"
 #include "nvram_store.hpp"
 #include "nvram_vars.hpp"

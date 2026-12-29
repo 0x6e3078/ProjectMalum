@@ -37,10 +37,7 @@ NAMES_LEFT = {
     "core/kext/nvram_persist.cpp": {"pi5"},
     "core/kext/nvram_store.cpp": {"pi5"},
 }
-INCLUDES_LEFT = {
-    "core/kext/nvram_controller.cpp": {"malum_platform.hpp"},
-    "core/kext/nvram_persist.cpp": {"malum_platform.hpp"},
-}
+INCLUDES_LEFT = {}
 INCLUDE = re.compile(r'(?m)^\s*#\s*(?:include|import)\s*"([^"]+)"')
 
 
