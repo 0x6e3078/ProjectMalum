@@ -189,6 +189,20 @@ passes, an integrity failure and a panic. With the kernel from `27ec006` all 23 
 `fipspost_post_integrity`. The test returned true and launchd reported `Early boot complete`. It only proves the
 startup check passed on that boot.
 
+## Booting in QEMU
+
+After steps 1 and 2 above (extract with `--ramdisk`, translate, inject the EL1 shim; no kext build is needed),
+boot the translated kernel and the APFS restore ramdisk on QEMU virt (`-cpu cortex-a76`, EL2, GICv3):
+
+```bash
+python3 boards/raspberry-pi-5/boot/boot_vma2_qemu.py                  # serial log in build/work/qemu_boot.log
+python3 boards/raspberry-pi-5/boot/boot_vma2_qemu.py --interactive    # serial console on this terminal; Ctrl-A X quits
+```
+
+It reaches the single-user shell (`localhost:/ root#`) with four CPUs and Apple's `AppleARMGICv3`. The
+memory layout, TrustCache container and ramdisk properties are `malum_pack.py`'s; only the peripherals
+(PL011, PL031, GICv3, 62.5 MHz timer) are QEMU's. Needs `qemu-system-aarch64` (tested with QEMU 10.0).
+
 ## Booting from Raspberry Pi OS with tryboot
 
 Raspberry Pi OS stays the default. After `sudo reboot '0 tryboot'` the bootloader reads `tryboot.txt` instead of

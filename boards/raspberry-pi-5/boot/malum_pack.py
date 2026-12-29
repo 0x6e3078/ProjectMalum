@@ -188,6 +188,25 @@ def drop_product_util(dt: DeviceTree) -> bool:
     return True
 
 
+def unwrap_trustcache(raw_tc: bytes) -> bytes:
+    """Return the raw TrustCache v1/v2 payload of a raw or IM4P-wrapped TrustCache file."""
+    if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
+        return raw_tc
+    if raw_tc[:1] == b"\x30":
+        def _tlv(b, o):
+            t = b[o]; o += 1; length = b[o]; o += 1
+            if length & 0x80:
+                nb = length & 0x7f; length = int.from_bytes(b[o:o+nb], "big"); o += nb
+            return t, o, o + length
+        _, pos, end = _tlv(raw_tc, 0)
+        elems = []
+        while pos < end:
+            t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
+        assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
+        return elems[3][1]
+    return raw_tc
+
+
 DEBUG_ACK_PS = 1_000_000_000_000  # 1 s
 
 
@@ -610,23 +629,6 @@ def main():
     for line in dt.resolve_placeholders():
         print(f"[PI5-M27] DT placeholder {line}")
 
-    def _unwrap_tc(raw_tc: bytes) -> bytes:
-        if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
-            return raw_tc
-        if raw_tc[:1] == b"\x30":
-            def _tlv(b, o):
-                t = b[o]; o += 1; length = b[o]; o += 1
-                if length & 0x80:
-                    nb = length & 0x7f; length = int.from_bytes(b[o:o+nb], "big"); o += nb
-                return t, o, o + length
-            _, pos, end = _tlv(raw_tc, 0)
-            elems = []
-            while pos < end:
-                t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
-            assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
-            return elems[3][1]
-        return raw_tc
-
     def _macho_cdhashes(bin_path: Path) -> list:
         b = bin_path.read_bytes()
         magic = struct.unpack_from("<I", b, 0)[0]
@@ -670,7 +672,7 @@ def main():
         return hashes
 
     if args.trustcaches:
-        mods = [_unwrap_tc(Path(p.strip()).read_bytes()) for p in args.trustcaches.split(",") if p.strip()]
+        mods = [unwrap_trustcache(Path(p.strip()).read_bytes()) for p in args.trustcaches.split(",") if p.strip()]
         # Merge all TrustCache v2 entry tables into ONE sorted Module 0 so XNU loads 100%
         # of entries (XNU skips external module indices >= 2 as engineering trustcaches).
         versions = [struct.unpack_from("<I", m, 0)[0] if len(m) >= 24 else None for m in mods]
@@ -721,7 +723,7 @@ def main():
             tc_blob = struct.pack(f"<I{len(mods)}I", len(mods), *offs) + bytes(body)
             print(f"[PI5-M27] Packed {len(mods)} TrustCache modules ({len(tc_blob):,} B)")
     elif args.trustcache is not None:
-        raw_tc = _unwrap_tc(args.trustcache.read_bytes())
+        raw_tc = unwrap_trustcache(args.trustcache.read_bytes())
         tc_blob = struct.pack("<II", 1, 8) + raw_tc if (len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2)) else raw_tc
     else:
         tc_blob = TC_IMG.read_bytes()
