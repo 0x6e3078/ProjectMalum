@@ -298,8 +298,8 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   isn't on the list: launchd ignores a disable for it, and it runs as long as the kext's NVRAM controller is on
   ([why](../../docs/DAEMON-DIET.md#labels-launchd-wont-disable)). Re-enable one with
   `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
-- disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
-  time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
+- leaves `WallpaperAgent` on: without it the desktop is black and no picture can be set
+  ([#109](https://github.com/Cam396/ProjectMalum/issues/109)).
 - turns off automatic download and install of macOS updates and Rapid Security Responses, and their badge on
   System Settings (`SOFTWARE_UPDATE`): they replace the kernel and cryptexes Malum boots with. Security fixes to
   macOS itself therefore don't arrive on their own; they come with a new Malum image. XProtect and Gatekeeper
@@ -326,7 +326,7 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   root unless the kernel was packed with `--root-dev system`.
 - with `--account PLIST`, `--kcpassword FILE` and `--user-ssh-key KEY`, adds a pre-made administrator
   (`malum_install.py` writes these files; see `macos_account.py`). The account also gets a still-image
-  wallpaper choice (used if `WallpaperAgent` is re-enabled) and disabled overrides for `AppSSODaemon` and
+  wallpaper choice instead of the default Aerial video, and disabled overrides for `AppSSODaemon` and
   its `ScreenTimeAgent`, which crash-loop without a SEP.
 
 Install the matching firmware and tryboot files as described above before the first NVMe boot.

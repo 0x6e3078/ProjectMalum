@@ -82,17 +82,17 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
                 "com.apple.dasd", "com.apple.peakpowermanagerd", "com.apple.iomfb_fdr_loader",
                 "com.apple.lskdd", "com.apple.fairplayd")
-# The same for per-user agents, disabled for the first account (uid 501) before it's created. WallpaperAgent's
-# extensions time out without a user keybag, so it only ever shows the fallback still. intelligenceplatformd
-# runs into its own per-process memory limit during first-boot indexing and gets jetsammed.
+# The same for per-user agents, disabled for the first account (uid 501) before it's created.
+# com.apple.wallpaper.agent doesn't belong here: without it the desktop is black and stays black, whatever
+# picture is chosen (issue #109). intelligenceplatformd runs into its own per-process memory limit during
+# first-boot indexing and gets jetsammed.
 # Measured by Sven Guenther on a Pi 5 desktop before disabling them (PR #33): imagent 408% CPU, axassetsd 181%,
 # rapportd 137%. VTDecoderXPCService (250-325%) is an XPC service of VideoToolbox, not a launchd job; the
 # Aerial video wallpaper started it (macos_account.WALLPAPER_INDEX picks a still image instead).
 IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
                "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd",
                "com.apple.intelligenceplatformd", "com.apple.imagent",
-               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
-               "com.apple.wallpaper.agent")
+               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd")
 # Only with --disable-coreauth. coreauthd (both labels run it) used 88% CPU on Sven's Pi, but without it the
 # desktop can't ask for an administrator password (System Settings, installers); sudo and SSH still work.
 # Kept out of IDLE_* on purpose: malum-quiet.sh refuses authentication services.

@@ -154,6 +154,13 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual((self.data / "private/etc/ssh/sshd_config.d/000-malum.conf").read_text(), "UsePAM no\n")
 
+    def test_the_desktop_picture_stays_on(self) -> None:
+        # Without WallpaperAgent the desktop is black and no picture can be set (issue #109).
+        with mock.patch("os.lchown"):
+            bni.provision_data(self.data, None, None, ntp_server=None)
+        user = self.data / "private/var/db/com.apple.xpc.launchd/disabled.501.plist"
+        self.assertNotIn("com.apple.wallpaper.agent", plistlib.loads(user.read_bytes()))
+
     def test_coreauth_is_opt_in(self) -> None:
         user = self.data / "private/var/db/com.apple.xpc.launchd/disabled.501.plist"
         with mock.patch("os.lchown"):

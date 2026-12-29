@@ -24,8 +24,7 @@ RESERVED = {"root", "daemon", "nobody", "guest", "admin", "staff"}
 # loginwindow's /etc/kcpassword obfuscation. It is reversible; it is not encryption.
 KCPASSWORD_KEY = bytes.fromhex("7d895223d2bcddeaa3b91f")
 # A still image drawn on the CPU (WallpaperImageExtension) instead of the default Aerial video, whose decode
-# kept VTDecoderXPCService at 250-325% CPU on Sven's Pi. WallpaperAgent reads it only while it runs, and
-# build_nvme_image.IDLE_AGENTS disables com.apple.wallpaper.agent, so this is what it shows if re-enabled.
+# kept VTDecoderXPCService at 250-325% CPU on Sven's Pi.
 WALLPAPER_URL = "file:///System/Library/Wallpapers/.default/DefaultAerial.jpg"
 WALLPAPER_INDEX = "Library/Application Support/com.apple.wallpaper/Store/Index.plist"
 # Crash-loop without a SEP. Sven's list also had mobileactivationd, which launchd doesn't let anyone disable (see
