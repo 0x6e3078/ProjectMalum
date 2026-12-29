@@ -1055,6 +1055,14 @@ def one_time_patches(
     # AES keyed by a fixed UID baked into hw_crypt.S, so keybag protection is not device-unique
     patch(HW_CRYPT_VA, 0xD503245F, struct.unpack(f"<{len(hw_crypt) // 4}I", hw_crypt))
     patch(halt_va, 0xD503237F, HALT_PSCI)  # pacibsp
+    # filt_wlupdate(): dispatch_sync()'s guess of a queue's owner (fflags 0x200) is taken even beside a
+    # request for a thread. The thread then comes, is given no event and leaves, and the waiters hang.
+    # Take the guess only when nothing was asked for: request state (+0xb3) and its QoS (+0xb6) both 0.
+    for va, expect in ((0xFFFFFE000A49EFB0, 0x3942CE88), (0xFFFFFE000A49EFB8, 0x54000721),
+                       (0xFFFFFE000A49EFBC, 0xF8498288), (0xFFFFFE000A49EFC0, 0xF100011F)):
+        if (got := rd32(kc, va)) != expect:
+            raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x} != {expect:#010x}")
+    patch(0xFFFFFE000A49EFB4, 0x7100151F, (0x3942DA8A, 0x2A0A0108, 0x35FFFCA8, 0x14000039))
     # AppleFairplayTextCrypter::start -> false instead of a 30 s FairPlayIOKit wait per IOResources pass
     ensure_text_crypter_stub(kc)
     ensure_translated_impdef_inline(kc)

@@ -105,6 +105,8 @@ SITES = [
     ("otp.vp_xart_init_key", 0xFFFFFE0008AAE410, "code", [0x97FFFC78], "inject_el1_shim.py:689 (BL word)"),
     ("otp.vp_xart_load", 0xFFFFFE0008AAE428, "code", [0x97FFFCD0], "inject_el1_shim.py:689 (BL word)"),
     ("otp.vp_xart_save", 0xFFFFFE0008AAE4C8, "code", [0x97FFFD7D], "inject_el1_shim.py:690 (BL word)"),
+    ("otp.workloop_owner_guess", 0xFFFFFE000A49EFB0, "code",
+     [0x3942CE88, 0x7100151F, 0x54000721, 0xF8498288, 0xF100011F], "inject_el1_shim.py one_time_patches"),
     ("image4.finalize_call", 0xFFFFFE000844379C, "code", [0x94003509], "inject_el1_shim.py IMAGE4_FINALIZE_CALL_VA (BL word)"),
     ("image4.finalize", 0xFFFFFE0008450BC0, "func", None, "inject_el1_shim.py IMAGE4_GATE_CALLEES"),
     ("image4.parse_boot_argn", 0xFFFFFE000A7F6874, "func", None, "inject_el1_shim.py IMAGE4_GATE_CALLEES"),
