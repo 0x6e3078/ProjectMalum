@@ -78,5 +78,21 @@ What the packed `debug=0x14a` asks of macOS 27.2.1 (XNU's `osfmk/kern/debug.h`):
 | `0x100` | `DB_LOG_PI_SCRN` | No effect, it is obsolete |
 | `0x004` | `DB_NMI` | **Left out.** With it and SIP off, the kernel waits in a panic for a debugger instead of restarting |
 
+## When macOS freezes
+
+If macOS stops completely, without a panic, the Pi's hardware watchdog restarts it. That is the case when
+
+- no processor core takes an interrupt for 15 seconds, or
+- kernel threads don't run for 2 minutes although interrupts still arrive.
+
+A busy Pi does neither. If only the desktop, a program or a drive hangs, the watchdog does nothing. It writes no
+report; the serial port has the last lines before the freeze. It starts when the kernel has found the startup disk.
+
+To see whether it runs, look for `[malum:watchdog] on` on the serial port, without `quiet`. `dmesg` usually doesn't have
+the line: it comes so early that newer lines have pushed it out by the time you can log in.
+
+`malum_watchdog=0` in `cmdline.txt` turns it off. A kernel debugger that stops the Pi needs that.
+
 This guide follows Pectin's `docs/uart.md` (github.com/Cosmo/pectin, `f49f198`) by Cosmo. The
-`quiet` switch follows Pectin's runtime console selection (`f2e29a0`). `debug=0x14a` follows its `dd06800e`.
+`quiet` switch follows Pectin's runtime console selection (`f2e29a0`). `debug=0x14a` follows its `dd06800e`,
+and the interrupt that feeds the watchdog its `f1f70b59`.

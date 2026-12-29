@@ -117,6 +117,24 @@ def add_bt_uart_node(dt: DeviceTree) -> None:
     dt.children[path] = []
 
 
+def add_watchdog_node(dt: DeviceTree) -> None:
+    """The interrupt that feeds the hardware watchdog: system timer 7c003000, channel 3, GIC SPI 67, level-high."""
+    path = "/device-tree/arm-io/watchdog"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected watchdog node or invalid GIC phandle")
+    # /arm-io maps 0x10_0000_0000 upwards.
+    dt.nodes[path] = {
+        "name": Property("name", b"watchdog\x00"),
+        "compatible": Property("compatible", b"malum,pi5-watchdog\x00"),
+        "reg": Property("reg", struct.pack("<QQQQ", 0x7d200000, 0x28, 0x7c003000, 0x1c)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 67 + 32, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(path)
+    dt.children[path] = []
+
+
 def add_sd_card_node(dt: DeviceTree) -> None:
     """The microSD controller, for its interrupt: sdio1, mmc@fff000 in bcm2712-rpi-5-b.dtb, GIC SPI 273, level-high."""
     path = "/device-tree/arm-io/sd-card"
@@ -844,6 +862,7 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
     dt.children[wifi_path] = []
     add_bt_uart_node(dt)
+    add_watchdog_node(dt)
     dt.put("/device-tree/chosen", "pi5-wifi-firmware", bytes(radio_firmware.WIFI_DESC_BYTES))
     dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", bytes(radio_firmware.HCD_DESC_BYTES))
 

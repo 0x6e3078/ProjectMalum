@@ -95,6 +95,22 @@ class TestDeviceTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_bt_uart_node(tree)
 
+    def test_watchdog_device_tree(self):
+        from malum_pack import add_watchdog_node
+
+        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", struct.pack("<I", 17))])
+        bus = node([prop("name", b"arm-io\0")], [gic])
+        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        add_watchdog_node(dt)
+        tree = appledt.DeviceTree(dt.serialize())
+        path = "/device-tree/arm-io/watchdog"
+        # The power manager, then the system timer; its channel 3 is GIC SPI 67, INTID 99, level-triggered.
+        self.assertEqual(tree.get(path, "reg"), struct.pack("<4Q", 0x7d200000, 0x28, 0x7c003000, 0x1c))
+        self.assertEqual(tree.get(path, "interrupts"), struct.pack("<II", 99, 1))
+        self.assertEqual(tree.get(path, "interrupt-parent"), struct.pack("<I", 17))
+        with self.assertRaises(ValueError):
+            add_watchdog_node(tree)
+
     def test_sd_card_device_tree(self):
         from malum_pack import add_sd_card_node
 

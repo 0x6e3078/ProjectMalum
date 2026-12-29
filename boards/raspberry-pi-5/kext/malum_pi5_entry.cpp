@@ -39,6 +39,7 @@
 #include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
+#include "watchdog_bcm2712.hpp"
 #include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
 
@@ -322,6 +323,9 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             malum::netdisk::root_device_resolved();
         });
         if (status == 0 && rootName && rootNameSize) malum::nvram::root_device_resolved(rootName);
+        /* Not earlier: a freeze before this would come at every start, and the Pi would restart forever instead of
+         * showing where it stopped. */
+        if (status == 0) malum::watchdog::start();
     }
     return status;
 }

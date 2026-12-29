@@ -65,7 +65,14 @@ PAYLOAD = """
     msr     daifset, #0xf
     cmp     w10, #7
     b.eq    2f
-    cmp     w10, #5
+    cmp     w10, #2
+    b.ne    3f
+    ldr     x9, =0x46000024
+    ldr     w11, [x9]
+    ldr     w12, =0x5a0f0000
+    cmp     w11, w12
+    b.ne    2f                      /* not fed: power-off, the test fails */
+3:  cmp     w10, #5
     b.ne    1f
     msr     daifclr, #0xf
 1:  hvc     #0

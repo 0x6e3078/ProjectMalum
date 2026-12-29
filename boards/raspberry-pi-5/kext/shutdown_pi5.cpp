@@ -20,6 +20,7 @@
 #include "nvram_controller.hpp"
 #include "quiesce_policy.hpp"
 #include "vma2_kpi.hpp"
+#include "watchdog_bcm2712.hpp"
 #include "xhci_rp1.hpp"
 
 namespace malum::shutdown {
@@ -127,6 +128,7 @@ extern "C" void malum_halt_hook(uint32_t reboot) {
     uint64_t daif = 0u;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     /* With interrupts masked this is not reboot(2): do not take locks, just let the Pi go down. */
-    if ((daif & 0x80u) || !__atomic_load_n(&shutdown::g_registered, __ATOMIC_ACQUIRE)) return;
-    shutdown::quiesce_all(reboot ? quiesce::kPeRestartCpu : quiesce::kPeHaltCpu);
+    if (!(daif & 0x80u) && __atomic_load_n(&shutdown::g_registered, __ATOMIC_ACQUIRE))
+        shutdown::quiesce_all(reboot ? quiesce::kPeRestartCpu : quiesce::kPeHaltCpu);
+    watchdog::stop(); /* last: it covers the flushes above */
 }

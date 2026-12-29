@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "panic_restart.h"
+#include "pi5_watchdog.h"
 #include "spi_relay.h"
 #include "tlb_pages.h"
 
@@ -453,8 +454,14 @@ static void el2_before_reset(int reset, uint64_t spsr) {
     uart_hex(panic_note_read(note));
     uart_puts(wait == PANIC_WAIT_S ? ". Restart in 20 seconds\n" : ". Restart in 5 minutes\n");
     uart_flush();
-    while (read_cntpct() - begin < wait * hz)
-        __asm__ volatile("yield");
+    /* The wait is longer than the hardware watchdog's, so feed it here. The other cores have stopped. */
+    for (uint64_t second = 0; second < wait; ++second) {
+#ifdef TARGET_PI5
+        *(volatile uint32_t *)PI5_WDOG_PA = PI5_WDOG_FULL;
+#endif
+        while (read_cntpct() - begin < (second + 1u) * hz)
+            __asm__ volatile("yield");
+    }
 }
 
 void el2_handle_unhandled(TrapFrame *tf);
