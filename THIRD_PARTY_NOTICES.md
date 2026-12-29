@@ -106,6 +106,13 @@ It includes the [TF-A BSD-3-Clause license](boards/raspberry-pi-5/boot/rpi5/tf-a
 [runtime notices](boards/raspberry-pi-5/boot/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## RK3588 device addresses
+
+The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp` and
+`drivers/experimental/rk3588/boot/rk3588_boot_data.py` (and the UART's in `rk3588_uart.h`) are those of Linux's
+`rk3588-base.dtsi` and `rk3588-extra.dtsi`, Copyright (c) 2021 Rockchip Electronics Co., Ltd., which are
+"GPL-2.0+ OR MIT" and used here under the [MIT license](drivers/experimental/rk3588/rockchip.txt).
+
 ## Raspberry Pi icons
 
 `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a

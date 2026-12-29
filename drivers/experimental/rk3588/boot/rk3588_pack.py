@@ -194,16 +194,19 @@ def trustcache(raw: bytes | None) -> bytes:
 
 
 def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"", trusted: bytes | None = None,
-               extra_args: str = "") -> bytes:
+               extra_args: str = "", nvme_bar: int | None = None) -> bytes:
     data.check_layout(len(ramdisk))
+    if nvme_bar is not None:
+        extra_args = f"malum_nvme_bar={nvme_bar:#x} {extra_args}"
     if len(kernel) < KERNEL_BYTES:
         raise PackError(f"the kernel has {len(kernel)} bytes, and macOS 27.2.1 (26B131) at least {KERNEL_BYTES}: the file is cut off")
     trust = trustcache(trusted)
+    from_drive = nvme_bar is not None and not ramdisk
     if board.dynamic_ram:
-        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk))
+        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive)
         ram_plan = make_ram_plan(dt_offsets, len(tree), len(ramdisk))
     else:
-        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk))
+        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive)
         ram_plan = None
     kernel = rk3588_console.patch_image(rk3588_timer_irq.patch_image(kernel))
     pieces = [Piece("EL2 stub", data.EL2_PA, build_el2(RK3588, work, dynamic_ram=board.dynamic_ram)),
@@ -215,6 +218,13 @@ def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, 
     return pack(build_loader(RK3588, work, dynamic_ram=board.dynamic_ram), pieces, ram_plan=ram_plan)
 
 
+def _drive_address(text: str) -> int:
+    try:
+        return data.drive_address(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=f"Make the boot image for the {board.name}.")
     ap.add_argument("--kernel", type=Path, default=Path(f"build/work/{name}/kernel.img"),
@@ -222,6 +232,10 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     ap.add_argument("--device-tree", type=Path, default=DEVICE_TREE)
     ap.add_argument("--ramdisk", type=Path, help="Apple's RAM disk, for a shell. Without it the kernel waits for a disk")
     ap.add_argument("--trustcache", type=Path, help="the RAM disk's, as Apple gives it")
+    ap.set_defaults(nvme_bar=None)
+    if board.nvme:
+        ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
+                        help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{name}/{name}.img"))
     args = ap.parse_args(argv)
@@ -231,7 +245,7 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory() as work:
             image = make_image(board, args.kernel.read_bytes(), args.device_tree.read_bytes(), Path(work),
                                args.ramdisk.read_bytes() if args.ramdisk else b"",
-                               args.trustcache.read_bytes() if args.trustcache else None, args.extra_args)
+                               args.trustcache.read_bytes() if args.trustcache else None, args.extra_args, args.nvme_bar)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)

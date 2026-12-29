@@ -1,11 +1,15 @@
 # RK3588
 
-What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core, and Ethernet on the Orange Pi 5.
+What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core, for Ethernet on the Orange Pi 5, and for reading an NVMe drive on the
+Orange Pi 5 Plus.
 
 | File | What it does |
 |---|---|
 | `malum_platform.hpp` | Where the devices are |
 | `rk3588_entry.cpp`, `rk3588_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
+| `nvme_rk3588.cpp` | The chip's part of core's NVMe driver, read-only. It uses the PCIe link as the boot loader leaves it, and asks the drive instead of waiting for an interrupt |
+| `pcie_link_rk3588.hpp` | Speed and width of the link, from the controller's own configuration space |
+| `boot_device_rk3588.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/rk3588_pack.py` | Makes the boot image, one file for U-Boot's `booti`. Each board has a small script that calls it |
 | `boot/rk3588_start.S`, `rk3588_loader.c` | The first code in the image: copies the parts to where they belong |
 | `boot/rk3588_el2.S`, `rk3588_el2.c` | The EL2 stub: answers what Apple's kernel asks of a hypervisor, and passes PSCI on to TF-A |
@@ -36,6 +40,10 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | What | From |
 |---|---|
 | Addresses of the UART, the GIC and the ITS; the timer's 24 MHz | Linux's `rk3588-base.dtsi`, "GPL-2.0+ or MIT", used under MIT. Read on an Orange Pi 5 Plus: `0xfe640000` and `0xfe660000` answer as an ITS (`GITS_PIDR2` = `0x3b`, a GICv3's; `GITS_IIDR` = `0x0201743b`) |
+| Address of the registers of the PCIe controller with four lanes ("dbi"), and of the window behind which its devices are | Linux's `rk3588-extra.dtsi`, "GPL-2.0+ or MIT", used under MIT. The registers are at the same address in the TRM (Part 1, Table 1-1, p. 20) |
+| Whether the controller has power, and which bit says so | Rockchip's RK3588 TRM Part 1 V1.0, with page numbers in `rk3588_power_proto.hpp` |
+| The controller's registers | None are used but its configuration space, which is the same for all PCI Express devices, and nothing is written there. Written from general knowledge of PCI Express; the Raspberry Pi's driver reads the link's state the same way |
+| Memory has the same address for a device as for the processor | Measured: the drive's reads arrive at the address of the RAM |
 | Registers of the UART | A 16550's, which are common knowledge; that they are 4 bytes apart is from the same `.dtsi` |
 | EL2, the GIC's registers, PSCI | Written from general knowledge of Arm's architecture and tried in QEMU and on the board. Arm describes them in DDI 0487, IHI 0069 and DEN0022, which were not opened for this |
 | Memory layout, what the kernel asks of the stub, the timer as an IRQ | Malum, and measurements on an Orange Pi 5 Plus |
@@ -44,10 +52,13 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
 | `rk3588_ram.c` | Gemini followed `boards/raspberry-pi-5/boot/stage1_ram.c` and a design based on Apple's published XNU and the kernel image. Its session log shows no Linux or U-Boot source opened. Claude connected it to the loader and reserved memory for drivers. Before that, a Claude session on the first version of this port had read U-Boot's code that loads the device tree and reserves memory for it (`common/image-fdt.c`, parts of `lib/fdtdec.c`). It did not write this file, and a comparison by script with Linux, libfdt and U-Boot found nothing copied. Codex revised the RAM checks without those sources. |
 
-No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's and `rk3588_ram.c` for the board's owner and had read no GPL drivers for the parts they cover.
+No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's and `rk3588_ram.c` for the board's owner. It has read GPL drivers for
+other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,
+which uses the controller as the boot loader leaves it.
 
 ## Not there yet
 
+- Writing to the drive, its interrupt, and starting the PCIe link without the boot loader
 - The other seven cores, and on a board without `dynamic_ram` everything above 2.7 GiB
 - A clock chip: the kernel waits about a minute for one and starts in 1970
 - Programs with 4 KiB pages, as x86 ones have, on this core. The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of
