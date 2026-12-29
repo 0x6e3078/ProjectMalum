@@ -1691,6 +1691,7 @@ void test_sinks_and_clip() {
     constexpr uint32_t N = 12288u;
     report_bool("r9 clip ahead", false, calc::clip_is_late(1000u, 1512u, N));
     report_bool("r9 clip ahead across the wrap", false, calc::clip_is_late(12200u, 100u, N));
+    report_bool("r9 second part of a long write", false, calc::clip_is_late(3585u, 0u, N));
     report_bool("r9 clip behind", true, calc::clip_is_late(1512u, 1000u, N));
     report_bool("r9 clip behind across the wrap", true, calc::clip_is_late(100u, 12200u, N));
 

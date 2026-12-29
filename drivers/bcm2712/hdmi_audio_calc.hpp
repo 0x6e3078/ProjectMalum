@@ -985,10 +985,12 @@ inline constexpr uint32_t pick_port(uint32_t preferred, uint32_t word0, uint32_t
     return ready[0] ? 0u : ready[1] ? 1u : kNoPort;
 }
 
-/* Distance from the live DMA position to the first frame a clip call writes. Half a ring or more means
- * the DMA had already passed the start of the range: those frames were played before they were written. */
+/* Distance from the live DMA position to the first frame a clip call writes. Three quarters of a ring or more means
+ * the DMA had already passed the start of the range: those frames were played before they were written. Half a ring
+ * is not enough: Safari writes 4096 frames at a time, and what is left of them at the end of the ring comes as a
+ * second call, up to 4096 + 512 + 4095 frames ahead. */
 inline constexpr bool clip_is_late(uint32_t dma_frame, uint32_t first, uint32_t ring) noexcept {
-    return forward_distance(dma_frame, first, ring) >= (ring >> 1);
+    return forward_distance(dma_frame, first, ring) >= ring - (ring >> 2);
 }
 
 /* Statistics on how far ahead of the DMA the client's samples are written, to tell a late first write of a
