@@ -210,9 +210,10 @@ static void full_system_barrier() noexcept {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-/* Read-modify-write of one register in a single access (spec 5: "RMW"). */
+/* Read-modify-write of one register in a single access (spec 5: "RMW"): clear, then set. A field is written with
+ * its whole mask in clear_bits and its new value in set_bits. */
 static void rmw(const MmioRegion &region, uint32_t off, uint32_t set_bits, uint32_t clear_bits) noexcept {
-    region.wr32(off, (region.rd32(off) | set_bits) & ~clear_bits);
+    region.wr32(off, (region.rd32(off) & ~clear_bits) | set_bits);
 }
 
 /* Spec 11.1: poll a register field. Up to max_ms + 1 iterations: read, compare
@@ -432,6 +433,7 @@ static calc::Timing to_calc_timing(const mbox::EdidTiming &e) noexcept {
     t.flags = e.flags;
     t.vic = e.vic;
     t.hdr_peak = e.hdr_peak;
+    t.ten_bits = e.ten_bits;
     return t;
 }
 
@@ -505,7 +507,7 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
                               uint32_t dlist_slot, bool is_hdmi, bool scdc_supported,
                               ModeSetResult &out) noexcept {
     const bool d0 = (static_cast<uint32_t>(g_hvs_id) == calc::kHvsIdD0);
-    const bool ten_bits = (t.hdr_peak != 0u);
+    const bool hdr = (t.hdr_peak != 0u);
     const uint32_t pclk_hz = t.pclk_hz;
     const uint32_t link_hz = t.link_hz();
     const bool need_scdc = calc::needs_scdc(link_hz, scdc_supported); /* spec 3 */
@@ -561,7 +563,7 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     if (!g_hvs_global_done) hvs_global_setup(g_shared_hvs, d0);
     /* Step 9: build the eight descriptor words and publish them (spec 6.9). */
     const calc::HvsPlaneDescriptor plane =
-        calc::hvs_primary_descriptor(d0, port, t.width, t.height, fb_pa, fb_stride, ten_bits);
+        calc::hvs_primary_descriptor(d0, port, t.width, t.height, fb_pa, fb_stride, hdr);
     for (uint32_t i = 0; i < 8u; ++i)
         out.hvs_primary[i] = plane.words[i];
     /* Step 10: write the display list: the eight descriptor words followed by
@@ -607,8 +609,8 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     pr.hdmi_core.wr32_relaxed(kCoreVerta1, calc::hdmi_verta(t)); /* the same value goes to both fields */
     pr.hdmi_core.wr32_relaxed(kCoreVertb0, calc::hdmi_vertb0(t));
     pr.hdmi_core.wr32(kCoreVertb1, calc::hdmi_vertb1(t));
-    /* Step 20: deep colour -- initial pack phase 2; depth 0 (8 bpc SDR) or 5 (10 bpc HDR10). */
-    const uint32_t depth = ten_bits ? 5u : 0u;
+    /* Step 20: deep colour -- initial pack phase 2; depth 0 (8 bpc) or 5 (10 bpc). */
+    const uint32_t depth = t.ten_bits ? 5u : 0u;
     rmw(pr.hdmi_core, kCoreDeepColorConfig1, (2u << 8) | depth, (7u << 8) | 0xFu);
     /* Step 21: GCP word 1 -- clear AV-mute (bit 4) and announce colour depth. */
     rmw(pr.hdmi_core, kCoreGcpWord1, (1u << 4) | (depth << 8), 0xFFFFu);
@@ -666,7 +668,7 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
         poll_reg(pr.hdmi_core, kCoreSchedulerControl, 1u << 1, 1u << 1, kSchedulerPollMs);
         rmw(pr.hdmi_core, kCorePacketRamConfig, 1u << 16, 0u); /* packet RAM enable */
         write_hdr_infoframe(pr.hdmi_core, pr.packet_ram, t.hdr_peak);
-        write_avi_infoframe(pr.hdmi_core, pr.packet_ram, t.vic, t.width, t.height, ten_bits); /* spec 11.4 */
+        write_avi_infoframe(pr.hdmi_core, pr.packet_ram, t.vic, t.width, t.height, hdr); /* spec 11.4 */
     } else {
         rmw(pr.hdmi_core, kCoreSchedulerControl, 0u, 1u); /* select DVI mode */
         poll_reg(pr.hdmi_core, kCoreSchedulerControl, 1u << 1, 0u, kSchedulerPollMs);
@@ -689,12 +691,19 @@ static bool set_mode_sequence(uint32_t port, const calc::Timing &t, uint64_t fb_
     out.hvs_d0 = d0;
     out.pclk_hz = pclk_hz;
     out.hvs_ctrl0 = g_shared_hvs.rd32(hvs_off.control0); /* a fresh read of channel control 0 */
+    out.link_hz = link_hz;
+    out.deep_color = pr.hdmi_core.rd32(kCoreDeepColorConfig1);
+    out.gcp_config = pr.hdmi_core.rd32(kCoreGcpConfig);
+    out.gcp_word = pr.hdmi_core.rd32(kCoreGcpWord1);
     /* Step 36: one log line tagged [malum:kms]; wording is free. */
     klog("[malum:kms] port %u: %ux%u refresh %u pclk %u kHz %s D=%u RM=0x%08x "
          "scdc %s/%s ctrl0=0x%08x hdr=%u\n",
          port, static_cast<uint32_t>(t.width), static_cast<uint32_t>(t.height), t.refresh_mhz,
          pclk_hz / 1000u, d0 ? "D0" : "C0", out.vco_div, out.rm_offset, need_scdc ? "needed" : "off",
          scdc_write_ok ? "ok" : "fail", out.hvs_ctrl0, static_cast<unsigned>(t.hdr_peak));
+    klog("[malum:kms] port %u: asked for %u bits per color, link %u kHz, deep color 0x%08x, control packet "
+         "0x%08x 0x%08x\n",
+         port, t.ten_bits ? 10u : 8u, link_hz / 1000u, out.deep_color, out.gcp_config, out.gcp_word);
     /* Step 37 */
     return true;
 }

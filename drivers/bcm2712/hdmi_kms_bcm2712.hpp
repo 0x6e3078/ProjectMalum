@@ -17,6 +17,8 @@ struct ModeSetResult {
     uint32_t pclk_hz;
     uint32_t hvs_ctrl0;
     uint32_t hvs_primary[8];
+    /* The link's rate, and what the HDMI core says about the color depth once the output runs */
+    uint32_t link_hz, deep_color, gcp_config, gcp_word;
 };
 
 /* Returns true if BCM2712 VC6 HVS (C0=0x53 or D0=0x54) is present and pi5_kms != 0. */

@@ -109,16 +109,20 @@ int main() {
     assert(((frame.words[0] >> 8) & 0xffu) == 1u);
     assert(((frame.words[0] >> 16) & 0xffu) == 26u);
 
-    // 5. Link-clock 10-bit 5/4x scaling and 600 MHz budget gate:
+    // 5. HDR alone leaves the link at the pixel clock. With 10 bits per color it runs at 5/4 of it:
     //    2560x1440@60 (241.5 MHz) -> 301.875 MHz <= 600 MHz (fits!)
     //    3840x2160@60 (594 MHz) -> 742.5 MHz > 600 MHz (rejected!)
     malum::hdmi_kms::calc::Timing qhd{};
     qhd.width = 2560; qhd.height = 1440; qhd.pclk_hz = 241500000u; qhd.hdr_peak = hdr::usual_peak;
+    assert(qhd.link_hz() == 241500000u);
+    qhd.ten_bits = true;
     assert(qhd.link_hz() == 301875000u);
     assert(qhd.link_hz() <= 600000000u);
 
     malum::hdmi_kms::calc::Timing uhd{};
     uhd.width = 3840; uhd.height = 2160; uhd.pclk_hz = 594000000u; uhd.hdr_peak = hdr::usual_peak;
+    assert(uhd.link_hz() == 594000000u);
+    uhd.ten_bits = true;
     assert(uhd.link_hz() == 742500000u);
     assert(uhd.link_hz() > 600000000u);
 

@@ -32,8 +32,9 @@ struct Timing {
     uint8_t flags;         /* sync polarity bits, spec 3 */
     uint8_t vic;           /* CTA-861 VIC or 0 */
     uint8_t hdr_peak = 0u; /* EDID peak luminance code for HDR10, 0 for SDR */
+    bool ten_bits = false; /* 10 bits per color on the cable instead of 8: 5/4 of the characters */
     constexpr uint32_t link_hz() const noexcept {
-        return hdr_peak ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
+        return ten_bits ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
     }
 };
 

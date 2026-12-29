@@ -22,12 +22,12 @@ class TestDisplayColors(unittest.TestCase):
     def setUpClass(cls) -> None:
         source = (ROOT / "drivers/bcm2712/display_bcm2712.cpp").read_text(encoding="utf-8")
         option = re.search(r"^    const char \*const sources\[\] = [^\n]*\n    for \(const char \*args : sources\)\n"
-                           r"[^\n]*\"malum_hdr=\"[^\n]*;\n", source, re.M)
-        default = re.search(r"^bool g_hdr = \w+;", source, re.M)
-        assert option and default
-        parts = [default.group(0), "void read_option() noexcept {\n" + option.group(0) + "}\n",
+                           r"[^\n]*\"malum_hdr=\"[^\n]*\{\n.*?^        \}\n", source, re.M | re.S)
+        defaults = re.findall(r"^bool g_hdr\w* = \w+;", source, re.M)
+        assert option and len(defaults) == 2
+        parts = [*defaults, "void read_option() noexcept {\n" + option.group(0) + "}\n",
                  *re.findall(r"^inline constexpr uint32_t kColorId\w+ = \d+u;$", source, re.M),
-                 cut(source, r"uint8_t hdr_peak\("),
+                 cut(source, r"void set_hdr\("), cut(source, r"uint8_t hdr_peak\("),
                  cut(source, r"\[\[gnu::cold, clang::minsize\]\] void publish_iomfb_display_attributes\(")]
         work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(work.cleanup)
@@ -47,12 +47,18 @@ class TestDisplayColors(unittest.TestCase):
         for value in ("0", "2", "", "12"):
             self.check("sdr", f"-v malum_hdr={value}", "")
             self.check("sdr", "", f"malum_hdr={value} root=x")
-        self.check("sdr", "malum_hdr=1", "malum_hdr=2")
+        for value in ("1", "3"):
+            self.check("sdr", f"malum_hdr={value}", "malum_hdr=2")
 
     def test_offered_hdr_keeps_sdr_beside_it(self) -> None:
         self.check("hdr", "malum_hdr=1", "")
         self.check("hdr", "", "root=x malum_hdr=1")
         self.check("hdr", "malum_hdr=2", "malum_hdr=1")
+        self.check("hdr", "malum_hdr=3", "malum_hdr=1")
+
+    def test_ten_bits_only_where_they_fit(self) -> None:
+        self.check("hdr10bit", "malum_hdr=3", "")
+        self.check("hdr10bit", "malum_hdr=1", "malum_hdr=3")
 
 
 if __name__ == "__main__":

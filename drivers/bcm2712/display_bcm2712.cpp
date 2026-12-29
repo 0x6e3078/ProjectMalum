@@ -222,8 +222,10 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
 IOLock *g_swaps_lock = nullptr;
 bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays too */
 /* malum_hdr=1. Where a resolution lists SDR and HDR10, macOS takes HDR10 by itself, and none of its settings
- * turn it off again (issue #69). */
+ * turn it off again (issue #69). The picture goes out with 8 bits per color, although CTA-861-G (table 14, note 5)
+ * allows the colors of BT.2020 only with 10 or 12. */
 bool g_hdr = false;
+bool g_hdr_ten_bits = false; /* malum_hdr=3: with 10. Right rate on an M28U, colors washed out */
 SurfaceDisplays g_surface_displays{};
 IOLock *g_dual_lock = nullptr;
 uintptr_t g_dual_owner = 0;
@@ -913,6 +915,12 @@ void add_display_mode(DisplayState &d, uint32_t w, uint32_t h, uint32_t refresh_
     d.logical_h = d.fb.height;
 }
 
+/* `peak` 0: SDR. */
+void set_hdr(mbox::EdidTiming &t, uint8_t peak) noexcept {
+    t.hdr_peak = peak;
+    t.ten_bits = peak && g_hdr_ten_bits;
+}
+
 /* How bright a display that shows HDR gets, as an EDID code. 0: it does not, or not at this pixel clock.
  * Strictly gated on EDID CTA-861 HDR Static Metadata + BT.2020 + 10-bit Deep Color + HDMI link budget.
  * Ported from Pectin (8faf196d, MIT). */
@@ -920,7 +928,7 @@ uint8_t hdr_peak(const mbox::EdidMode &mode, uint32_t pclk_hz) noexcept {
     if (!g_hdr || !mode.is_hdmi || !mode.hdr.ready() || !pclk_hz) return 0u;
     mbox::EdidTiming t{};
     t.pclk_hz = pclk_hz;
-    t.hdr_peak = mode.hdr.peak ? mode.hdr.peak : hdr::usual_peak;
+    set_hdr(t, mode.hdr.peak ? mode.hdr.peak : hdr::usual_peak);
     const uint32_t link = t.link_hz();
     if (link > 600000000u) return 0u;
     if (link > 340000000u && !mode.scdc_supported) return 0u;
@@ -1039,7 +1047,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &requested,
     const bool is_boot = change != ModeChange::Runtime;
     if (!hdmi_kms::is_supported()) return false;
     auto timing = requested;
-    if (timing.hdr_peak) timing.hdr_peak = d.has_edid ? hdr_peak(d.edid_mode, timing.pclk_hz) : 0u;
+    set_hdr(timing, timing.hdr_peak && d.has_edid ? hdr_peak(d.edid_mode, timing.pclk_hz) : 0u);
     if (timing.width < 640u || timing.width > 4096u || timing.height < 480u || timing.height > 2160u ||
         timing.pclk_hz < 25000000u || timing.link_hz() > 600000000u) {
         return false;
@@ -1216,6 +1224,10 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &requested,
             kpi_IORegistryEntry_setPropU64(prov, "MalumHvsPriW3", d.hvs_primary[3], 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsPclkKHz", res.pclk_hz / 1000u, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsRefreshMHz", d.active_refresh_mhz, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsLinkKHz", res.link_hz / 1000u, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsDeepColor", res.deep_color, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsGcpConfig", res.gcp_config, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsGcpWord", res.gcp_word, 32u);
             if (d.hvs_cursor_ready) {
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsFail", 0u, 32u);
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsCursorReady", 1u, 32u);
@@ -1225,6 +1237,10 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &requested,
             kpi_IORegistryEntry_setPropU64(prov, "MalumHvsSecCtrl", res.hvs_ctrl0, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecPclkKHz", res.pclk_hz / 1000u, 32u);
             kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecRefreshMHz", d.active_refresh_mhz, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecLinkKHz", res.link_hz / 1000u, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecDeepColor", res.deep_color, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecGcpConfig", res.gcp_config, 32u);
+            kpi_IORegistryEntry_setPropU64(prov, "MalumKmsSecGcpWord", res.gcp_word, 32u);
             if (d.hvs_cursor_ready) {
                 kpi_IORegistryEntry_setPropU64(prov, "MalumHvsSecCursorReady", 1u, 32u);
             }
@@ -1301,7 +1317,7 @@ IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) n
                                         t);
             have_timing = (t.pclk_hz >= 25000000u && t.pclk_hz <= 600000000u);
         }
-        t.hdr_peak = peak;
+        set_hdr(t, peak);
         const bool scdc_ok = !d.has_edid || d.edid_mode.scdc_supported;
         const uint32_t link = t.link_hz();
         const bool usable = have_timing && link <= 600000000u && (link <= 340000000u || scdc_ok);
@@ -2668,7 +2684,10 @@ bool register_display() noexcept {
     g_two_direct = two_direct != 0u;
     const char *const sources[] = {kpi_PE_boot_args(), bootdev::firmware_cmdline()};
     for (const char *args : sources)
-        if (const unsigned n = ring::digit_arg(args, "malum_hdr=", '1', '2')) g_hdr = n == 1u;
+        if (const unsigned n = ring::digit_arg(args, "malum_hdr=", '1', '3')) {
+            g_hdr = n != 2u;
+            g_hdr_ten_bits = n == 3u;
+        }
     if (g_boot_fb) return true;
 
     IOService *resources = kpi_IOService_getResourceService();
