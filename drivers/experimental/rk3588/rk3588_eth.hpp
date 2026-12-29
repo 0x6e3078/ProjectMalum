@@ -39,6 +39,7 @@ inline constexpr int kIfmAuto = 0;
 inline constexpr int kIfm10T = 3;
 inline constexpr int kIfm100Tx = 6;
 inline constexpr int kIfm1000T = 16;
+inline constexpr int kIfm2500T = 22;
 inline constexpr int kIfmFdx = 0x00100000;
 inline constexpr int kIfmHdx = 0x00200000;
 inline constexpr int kIfmFlow = 0x00400000;
@@ -109,7 +110,9 @@ inline errno_t fill_media(unsigned long command, void *data, bool up, uint32_t s
     req.ifm_status = kIfmAvalid | (up ? kIfmActive : 0);
     int active = kIfmEther;
     if (up) {
-        if (speed_mbps == 1000u)
+        if (speed_mbps == 2500u)
+            active |= kIfm2500T;
+        else if (speed_mbps == 1000u)
             active |= kIfm1000T;
         else if (speed_mbps == 100u)
             active |= kIfm100Tx;

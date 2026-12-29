@@ -284,6 +284,51 @@ so anyone who shares one must follow those terms.
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`drivers/v3d71/metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
+## Realtek RTL8125 register definitions (OpenBSD `rge`)
+
+`drivers/experimental/rk3588/rk3588_rtl8125_proto.hpp` and `drivers/experimental/rk3588/rk3588_rtl8125.cpp`
+use Realtek RTL8125 MMIO register offsets, CSI/OCP indirect access definitions, and descriptor bit layouts
+from OpenBSD's `sys/dev/pci/if_rgereg.h` and `sys/dev/pci/if_rge.c` under the ISC license:
+
+> Copyright (c) 2019, 2020, 2025, 2026 Kevin Lo `<kevlo@openbsd.org>`
+>
+> Permission to use, copy, modify, and distribute this software for any purpose with or without fee is hereby
+> granted, provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE
+> INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+> ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF
+> USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+> OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The legacy 16-byte DMA descriptor layout (`struct rl_desc`) and RX/TX command/status bit definitions
+in `drivers/experimental/rk3588/rk3588_rtl8125_proto.hpp` match OpenBSD's `sys/dev/ic/rtl81x9reg.h`
+(SHA-256 `a3191a36010626ce26befa1faedc622d6d42b4fc3cc051b4fa03796c1b8c9f61`) and `sys/dev/ic/re.c`
+(SHA-256 `33f61206e33a76dbf7677ff92547f9fabe6d33e73bcd87565626fd5466b7a036`) under Bill Paul's
+four-clause BSD license:
+
+> Copyright (c) 1997, 1998-2003 Bill Paul `<wpaul@windriver.com>`. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided
+> that the following conditions are met:
+> 1. Redistributions of source code must retain the above copyright notice, this list of conditions and
+>    the following disclaimer.
+> 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and
+>    the following disclaimer in the documentation and/or other materials provided with the distribution.
+> 3. All advertising materials mentioning features or use of this software must display the following
+>    acknowledgement: This product includes software developed by Bill Paul.
+> 4. Neither the name of the author nor the names of any co-contributors may be used to endorse or promote
+>    products derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY Bill Paul AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
+> INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+> PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL Bill Paul OR THE VOICES IN HIS HEAD BE LIABLE FOR ANY DIRECT,
+> INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+> PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA OR PROFITS; OR BUSINESS INTERRUPTION)
+> HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+> NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+> POSSIBILITY OF SUCH DAMAGE.
+
 ## License map for scanners
 
 [`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not

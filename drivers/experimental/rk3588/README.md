@@ -23,6 +23,7 @@ the Orange Pi 5 Plus.
 | `rk3588_usb2*.?pp` | USB 2.0: companion OHCI (`0xfc840000`/`0xfc8c0000`) + native `IOHIDDevice` bridge for keyboards, mice, and 1-level hubs |
 | `rk3588_dwmmc*.?pp` | Storage: Synopsys DesignWare `dw_mmc` microSD (`0xfe2c0000`) `IOBlockStorageDevice` using FIFO PIO |
 | `rk3588_apple_usb*.cpp`, `rk3588_usb3_proto.hpp`, `boot/rk3588_usb3_patches.py` | USB 3.0: Synopsys DWC3 xHCI (`0xfc400000`/`0xfcd00000`) through Apple's `AppleUSBXHCIPCI` stack |
+| `rk3588_rtl8125*.?pp` | Ethernet: Realtek RTL8125B 2.5GbE over `pcie@fe190000`, as `en0` on the Radxa ROCK 5B |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -73,6 +74,7 @@ The load sequence assumes the current single CPU. Run `python3 -m unittest tests
 | USB 2.0 EHCI/OHCI bases, CRU clocks/resets, `USB2PHY2/3_GRF`, `PMU1CRU`, and `GPIO4_B0` VBUS | Rockchip's RK3588 TRM (Part 1 pp. 144, 187, 188, 200, 354, 946, 1186, 1264), Linux's `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT), and OpenHCI 1.0a / EHCI 1.0 / USB 2.0 / USB HID 1.11 specifications |
 | DesignWare `dw_mmc` microSD registers, FIFO PIO, and SD 2.0/3.0 commands (`0xfe2c0000`) | Rockchip's RK3588 TRM (Part 1 PMU p. 1264, Part 2 SDMMC), Synopsys DesignWare Mobile Storage Host Databook, SD v3.01 spec, and `rk3588-base.dtsi` ("GPL-2.0+ or MIT", used under MIT); see [docs/clean-room/rk3588-dwmmc.md](../../../docs/clean-room/rk3588-dwmmc.md) |
 | DWC3 xHCI bases, GIC-600 SPIs, DWC3 global registers/quirks, `USB2PHY1_GRF`, `PMU1CRU`, and `GPIO4_B0` VBUS | Rockchip's RK3588 TRM (Part 1 pp. 354, 946, 1186, 1264), Linux's `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT), FreeBSD's `sys/dev/usb/controller/dwc3/dwc3.h` (BSD-2-Clause; see `THIRD_PARTY_NOTICES.md`), Malum's `drivers/rp1/xhci_handoff.hpp` (MIT), and the xHCI 1.1 specification |
+| PCIe `pcie@fe190000` ranges, DWC unrolled iATU, and RTL8125B registers/descriptors/init | Rockchip's RK3588 TRM, Linux's `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT), OpenBSD's `sys/dev/pci/if_rgereg.h` and `if_rge.c` (ISC, Copyright Kevin Lo; chip setup rewritten in a fresh session from OpenBSD's `rge`), and OpenBSD's `sys/dev/ic/rtl81x9reg.h` and `re.c` (BSD-4-Clause, Copyright Bill Paul; legacy 16-byte `struct rl_desc` layout and RX/TX status bits) |
 
 No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's, HDMI's, `rk3588_ram.c` and the GPU driver for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,

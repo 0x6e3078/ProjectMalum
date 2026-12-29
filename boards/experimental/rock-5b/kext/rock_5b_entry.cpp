@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-/* The drivers of the Radxa ROCK 5B: HYM8563 RTC (I2C6_M0), read-only NVMe, microSD storage, USB 2.0 OHCI HID, and USB 3.0 xHCI.
+/* The drivers of the Radxa ROCK 5B: HYM8563 RTC (I2C6_M0), read-only NVMe, microSD storage, RTL8125B Ethernet,
+ * USB 2.0 OHCI HID, and USB 3.0 xHCI.
  * drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
 
 #include "nvme_drive.hpp"
 #include "rk3588_board.hpp"
 #include "rk3588_dwmmc.hpp"
+#include "rk3588_rtl8125.hpp"
 #include "rk3588_usb2.hpp"
 #include "rk3588_usb3.hpp"
 #include "rtc_boot.hpp"
@@ -19,6 +21,7 @@ void start_drivers() noexcept {
     if (!rtc::start_clock()) kpi_IOLog("[MALUM-RK3588] RTC not enabled\n");
     if (!nvme::register_nvme()) kpi_IOLog("[MALUM-RK3588] no NVMe drive\n");
     (void)rk3588_dwmmc::register_service();
+    (void)rk3588_rtl8125::register_ethernet();
     (void)rk3588_usb2::register_usb2();
 }
 
@@ -29,6 +32,7 @@ void stop_drivers() noexcept {
     if ((daif & 0x80u) != 0u) return; /* after a panic: locks/DMA state may not be safe to touch */
     rk3588_usb3::quiesce();
     rk3588_usb2::quiesce();
+    rk3588_rtl8125::quiesce();
     rk3588_dwmmc::quiesce();
     (void)nvme::shutdown_notify();
 }
