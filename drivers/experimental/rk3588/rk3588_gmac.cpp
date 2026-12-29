@@ -10,10 +10,6 @@
 #include "rk3588_eth.hpp"
 #include "rk3588_gmac_core.hpp"
 
-extern "C" malum::IOReturn kpi_IOSetProcessorCacheMode(malum::task_t task, uintptr_t address, uint64_t length,
-                                                       uint32_t cache_mode);
-extern "C" malum::task_t kpi_kernel_task;
-
 namespace malum::rk3588_gmac {
 
 using namespace rk3588_eth;
@@ -68,54 +64,22 @@ struct LinkEvent {
 };
 constexpr uint32_t kEventLinkOff = 12u, kEventLinkOn = 13u;
 
-/* Consumes the reference on failure. Only a successful prepare needs a complete. */
-uint64_t wire(IOBufferMemoryDescriptor *buffer, IOByteCount &length) noexcept {
-    auto *md = reinterpret_cast<IOMemoryDescriptor *>(buffer);
-    if (kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess) {
-        const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, 0u, &length, 0u);
-        if (pa) return pa;
-        (void)kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
-    }
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(buffer));
-    return 0u;
-}
-void release(IOBufferMemoryDescriptor *buffer) noexcept {
-    (void)kpi_IOGeneralMemoryDescriptor_complete(reinterpret_cast<IOMemoryDescriptor *>(buffer),
-                                                 kIODirectionInOut);
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(buffer));
-}
-
-/* 1 MiB that the MAC can address, uncached. */
-struct Arena {
-    uint8_t *va;
-    uint32_t phys;
-    IOBufferMemoryDescriptor *buffer;
-};
-
-bool allocate_arena(Arena &arena) noexcept {
-    /* Whole pages: the cache mode belongs to a page. */
+/* The rings and buffers, uncached and outside macOS's memory. Null if they cannot be mapped. */
+uint8_t *map_arena() noexcept {
+    /* Both cores treat VM_WIMG_WTHRU as non-cacheable (Arm Cortex-A55 TRM A5.6 and Cortex-A76 TRM A7.3).
+     * Outside its own memory XNU turns VM_WIMG_WCOMB into Device memory, and the first unaligned copy faults. */
+    constexpr uint32_t kWriteThrough = 0xBu;
     constexpr uint32_t kBytes = (kArenaBytes + kHostPageSize - 1u) & ~(kHostPageSize - 1u);
-    constexpr uint64_t k4GiB = 0x100000000ULL;
-    constexpr IOOptionBits kContiguous = 0x10u;
-    constexpr uint32_t kWriteCombine = 4u;
-    auto *buffer =
-        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut | kContiguous, kBytes, kHostPageSize);
-    if (!buffer) return false;
-    IOByteCount length = 0u;
-    const uint64_t pa = wire(buffer, length);
-    if (pa == 0u) return false;
-    void *bytes = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(buffer);
-    if (bytes && length >= kBytes && pa <= k4GiB - kBytes) {
-        cpu_cache_clean_inv(bytes, kBytes);
-        if (kpi_IOSetProcessorCacheMode(kpi_kernel_task, reinterpret_cast<uintptr_t>(bytes), kBytes,
-                                        kWriteCombine) == kIOReturnSuccess) {
-            cpu_cache_clean_inv(bytes, kBytes);
-            arena = {static_cast<uint8_t *>(bytes), static_cast<uint32_t>(pa), buffer};
-            return true;
-        }
-    }
-    release(buffer);
-    return false;
+    static_assert(kBytes <= platform::kDmaBytes && platform::kDmaPhys + kBytes <= 0x100000000ULL);
+    auto *arena = reinterpret_cast<uint8_t *>(
+        kpi_io_map(platform::kDmaPhys, kBytes, kWriteThrough, kVmProtReadWrite, 0u));
+    if (!arena) return nullptr;
+#ifndef MALUM_HOST_TEST /* needs EL1 */
+    /* Write-through in both halves. The other bits are hints, and a CPU may report them differently. */
+    if ((memory_attribute(arena) & 0xCCu) != 0x88u) return nullptr;
+#endif
+    cpu_cache_clean_inv(arena, kBytes); /* what the boot loader may have left there */
+    return arena;
 }
 
 struct BoardSettings {
@@ -440,20 +404,20 @@ bool register_ethernet() noexcept {
     klog("[RK3588-ETH] PHY id %08x\n", phy_id);
     if (why) return off(why);
 
-    Arena arena{};
     auto *state = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
     if (!state) {
         mac.stop();
         return off("out of memory");
     }
     IOLock *lock = kpi_IOLockAlloc();
-    if (!lock || !allocate_arena(arena)) {
+    uint8_t *arena = lock ? map_arena() : nullptr;
+    if (!arena) {
         mac.stop();
         if (lock) kpi_IOLockFree(lock);
         kpi_IOFreeData(state, sizeof(State));
-        return off("no DMA memory below 4 GiB");
+        return off("cannot map its buffers as uncached memory");
     }
-    mac.use_memory(arena.va, arena.phys);
+    mac.use_memory(arena, static_cast<uint32_t>(platform::kDmaPhys));
     *state = State{mac, php_grf, lock, nullptr, false, false, false, {}, {}, false, 0u, 0u, 0u, false, {}};
     mem_copy(state->address, board.address, sizeof(state->address));
     g = state;
@@ -465,7 +429,6 @@ bool register_ethernet() noexcept {
         hold_in_reset(cru); /* before its memory goes */
         wait_us(10u);
         g = nullptr;
-        release(arena.buffer);
         kpi_IOLockFree(lock);
         kpi_IOFreeData(state, sizeof(State));
         return off(started ? "cannot attach en0" : "cannot start its thread");
@@ -475,10 +438,10 @@ bool register_ethernet() noexcept {
     __atomic_store_n(&g_startup, Ready, __ATOMIC_RELEASE);
 
     const uint8_t *a = g->address;
-    klog("[RK3588-ETH] en0 is GMAC1, MAC %02x:%02x:%02x:%02x:%02x:%02x from %s, buffers at %#x\n", a[0], a[1],
-         a[2], a[3], a[4], a[5],
-         board.source == MacSource::kFirmware ? "U-Boot" : "the board's serial number (locally administered)",
-         arena.phys);
+    klog("[RK3588-ETH] en0 is GMAC1, MAC %02x:%02x:%02x:%02x:%02x:%02x from %s\n", a[0], a[1], a[2], a[3],
+         a[4], a[5],
+         board.source == MacSource::kFirmware ? "U-Boot"
+                                              : "the board's serial number (locally administered)");
     return true;
 }
 

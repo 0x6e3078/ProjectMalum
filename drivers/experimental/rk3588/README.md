@@ -27,6 +27,10 @@ Orange Pi 5 Plus's TF-A lets that pass, the Orange Pi 5's vendor TF-A v2.3 reset
 **U-Boot's device tree.** The loader copies it to `0x42000000`, between the EL2 stub and the kernel's memory, and the drivers read a board's own values there:
 the MAC address, the serial number and Ethernet's transmit delay. If U-Boot passes none, Ethernet stays off and says why.
 
+**RAM.** The kernel gets one block. A board either takes a fixed 2.7 GiB below 4 GiB, or sets `dynamic_ram` in its `Board`: then the loader reads the RAM
+and what the firmware has reserved from U-Boot's device tree, and takes the RAM above 4 GiB if there is enough, else what is below. From `0x42200000` to the
+kernel's memory below 4 GiB nothing is used by macOS on any board: that is for devices that only have 32-bit addresses, such as Ethernet.
+
 ## Where the details come from
 
 | What | From |
@@ -38,13 +42,13 @@ the MAC address, the serial number and Ethernet's transmit delay. If U-Boot pass
 | Registers, descriptors, clocks, resets, pins and start order of GMAC1, and its power | Rockchip's RK3588 TRM Part 1 V1.0, with page numbers in the code and in [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md). An earlier version had them from Linux and U-Boot. This one was written again from the manual, without the earlier code |
 | Which pins GMAC1 uses, the PHY's reset and its timing | The Orange Pi 5's device tree, as U-Boot loads it |
 | RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
+| `rk3588_ram.c` | Gemini followed `boards/raspberry-pi-5/boot/stage1_ram.c` and a design based on Apple's published XNU and the kernel image. Its session log shows no Linux or U-Boot source opened. Claude connected it to the loader and reserved memory for drivers. Before that, a Claude session on the first version of this port had read U-Boot's code that loads the device tree and reserves memory for it (`common/image-fdt.c`, parts of `lib/fdtdec.c`). It did not write this file, and a comparison by script with Linux, libfdt and U-Boot found nothing copied. Codex revised the RAM checks without those sources. |
 
-No code, table or order of steps is from a GPL driver. The author of the files other than Ethernet's, an AI model (Claude) working for the board's owner, has read GPL drivers for other parts of this chip,
-but for none of them.
+No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's and `rk3588_ram.c` for the board's owner and had read no GPL drivers for the parts they cover.
 
 ## Not there yet
 
-- The other seven cores, and RAM above 4 GiB (the kernel has 2.7 GiB)
+- The other seven cores, and on a board without `dynamic_ram` everything above 2.7 GiB
 - A clock chip: the kernel waits about a minute for one and starts in 1970
 - Programs with 4 KiB pages, as x86 ones have, on this core. The EL1 shim (`core/kernel/malum_el1_shim.c`) makes a changed instruction visible with `IC IVAU` of
   the kernel's own address, and a Cortex-A55's instruction cache is indexed by virtual address. With macOS's 16 KiB pages both addresses have the same index: on

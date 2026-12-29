@@ -35,6 +35,7 @@ PAGE = 0x4000
 # The kernel's memory starts at PHYS_BASE, and the kernel in it at the same distance as VIRT_BASE has to its own address.
 EL2_PA = 0x4008_0000
 FDT_PA, FDT_MAX = 0x4200_0000, 0x10_0000  # U-Boot's device tree for our drivers, between the EL2 stub and the kernel's memory
+DMA_PA = 0x4220_0000  # from here to the kernel's memory: for devices that only have 32-bit addresses
 PHYS_BASE = 0x42F0_4000
 TC_PA = PHYS_BASE
 KC_PA = 0x4300_4000
@@ -43,6 +44,10 @@ BA_PA = 0x4828_0000
 RD_PA = 0x4840_0000
 MEM_SIZE = 0xAC00_0000  # to 0xeef04000. The RAM below 4 GiB ends at 0xf0000000, where the devices begin
 LOW_RAM_END = 0xF000_0000
+HIGH_BANK_BASE = 0x1_0000_0000
+HIGH_PHYS_BASE = 0x1_00F0_4000  # same (PA - VIRT_BASE) % 32 MiB == 0 alignment as PHYS_BASE
+MIN_RAM_SIZE = 0x4000_0000  # 1 GiB minimum kernel window for boot-time RAM detection
+RAM_HEADROOM = 0x1000_0000  # 256 MiB required above topOfKernelData
 # Nodes of the virtual machine that an RK3588 has nothing for. Without a clock chip the kernel waits a minute for one and
 # starts in 1970.
 NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic", "iosurface-mapper",
@@ -55,14 +60,16 @@ PREBOOT_UUID = b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00"  # of the APFS volume
 class Board:
     name: str
     ram: str  # e.g. LPDDR4X
+    soc: str = "RK3588"
+    dynamic_ram: bool = False
 
 
 class LayoutError(ValueError):
     pass
 
 
-def kernel_entry() -> int:
-    return KERNEL_ENTRY_VA - VIRT_BASE + PHYS_BASE
+def kernel_entry(phys_base: int = PHYS_BASE) -> int:
+    return KERNEL_ENTRY_VA - VIRT_BASE + phys_base
 
 
 def check_layout(ramdisk_bytes: int) -> None:
@@ -80,7 +87,8 @@ def _remove(dt: DeviceTree, path: str) -> None:
         dt.children.pop(path, None)
 
 
-def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0) -> bytes:
+def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
+                        ramdisk_bytes: int = 0) -> tuple[bytes, dict[str, int]]:
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
     chosen = "/device-tree/chosen"
@@ -111,7 +119,7 @@ def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes
     product = "/device-tree/product"
     dt.set(product, "product-name", board.name.encode() + b"\x00")
     dt.set(product, "product-description", f"{board.name} running Project Malum".encode() + b"\x00")
-    dt.put(product, "product-soc-name", b"Rockchip RK3588\x00")
+    dt.put(product, "product-soc-name", f"Rockchip {board.soc}\x00".encode())
 
     cpu = "/device-tree/cpus/cpu0"
     for path in list(dt.children["/device-tree/cpus"]):
@@ -131,10 +139,21 @@ def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes
     for name in NOT_THERE:
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")
-    blob = dt.serialize()
+    blob, locations = dt.serialize_indexed()
     if len(blob) > BA_PA - DT_PA:
         raise LayoutError(f"the device tree has {len(blob)} bytes and would run into boot_args")
-    return blob
+    offsets = {
+        "dram_base": locations[f"{chosen}/dram-base"][0],
+        "dram_size": locations[f"{chosen}/dram-size"][0],
+        "memory": locations["/device-tree/memory/reg"][0],
+        "trustcache": locations[f"{chosen}/memory-map/TrustCache"][0],
+        "ramdisk": locations[f"{chosen}/boot-ramdmg-extents"][0] if ramdisk_bytes else 0,
+    }
+    return blob, offsets
+
+
+def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0) -> bytes:
+    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes)[0]
 
 
 def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:

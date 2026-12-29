@@ -8,6 +8,9 @@ shares with others that have the RK3588 is in [`drivers/experimental/rk3588/`](.
 | Tried on | Orange Pi 5, 16 GB, started from an NVMe drive with the vendor's U-Boot 2017.09 and its TF-A v2.3 |
 | Serial console | The board's three-pin debug header, 3.3 V, **1,500,000 baud** 8N1 |
 
+The loader reads the RAM from the firmware's device tree and gives macOS one block: above 4 GiB if that is large enough, else below. On the 16 GB board
+that is 11.9 GiB. Other sizes are only tried with made-up device trees. Without a usable device tree it stops and says why.
+
 ## Build
 
 Apple's files first, as in [core/kernel/README.md](../../../core/kernel/README.md): `build/work/vma2_arm64_e.img`, the translated kernel with the EL1

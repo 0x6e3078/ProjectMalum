@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "drivers/experiment
 import rk3588_pack  # noqa: E402
 from rk3588_boot_data import Board  # noqa: E402
 
-BOARD = Board(name="Orange Pi 5", ram="LPDDR4X")
+BOARD = Board(name="Orange Pi 5", ram="LPDDR4X", soc="RK3588S", dynamic_ram=True)
 
 if __name__ == "__main__":
     sys.exit(rk3588_pack.main(BOARD, "orange-pi-5"))

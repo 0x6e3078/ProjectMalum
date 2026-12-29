@@ -17,6 +17,10 @@ inline constexpr uint64_t kTimerHz = 24000000ULL;
 inline constexpr uint64_t kFirmwareFdtPhys = 0x42000000ULL;
 inline constexpr uint64_t kFirmwareFdtMaxBytes = 0x100000u;
 
+/* Memory that macOS never gets, for devices that only have 32-bit addresses: macOS's own may be above 4 GiB. */
+inline constexpr uint64_t kDmaPhys = 0x42200000ULL;
+inline constexpr uint64_t kDmaBytes = 0xD00000u;
+
 inline constexpr uint64_t kGicdBytes = 0x10000u;
 inline constexpr uint32_t kGicdPidr2 = 0xFFE8u; /* bits 7:4: the GIC's version (Arm IHI 0069) */
 

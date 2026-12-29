@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -15,12 +16,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHIP = ROOT / "drivers/experimental/rk3588"
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(CHIP / "boot"))
 import rk3588_boot_data as data  # noqa: E402
 import rk3588_console as console  # noqa: E402
 import rk3588_pack as pack  # noqa: E402
 import rk3588_timer_irq as timer  # noqa: E402
 from appledt import DeviceTree  # noqa: E402
+from test_rk3588_ram import build_fdt  # noqa: E402
 
 KERNEL = Path(os.environ.get("MALUM_WORK_DIR", ROOT / "build/work")) / "vma2_arm64_e.img"
 GCC = shutil.which("aarch64-linux-gnu-gcc")
@@ -37,6 +40,8 @@ class Layout(unittest.TestCase):
         self.assertEqual((there["kUart2Base"], there["kGicdBase"], there["kGicrBase"], there["kGicItsBase"], there["kTimerHz"]),
                          (data.UART2[0], data.GICD[0], data.GICR[0], data.GIC_ITS[0], data.TIMER_HZ))
         self.assertEqual((there["kGicdBytes"], there["kFirmwareFdtPhys"], there["kFirmwareFdtMaxBytes"]), (data.GICD[1], data.FDT_PA, data.FDT_MAX))
+        self.assertEqual(there["kDmaPhys"], data.DMA_PA)
+        self.assertTrue(data.FDT_PA + data.FDT_MAX <= data.DMA_PA and data.DMA_PA + there["kDmaBytes"] <= data.PHYS_BASE)
 
     def test_kernel_is_where_its_addresses_say(self) -> None:
         self.assertEqual(data.KC_PA - data.PHYS_BASE, timer.VIRT_BASE - data.VIRT_BASE)
@@ -130,6 +135,17 @@ class Patches(unittest.TestCase):
                 again.patch_image(patched)
 
     @unittest.skipUnless(pack.DEVICE_TREE.is_file(), f"needs {pack.DEVICE_TREE}")
+    def test_orange_pi_5(self) -> None:
+        board = runpy.run_path(str(ROOT / "boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py"))["BOARD"]
+        self.assertTrue(board.dynamic_ram)
+        tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), board, 32))
+        self.assertEqual(tree.get("/device-tree/product", "product-soc-name"), b"Rockchip RK3588S\0")
+        self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/memory", "reg")), (data.PHYS_BASE, data.MEM_SIZE))
+        self.assertEqual(struct.unpack("<Q", tree.get("/device-tree/chosen", "dram-size")), (data.MEM_SIZE,))
+        gic = struct.unpack("<6Q", tree.get("/device-tree/arm-io/gic", "reg"))
+        self.assertEqual(gic[4] + data.ARM_IO[0], data.GIC_ITS[0])
+
+    @unittest.skipUnless(pack.DEVICE_TREE.is_file(), f"needs {pack.DEVICE_TREE}")
     def test_device_tree(self) -> None:
         tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), data.Board("A board", "LPDDR5"), 32, 358 << 20))
         io = data.ARM_IO[0]
@@ -150,6 +166,8 @@ class Image(unittest.TestCase):
         cls.work = Path(cls.directory.name)
         cls.loader = pack.build_loader(pack.QEMU, cls.work)
         cls.el2 = pack.build_el2(pack.QEMU, cls.work, entry=data.KC_PA)
+        cls.dyn_loader = pack.build_loader(pack.QEMU, cls.work, dynamic_ram=True)
+        cls.dyn_el2 = pack.build_el2(pack.QEMU, cls.work, entry=data.KC_PA, dynamic_ram=True)
         elf, program = cls.work / "el1.elf", cls.work / "el1.bin"
         subprocess.run([GCC, *pack.CFLAGS, "-DUART_PL011", f"-DUART_BASE={pack.QEMU.uart:#x}ULL", f"-DBOOT_ARGS_PA={data.BA_PA:#x}",
                         f"-DCOUNTERS={COUNTERS}", f"-DFDT_PA={data.FDT_PA:#x}ULL", "-I", str(CHIP / "boot"), "-static", f"-Wl,--defsym=el2_pa={data.KC_PA:#x}",
@@ -157,8 +175,40 @@ class Image(unittest.TestCase):
                         str(ROOT / "tests/rk3588_el1_check.c"), "-o", str(elf)], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(program)], check=True)
         cls.pieces = [pack.Piece("EL2 stub", data.EL2_PA, cls.el2), pack.Piece("program", data.KC_PA, program.read_bytes())]
+        # PIE-clean EL1 stub for dynamic-RAM QEMU tests: prints boot_args fields and powers off via PSCI.
+        dyn_src = cls.work / "el1_dyn.c"
+        dyn_src.write_text(
+            '#include "rk3588_uart.h"\n'
+            '__asm__(".section .text.head, \\"ax\\"\\n.global _start\\n_start: adrp x1, stack_end\\n"'
+            '"add x1, x1, :lo12:stack_end\\nmov sp, x1\\nb check_dyn\\n"'
+            '".bss\\n.balign 16\\n.space 4096\\nstack_end:\\n.text\\n");\n'
+            'void check_dyn(uint64_t ba_pa) {\n'
+            '    const volatile uint64_t *ba = (const volatile uint64_t *)(uintptr_t)ba_pa;\n'
+            '    uart_puts("EL1-DYN ba="); uart_hex(ba_pa);\n'
+            '    uart_puts(" phys="); uart_hex(ba[2]);\n'
+            '    uart_puts(" size="); uart_hex(ba[3]);\n'
+            '    uart_puts(" top="); uart_hex(ba[4]);\n'
+            '    uart_puts(" actual="); uart_hex(ba[0x478 / 8]); uart_puts("\\n"); uart_flush();\n'
+            '    register uint64_t x0 __asm__("x0") = 0x84000008u;\n'
+            '    __asm__ volatile("hvc #0" : "+r"(x0) :: "x1","x2","x3","memory");\n'
+            '    for (;;) __asm__ volatile("wfe");\n'
+            '}\n'
+        )
+        dyn_elf, dyn_bin = cls.work / "el1_dyn.elf", cls.work / "el1_dyn.bin"
+        subprocess.run([GCC, *pack.CFLAGS, "-DUART_PL011", f"-DUART_BASE={pack.QEMU.uart:#x}ULL",
+                        "-I", str(CHIP / "boot"), "-fpie", "-fno-plt", "-static-pie", "-Wl,--no-dynamic-linker",
+                        "-Wl,-z,text", "-Wl,--no-warn-rwx-segments", "-Wl,--defsym=el2_pa=0",
+                        "-Wl,-T", str(CHIP / "boot/rk3588_el2.ld"), str(dyn_src), "-o", str(dyn_elf)], check=True)
+        relocs = subprocess.run(["aarch64-linux-gnu-readelf", "-rW", str(dyn_elf)], check=True,
+                                capture_output=True, text=True).stdout
+        if "R_AARCH64" in relocs:
+            raise AssertionError(f"el1_dyn.elf has relocations:\n{relocs}")
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "--remove-section=.dynamic",
+                        "--remove-section=.rela.dyn", "--remove-section=.got", "--remove-section=.got.plt",
+                        str(dyn_elf), str(dyn_bin)], check=True)
+        cls.dyn_program = dyn_bin.read_bytes()
 
-    def run_at(self, image: bytes, at: int, before: str = "") -> tuple[int | None, str]:
+    def run_at(self, image: bytes, at: int, before: str = "", extra_args: tuple[str, ...] = ()) -> tuple[int | None, str]:
         """The machine's exit status (None if it had to be stopped) and what it wrote. `before`: what a boot loader does first."""
         file, code = self.work / "image", self.work / "before"
         if before:
@@ -170,7 +220,7 @@ class Image(unittest.TestCase):
             image, at = bytes(first) + bytes(ALIGN - len(first)) + image, at - ALIGN
         file.write_bytes(image)
         machine = subprocess.Popen([QEMU, "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76", "-m", "8G", "-nographic",
-                                    "-monitor", "none", "-serial", "stdio", "-device",
+                                    "-monitor", "none", "-serial", "stdio", *extra_args, "-device",
                                     f"loader,file={file},addr={at:#x},cpu-num=0,force-raw=on"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -240,6 +290,24 @@ class Image(unittest.TestCase):
         self.assertIn("[RK3588-LOADER] FAIL load the image lower", log)
         self.assertNotIn("copy", log)
 
+    def _dynamic_ram_image(self) -> bytes:
+        # Synthetic Apple DT padded into DT_PA so rk3588_ram_patch verifies and relocates both DT and boot_args.
+        dt = bytearray(0x100)
+        struct.pack_into("<Q", dt, 0x10, data.PHYS_BASE)
+        struct.pack_into("<Q", dt, 0x20, data.MEM_SIZE)
+        struct.pack_into("<QQ", dt, 0x30, data.PHYS_BASE, data.MEM_SIZE)
+        struct.pack_into("<QQ", dt, 0x40, data.TC_PA, 32)
+        offsets = {"dram_base": 0x10, "dram_size": 0x20, "memory": 0x30, "trustcache": 0x40, "ramdisk": 0}
+        ba = data.boot_args(len(dt))
+        ram_plan = pack.make_ram_plan(offsets, len(dt), entry_pa=data.KC_PA)
+        pieces = [
+            pack.Piece("EL2 stub", data.EL2_PA, self.dyn_el2),
+            pack.Piece("program", data.KC_PA, self.dyn_program),
+            pack.Piece("device tree", data.DT_PA, bytes(dt)),
+            pack.Piece("boot_args", data.BA_PA, ba),
+        ]
+        return pack.pack(self.dyn_loader, pieces, ram_plan=ram_plan)
+
     def test_plan(self) -> None:
         image = pack.pack(self.loader, self.pieces)
         _, plan_at, memory = self.loader
@@ -251,6 +319,41 @@ class Image(unittest.TestCase):
             self.assertGreaterEqual(at, memory, "the loader's stack is there")
             self.assertEqual((to, image[at:at + len(piece.content)]), (piece.at, piece.content))
             self.assertEqual(length % pack.LINE, 0)
+        dyn_image = self._dynamic_ram_image()
+        _, dyn_plan_at, _ = self.dyn_loader
+        ram_at = dyn_plan_at + pack.PLAN.size + pack.MOST_COPIES * pack.COPY.size
+        ram_fields = pack.RAM_PLAN.unpack_from(dyn_image, ram_at)
+        self.assertEqual(ram_fields[0], pack.RAM_PLAN_MAGIC)
+        self.assertEqual((ram_fields[5], ram_fields[6], ram_fields[7], ram_fields[8]),
+                         (data.PHYS_BASE, data.HIGH_PHYS_BASE, data.HIGH_BANK_BASE, data.LOW_RAM_END))
+
+    @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
+    def test_dynamic_ram_low_and_high_qemu(self) -> None:
+        image = self._dynamic_ram_image()
+        fdt_path = self.work / "virt.dtb"
+        root_props = [(b"#address-cells", struct.pack(">I", 2)), (b"#size-cells", struct.pack(">I", 2))]
+        for label, banks, want_ba, want_phys, want_size in (
+            ("low-4GB-guess", [(0x4000_0000, 0xF000_0000)], data.BA_PA, data.PHYS_BASE, data.LOW_RAM_END - data.PHYS_BASE),
+            ("high-8GB-guess", [(0x4000_0000, 0xF000_0000), (0x1_0000_0000, 0x1_FC00_0000)],
+             data.BA_PA + (data.HIGH_PHYS_BASE - data.PHYS_BASE), data.HIGH_PHYS_BASE,
+             0x1_FC00_0000 - data.HIGH_PHYS_BASE),
+        ):
+            with self.subTest(label=label):
+                reg = b"".join(struct.pack(">QQ", s, e - s) for s, e in banks)
+                fdt_path.write_bytes(build_fdt([(b"memory@0", [(b"reg", reg)], [])], root_props=root_props))
+                status, log = self.run_at(
+                    image, 0x4040_0000, "movz x0, #0x4010, lsl #16",
+                    extra_args=("-device", f"loader,file={fdt_path},addr=0x40100000,force-raw=on"),
+                )
+                self.assertEqual(status, 0, log)
+                self.assertIn(f"EL1-DYN ba={want_ba:#018x} phys={want_phys:#018x} size={want_size:#018x}", log)
+
+    @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
+    def test_dynamic_ram_missing_fdt_refused_before_copy_qemu(self) -> None:
+        self.WAIT = 5
+        _, log = self.run_at(self._dynamic_ram_image(), 0x4040_0000, "mov x0, xzr")
+        self.assertIn("[RK3588-LOADER] FAIL missing or misaligned firmware device tree", log)
+        self.assertNotIn("copy", log)
 
     def test_pieces_that_do_not_fit(self) -> None:
         at = data.TC_PA
@@ -266,7 +369,9 @@ class Image(unittest.TestCase):
     def test_for_the_chip(self) -> None:
         pack.build_loader(pack.RK3588, self.work)
         pack.build_el2(pack.RK3588, self.work)
-        for name in ("loader.elf", "el2.elf"):
+        pack.build_loader(pack.RK3588, self.work, dynamic_ram=True)
+        pack.build_el2(pack.RK3588, self.work, dynamic_ram=True)
+        for name in ("loader.elf", "el2.elf", "loader_dyn.elf", "el2_dyn.elf"):
             code = subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(self.work / name)], check=True, capture_output=True, text=True).stdout
             self.assertIn("#0xfeb5, lsl #16", code, "the console's address")
             self.assertNotRegex(code, r"\t(ldxr|stxr|ldaxr|stlxr|cas|ldadd|swp)\w*\t", "no atomics with the MMU off")

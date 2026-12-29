@@ -22,7 +22,7 @@ class TestRk3588Gmac(unittest.TestCase):
                            check=True, stdout=subprocess.DEVNULL)  # vma2_kpi.hpp includes a generated header
             includes = [f"-I{d}" for d in (KEXT, DRIVERS, td)]
             for flags in (["-O0", "-g"], ["-O2", "-DNDEBUG"]):
-                subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, *includes,
+                subprocess.run(["clang++", "-std=c++20", "-DMALUM_HOST_TEST", "-Wall", "-Wextra", "-Werror", *flags, *includes,
                                 *map(str, sources), "-o", str(exe)], env=env, check=True)
                 for run in runs:
                     done = subprocess.run([str(exe), run], env=env, timeout=120)
@@ -35,7 +35,7 @@ class TestRk3588Gmac(unittest.TestCase):
     def test_driver_against_model_mac(self) -> None:
         self.run_cpp(ROOT / "tests" / "rk3588_gmac_driver.cpp", DRIVERS / "rk3588_gmac.cpp",
                      runs=["pure", "no-tree", "no-tx-delay", "no-mac-addr", "no-clock", "no-mac", "no-phy", "other-phy", "no-mdio",
-                           "no-ifnet", "worker", "prepare", "segment", "high", "cache", "driver"])
+                           "no-ifnet", "worker", "memory", "driver"])
 
 
 if __name__ == "__main__":

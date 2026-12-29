@@ -47,7 +47,6 @@ std::string g_log;
 
 uint64_t g_now_us = 1'000'000;
 std::string g_failure;
-unsigned g_prepared, g_allocated;
 uint64_t g_user;
 int g_media;
 bool g_attach_fails = false, g_locked = false, g_exhausted = false;
@@ -66,7 +65,7 @@ uint32_t &mac(uint32_t offset) {
 }
 
 Bytes g_arena(kArenaBytes);
-constexpr uint32_t kArenaPhys = 0x48000000u;
+constexpr uint32_t kArenaPhys = static_cast<uint32_t>(platform::kDmaPhys);
 
 struct Phy8531 {
     uint16_t regs[32] = {};
@@ -271,7 +270,6 @@ constexpr uint64_t kTreePhys = platform::kFirmwareFdtPhys;
 
 int g_thread_exits = 0;
 extern "C" {
-task_t kpi_kernel_task = nullptr;
 uintptr_t kpi_ml_io_map(uint64_t phys, uint64_t) {
     if (phys == kTreePhys) {
         (void)reg(phys);
@@ -328,39 +326,9 @@ void kpi_IOLockUnlock(IOLock *) {
     g_locked = false;
 }
 
-IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits options, size_t size,
-                                                                   size_t) {
-    CHECK(size >= kArenaBytes && size < kArenaBytes + kHostPageSize && (options & 0x10));
-    ++g_allocated;
-    return reinterpret_cast<IOBufferMemoryDescriptor *>(size);
-}
-IOReturn kpi_IOGeneralMemoryDescriptor_prepare(IOMemoryDescriptor *, IODirection) {
-    if (g_failure == "prepare") return kIOReturnIOError;
-    ++g_prepared;
-    return kIOReturnSuccess;
-}
-IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirection) {
-    CHECK(g_prepared != 0);
-    --g_prepared;
-    return kIOReturnSuccess;
-}
-addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *md, IOByteCount,
-                                                          IOByteCount *length, IOOptionBits) {
-    *length = reinterpret_cast<size_t>(md);
-    if (g_failure == "segment") return 0;
-    return g_failure == "high" ? 0x100000000ULL - *length + kHostPageSize : kArenaPhys;
-}
-void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *) {
-    return g_arena.data();
-}
-IOReturn kpi_IOSetProcessorCacheMode(task_t, uintptr_t, uint64_t size, uint32_t mode) {
-    CHECK(mode == 4 && size >= kArenaBytes);
-    if (size % kHostPageSize != 0) return kIOReturnIOError; /* as macOS does */
-    return g_failure == "cache" ? kIOReturnIOError : kIOReturnSuccess;
-}
-void kpi_OSObject_release(const OSObject *) {
-    CHECK(g_allocated != 0);
-    --g_allocated;
+uintptr_t kpi_io_map(uint64_t phys, uint64_t size, uint32_t flags, uint32_t, uint32_t) {
+    CHECK(phys == kArenaPhys && size >= kArenaBytes && size % kHostPageSize == 0 && flags == 0xB);
+    return g_failure == "memory" ? 0 : reinterpret_cast<uintptr_t>(g_arena.data());
 }
 
 int kpi_copyout(const void *src, uint64_t dst, size_t size) {
@@ -639,16 +607,15 @@ void check_no_ethernet(const char *mode) {
         g_failure = which;
         CHECK(!rk3588_gmac::register_ethernet() && logged("cannot start its thread") && !os.worker);
         CHECK(reg(kCruPhys + kCruSoftrstCon32) == 0x08000800u && (mac(kMacConfig) & 3u) == 0);
-        CHECK(g_prepared == 0 && g_allocated == 0);
         return;
     }
     if (which == "no-ifnet") {
         g_attach_fails = true;
         why = "cannot attach en0";
     }
-    if (which == "prepare" || which == "segment" || which == "high" || which == "cache") {
+    if (which == "memory") {
         g_failure = which;
-        why = "no DMA memory below 4 GiB";
+        why = "cannot map its buffers";
     }
     CHECK(!rk3588_gmac::register_ethernet() && logged(why) && os.entries == 0);
     if (g_attach_fails && os.worker) {
@@ -657,7 +624,6 @@ void check_no_ethernet(const char *mode) {
         CHECK(g_thread_exits == 1);
     } else
         CHECK(!os.worker);
-    CHECK(g_prepared == 0 && g_allocated == 0);
     CHECK(g_now_us < 1'500'000);
     if (which == "no-clock" || which == "no-tx-delay" || which == "no-mac-addr" || which == "no-tree")
         CHECK(mac(kMacMdioAddr) == 0 && reg(kCruPhys + kCruGateCon32) == 0);

@@ -5,6 +5,10 @@
     .section .text.head, "ax"
     .global _start
 _start:
+#ifdef RK3588_DYNAMIC_RAM
+    mov     x19, x0                 /* kernel_entry_pa from loader (0 = use KERNEL_ENTRY_PA) */
+    mov     x20, x1                 /* boot_args_pa from loader (0 = use BOOT_ARGS_PA) */
+#endif
     adrp    x0, stack_end
     add     x0, x0, :lo12:stack_end
     mov     sp, x0
@@ -19,12 +23,25 @@ _start:
     b.hs    2f
     stp     xzr, xzr, [x0], #16
     b       1b
+#ifdef RK3588_DYNAMIC_RAM
+2:  mov     x0, x19
+    mov     x1, x20
+    bl      el2_main
+    cbnz    x19, 3f
+    ldr     x19, =KERNEL_ENTRY_PA
+    ldr     x20, =BOOT_ARGS_PA
+3:  msr     elr_el2, x19
+    mov     x1, #0x3c5              /* EL1 with its own stack pointer, all exceptions masked */
+    msr     spsr_el2, x1
+    mov     x0, x20
+#else
 2:  bl      el2_main
     ldr     x1, =KERNEL_ENTRY_PA
     msr     elr_el2, x1
     mov     x1, #0x3c5              /* EL1 with its own stack pointer, all exceptions masked */
     msr     spsr_el2, x1
     ldr     x0, =BOOT_ARGS_PA
+#endif
     mov     x1, xzr
     mov     x2, xzr
     mov     x3, xzr

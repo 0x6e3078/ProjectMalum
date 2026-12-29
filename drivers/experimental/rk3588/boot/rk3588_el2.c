@@ -52,7 +52,11 @@ struct regs {
     uint64_t x[31];
 };
 
+#ifdef RK3588_DYNAMIC_RAM
+void el2_main(uint64_t entry_pa, uint64_t boot_args_pa);
+#else
 void el2_main(void);
+#endif
 void el2_from_el1(struct regs *r);
 void el2_not_expected(const struct regs *r) __attribute__((noreturn));
 
@@ -157,9 +161,19 @@ void el2_not_expected(const struct regs *r) {
         __asm__ volatile("wfe");
 }
 
+#ifdef RK3588_DYNAMIC_RAM
+void el2_main(uint64_t entry_pa, uint64_t boot_args_pa) {
+    static const char *const kCpu[3] = {"midr", "mpidr", "cntfrq"}, *const kKernel[3] = {"entry", "boot_args",
+                                                                                         0};
+    if (!entry_pa) {
+        entry_pa = KERNEL_ENTRY_PA;
+        boot_args_pa = BOOT_ARGS_PA;
+    }
+#else
 void el2_main(void) {
     static const char *const kCpu[3] = {"midr", "mpidr", "cntfrq"}, *const kKernel[3] = {"entry", "boot_args",
                                                                                          0};
+#endif
     uart_puts("\n");
     line("macOS 27.2.1 (26B131) on one core", kCpu, READ(midr_el1), READ(mpidr_el1), READ(cntfrq_el0));
 
@@ -182,6 +196,10 @@ void el2_main(void) {
     WRITE(cpacr_el1, 3u << 20);   /* FP and SIMD on */
     __asm__ volatile("isb");
 
+#ifdef RK3588_DYNAMIC_RAM
+    line("kernel", kKernel, entry_pa, boot_args_pa, 0);
+#else
     line("kernel", kKernel, KERNEL_ENTRY_PA, BOOT_ARGS_PA, 0);
+#endif
     uart_flush();
 }
