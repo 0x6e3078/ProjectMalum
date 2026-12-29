@@ -19,6 +19,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[1] / "mali-g610"))
+import g610_firmware  # noqa: E402
 import rk3588_boot_data as data  # noqa: E402
 import rk3588_console  # noqa: E402
 import rk3588_timer_irq  # noqa: E402
@@ -31,7 +33,7 @@ CFLAGS = ["-ffreestanding", "-nostdlib", "-Os", "-std=gnu11", "-Wall", "-Wextra"
 # struct plan, struct copy, and struct rk3588_ram_plan of rk3588_loader.c / rk3588_ram.h
 PLAN, PLAN_MAGIC = struct.Struct("<IIQQQQ"), 0x31534B52
 COPY, MOST_COPIES = struct.Struct("<QQQ"), 8
-RAM_PLAN, RAM_PLAN_MAGIC = struct.Struct("<II24Q"), 0x314D5252
+RAM_PLAN, RAM_PLAN_MAGIC = struct.Struct("<II25Q"), 0x324D5252
 LINE = 64
 BEHIND = 0x1_0000  # what is copied starts at a multiple of this in the image
 FIRST_PA = data.EL2_PA - 0x10_0000
@@ -140,6 +142,7 @@ def make_ram_plan(dt_offsets: dict[str, int], dt_bytes: int, ramdisk_bytes: int 
         dt_offsets["trustcache"],
         dt_offsets["ramdisk"] if ramdisk_bytes else 0,
         data.FDT_PA,
+        dt_offsets.get("gpu", 0),
     )
 
 
@@ -149,7 +152,7 @@ def _up(value: int, to: int) -> int:
 
 def pack(loader: tuple[bytes, int, int], pieces: list[Piece], entry: int = data.EL2_PA,
          inside: tuple[int, int] = (FIRST_PA, data.PHYS_BASE + data.MEM_SIZE),
-         ram_plan: bytes | None = None) -> bytes:
+         ram_plan: bytes | None = None, firmware: bytes | None = None) -> bytes:
     """The image: the loader, the pieces behind it, and the plan that says where they go."""
     code, plan_at, memory = loader
     if len(pieces) > MOST_COPIES:
@@ -170,6 +173,11 @@ def pack(loader: tuple[bytes, int, int], pieces: list[Piece], entry: int = data.
         placed.append((first, last, piece.name))
         copies.append((len(image), first, size))
         image += piece.content + bytes(size - len(piece.content))
+    if bool(ram_plan and RAM_PLAN.unpack(ram_plan)[-1]) != (firmware is not None):
+        raise PackError("firmware and GPU reservation must be provided together")
+    if firmware is not None:
+        g610_firmware.verify(firmware)
+        image += firmware  # Last in the image. Its destination depends on the FDT at boot.
     PLAN.pack_into(image, plan_at, PLAN_MAGIC, len(copies), len(image), *inside, entry)
     for i, copy in enumerate(copies):
         COPY.pack_into(image, plan_at + PLAN.size + i * COPY.size, *copy)
@@ -194,19 +202,24 @@ def trustcache(raw: bytes | None) -> bytes:
 
 
 def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"", trusted: bytes | None = None,
-               extra_args: str = "", nvme_bar: int | None = None, *, gpu: bool = False) -> bytes:
+               extra_args: str = "", nvme_bar: int | None = None, firmware: bytes | None = None) -> bytes:
     data.check_layout(len(ramdisk))
     if nvme_bar is not None:
         extra_args = f"malum_nvme_bar={nvme_bar:#x} {extra_args}"
     if len(kernel) < KERNEL_BYTES:
         raise PackError(f"the kernel has {len(kernel)} bytes, and macOS 27.2.1 (26B131) at least {KERNEL_BYTES}: the file is cut off")
+    if firmware is not None:
+        if not board.dynamic_ram:
+            raise PackError("GPU firmware requires a dynamic RAM plan")
+        g610_firmware.verify(firmware)
     trust = trustcache(trusted)
     from_drive = nvme_bar is not None and not ramdisk
     if board.dynamic_ram:
-        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive, gpu=gpu)
+        tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive,
+                                                    gpu=firmware is not None)
         ram_plan = make_ram_plan(dt_offsets, len(tree), len(ramdisk))
     else:
-        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive, gpu=gpu)
+        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive)
         ram_plan = None
     kernel = rk3588_console.patch_image(rk3588_timer_irq.patch_image(kernel))
     pieces = [Piece("EL2 stub", data.EL2_PA, build_el2(RK3588, work, dynamic_ram=board.dynamic_ram)),
@@ -215,7 +228,7 @@ def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, 
               Piece("boot_args", data.BA_PA, data.boot_args(len(tree), len(ramdisk), extra_args))]
     if ramdisk:
         pieces.append(Piece("RAM disk", data.RD_PA, ramdisk))
-    return pack(build_loader(RK3588, work, dynamic_ram=board.dynamic_ram), pieces, ram_plan=ram_plan)
+    return pack(build_loader(RK3588, work, dynamic_ram=board.dynamic_ram), pieces, ram_plan=ram_plan, firmware=firmware)
 
 
 def _drive_address(text: str) -> int:
@@ -236,18 +249,22 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
     if board.nvme:
         ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
                         help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
-    ap.add_argument("--mali", action="store_true", help="add the /arm-io/mali device tree node and its three interrupts")
+    ap.add_argument("--mali-firmware", type=Path, help="include the pinned arch10.8 mali_csffw.bin")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{name}/{name}.img"))
     args = ap.parse_args(argv)
     if (args.ramdisk is None) != (args.trustcache is None):
         ap.error("--ramdisk and --trustcache belong together")
     try:
+        firmware = None
+        if args.mali_firmware:
+            with args.mali_firmware.open("rb") as stream:
+                firmware = stream.read(g610_firmware.SIZE + 1)
         with tempfile.TemporaryDirectory() as work:
             image = make_image(board, args.kernel.read_bytes(), args.device_tree.read_bytes(), Path(work),
                                args.ramdisk.read_bytes() if args.ramdisk else b"",
                                args.trustcache.read_bytes() if args.trustcache else None, args.extra_args,
-                               args.nvme_bar, gpu=args.mali)
+                               args.nvme_bar, firmware)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -308,6 +308,9 @@ static int plan_valid(const struct rk3588_ram_plan *p) {
     if (p->low_ram_ceiling <= p->low_phys_base || p->low_ram_ceiling > RK3588_MMIO_LO) return 0;
     if (p->min_mem_size == 0u || p->top_kd_off > p->min_mem_size || p->packed_mem_size < p->top_kd_off)
         return 0;
+    if (p->dt_gpu && (p->min_mem_size > ~0ULL - RK3588_GPU_RESERVE || p->dt_bytes < 16 ||
+                      p->dt_gpu > p->dt_bytes - 16 || (p->dt_gpu & 3u)))
+        return 0;
     if (p->kernel_entry_off >= p->top_kd_off || p->tc_off >= p->top_kd_off) return 0;
     if ((p->dt_off & 3u) != 0u || p->dt_bytes < 32u || p->dt_off > p->top_kd_off ||
         p->dt_bytes > p->top_kd_off - p->dt_off)
@@ -382,12 +385,13 @@ int rk3588_ram_select(const struct rk3588_ram_plan *plan, const uint8_t *fdt, ui
     uint64_t mem_size = 0;
     uint32_t is_high = 0;
 
-    if (try_window(&f, plan->high_bank_base, plan->high_phys_base, 0u, plan->min_mem_size, &bank_end,
-                   &mem_size)) {
+    const uint64_t reserve = plan->dt_gpu ? RK3588_GPU_RESERVE : 0;
+    const uint64_t needed = plan->min_mem_size + reserve;
+    if (try_window(&f, plan->high_bank_base, plan->high_phys_base, 0u, needed, &bank_end, &mem_size)) {
         is_high = 1u;
         phys_base = plan->high_phys_base;
-    } else if (try_window(&f, plan->low_phys_base, plan->low_phys_base, plan->low_ram_ceiling,
-                          plan->min_mem_size, &bank_end, &mem_size)) {
+    } else if (try_window(&f, plan->low_phys_base, plan->low_phys_base, plan->low_ram_ceiling, needed,
+                          &bank_end, &mem_size)) {
         is_high = 0u;
         phys_base = plan->low_phys_base;
     } else {
@@ -403,7 +407,8 @@ int rk3588_ram_select(const struct rk3588_ram_plan *plan, const uint8_t *fdt, ui
         return RK3588_RAM_IMAGE_OVERLAP;
 
     out->phys_base = phys_base;
-    out->mem_size = mem_size;
+    /* Reserve only after testing overlap with the entire selected window. */
+    out->mem_size = mem_size - reserve;
     out->delta = phys_base - plan->packed_phys_base;
     out->kernel_entry_pa = phys_base + plan->kernel_entry_off;
     out->boot_args_pa = phys_base + plan->ba_off;
@@ -469,10 +474,19 @@ int rk3588_ram_patch(const struct rk3588_ram_plan *plan, const struct rk3588_ram
         return RK3588_RAM_BAD_PACKED_LAYOUT;
     if (plan->has_ramdisk && !offset_ok(plan->dt_ramdisk, 16u, plan->dt_bytes))
         return RK3588_RAM_BAD_PACKED_LAYOUT;
+    if (plan->dt_gpu &&
+        (dt_read64(dt_mem, plan->dt_gpu) || dt_read64(dt_mem, plan->dt_gpu + 8) ||
+         choice->phys_base > choice->bank_end || choice->mem_size > choice->bank_end - choice->phys_base ||
+         choice->bank_end - choice->phys_base - choice->mem_size < RK3588_GPU_RESERVE))
+        return RK3588_RAM_BAD_PACKED_LAYOUT;
     if (!check_or_write(plan, dt_mem, ba_mem, plan->packed_phys_base, plan->packed_mem_size, 0))
         return RK3588_RAM_BAD_PACKED_LAYOUT;
     if (!check_or_write(plan, dt_mem, ba_mem, choice->phys_base, choice->mem_size, 1))
         return RK3588_RAM_BAD_PACKED_LAYOUT;
+    if (plan->dt_gpu) {
+        dt_write64(dt_mem, plan->dt_gpu, choice->phys_base + choice->mem_size);
+        dt_write64(dt_mem, plan->dt_gpu + 8, RK3588_GPU_RESERVE);
+    }
     return RK3588_RAM_OK;
 }
 

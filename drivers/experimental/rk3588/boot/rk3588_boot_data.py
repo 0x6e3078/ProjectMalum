@@ -175,7 +175,10 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")
     if gpu:
+        if not board.dynamic_ram:
+            raise LayoutError("GPU firmware requires a dynamic RAM plan")
         add_gpu(dt)
+        dt.put(f"{io}/mali", "firmware-region", bytes(16))
     blob, locations = dt.serialize_indexed()
     if len(blob) > BA_PA - DT_PA:
         raise LayoutError(f"the device tree has {len(blob)} bytes and would run into boot_args")
@@ -186,6 +189,8 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
         "trustcache": locations[f"{chosen}/memory-map/TrustCache"][0],
         "ramdisk": locations[f"{chosen}/boot-ramdmg-extents"][0] if ramdisk_bytes else 0,
     }
+    if gpu:
+        offsets["gpu"] = locations[f"{io}/mali/firmware-region"][0]
     return blob, offsets
 
 

@@ -11,6 +11,10 @@ g610::Device *probe_gpu() noexcept {
     static g610::Device device;
     static MmioRegion cru, pmu;
     if (device.regs.valid()) return nullptr;
+    if (!device.reserve()) {
+        klog("[MALI] missing or invalid firmware reservation\n");
+        return nullptr;
+    }
     if ((!cru.valid() && !cru.map(kCruPhys, 0x1000)) || (!pmu.valid() && !pmu.map(kPmuPhys, 0x9000)) ||
         !device.regs.map(kGpuPhys, 0x1000000)) {
         klog("[MALI] MMIO map failed\n");
@@ -32,6 +36,11 @@ g610::Device *probe_gpu() noexcept {
     }
     klog("[MALI] G610 id=%x csf=%x AS=%x IRQ ready\n", device.features.id, device.features.csf,
          device.features.spaces);
+    if (!device.boot()) {
+        if (!device.disconnect() || g610::reset(device.regs, kpi_IODelay) != g610::Start::Ready)
+            klog("[MALI] could not quiesce GPU, reservation retained\n");
+        return nullptr;
+    }
     return &device;
 }
 

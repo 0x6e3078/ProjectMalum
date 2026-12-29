@@ -18,7 +18,7 @@ def clean_env():
 class TestMali(unittest.TestCase):
     def test_models(self):
         with tempfile.TemporaryDirectory() as td:
-            for name in ("mali_power_test",):
+            for name in ("mali_power_test", "mali_mcu_test", "mali_mmu_test"):
                 source = ROOT / f"tests/rk3588_{name}.cpp"
                 exe = Path(td) / name
                 for flags in (["-O0", "-g"], ["-O2", "-DNDEBUG"], ["-O1", "-fsanitize=address,undefined"]):

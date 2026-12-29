@@ -26,16 +26,21 @@ python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py
 The image, `build/work/orange-pi-5/orange-pi-5.img`, has 78 MiB. Apple's kernel is in it, so don't
 give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that. Apple's RAM disk has no `ifconfig` or `ping`.
 
-## Optional Mali-G610 probe
+## Optional Mali-G610 firmware start
 
-The GPU stays off without `malum_mali=1`. To switch it on and read its ID:
+The GPU stays off without `malum_mali=1`. This downloads Arm's firmware from
+linux-firmware (`LICENCE.mali_csffw`, saved next to it), checks it and packs it into the image:
 
 ```bash
+python3 drivers/experimental/mali-g610/g610_firmware.py
 python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py \
-    --mali --extra-args 'malum_mali=1'
+    --mali-firmware build/downloads/mali_csffw.bin \
+    --extra-args 'malum_mali=1'
 ```
 
-Expect `[MALI] G610 id=a8670005 csf=40a0412 AS=ff IRQ ready` in the serial log.
+Expect `[MALI] G610 id=a8670005 csf=40a0412 AS=ff IRQ ready` followed by
+`[MALI] AS0 MCU iface=1050000 groups=8 stride=a0 ping OK`. Without firmware the
+kernel continues without the GPU.
 
 ## Start
 

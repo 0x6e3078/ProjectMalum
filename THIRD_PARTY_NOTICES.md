@@ -124,6 +124,16 @@ Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
   `panthor_device.h` (Copyright 2018 Marty E. Plummer, Copyright 2019 Linaro, Ltd, Rob Herring,
   Copyright 2023 Collabora ltd.; register definitions based on `mali_kbase_gpu_regmap.h` and
   `mali_kbase_gpu_regmap_csf.h`, (C) COPYRIGHT 2010-2022 ARM Limited. All rights reserved.).
+- `g610_as.hpp` follows `panthor_mmu.c` (Copyright 2019 Linaro, Ltd, Rob Herring, Copyright
+  2023 Collabora ltd.) and `panthor_regs.h`.
+- `g610_tables.hpp` uses memory attributes from `panthor_mmu.c` alongside Arm DDI 0487B.a D4.
+- `g610_mcu.hpp` follows `panthor_fw.c`, `panthor_fw.h` (Copyright 2023 Collabora ltd.) and
+  `panthor_regs.h`.
+
+The arch10.8 Mali CSF firmware (`mali_csffw.bin`) is not tracked in this repository.
+`drivers/experimental/mali-g610/g610_firmware.py` downloads it from `linux-firmware` under
+`LICENCE.mali_csffw`, checks its SHA-256 and saves the license next to it. Any boot image packed with
+`--mali-firmware` contains that binary and must follow its license terms.
 
 ## Raspberry Pi icons
 

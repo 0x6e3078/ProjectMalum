@@ -7,6 +7,7 @@ DeviceTree + boot_args patching without stray writes, and verifies Orange Pi 5 P
 """
 from __future__ import annotations
 
+import dataclasses
 import random
 import re
 import runpy
@@ -172,6 +173,7 @@ static int run_patch(void) {
             if (i >= plan.dt_dram_size && i < plan.dt_dram_size + 8u) continue;
             if (i >= plan.dt_memory && i < plan.dt_memory + 16u) continue;
             if (i >= plan.dt_trustcache && i < plan.dt_trustcache + 8u) continue;
+            if (plan.dt_gpu && i >= plan.dt_gpu && i < plan.dt_gpu + 16u) continue;
             if (plan.has_ramdisk && i >= plan.dt_ramdisk && i < plan.dt_ramdisk + 8u) continue;
         }
         if (dt[i] != dt_orig[i]) stray_dt = 1;
@@ -264,7 +266,7 @@ def synthetic_apple_dt() -> bytes:
     ])
     arm_io = emit_node("arm-io", [("ranges", bytes(24))], [
         emit_node("uart0", [("reg", bytes(16))], []),
-        emit_node("gic", [("reg", bytes(48))], []),
+        emit_node("gic", [("reg", bytes(48)), ("AAPL,phandle", struct.pack("<I", 3))], []),
         emit_node("pl031-rtc", [("reg", bytes(16))], []),
     ])
     defaults = emit_node("defaults", [("has-xart", bytes(4)), ("force-sep-nonce", bytes(4))], [])
@@ -330,6 +332,46 @@ class Rk3588RamTests(unittest.TestCase):
         res = subprocess.run([str(self.exe), "patch"], input=payload, capture_output=True)
         self.assertEqual(res.returncode, 0)
         return [int(x) for x in res.stdout.strip().split()], res.stderr
+
+    def test_gpu_reservation(self) -> None:
+        self.assertNotIn("/device-tree/arm-io/mali", DeviceTree(self.dt_blob).nodes)
+        blob, offsets = data.device_tree_indexed(synthetic_apple_dt(), self.opi5, 32, gpu=True)
+        args = data.boot_args(len(blob))
+        plan = pack.make_ram_plan(offsets, len(blob))
+        for high in (False, True):
+            banks = [(0x200000, 0xf0000000)]
+            if high:
+                banks.append((0x100000000, 0x300000000))
+            end = banks[-1][1] - 0x400000
+            fdt = fdt_tree(banks, reserved=[(end, end + 0x10000)])
+            for release in (False, True):
+                choice = self.select_one(fdt, plan=plan, release=release)
+                self.assertEqual(choice[:2], [OK, int(high)])
+                base, size = choice[2:4]
+                self.assertEqual(base + size, end - 0xa00000)
+                out, patched = self.run_patch(plan, choice, blob, args)
+                self.assertEqual(out[:3], [OK, 0, 0])
+                self.assertEqual((out[5], out[8]), (size, size))
+                tree = DeviceTree(patched)
+                self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/arm-io/mali", "firmware-region")),
+                                 (base + size, 0xa00000))
+                self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/memory", "reg")), (base, size))
+                corrupt = bytearray(blob)
+                corrupt[offsets["gpu"]] = 1
+                self.assertEqual(self.run_patch(plan, choice, corrupt, args)[0][:3], [BAD_PACKED_LAYOUT, 0, 0])
+            self.assertEqual(self.select_one(fdt, plan=plan, img_base=end - 64, img_bytes=64)[0], IMAGE_OVERLAP)
+        # One page less than the smallest window plus the reservation: the next bank, or none.
+        low = (0x200000, 0xf0000000)
+        for base, banks, spare in ((data.HIGH_PHYS_BASE, [low], [OK, 0]), (data.PHYS_BASE, [], [TOO_LITTLE])):
+            start = 0x200000 if base == data.PHYS_BASE else data.HIGH_BANK_BASE
+            end = base + data.MIN_RAM_SIZE + 0xa00000
+            fits = self.select_one(fdt_tree([*banks, (start, end)]), plan=plan)
+            self.assertEqual((fits[0], fits[2], fits[3]), (OK, base, data.MIN_RAM_SIZE))
+            self.assertEqual(self.select_one(fdt_tree([*banks, (start, end - 0x4000)]), plan=plan)[:len(spare)], spare)
+        with self.assertRaises(data.LayoutError):
+            data.device_tree_indexed(synthetic_apple_dt(), dataclasses.replace(self.opi5, dynamic_ram=False), 32, gpu=True)
+        with self.assertRaises(ValueError):
+            pack.g610_firmware.verify(bytes(pack.g610_firmware.SIZE))
 
     def test_board_sizes_4_8_16_32gb(self) -> None:
         # The 16 GB banks are what U-Boot reports on an Orange Pi 5.

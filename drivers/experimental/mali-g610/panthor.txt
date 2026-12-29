@@ -14,6 +14,11 @@ used here under the MIT license:
   Register definitions in panthor_regs.h based on mali_kbase_gpu_regmap.h and
   mali_kbase_gpu_regmap_csf.h:
   (C) COPYRIGHT 2010-2022 ARM Limited. All rights reserved.
+- panthor_mmu.c:
+  Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org>
+  Copyright 2023 Collabora ltd.
+- panthor_fw.c, panthor_fw.h:
+  Copyright 2023 Collabora ltd.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -153,6 +153,9 @@ void loader_main(uintptr_t image_base, uint64_t sctlr, uintptr_t fdt) {
 #ifdef RK3588_DYNAMIC_RAM
     struct rk3588_ram_choice ram;
     find_ram(p, image_base, fdt, &ram);
+    if (p->ram.dt_gpu &&
+        (p->image_bytes < RK3588_FW_BYTES + sizeof(*p) || (p->image_bytes & (LINE_BYTES - 1))))
+        fail("bad firmware tail");
 #else
     check_place(p, image_base);
 #endif
@@ -160,6 +163,9 @@ void loader_main(uintptr_t image_base, uint64_t sctlr, uintptr_t fdt) {
     for (uint32_t i = 0; i < p->count; i++) {
         const struct copy *c = &p->copies[i];
 #ifdef RK3588_DYNAMIC_RAM
+        if (p->ram.dt_gpu && (c->src_offset > p->image_bytes - RK3588_FW_BYTES ||
+                              c->len > p->image_bytes - RK3588_FW_BYTES - c->src_offset))
+            fail("copy overlaps firmware");
         to[i] = destination(p, c, &ram);
 #else
         to[i] = c->dst_pa <= p->protect_hi && c->len <= p->protect_hi - c->dst_pa ? c->dst_pa : 0;
@@ -181,6 +187,11 @@ void loader_main(uintptr_t image_base, uint64_t sctlr, uintptr_t fdt) {
         copy_words(image_base + c->src_offset, to[i], c->len);
     }
 #ifdef RK3588_DYNAMIC_RAM
+    if (p->ram.dt_gpu) {
+        const uint64_t gpu = ram.phys_base + ram.mem_size;
+        invalidate_lines(gpu, RK3588_GPU_RESERVE);
+        copy_words(image_base + p->image_bytes - RK3588_FW_BYTES, gpu, RK3588_FW_BYTES);
+    }
     const int error = rk3588_ram_patch(&p->ram, &ram, (volatile uint8_t *)(uintptr_t)ram.dt_pa,
                                        (volatile uint64_t *)(uintptr_t)ram.boot_args_pa);
     if (error != RK3588_RAM_OK) fail(rk3588_ram_error_text(error));

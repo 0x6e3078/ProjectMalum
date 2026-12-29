@@ -9,6 +9,11 @@ namespace malum::g610 {
 // atomically claim pending sources. Reset disconnects before reprogramming.
 struct Device {
     MmioRegion regs;
+    MmioRegion arena;
+    uint64_t arena_pa{};
+    volatile uint32_t *shared{};
+    bool reserve() noexcept;
+    bool boot() noexcept;
     Features features{};
     IOService *nub{};
     unsigned registered{}, enabled{};
