@@ -54,6 +54,46 @@ IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0A7E38, 0xD0005EA8  # sleh_irq
 INIT_DIST_VA = 0xFFFFFE0007FB06CC  # AppleARMGICv2::initSharedInterface + 4
 INIT_CPU_VA = 0xFFFFFE0007FB0730  # AppleARMGICv2::initBankedInterface + 4
 
+# sleh_fiq data-layout fingerprint right after IAR_VA: proves tpidr_el1[408]->rtcPop[+112] and VMA2_RTCLOCK_INTR
+SLEH_FIQ_RTCPOP_VA = 0xFFFFFE000A0A81B4
+SLEH_FIQ_RTCPOP_ORIG = (
+    0xD538D093,  # mrs x19, tpidr_el1
+    0xF940CE68,  # ldr x8, [x19, #408]
+    0x12800009,  # mov w9, #0xffffffff
+    0xB9007109,  # str w9, [x8, #112]
+    0x94002588,  # bl  0xfffffe000a0b17e4 (VMA2_RTCLOCK_INTR)
+)
+
+# 26B131 PL011 pe_serial_functions (0xfffffe00079c10e8): full verified instructions of all 5 functions.
+# Used when --uart dw8250 redirects XNU's serial console to a 32-bit DW-APB-UART (g_pl011_base @ 0xfffffe000ac7d9c0).
+PL011_BASE_VA = 0xFFFFFE000AC7D9C0
+PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
+    (0xFFFFFE000A7F99D0, (0x90002428, 0xF944E108, 0xB9400108, 0x12001D00, 0xD65F03C0), "malum_dw8250_rd0"),
+    (0xFFFFFE000A7F99E4, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681120, 0xD65F03C0),
+     "malum_dw8250_rr0"),
+    (0xFFFFFE000A7F99FC, (0x90002428, 0xF944E108, 0xB9000100, 0xD65F03C0), "malum_dw8250_td0"),
+    (0xFFFFFE000A7F9A0C, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681520, 0xD65F03C0),
+     "malum_dw8250_tr0"),
+    (0xFFFFFE000A7F9A24, (0x90002428, 0xF944E108, 0x52806009, 0xB9003109, 0x52800E09, 0xB9002D09, 0x52806029),
+     "malum_dw8250_init"),
+)
+
+# 26B131 LowResetVectorBase secondary CPU lookup (0xfffffe0009ed0410..0xfffffe0009ed0418):
+# Stock vma2 masks MPIDR_EL1 with #0xff (Aff0 only), while ml_get_cpu_number, pe_fiq_init, and
+# AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs (Aff1 != 0),
+# --mpidr-16bit widens this single mask to #0xffff (0x92403de0) while preserving Aff1==0 behavior.
+LOW_RESET_MPIDR_VA = 0xFFFFFE0009ED0410
+LOW_RESET_MPIDR_ORIG = (
+    0xD53800AF,  # mrs x15, mpidr_el1
+    0x92401DE0,  # and x0, x15, #0xff
+    0xF9400661,  # ldr x1, [x19, #8]
+)
+LOW_RESET_MPIDR_16BIT_INSN = 0x92403DE0  # and x0, x15, #0xffff
+
+# Tag stored in the unused trailing word (irq_t + 28) ONLY when --gicv3-ns is installed so
+# --reinject can detect an existing Non-Secure GICv3 kernel without altering default Pi trampolines.
+GICV3_NS_TRAMP_TAG = 0x33434947  # "GIC3"
+
 # XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26B131
 CSR_ACTIVE_CONFIG_VA = 0xFFFFFE000794A3F8
 CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A84A814
@@ -157,7 +197,9 @@ SHIM_CFLAGS = (
 )
 
 
-def compile_shim(work: Path) -> tuple[bytes, dict[str, int]]:
+def compile_shim(
+    work: Path, *, gicv3_ns: bool = False, dw8250_uart: bool = False
+) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
     script = f"""
 ENTRY(malum_arm64e_el1_shim)
@@ -167,12 +209,17 @@ SECTIONS {{
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
 }}
 """
+    cflags = list(SHIM_CFLAGS)
+    if gicv3_ns:
+        cflags.append("-DMALUM_GICV3_NS")
+    if dw8250_uart:
+        cflags.append("-DMALUM_DW8250_UART")
     sources = [SRC / "malum_el1_shim.c", SRC / "fcma_fp.S", SRC / "lse2_ops.S"]
     if clang_tools.enabled():
-        linked = clang_tools.build(work, sources, list(SHIM_CFLAGS), script)
+        linked = clang_tools.build(work, sources, cflags, script)
         shim, syms = clang_tools.text_only(linked, "EL1 shim"), linked.symbols
     else:
-        shim, syms = gnu_shim(work, sources, script)
+        shim, syms = gnu_shim(work, sources, script, cflags)
     tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
     if not shim or tramp_end > IMAGE4_GATE_VA:
         raise RuntimeError(
@@ -181,13 +228,15 @@ SECTIONS {{
     return shim, syms
 
 
-def gnu_shim(work: Path, sources: list[Path], script: str) -> tuple[bytes, dict[str, int]]:
+def gnu_shim(
+    work: Path, sources: list[Path], script: str, cflags: list[str] | tuple[str, ...] = SHIM_CFLAGS
+) -> tuple[bytes, dict[str, int]]:
     ld_script = work / "el1_shim.ld"
     ld_script.write_text(script)
     elf = work / "malum_el1_shim.elf"
     subprocess.run(
         [
-            "aarch64-linux-gnu-gcc", *SHIM_CFLAGS, "-static", "-no-pie",
+            "aarch64-linux-gnu-gcc", *cflags, "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
             *map(str, sources), "-o", str(elf),
         ],
@@ -231,14 +280,16 @@ def hook_block(syms: dict[str, int]) -> list[int]:
     ]
 
 
-def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
+def install(kc: bytearray, shim: bytes, syms: dict[str, int], *, gicv3_ns: bool = False) -> None:
     """Write shim, trampolines and the seven redirections. Callers verify site state first."""
     kc[off(SHIM_VA):off(SHIM_VA) + len(shim)] = shim
     tramp = (SHIM_VA + len(shim) + 63) & ~63
     pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))
+    pe_sym = "malum_gicv3_ns_pe_fiq_init" if gicv3_ns else "malum_gicv2_pe_fiq_init"
+    irq_sym = "malum_gicv3_ns_sleh_irq_hook" if gicv3_ns else "malum_gicv2_sleh_irq_hook"
     trampolines = {
         pe_t: [
-            enc_bl(pe_t, syms["malum_gicv2_pe_fiq_init"]),
+            enc_bl(pe_t, syms[pe_sym]),
             enc_cbz_w0(pe_t + 4, pe_t + 12),  # GICv3 (0): run original instruction
             enc_b(pe_t + 8, 0xFFFFFE000A7F7C88),  # GICv2: pe_fiq_init epilogue
             PE_ORIG,
@@ -259,7 +310,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
             0xD65F03C0,  # ret
         ],
         irq_t: [
-            enc_bl(irq_t, syms["malum_gicv2_sleh_irq_hook"]),
+            enc_bl(irq_t, syms[irq_sym]),
             0xB4000040,  # cbz x0, +8 -> already handled
             enc_b(irq_t + 8, 0xFFFFFE000A0A7E40),  # handleInterrupt (x0 = interrupt controller)
             enc_b(irq_t + 12, 0xFFFFFE000A0A7E64),  # handled in the hook
@@ -269,6 +320,8 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         kc[off(base):off(base) + TRAMP_STRIDE] = b"\0" * TRAMP_STRIDE
         for i, insn in enumerate(code):
             wr32(kc, base + i * 4, insn)
+    if gicv3_ns:
+        wr32(kc, irq_t + 28, GICV3_NS_TRAMP_TAG)
     wr32(kc, PE_VA, enc_b(PE_VA, pe_t))
     wr32(kc, IAR_VA, enc_bl(IAR_VA, iar_t))
     wr32(kc, EOIR_VA, enc_bl(EOIR_VA, eoir_t))
@@ -279,11 +332,91 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         wr32(kc, HOOK_VA + i * 4, insn)
 
 
+def check_sleh_fiq_layout(kc: bytearray) -> None:
+    got = struct.unpack_from(f"<{len(SLEH_FIQ_RTCPOP_ORIG)}I", kc, off(SLEH_FIQ_RTCPOP_VA))
+    if got != SLEH_FIQ_RTCPOP_ORIG:
+        raise RuntimeError(
+            f"unexpected sleh_fiq rtcPop/rtclock_intr layout at {SLEH_FIQ_RTCPOP_VA:#x}: {[hex(w) for w in got]}"
+        )
+
+
 def check_fresh(kc: bytearray) -> None:
     for va, exp in ((PE_VA, PE_ORIG), (IAR_VA, IAR_ORIG), (EOIR_VA, EOIR_ORIG), (IRQ_VA, IRQ_ORIG)):
         got = rd32(kc, va)
         if got != exp:
             raise RuntimeError(f"unexpected original instruction at {va:#x}: {got:#010x} != {exp:#010x}")
+    check_sleh_fiq_layout(kc)
+
+
+def check_reinject_opt_in_flags(
+    kc: bytearray, *, old_end: int, gicv3_ns: bool, uart_mode: str, mpidr_16bit: bool
+) -> None:
+    """Refuse --reinject if it would silently strip opt-in platform flags from an injected kernelcache."""
+    lo, hi = SHIM_VA, SHIM_VA + SHIM_REGION
+    old_irq_t = old_end - TRAMP_STRIDE
+    had_gicv3_ns = rd32(kc, old_irq_t + 28) == GICV3_NS_TRAMP_TAG
+    had_dw8250 = any(
+        (tgt := branch_target(va, rd32(kc, va))) is not None and lo <= tgt < hi
+        for va, _, _ in PL011_UART_HOOKS
+    )
+    had_mpidr_16bit = rd32(kc, LOW_RESET_MPIDR_VA + 4) == LOW_RESET_MPIDR_16BIT_INSN
+
+    missing: list[str] = []
+    if had_gicv3_ns and not gicv3_ns:
+        missing.append("--gicv3-ns")
+    if had_dw8250 and uart_mode != "dw8250":
+        missing.append("--uart dw8250")
+    if had_mpidr_16bit and not mpidr_16bit:
+        missing.append("--mpidr-16bit")
+    if missing:
+        raise RuntimeError(
+            f"existing kernelcache was injected with {' '.join(missing)}; "
+            "pass those flags to --reinject (refusing to silently switch targets)"
+        )
+
+
+def ensure_uart_hooks(
+    kc: bytearray, syms: dict[str, int], *, uart_mode: str, allow_already_patched: bool = False
+) -> int:
+    """Verify all 5 PL011 pe_serial_functions sites and apply (dw8250) or keep/restore (pl011) atomically."""
+    if uart_mode not in ("pl011", "dw8250"):
+        raise ValueError(f"unsupported uart_mode: {uart_mode!r}")
+    lo, hi = SHIM_VA, SHIM_VA + SHIM_REGION
+    pending: list[tuple[int, int]] = []
+    for va, orig, sym in PL011_UART_HOOKS:
+        got = struct.unpack_from(f"<{len(orig)}I", kc, off(va))
+        if got[1:] != orig[1:]:
+            raise RuntimeError(f"unexpected PL011 body at {va:#x}: {[hex(w) for w in got]}")
+        tgt = branch_target(va, got[0])
+        is_hooked = tgt is not None and lo <= tgt < hi
+        if got[0] != orig[0] and not (is_hooked and allow_already_patched):
+            raise RuntimeError(f"unexpected PL011 entry at {va:#x}: {got[0]:#010x} != {orig[0]:#010x}")
+        if uart_mode == "dw8250":
+            pending.append((va, enc_b(va, syms[sym])))
+        elif is_hooked:
+            pending.append((va, orig[0]))
+    for va, word in pending:
+        wr32(kc, va, word)
+    return len(pending) if uart_mode == "dw8250" else 0
+
+
+def ensure_low_reset_mpidr_mask(
+    kc: bytearray, *, mpidr_16bit: bool, allow_already_patched: bool = False
+) -> bool:
+    """Widen LowResetVectorBase MPIDR mask (#0xff -> #0xffff) for MT=1 multi-cluster SoCs when requested."""
+    got = struct.unpack_from("<3I", kc, off(LOW_RESET_MPIDR_VA))
+    if got[0] != LOW_RESET_MPIDR_ORIG[0] or got[2] != LOW_RESET_MPIDR_ORIG[2]:
+        raise RuntimeError(f"unexpected LowResetVectorBase MPIDR context at {LOW_RESET_MPIDR_VA:#x}: {[hex(w) for w in got]}")
+    if got[1] not in (LOW_RESET_MPIDR_ORIG[1], LOW_RESET_MPIDR_16BIT_INSN):
+        raise RuntimeError(
+            f"unexpected LowResetVectorBase MPIDR mask at {LOW_RESET_MPIDR_VA + 4:#x}: {got[1]:#010x}"
+        )
+    if got[1] == LOW_RESET_MPIDR_16BIT_INSN and not allow_already_patched:
+        raise RuntimeError(f"LowResetVectorBase MPIDR mask at {LOW_RESET_MPIDR_VA + 4:#x} is already patched")
+    want = LOW_RESET_MPIDR_16BIT_INSN if mpidr_16bit else LOW_RESET_MPIDR_ORIG[1]
+    if got[1] != want:
+        wr32(kc, LOW_RESET_MPIDR_VA + 4, want)
+    return mpidr_16bit
 
 
 def check_injected(kc: bytearray) -> int:
@@ -1091,6 +1224,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="permit CSR_ALLOW_KERNEL_DEBUGGER (0x8), which is rejected by default because debug=0x14e hangs boot",
     )
+    ap.add_argument(
+        "--uart",
+        choices=("pl011", "dw8250"),
+        default="pl011",
+        help="serial console register model for XNU pe_serial_functions (default: pl011; dw8250 for 32-bit DW-APB-UART)",
+    )
+    ap.add_argument(
+        "--mpidr-16bit",
+        action="store_true",
+        help="widen LowResetVectorBase secondary CPU MPIDR mask from #0xff to #0xffff for MT=1 multi-cluster SoCs",
+    )
+    ap.add_argument(
+        "--gicv3-ns",
+        action="store_true",
+        help="route pe_fiq_init and sleh_irq through Non-Secure GICv3 (GICD_CTLR.DS==0) Group 1 NS vtimer hooks",
+    )
     return ap
 
 
@@ -1107,15 +1256,19 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as exc:
             ap.error(str(exc))
 
-    shim, syms = compile_shim(args.work_dir)
+    shim, syms = compile_shim(args.work_dir, gicv3_ns=args.gicv3_ns, dw8250_uart=(args.uart == "dw8250"))
     cache_code, cache_syms = link_cache_support(args.work_dir)
     flagm_code, flagm_syms = link_flagm_fast(args.work_dir, syms)
     gate_code, gate_syms = link_image4_gate(args.work_dir)
     kc = bytearray(args.kc_in.read_bytes())
     if args.reinject:
         old_end = check_injected(kc)
+        check_sleh_fiq_layout(kc)
+        check_reinject_opt_in_flags(
+            kc, old_end=old_end, gicv3_ns=args.gicv3_ns, uart_mode=args.uart, mpidr_16bit=args.mpidr_16bit
+        )
         kc[off(SHIM_VA):off(old_end)] = b"\0" * (old_end - SHIM_VA)
-        install(kc, shim, syms)
+        install(kc, shim, syms, gicv3_ns=args.gicv3_ns)
         halt_va, halt_patched = ensure_halt_psci(kc, allow_already_patched=True)
         print(f"[EL1-SHIM] halt_all_cpus @ {halt_va:#x}: {'patched' if halt_patched else 'already patched'} (PSCI)")
         tc_patched = ensure_text_crypter_stub(kc, allow_already_patched=True)
@@ -1132,13 +1285,19 @@ def main(argv: list[str] | None = None) -> None:
     else:
         active_csr = CSR_BASELINE if csr_override is None else csr_override
         check_fresh(kc)
-        install(kc, shim, syms)
+        install(kc, shim, syms, gicv3_ns=args.gicv3_ns)
         one_time_patches(
             kc,
             find_function_by_strings(bytes(kc), HALT_STRINGS),
             assemble_hw_crypt(args.work_dir),
             csr_config=active_csr,
         )
+    if args.uart == "dw8250":
+        uart_patched = ensure_uart_hooks(kc, syms, uart_mode=args.uart, allow_already_patched=args.reinject)
+        print(f"[EL1-SHIM] DW-8250 UART console: redirected {uart_patched} PL011 pe_serial_functions")
+    if args.mpidr_16bit:
+        ensure_low_reset_mpidr_mask(kc, mpidr_16bit=True, allow_already_patched=args.reinject)
+        print(f"[EL1-SHIM] LowResetVectorBase @ {LOW_RESET_MPIDR_VA + 4:#x}: MPIDR mask widened #0xff -> #0xffff")
     cache_new = ensure_cache_support(kc, cache_code, cache_syms, allow_already_patched=args.reinject)
     print(f"[EL1-SHIM] A76 cache maintenance: {len(cache_code)} B @ {CACHE_VA:#x}, "
           f"{cache_new} of {len(CACHE_HOOKS) + len(CACHE_PATCHES)} sites newly patched")

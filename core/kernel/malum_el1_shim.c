@@ -720,6 +720,7 @@ static inline int has_gicv3_sysregs(void) {
     return (((pfr0 >> 24) & 0xfULL) != 0ULL);
 }
 
+#ifndef MALUM_GICV3_NS
 /* Called at 0xfffffe000a7f7b24 in pe_fiq_init.
  * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
  * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
@@ -743,6 +744,7 @@ __attribute__((section(".text.gicv2"))) int malum_gicv2_pe_fiq_init(void) {
     hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100 / 4], ((uint64_t)gicc[0] << 32) | gicc[1]);
     return 1;
 }
+#endif /* !MALUM_GICV3_NS */
 
 __attribute__((section(".text.gicv2"))) uint64_t malum_gic_read_iar0(void) {
     if (has_gicv3_sysregs()) {
@@ -819,6 +821,7 @@ __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self)
  * enough) made the kernel jump to 0. Until the handler exists, treat it like the time before the controller. */
 #define PASSTHRU_HANDLER_OFF 160u /* PassthruInterruptController: the child's handler */
 
+#ifndef MALUM_GICV3_NS
 __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
     /* GICv3 systems never populate VMA2_GICC_VA_PTR, avoiding a per-IRQ MRS ID_AA64PFR0_EL1. */
@@ -896,3 +899,160 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
     }
     return ic;
 }
+#else /* MALUM_GICV3_NS */
+#include "gicv3_ns_dispatch.h"
+
+/* Opt-in Non-Secure GICv3 (GICD_CTLR.DS == 0) hooks, compiled only with -DMALUM_GICV3_NS
+ * (inject_el1_shim.py --gicv3-ns). Kept out of the default build so the Pi shim is byte-identical. */
+static inline int is_gicv3_ns(void) {
+    if (!has_gicv3_sysregs()) return 0;
+    volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+    return gicd ? gicv3_is_ns_gicd(gicd[0]) : 0;
+}
+
+/* Locate this CPU's GICR SGI_base (+0x10000) by matching GICR_TYPER.Affinity[15:0] against MPIDR_EL1. */
+__attribute__((noinline, section(".text.gicv3"))) static volatile uint32_t *gicv3_find_gicr_sgi(void) {
+    uint64_t gicr_base = *(volatile uint64_t *)VMA2_GICC_VA_PTR;
+    if (!gicr_base) return (volatile uint32_t *)0;
+    uint64_t mpidr = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    const uint32_t my_aff = (uint32_t)(mpidr & 0xffffULL);
+    for (uint32_t i = 0; i < 16u; ++i) {
+        const uint64_t rd = gicr_base + ((uint64_t)i << 17);
+        const uint64_t typer = *(const volatile uint64_t *)(rd + 0x08ULL);
+        if ((uint32_t)((typer >> 32) & 0xffffULL) == my_aff) return (volatile uint32_t *)(rd + 0x10000ULL);
+        if ((typer & (1ULL << 4)) != 0ULL) break; /* GICR_TYPER.Last */
+    }
+    return (volatile uint32_t *)0;
+}
+
+__attribute__((section(".text.gicv3"))) int malum_gicv3_ns_pe_fiq_init(void) {
+    if (is_gicv3_ns()) {
+        /* GICD_CTLR.DS == 0: PPI 27 stays Group 1 NS (GICR_IGROUPR0 / ICC_IGRPEN0_EL1 are RAZ/WI in NS).
+         * Enable Group 1 NS delivery with EOImode = 0 before stock pe_fiq_init wakes GICR_WAKER. */
+        uint64_t sre = 0, ctlr = 0, igrpen1 = 0;
+        __asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));
+        sre |= 1ULL;
+        __asm__ volatile("msr S3_0_C12_C12_5, %0\nisb" ::"r"(sre));
+        __asm__ volatile("mrs %0, S3_0_C12_C12_4" : "=r"(ctlr));
+        ctlr &= ~0x3ULL; /* CBPR=0, EOImode=0 (priority drop + deactivate on EOIR1 write) */
+        __asm__ volatile("msr S3_0_C12_C12_4, %0" ::"r"(ctlr));
+        __asm__ volatile("msr S3_0_C12_C12_3, %0" ::"r"(0ULL));      /* ICC_BPR1_EL1 */
+        __asm__ volatile("msr S3_0_C4_C6_0, %0" ::"r"(0xffULL));     /* ICC_PMR_EL1 */
+        __asm__ volatile("msr S3_0_C12_C12_7, %0\nisb" ::"r"(1ULL)); /* ICC_IGRPEN1_EL1 */
+        volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+        volatile uint32_t *sgi = gicv3_find_gicr_sgi();
+        __asm__ volatile("mrs %0, S3_0_C12_C12_7" : "=r"(igrpen1));
+        hvc_crumb(0x6110ULL, (igrpen1 << 32) | (gicd ? gicd[0] : 0u),
+                  (ctlr << 32) | (sgi ? sgi[0x100 / 4] : 0u));
+    }
+    return 0;
+}
+
+__attribute__((section(".text.gicv3"))) static uint32_t gicv3_ns_hw_read_hppir1(void *ctx) {
+    (void)ctx;
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, S3_0_C12_C12_2" : "=r"(v)); /* ICC_HPPIR1_EL1 */
+    return (uint32_t)v;
+}
+__attribute__((section(".text.gicv3"))) static uint32_t gicv3_ns_hw_read_iar1(void *ctx) {
+    (void)ctx;
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, S3_0_C12_C12_0" : "=r"(v)); /* ICC_IAR1_EL1 */
+    return (uint32_t)v;
+}
+__attribute__((section(".text.gicv3"))) static void gicv3_ns_hw_write_eoir1(void *ctx, uint32_t iar) {
+    (void)ctx;
+    __asm__ volatile("msr S3_0_C12_C12_1, %0\nisb" ::"r"((uint64_t)iar)); /* ICC_EOIR1_EL1 */
+}
+__attribute__((section(".text.gicv3"))) static void gicv3_ns_hw_handle_vtimer(void *ctx, uint32_t iar) {
+    (void)ctx;
+    uint64_t tpidr = 0;
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(tpidr));
+    uint64_t cpu_data = *(volatile uint64_t *)(tpidr + 408);
+    if (cpu_data) {
+        *(volatile uint32_t *)(cpu_data + 112) = 0xffffffffu;
+        if (*(volatile uint64_t *)(cpu_data + 560) == 0ULL) {
+            uint64_t mp = 0, ctlr = 0, igrp1 = 0;
+            __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mp));
+            __asm__ volatile("mrs %0, S3_0_C12_C12_4" : "=r"(ctlr));
+            __asm__ volatile("mrs %0, S3_0_C12_C12_7" : "=r"(igrp1));
+            volatile uint32_t *sgi = gicv3_find_gicr_sgi();
+            hvc_crumb(0x6310ULL, (mp << 32) | iar,
+                      ((ctlr & 0xffffULL) << 48) | ((igrp1 & 0xffffULL) << 32) | (sgi ? sgi[0x100 / 4] : 0u));
+        }
+    }
+    ((void (*)(void))VMA2_RTCLOCK_INTR)();
+}
+__attribute__((section(".text.gicv3"))) static void gicv3_ns_hw_disable(void *ctx, uint32_t intid) {
+    (void)ctx;
+    if (intid >= GICV3_INTID_PPI_MIN && intid < 32u) {
+        volatile uint32_t *sgi = gicv3_find_gicr_sgi();
+        if (sgi) sgi[0x180 / 4] = 1u << intid; /* GICR_ICENABLER0 */
+    } else if (intid >= 32u && intid < GICV3_INTID_SPURIOUS_MIN) {
+        volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+        if (gicd) gicd[(0x180u / 4u) + (intid / 32u)] = 1u << (intid % 32u); /* GICD_ICENABLER */
+    }
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+}
+__attribute__((section(".text.gicv3"))) static void gicv3_ns_hw_repend(void *ctx, uint32_t intid) {
+    (void)ctx;
+    if (intid < 16u) {
+        uint64_t mp = 0;
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mp));
+        const uint64_t sgi1r = (((mp >> 32) & 0xffULL) << 48) | (((mp >> 16) & 0xffULL) << 32) |
+                               ((uint64_t)intid << 24) | (((mp >> 8) & 0xffULL) << 16) |
+                               (1ULL << (mp & 0xfULL));
+        __asm__ volatile("msr S3_0_C12_C11_5, %0\nisb" ::"r"(sgi1r)); /* ICC_SGI1R_EL1 */
+    } else if (intid < 32u) {
+        volatile uint32_t *sgi = gicv3_find_gicr_sgi();
+        if (sgi) sgi[0x200 / 4] = 1u << intid; /* GICR_ISPENDR0 */
+    } else if (intid < GICV3_INTID_SPURIOUS_MIN) {
+        volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
+        if (gicd) gicd[(0x200u / 4u) + (intid / 32u)] = 1u << (intid % 32u); /* GICD_ISPENDR */
+    }
+    __asm__ volatile("dsb sy\nisb" ::: "memory");
+}
+__attribute__((section(".text.gicv3"))) static void gicv3_ns_hw_crumb(void *ctx, uint64_t id, uint64_t a0,
+                                                                      uint64_t a1) {
+    (void)ctx;
+    hvc_crumb(id, a0, a1);
+}
+
+__attribute__((section(".text.gicv3"))) uint64_t malum_gicv3_ns_sleh_irq_hook(void) {
+    uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
+    if (!is_gicv3_ns()) return ic;
+    if (ic != 0ULL && *(volatile uint64_t *)(ic + PASSTHRU_HANDLER_OFF) == 0ULL) ic = 0ULL;
+    const gicv3_ns_ops_t ops = {
+        gicv3_ns_hw_read_hppir1, gicv3_ns_hw_read_iar1, gicv3_ns_hw_write_eoir1, gicv3_ns_hw_handle_vtimer,
+        gicv3_ns_hw_disable,     gicv3_ns_hw_repend,    gicv3_ns_hw_crumb,
+    };
+    return gicv3_ns_sleh_irq_dispatch(ic, &ops, (void *)0);
+}
+#endif /* MALUM_GICV3_NS */
+
+#ifdef MALUM_DW8250_UART
+/* DesignWare 8250 (DW-APB-UART, 32-bit MMIO, reg-shift = 2) hooks for XNU pe_serial_functions.
+ * Compiled only with -DMALUM_DW8250_UART (inject_el1_shim.py --uart dw8250). */
+#ifndef VMA2_PL011_BASE_PTR
+#define VMA2_PL011_BASE_PTR 0xfffffe000ac7d9c0ULL
+#endif
+
+__attribute__((section(".text.uart"))) void malum_dw8250_init(void) {}
+__attribute__((section(".text.uart"))) int malum_dw8250_tr0(void) {
+    volatile uint32_t *base = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_PL011_BASE_PTR);
+    return (base && (base[0x14 / 4] & 0x20u) != 0u) ? 1 : 0; /* LSR.THRE */
+}
+__attribute__((section(".text.uart"))) void malum_dw8250_td0(int c) {
+    volatile uint32_t *base = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_PL011_BASE_PTR);
+    if (base) base[0x00 / 4] = (uint32_t)(c & 0xff); /* THR */
+}
+__attribute__((section(".text.uart"))) int malum_dw8250_rr0(void) {
+    volatile uint32_t *base = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_PL011_BASE_PTR);
+    return (base && (base[0x14 / 4] & 0x01u) != 0u) ? 1 : 0; /* LSR.DR */
+}
+__attribute__((section(".text.uart"))) int malum_dw8250_rd0(void) {
+    volatile uint32_t *base = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_PL011_BASE_PTR);
+    return base ? (int)(base[0x00 / 4] & 0xffu) : -1; /* RBR */
+}
+#endif /* MALUM_DW8250_UART */
