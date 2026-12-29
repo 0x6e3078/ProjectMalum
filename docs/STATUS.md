@@ -60,8 +60,9 @@ Please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and te
 
 macOS runs from an NVMe drive. We test with one: a Samsung PM991 (512 GB) on a PCIe HAT at Gen 3. It reads large files at 880 MB/s
 and writes them at 826 MB/s. [All numbers](PERFORMANCE.md#nvme). In our tests the kernel comes over the network and macOS from the
-drive. Starting from the drive alone has worked for one person, on a Compute Module 5 with a WD SN520 (128 GB). Tell us how it goes
-for you.
+drive. Starting from the drive alone has worked for three people: on a Compute Module 5 with a WD SN520 (128 GB), and on two Pi 5
+([one](https://github.com/Cam396/ProjectMalum/issues/65) with a Samsung MZVLW128HEGR and an image from another builder, [one](https://github.com/Cam396/ProjectMalum/issues/62) with a Samsung MZ9LQ256HBJD).
+Tell us how it goes for you.
 
 Malum starts the link at Gen 2. `dtparam=pciex1_gen=3` in `config.txt` allows Gen 3. Raspberry Pi doesn't certify the
 Pi 5 for it, and some adapters and cables don't work at that speed, so have a backup. If the firmware has already started

@@ -95,7 +95,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
-| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone has worked for one person, on a Compute Module 5; we haven't tested it. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
+| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone has worked for three people, two on a Pi 5 and one on a Compute Module 5; we haven't tested it ourselves. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
 | Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
@@ -139,12 +139,13 @@ It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB downl
 from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
-**Intel Macs and Linux are the newest part.** An image made only on Linux reached the desktop on our Pi. On an Intel
-laptop that runs macOS (not one of Apple's) the installer made a complete image, but we haven't started a Pi from that one yet.
+**Intel Macs and Linux are the newest part.** Two people have started their Pi from a card or drive that the installer made on
+Linux: [one](https://github.com/Cam396/ProjectMalum/issues/109) with Raspberry Pi OS on the Pi itself, in about an hour, and [one](https://github.com/Cam396/ProjectMalum/issues/54) on a Linux PC, in 30 minutes.
+On an Intel laptop that runs macOS (not one of Apple's) the installer made a complete image, but we haven't started a Pi from that one yet.
 
 No Xcode, no Homebrew. macOS comes straight from Apple: there are no macOS files and no Apple binaries in this repo.
 
-You need a Mac with about 100 GB free or a Linux computer with Debian 13, Raspberry Pi OS from October 2025, or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
+You need a Mac with about 100 GB free or a Linux computer with Debian 13, Raspberry Pi OS from October 2025, or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too. Starting from one has worked for three people, but [we haven't tested it ourselves](docs/STATUS.md#nvme).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
 

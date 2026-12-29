@@ -31,9 +31,10 @@ curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh
 from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
-**On Linux it's newer still, so treat it as experimental.** An image made only on Linux reached the desktop on our Pi 5, with
-the kernel coming over the network. Nobody has started a Pi from a card written on Linux yet. It needs Debian 13, Raspberry Pi OS based on it, or another Linux
-with `clang`, `liblzfse` and `openssl`. The drive that Linux runs from can't be used: on a Pi that runs Raspberry Pi OS
+**On Linux it's newer still, so treat it as experimental.** Two people have told us that their Pi starts from what it made:
+[one](https://github.com/Cam396/ProjectMalum/issues/109) ran v0.3.5 in Raspberry Pi OS on an 8 GB Pi 5, which took about an hour, and [one](https://github.com/Cam396/ProjectMalum/issues/54) on a Linux PC,
+which took 30 minutes. We have only started such an image with the kernel coming over the network. It needs Debian 13,
+Raspberry Pi OS based on it, or another Linux with `clang`, `liblzfse` and `openssl`. The drive that Linux runs from can't be used: on a Pi that runs Raspberry Pi OS
 from its card, give the installer a second card in a USB reader and swap the cards afterwards.
 
 It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks your
@@ -547,13 +548,14 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 ## Not covered or not tried
 
-- Starting a Pi from a drive that a real Mac built and wrote, from an image made on an Intel Mac, or from a card or drive written on Linux. (An image made on Linux
-  has started, with the kernel coming over the network.)
+- Starting a Pi from a drive that a real Mac built and wrote, or from an image made on an Intel Mac.
+- Starting from a card or drive written on Linux, by us. It has worked for two people ([#54](https://github.com/Cam396/ProjectMalum/issues/54), [#109](https://github.com/Cam396/ProjectMalum/issues/109)). In our own
+  tests the kernel came over the network.
 - Starting from a USB stick or USB SSD.
 - Starting from an NVMe drive alone, by us. In our tests the kernel came over the network and macOS from the drive. It has
-  worked for one person, on a Compute Module 5 ([what we know](STATUS.md#nvme)).
+  worked for three people, two of them on a Pi 5 ([what we know](STATUS.md#nvme)).
 - Writing real drives other than one SD card. Otherwise the drive code ran against attached disk images and a virtual USB
   drive in a virtual Mac (macOS) and file-backed loop devices (Linux) only. Real USB and NVMe-enclosure drives are covered
   by tests with fake `diskutil` and `lsblk` output.
-- Booting a composed or Linux-written drive on a Pi, and growing its APFS container there.
+- Growing the APFS container on the Pi, after the drive was written.
 - Setup Assistant on the Pi. Use `--account` or `--root-ssh-key` so there is a way to sign in.
