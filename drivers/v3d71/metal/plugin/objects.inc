@@ -261,6 +261,35 @@ static void rv_ycc_describe(id texObj) {
     }
     if (v) CFRelease((void *)v);
 }
+/* The second plane of a texture over plane 0 of a 2-plane IOSurface, for the texture and for each view
+ * of all of it. A format that reads one plane only (R8 over the luma) gets none. */
+static void rv_second_plane(id texObj, NSUInteger plane) {
+    MalumV3DTexture *t = (MalumV3DTexture *)texObj;
+    if (!t || !t->_iosurface || plane != 0 || IOSurfaceGetPlaneCount(t->_iosurface) < 2) return;
+    const BOOL alpha = t->_pixelFormat == 550u || t->_pixelFormat == 551u;
+    if (t->_rvYccOrder != 3 && !alpha) return;
+    const size_t sw = IOSurfaceGetWidthOfPlane(t->_iosurface, 0);
+    const size_t sh = IOSurfaceGetHeightOfPlane(t->_iosurface, 0);
+    void *base = IOSurfaceGetBaseAddressOfPlane(t->_iosurface, 1);
+    const size_t w = IOSurfaceGetWidthOfPlane(t->_iosurface, 1);
+    const size_t h = IOSurfaceGetHeightOfPlane(t->_iosurface, 1);
+    const size_t pitch = IOSurfaceGetBytesPerRowOfPlane(t->_iosurface, 1);
+    if (!base || !sw || !sh || !w || !h) return;
+    if (alpha) {
+        /* the 8-bit alpha of RGB10A8_2P_XR10 (pf 550/551) */
+        if (w != sw || h != sh || pitch < sw) return;
+    } else {
+        /* 2-plane Y'CbCr (pf 500/502/503, '420v'/'420f'/'422v'/'444v'): the Cb Cr plane, 2 bytes per
+         * sample (read by mfws fetch_ycc2p only). A texture smaller than the surface covers the same
+         * share of the chroma plane. */
+        if (w > sw || h > sh || pitch < w * (malum_bpp(t->_pixelFormat) * 2u)) return;
+        t->_rvCw = (t->_width * w + sw - 1u) / sw;
+        t->_rvCh = (t->_height * h + sh - 1u) / sh;
+    }
+    t->_alphaContents = base;
+    t->_alphaPitch = pitch;
+    t->_alphaLen = pitch * h;
+}
 static inline uint64_t rv_uptime_ns(void) {
     return clock_gettime_nsec_np(RV_CLOCK_UPTIME_RAW);
 }

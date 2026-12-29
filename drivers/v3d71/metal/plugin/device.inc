@@ -906,34 +906,7 @@ static BOOL rv_target_too_large(id desc) {
             }
         }
     }
-    /* 2-plane Y'CbCr (pf 500/502/503, '420v'/'420f'/'422v'/'444v'): the Cb Cr plane, 2 bytes per
-     * sample (read by mfws fetch_ycc2p only). A texture smaller than the surface covers the same
-     * share of the chroma plane. */
-    if (pCnt >= 2 && plane == 0 && tex->_rvYccOrder == 3) {
-        void *cBase = IOSurfaceGetBaseAddressOfPlane(iosurface, 1);
-        size_t cW = IOSurfaceGetWidthOfPlane(iosurface, 1);
-        size_t cH = IOSurfaceGetHeightOfPlane(iosurface, 1);
-        size_t cP = IOSurfaceGetBytesPerRowOfPlane(iosurface, 1);
-        if (cBase && cW && cH && cW <= sw && cH <= sh && cP >= cW * (malum_bpp(tex->_pixelFormat) * 2u)) {
-            tex->_alphaContents = cBase;
-            tex->_alphaPitch = cP;
-            tex->_alphaLen = cP * cH;
-            tex->_rvCw = (tex->_width * cW + sw - 1u) / sw;
-            tex->_rvCh = (tex->_height * cH + sh - 1u) / sh;
-        }
-    }
-    /* Map real Plane-1 8-bit alpha channel for 2-plane RGB10A8_2P_XR10 (pf=550/551) IOSurfaces */
-    if (pCnt >= 2 && plane == 0 && (tex->_pixelFormat == 550u || tex->_pixelFormat == 551u)) {
-        void *aBase = IOSurfaceGetBaseAddressOfPlane(iosurface, 1);
-        size_t aW = IOSurfaceGetWidthOfPlane(iosurface, 1);
-        size_t aH = IOSurfaceGetHeightOfPlane(iosurface, 1);
-        size_t aP = IOSurfaceGetBytesPerRowOfPlane(iosurface, 1);
-        if (aBase && aW == sw && aH == sh && aP >= sw) {
-            tex->_alphaContents = aBase;
-            tex->_alphaPitch = aP;
-            tex->_alphaLen = aP * aH;
-        }
-    }
+    rv_second_plane(tex, plane);
     texture_resource_id(tex);
     if (gIsWindowServer && compositor_log.remaining) {
         MALUM_TRACE("newTexIO sid=%u %lux%lu pf=%lu p=%lu ro=%u", sid, (unsigned long)sw, (unsigned long)sh,

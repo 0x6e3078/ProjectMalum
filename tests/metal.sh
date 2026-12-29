@@ -95,6 +95,7 @@ web_jobs_merge_equiv() { # diagnostics-only: pass-merge toggles must actually al
 }
 cp caps_host_test caps/WindowServer; cp caps_host_test caps/iconservicesagent
 mkdir -p p4; cp p4_host_test p4/WindowServer
+mkdir -p ycc2p; cp ycc2p_ivars ycc2p/WindowServer
 mkdir -p surface; cp surface_size_test surface/WindowServer
 SIMHOST="caps/SimMetalHost (Malum Test: render-server)" # CoreSimulator's service name pattern
 cp sim_host_test "$SIMHOST"
@@ -116,6 +117,7 @@ run await ./await_test "$B" "$principal"
 run surfuse_app ./surfuse_host_test "$B" app
 run surfuse_ws ./surfuse/WindowServer "$B" ws
 run p4_ws ./p4/WindowServer "$B" ws
+run ycc2p_ivars_ws ./ycc2p/WindowServer "$B"
 run surface_size_ws ./surface/WindowServer "$B"
 run caps_app ./caps_host_test "$B"
 run caps_ws ./caps/WindowServer "$B"

@@ -243,6 +243,7 @@
     v->_pixelFormat = pf;
     v->_rvSwizzle = rv_swz_norm(sw);
     rv_ycc_describe(v);
+    if (absBase == 0 && absSlice == 0) rv_second_plane(v, root->_ioPlane);
     v->_rvBaseLevel = absBase;
     v->_rvViewBaseOff = baseOff;
     v->_rvLevels = lv.length > 1 ? lv.length : 1;
