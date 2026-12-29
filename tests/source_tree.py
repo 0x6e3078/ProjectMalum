@@ -49,9 +49,12 @@ def nvme_driver() -> str:
     the core part has from the chip's file is filled in, so that a test can cut single functions out."""
     chip, include = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8"), '#include "nvme_drive_code.hpp"\n'
     core = (KEXT / "nvme_drive_code.hpp").read_text(encoding="utf-8").replace("#pragma once\n", "")
-    names = dict(re.findall(r'(\w+) =\s*("[^"]*");', chip[chip.index("namespace chip {"):chip.index("} // namespace chip")]))
+    names = dict(re.findall(r"constexpr [\w :*]+?(\w+) =\s*([^;]+);", chip[chip.index("namespace chip {"):chip.index("} // namespace chip")]))
     log = re.search(r'#define MALUM_NVME_LOG "(.*)"', chip)[1]
     busy = re.search(r"void busy\(\) noexcept \{\s*(.*);\s*\}", chip)[1]
+    assert names["kReadOnly"] == "false"  # so the compiler leaves these out
+    core, guards = re.subn(r"    if constexpr \(chip::kReadOnly\) \{\n(?: {8}.*\n)+    \}\n", "", core)
+    assert guards == 5
     core = re.sub(r'MALUM_NVME_LOG\s*"', f'"{log}', re.sub(r"chip::(k\w+)", lambda m: names[m[1]], core))
     core = core.replace("chip::busy()", busy).replace("phys_to_dma(", "phys_to_bcm2712_dma(")
     for declared in ("DeviceDone stop_controller_dma(", "const char *setup_interrupt(", "static bool find_drive("):

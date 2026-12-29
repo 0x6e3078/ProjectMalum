@@ -28,6 +28,7 @@ inline constexpr IOReturn kIOReturnBadArgument = static_cast<IOReturn>(0xe00002c
 inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
 inline constexpr IOReturn kIOReturnUnsupported = static_cast<IOReturn>(0xe00002c7U);
 inline constexpr IOReturn kIOReturnIOError = static_cast<IOReturn>(0xe00002caU);
+inline constexpr IOReturn kIOReturnNotWritable = static_cast<IOReturn>(0xe00002cfU);
 inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002d3U);
 inline constexpr IOReturn kIOReturnNotReady = static_cast<IOReturn>(0xe00002d8U);
 inline constexpr IOReturn kIOReturnOffline = static_cast<IOReturn>(0xe00002d9U);
