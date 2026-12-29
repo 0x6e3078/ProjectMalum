@@ -12,8 +12,13 @@
 #include "g610_as.hpp"
 #include "g610_stream.hpp"
 #include "g610_selftest.hpp"
+#include "rk3588_mali_heap.hpp"
 #include "malum_platform.hpp"
 #include "platform_helpers.hpp"
+
+namespace malum::rk3588_mali {
+HeapGrowStatus vm_grow_tiler_heap(uintptr_t, uint64_t, uint32_t, uint32_t, uint32_t, uint64_t &) noexcept;
+}
 
 namespace malum::g610 {
 namespace {
@@ -211,7 +216,21 @@ struct Hardware {
         return queues[s].poll(client.fence[0], uint32_t(client.fence[1]));
     }
 
-    bool handle_tiler_oom(unsigned, const Space &) noexcept { return false; }
+    bool handle_tiler_oom(unsigned s, const Space &client) noexcept {
+        auto &q = queues[s];
+        uint64_t chunk = 0;
+        auto status = vm_grow_tiler_heap(client.owner, get64(q.result + 52), q.result[48], q.result[49],
+                                         q.result[51], chunk);
+        if (status == HeapGrowStatus::Invalid) return false;
+        lock_sched();
+        put64(q.stream + 8, chunk);
+        put64(q.stream + 10, chunk);
+        q.stream[0] = (q.stream[0] & ~kCsTilerOom) | (q.result[0] & kCsTilerOom);
+        toggle(q.group, q.response, 2, 1);
+        notify(s);
+        unlock_sched();
+        return true;
+    }
 
     uint32_t wait_step(unsigned, const Space &, uint32_t remaining) noexcept {
         const uint32_t us = remaining < 250 ? remaining : 250;
@@ -316,12 +335,18 @@ bool selftest(Device &device) noexcept {
 
 JobResult run(const Space &client, const JobPayload &job, uint32_t timeout_us, uint32_t &elapsed) noexcept {
     if (!__atomic_load_n(&scheduler.hw().online, __ATOMIC_ACQUIRE) || !client.ring_va ||
-        !Channel::valid_job(job) || !timeout_us || timeout_us > 5000000u)
+        !Channel::valid_job(job) || !timeout_us || timeout_us > MALUM_MALI_MAX_TIMEOUT_US)
         return JobResult::Refused;
     return scheduler.run(client, job, timeout_us, elapsed);
 }
 DeviceDone evict(uintptr_t owner) noexcept {
     return scheduler.evict(owner);
+}
+DeviceDone revoke(uintptr_t owner) noexcept {
+    return scheduler.revoke(owner);
+}
+void changed(uintptr_t owner) noexcept {
+    scheduler.tables_changed(owner);
 }
 bool quiesce() noexcept {
     auto &h = scheduler.hw();
@@ -329,4 +354,16 @@ bool quiesce() noexcept {
     __atomic_store_n(&h.online, false, __ATOMIC_RELEASE);
     return scheduler.force_reset(true);
 }
+unsigned client_limit() noexcept {
+    return scheduler.hw().capacity;
+}
+bool ready() noexcept {
+    return __atomic_load_n(&scheduler.hw().online, __ATOMIC_ACQUIRE) && !scheduler.lost();
+}
 } // namespace malum::g610
+
+namespace malum::rk3588_mali {
+bool csf_ready() noexcept {
+    return g610::ready();
+}
+} // namespace malum::rk3588_mali

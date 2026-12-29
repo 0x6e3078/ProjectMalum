@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "rk3588_mali_csf_proto.hpp"
+#include "rk3588_mali_heap.hpp"
 #include "rk3588_mali_queue.hpp"
 
 using namespace malum;
@@ -817,6 +818,136 @@ void lost_state() {
     }
 }
 
+struct MockHeapAlloc {
+    struct ChunkMem {
+        uint64_t gpu_va;
+        void *kvaddr;
+        void *backing;
+    };
+    uint32_t max_allocs = 100u;
+    uint32_t allocs = 0u;
+    uint32_t frees = 0u;
+    uint32_t unmaps = 0u;
+    bool revoke_ok = true;
+    std::map<uint64_t, uint64_t> header_next;
+    std::set<uint32_t> zeroed_ctxs;
+    std::set<uint64_t> live_chunks;
+
+    bool alloc_chunk(uint32_t chunk_size, uint64_t &io_va_cursor, ChunkMem &out) {
+        if (allocs >= max_allocs) return false;
+        const uint64_t span = static_cast<uint64_t>(chunk_size) + kHeapVaGuard;
+        if (io_va_cursor + span > kHeapVaLimit) return false;
+        out = {io_va_cursor, nullptr, nullptr};
+        io_va_cursor += span;
+        ++allocs;
+        live_chunks.insert(out.gpu_va);
+        return true;
+    }
+    void zero_and_link_header(const ChunkMem &cm, uint64_t next_encoded) {
+        header_next[cm.gpu_va] = next_encoded;
+    }
+    void zero_heap_ctx(uint32_t slot) { zeroed_ctxs.insert(slot); }
+    void unmap_chunk(const ChunkMem &, uint32_t) { ++unmaps; }
+    void free_chunk(const ChunkMem &cm, uint32_t) {
+        ++frees;
+        live_chunks.erase(cm.gpu_va);
+    }
+    DeviceDone revoke_for_destroy() { return DeviceDone::when(revoke_ok); }
+};
+
+void tiler_heap_pool_tests() {
+    g_case = "tiler heap pool";
+    TilerHeapPool<MockHeapAlloc> pool{};
+    MockHeapAlloc alloc{};
+    HeapCreateOut out{};
+
+    {
+        TilerHeapPool<MockHeapAlloc> limited{};
+        MockHeapAlloc chunks{};
+        uint64_t grown = 1;
+        CHECK(limited.create(chunks, 128u << 10, 1, 2, 0, out) == HeapCreateStatus::Ok);
+        CHECK(limited.grow(chunks, out.heap_ctx_gpu_va, 1, 0, 0, grown) == HeapGrowStatus::Exhausted);
+        CHECK(!grown && chunks.allocs == 1);
+    }
+
+    /* Reject invalid chunk sizes, alignments, and counts. */
+    CHECK(pool.create(alloc, 64u * 1024u, 1u, 4u, 5u, out) == HeapCreateStatus::BadArg);
+    CHECK(pool.create(alloc, 16u * 1024u * 1024u, 1u, 4u, 5u, out) == HeapCreateStatus::BadArg);
+    CHECK(pool.create(alloc, 128u * 1024u + 4096u, 1u, 4u, 5u, out) == HeapCreateStatus::BadArg);
+    CHECK(pool.create(alloc, 256u * 1024u, 0u, 4u, 5u, out) == HeapCreateStatus::BadArg);
+    CHECK(pool.create(alloc, 256u * 1024u, 5u, 4u, 5u, out) == HeapCreateStatus::BadArg);
+    CHECK(pool.create(alloc, 256u * 1024u, 1u, MALUM_MALI_HEAP_MAX_CHUNKS + 1u, 5u, out) ==
+          HeapCreateStatus::BadArg);
+    CHECK(alloc.allocs == 0u);
+
+    /* Create heap with 2 initial chunks of 256 KiB (max 3, target_in_flight 2). */
+    CHECK(pool.create(alloc, 256u * 1024u, 2u, 3u, 2u, out) == HeapCreateStatus::Ok);
+    CHECK(out.handle == kHeapHandleBase && out.heap_ctx_gpu_va == kGpuHeapCtxVa);
+    CHECK(alloc.allocs == 2u && alloc.zeroed_ctxs.count(0u) == 1u);
+    CHECK(pool.chunk_count_for(out.handle) == 2u);
+    /* Head chunk links to tail chunk with (tail_va & ~0xFFF) | (256K >> 12). */
+    const uint64_t tail_va = kHeapVaBase;
+    const uint64_t head_va = kHeapVaBase + 256u * 1024u + kHeapVaGuard;
+    CHECK(out.first_chunk_gpu_va == head_va);
+    CHECK(alloc.header_next[tail_va] == 0ULL);
+    CHECK(alloc.header_next[head_va] == (tail_va | (256u * 1024u >> 12)));
+
+    /* Grow via valid CS_TILER_OOM counters (frag_end <= vt_end < vt_start). */
+    uint64_t grown = 0ULL;
+    CHECK(pool.grow(alloc, out.heap_ctx_gpu_va, 2u, 1u, 0u, grown) == HeapGrowStatus::Grew);
+    CHECK((grown & 0xFFFULL) == (256u * 1024u >> 12) && pool.chunk_count_for(out.handle) == 3u);
+
+    /* Max chunks reached -> Exhausted (0, NOT Invalid!). */
+    CHECK(pool.grow(alloc, out.heap_ctx_gpu_va, 2u, 1u, 0u, grown) == HeapGrowStatus::Exhausted &&
+          grown == 0ULL);
+
+    /* Invalid counters or invalid heap ctx -> Invalid. */
+    CHECK(pool.grow(alloc, out.heap_ctx_gpu_va, 2u, 2u, 0u, grown) == HeapGrowStatus::Invalid);
+    CHECK(pool.grow(alloc, out.heap_ctx_gpu_va, 3u, 1u, 2u, grown) == HeapGrowStatus::Invalid);
+    CHECK(pool.grow(alloc, kGpuHeapCtxVa + 32u, 2u, 1u, 0u, grown) == HeapGrowStatus::Invalid);
+    CHECK(pool.grow(alloc, kGpuHeapCtxVa + 64u, 2u, 1u, 0u, grown) == HeapGrowStatus::Invalid);
+
+    /* Target in-flight limit check. */
+    HeapCreateOut out2{};
+    CHECK(pool.create(alloc, 128u * 1024u, 1u, 4u, 1u, out2) == HeapCreateStatus::Ok);
+    CHECK(pool.grow(alloc, out2.heap_ctx_gpu_va, 3u, 2u, 0u, grown) == HeapGrowStatus::Exhausted &&
+          grown == 0ULL);
+    CHECK(pool.grow(alloc, out2.heap_ctx_gpu_va, 2u, 1u, 1u, grown) == HeapGrowStatus::Grew && grown != 0ULL);
+
+    /* Rollback on mid-create allocation failure frees already-allocated chunks. */
+    alloc.max_allocs = alloc.allocs + 1u;
+    HeapCreateOut out_fail{};
+    CHECK(pool.create(alloc, 128u * 1024u, 2u, 4u, 5u, out_fail) == HeapCreateStatus::NoMemory);
+    CHECK(alloc.frees == 1u);
+
+    /* Destroy with DeviceDone(false) quarantines chunks (does NOT free!). */
+    alloc.revoke_ok = false;
+    const uint32_t frees_before = alloc.frees;
+    CHECK(pool.destroy(alloc, out2.handle));
+    CHECK(alloc.frees == frees_before);
+
+    /* Destroy with DeviceDone(true) frees all chunks cleanly. */
+    alloc.revoke_ok = true;
+    CHECK(pool.destroy(alloc, out.handle));
+    CHECK(alloc.frees == frees_before + 3u && pool.active_heap_count() == 0u);
+    alloc.max_allocs = 100;
+    HeapCreateOut replacement{};
+    CHECK(pool.create(alloc, 128u * 1024u, 1, 2, 1, replacement) == HeapCreateStatus::Ok);
+    CHECK(replacement.handle != out.handle && !pool.destroy(alloc, out.handle));
+    pool.destroy_all(alloc, DeviceDone::when(true));
+    CHECK(alloc.live_chunks.empty());
+
+    /* The addresses start again once no heap is left: 4,000 times five 2 MiB chunks are more than the whole range. */
+    TilerHeapPool<MockHeapAlloc> again{};
+    MockHeapAlloc many{};
+    many.max_allocs = ~0u;
+    for (unsigned i = 0u; i < 4000u; ++i) {
+        CHECK(again.create(many, 2u << 20, 5u, 5u, 5u, out) == HeapCreateStatus::Ok);
+        CHECK(again.destroy(many, out.handle));
+    }
+    CHECK(many.live_chunks.empty());
+}
+
 void words() {
     g_case = "words";
     const uint32_t cs = kCsStateStart | kCsIdleSyncWait | kCsIdleEmpty | kCsExtractEvent;
@@ -853,8 +984,9 @@ int main() {
     level2_gpu_reset_and_quarantine();
     concurrent_deadlines();
     lost_state();
+    tiler_heap_pool_tests();
     words();
     if (g_failures.load() != 0) return 1;
-    std::puts("PASS rk3588 mali scheduler");
+    std::puts("PASS rk3588 mali scheduler & tiler heap");
     return 0;
 }

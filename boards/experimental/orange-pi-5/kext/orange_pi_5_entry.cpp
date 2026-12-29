@@ -26,8 +26,16 @@ static void start_gpu() noexcept {
         return;
     }
     int test = 0;
-    if (kpi_PE_parse_boot_argn("malum_mali_test", &test, sizeof(test)) && test == 1)
-        (void)g610::selftest(*gpu);
+    if (kpi_PE_parse_boot_argn("malum_mali_test", &test, sizeof(test)) && test == 1 &&
+        !g610::selftest(*gpu)) {
+        kpi_IOLog("[MALI] service withheld after failed selftest\n");
+    } else if (g610::publish(*gpu)) {
+        kpi_IOLog("[MALI] MalumRk3588Accelerator v3 registered\n");
+        return;
+    } else {
+        kpi_IOLog("[MALI] service registration failed\n");
+    }
+    if (!g610::quiesce()) kpi_IOLog("[MALI] shutdown failed\n");
 }
 
 void start_drivers() noexcept {

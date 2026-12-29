@@ -39,9 +39,11 @@ python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py \
     --extra-args 'malum_mali=1 malum_mali_test=1'
 ```
 
-Expect `[MALI] CSF ping OK slots=7 ...` and `[MALI] selftest ok` after two
-checked 64-bit writes and eviction. Save all Mali lines on failure. Without
-firmware the kernel continues without the GPU.
+Expect `[MALI] CSF ping OK slots=7 ...`, `[MALI] selftest ok` after two
+checked 64-bit writes and eviction, then `[MALI] MalumRk3588Accelerator v3
+registered`. Save all Mali lines on failure. Omit `malum_mali_test=1` to start
+the [experimental service](../../../drivers/experimental/mali-g610/README.md)
+without the test. Without firmware the kernel continues without the GPU.
 
 ## Start
 

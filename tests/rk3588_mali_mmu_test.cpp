@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "g610_as.hpp"
-#include "g610_tables.hpp"
+#include "g610_bind.hpp"
 #include <cstdio>
 #include <cstdlib>
 
@@ -34,8 +34,38 @@ int main() {
     constexpr uint64_t pa = 0x100000000;
     Tables t(pool[0], pa, 8, 40);
     CHECK(t.root() == pa);
-    CHECK(t.map(0x1ff000, 0x201000, 4096, true, false, false));
-    CHECK(t.map(0x201000, 0x203000, 4096, true, false, false));
+    MalumMaliVmBind slots[2]{};
+    Bindings a(1, slots, 2);
+    Buffer buffer{1, 42, 0x4000, true, false};
+    buffer.references = 1;
+    CHECK(!buffer.mapped(2));
+    buffer.exported = true;
+    CHECK(buffer.mapped(2) && !buffer.mapped(1));
+    MalumMaliVmBind op{42, MALUM_MALI_BIND_NOEXEC, 4096, 0x1ff000, 0x3000};
+    CHECK(!a.bind(op, nullptr));
+    buffer.owner = 2;
+    CHECK(!a.bind(op, &buffer));
+    buffer.owner = 1;
+    auto bad = op;
+    bad.bo_offset = ~4095ULL;
+    CHECK(!a.bind(bad, &buffer));
+    bad = op;
+    bad.gpu_va = 1ULL << 47;
+    CHECK(!a.bind(bad, &buffer));
+    bad = op;
+    bad.flags = 0;
+    CHECK(!a.bind(bad, &buffer));
+    bad = op;
+    bad.gpu_va += 1;
+    CHECK(!a.bind(bad, &buffer));
+    CHECK(a.bind(op, &buffer) && !a.bind(op, &buffer) && a.references(42));
+    CHECK(!a.stream(~7ULL, 8) && a.stream(0x1ff000, 0x3000));
+    uint32_t removed{};
+    CHECK(a.bind({0, 0, 0, 0x200000, 4096}, nullptr, &removed));
+    CHECK(removed == 42 && a.references(removed));
+    CHECK(!a.stream(0x1ff000, 4096 + 8) && a.stream(0x201000, 4096));
+    CHECK(t.map(0x1ff000, 0x201000, 4096, true, false, false) &&
+          t.map(0x201000, 0x203000, 4096, true, false, false));
     CHECK(pool[0][0] == pa + 4099 && pool[1][0] == pa + 8195);
     CHECK(((pool[3][511] >> 8) & 3) == 3); // WB internal shareability
     CHECK(pool[3][511] == ((1ULL << 54) | 0x201743));

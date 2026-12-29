@@ -5,9 +5,9 @@ boot-args and a verified arch10.8 `mali_csffw.bin` image is packed via `--mali-f
 
 ## What it does
 
-Runs command streams for up to seven programs at a time, each in its own address space. A job that
-faults or takes too long is stopped alone, and if that fails the GPU is reset. `malum_mali_test=1` runs
-a small self-test at boot. Programs can't reach the GPU yet.
+Programs use the GPU through the IOKit service `MalumRk3588Accelerator`; `rk3588_mali_uapi.h` has its
+calls. Each connection has its own page tables, buffers and tiler heap. Mesa, Metal, and pictures straight
+from the GPU to the screen are not here.
 
 ## Where it comes from
 
@@ -27,6 +27,9 @@ for the shader cores doesn't count against a job's time limit. Both are gone.
 | `rk3588_mali_csf_proto.hpp` | `panthor_fw.h`, `panthor_sched.c` (Linux v6.14, MIT), Mesa 26.3.2 `v10.xml` (MIT), 0x6e3078 (`5322ce30`, MIT) |
 | `rk3588_mali_queue.hpp` | `panthor_sched.c`, `panthor_mmu.c` (Linux v6.14, MIT): starting, suspending and ending groups and detaching the AS before the group on page fault; slot assignment differs (no run lists or tick) |
 | `g610_stream.hpp`, `g610_queue.cpp` | `panthor_sched.c`, `panthor_fw.c`, `panthor_fw.h`, `panthor_regs.h` (Linux v6.14, MIT) |
-| `g610_device.hpp`, `g610_interrupts.cpp`, `g610_boot.cpp`, `g610_queue.hpp`, `g610_selftest.hpp`, `g610_firmware.py` | Project Malum IOKit/loader/test integration (MIT) |
+| `rk3588_mali_heap.hpp` | Chunk header/link format from `panthor_heap.c`, growth condition from `panthor_sched.c` (`group_process_tiler_oom()`, Linux v6.14, MIT) |
+| `g610_service.cpp` | Feature register reads from `panthor_gpu.c`, `panthor_regs.h`, `panthor_fw.c`, `panthor_fw.h` (Linux v6.14, MIT); IOKit service/user-client in Project Malum (MIT) |
+| `rk3588_mali_uapi.h` | Project Malum v3 IOKit ABI, retaining parts of 0x6e3078 (`5322ce30`, MIT) |
+| `g610_device.hpp`, `g610_interrupts.cpp`, `g610_boot.cpp`, `g610_queue.hpp`, `g610_selftest.hpp`, `g610_bind.hpp`, `g610_client.hpp`, `g610_vm.{hpp,cpp}`, `rk3588_mali_heap.cpp`, `rk3588_mali_sync.{hpp,cpp}`, `g610_firmware.py` | Project Malum kernel/IOKit integration (MIT) |
 | `../rk3588/rk3588_gpu_power.hpp` | Rockchip RK3588 TRM Part 1 V1.0 (page numbers in code). Written by Codex, memory repair step by Gemini, without Linux's clock or power code |
-| `../rk3588/rk3588_gpu.cpp` | Project Malum RK3588 glue (MIT) |
+| `../rk3588/rk3588_gpu.cpp`, `../rk3588/rk3588_graphics_kpi.hpp` | Project Malum RK3588 glue (MIT) |

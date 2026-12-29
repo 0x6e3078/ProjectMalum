@@ -12,6 +12,7 @@
 #include "g610_mcu.hpp"
 #include "rk3588_mali_csf_proto.hpp"
 #include "rk3588_mali_queue.hpp"
+#include "rk3588_mali_uapi.h"
 
 namespace malum::g610 {
 using namespace rk3588_mali;
@@ -99,7 +100,7 @@ struct Channel {
             return !j.call_va && !j.call_size && j.cmd_count &&
                    j.cmd_count <= kGpuCs0RingBytes / 8 - kEpilogueWords;
         return !j.cmd_count && j.call_va >= 4096 && j.call_va < kPanthorUserVaRange && j.call_size &&
-               j.call_size <= (4u << 20) && j.call_size <= kPanthorUserVaRange - j.call_va &&
+               j.call_size <= MALUM_MALI_MAX_CALL_BYTES && j.call_size <= kPanthorUserVaRange - j.call_va &&
                !((j.call_va | j.call_size) & 7);
     }
     static unsigned length(const JobPayload &j) noexcept {

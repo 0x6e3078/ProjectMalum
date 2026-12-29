@@ -62,6 +62,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_cpu_to_processor", "_cpu_to_processor"),
     ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
     ("kpi_hz", "_hz"),
+    ("kpi_max_mem", "_max_mem"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
     # OSMetaClass & OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with sKextLock)
@@ -74,6 +75,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSCollectionIterator_getNextObject", "__ZN20OSCollectionIterator13getNextObjectEv"),
     ("kpi_OSObject_retain", "__ZNK8OSObject6retainEv"),
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
+    ("kpi_OSObject_getRetainCount", "__ZNK8OSObject14getRetainCountEv"),
     ("kpi_OSData_withBytes", "__ZN6OSData9withBytesEPKvj"),
     # IORegistryEntry, IOService & IOReporter
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),

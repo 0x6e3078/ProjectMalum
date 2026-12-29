@@ -13,12 +13,15 @@ namespace malum::g610 {
 // 48-bit VA, no LPA. A failed map takes back what it wrote. An installed tree
 // may only gain new leaves or lose leaves followed by synchronous revocation.
 class Tables {
+  public:
+    static constexpr unsigned max_pages = 768;
+
+  private:
     volatile uint64_t *pool_;
     uint64_t base_, limit_;
     unsigned pages_, used_{};
     bool valid_{};
     // Empty leaf tables. The first `ready_` can be used again, the others only after a flush.
-    static constexpr unsigned max_pages = 512;
     uint16_t free_[max_pages]{};
     unsigned ready_{}, count_{};
     uint64_t dirty_from_{}, dirty_to_{}; // bytes of the pool, written and not yet published

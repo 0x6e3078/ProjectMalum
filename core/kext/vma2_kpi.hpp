@@ -265,6 +265,7 @@ int kpi_processor_info(void *processor, int flavor, void *host, int *info, uint3
 void *kpi_cpu_to_processor(int cpu);
 int kpi_ml_get_cpu_count(void);
 extern int kpi_hz;
+extern const uint64_t kpi_max_mem; /* bytes of RAM that the kernel uses */
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
@@ -282,6 +283,7 @@ const malum::OSObject *kpi_OSMetaClassBase_metaCast(const malum::OSObject *self,
 malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *iterator);
 void kpi_OSObject_retain(const malum::OSObject *self);
 void kpi_OSObject_release(const malum::OSObject *self);
+int kpi_OSObject_getRetainCount(const malum::OSObject *self);
 malum::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
 
 /* IORegistryEntry / IOService / Display */

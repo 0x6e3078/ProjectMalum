@@ -135,6 +135,11 @@ Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
 - `rk3588_mali_queue.hpp` follows `panthor_sched.c` and `panthor_mmu.c`.
 - `g610_stream.hpp` and `g610_queue.cpp` follow `panthor_sched.c`, `panthor_fw.c`,
   `panthor_fw.h` and `panthor_regs.h`.
+- `rk3588_mali_heap.hpp` follows `panthor_heap.c` (Copyright 2023 Collabora ltd.) for chunk
+  header and link layout and `panthor_sched.c` (`group_process_tiler_oom()`) for growth limits.
+- `g610_service.cpp` follows feature register reads from `panthor_gpu.c`, `panthor_regs.h`,
+  `panthor_fw.c` and `panthor_fw.h`.
+- `rk3588_mali_uapi.h` retains parts of 0x6e3078's Project Malum work (`5322ce30`, MIT).
 
 The arch10.8 Mali CSF firmware (`mali_csffw.bin`) is not tracked in this repository.
 `drivers/experimental/mali-g610/g610_firmware.py` downloads it from `linux-firmware` under
