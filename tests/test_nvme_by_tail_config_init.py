@@ -20,11 +20,11 @@ def cut(source: str, start: str, end: str = "\n}\n") -> str:
 
 
 class TestNvmeByTailConfigInit(unittest.TestCase):
-    def _build_and_run(self, nvme_path: Path, extra_flags=(), expect_fail: bool = False):
+    def _build_and_run(self, extra_flags=(), expect_fail: bool = False):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = nvme_path.read_text(encoding="utf-8")
+        nvme = source_tree.nvme_driver()
         types = nvme[
             nvme.index("/* NVMe Controller Registers (BAR0) */") : nvme.index("NvmeDriver *g_nvme = nullptr;")
         ]
@@ -64,6 +64,8 @@ class TestNvmeByTailConfigInit(unittest.TestCase):
             "bool shutdown_notify(",
             "void quarantine_exposed_driver(",
             "bool start_controller(",
+            ("struct Endpoint {", "\n};\n"),
+            "bool find_drive(",
             "bool register_nvme(",
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -105,14 +107,14 @@ class TestNvmeByTailConfigInit(unittest.TestCase):
             return run
 
     def test_by_tail_config_init_native(self):
-        run = self._build_and_run(KEXT / "nvme_bcm2712.cpp")
+        run = self._build_and_run()
         self.assertIn("nvme_by_tail_config_init: OK", run.stdout)
         print(run.stdout.strip())
 
     def test_by_tail_config_init_tsan(self):
         if not shutil.which("clang++"):
             raise unittest.SkipTest("clang++ required for TSAN")
-        run = self._build_and_run(KEXT / "nvme_bcm2712.cpp", extra_flags=("-fsanitize=thread", "-g"))
+        run = self._build_and_run(extra_flags=("-fsanitize=thread", "-g"))
         self.assertIn("nvme_by_tail_config_init: OK", run.stdout)
 
 

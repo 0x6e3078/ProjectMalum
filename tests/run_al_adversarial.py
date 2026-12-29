@@ -18,7 +18,7 @@ def cut(source, start, end="\n}\n"):
 
 def run_mode(mode, tsan=False):
     cxx = shutil.which("clang++") or shutil.which("g++")
-    nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+    nvme = source_tree.nvme_driver()
     types = nvme[
         nvme.index("/* NVMe Controller Registers (BAR0) */") : nvme.index(
             "/* Host memory buffer chunks stay allocated"

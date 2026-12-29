@@ -22,7 +22,7 @@ def cut(source, start, end="\n}\n"):
 
 class TestNvmeStorageProps(unittest.TestCase):
     def test_source_omits_fabricated_geometry_and_documents_no_plp_claim(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         props = (KEXT / "storage_props.hpp").read_text()
 
         # Must preserve FUA, Barrier, Unmap and exact max-transfer keys.
@@ -56,7 +56,7 @@ class TestNvmeStorageProps(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             (tmp_path / "vma2_kpi.hpp").write_text("#pragma once\n")

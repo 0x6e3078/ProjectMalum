@@ -23,7 +23,7 @@ class TestNvmeBfSmartGate(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8")
+        nvme = source_tree.nvme_driver()
         types = nvme[
             nvme.index("/* NVMe Controller Registers (BAR0) */") : nvme.index("NvmeDriver *g_nvme = nullptr;")
         ]
@@ -55,6 +55,8 @@ class TestNvmeBfSmartGate(unittest.TestCase):
             "bool shutdown_notify(",
             "void quarantine_exposed_driver(",
             "bool start_controller(",
+            ("struct Endpoint {", "\n};\n"),
+            "bool find_drive(",
             "bool register_nvme(",
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,7 +100,7 @@ class TestNvmeBfSmartGate(unittest.TestCase):
         self._build_and_run(extra_flags=("-fsanitize=thread", "-g"))
 
     def test_source_invariants_no_power_probe_and_default_off_pacing(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8")
+        nvme = source_tree.nvme_driver()
         self.assertNotIn("malum_nvme_power_probe", nvme)
         self.assertNotIn("nvme_power_telemetry.hpp", nvme)
         self.assertIn("malum_nvme_bg_pace_us", nvme)

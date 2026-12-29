@@ -24,7 +24,7 @@ class TestNvmeCdTailFairnessGate(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8")
+        nvme = source_tree.nvme_driver()
         parts = [
             "void reset_tail_pace_locked(",
             "void wake_offline_waiters_locked(",

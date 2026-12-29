@@ -17,7 +17,7 @@
 
 #include "device_memory.hpp"
 #include "irq_wait.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "nvme_io_slots.hpp"
 #include "nvme_lowqd_spin.hpp"
 #include "nvme_msix.hpp"

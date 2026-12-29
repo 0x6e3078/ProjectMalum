@@ -104,7 +104,7 @@ malum-kext/netdisk.cpp                    drivers/rp1/netdisk.cpp
 malum-kext/netdisk.hpp                    core/kext/netdisk.hpp
 malum-kext/netdisk_core.hpp               core/kext/netdisk_core.hpp
 malum-kext/nvme_bcm2712.cpp               drivers/bcm2712/nvme_bcm2712.cpp
-malum-kext/nvme_bcm2712.hpp               drivers/bcm2712/nvme_bcm2712.hpp
+malum-kext/nvme_bcm2712.hpp               core/kext/nvme_drive.hpp
 malum-kext/nvme_cpu_slayer.hpp            core/kext/nvme_cpu_slayer.hpp
 malum-kext/nvme_frontier_opt.hpp          core/kext/nvme_frontier_opt.hpp
 malum-kext/nvme_host_memory.hpp           core/kext/nvme_host_memory.hpp

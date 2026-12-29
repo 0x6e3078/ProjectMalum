@@ -22,7 +22,7 @@ class TestNvmeLowQdSpin(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         types = nvme[nvme.index("/* NVMe Controller Registers (BAR0) */"):
                      nvme.index("/* Host memory buffer chunks stay allocated")]
         parts = [
@@ -71,7 +71,7 @@ class TestNvmeLowQdSpin(unittest.TestCase):
             subprocess.run([exe], check=True, timeout=90)
 
     def test_opt_in_default_off_in_source(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         self.assertIn('uint32_t lowqd_spin_us = 1u;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_lowqd_spin_us"', nvme)
 
 

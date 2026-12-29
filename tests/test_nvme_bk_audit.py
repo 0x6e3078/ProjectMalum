@@ -22,7 +22,7 @@ def cut(source, start, end="\n}\n"):
 
 class TestNvmeBkAudit(unittest.TestCase):
     def test_invariants_in_source(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         self.assertIn("uint32_t pace_us = 0u;", nvme)
         self.assertIn("tail::sat_add_u64(now_abs, delta_abs)", nvme)
         self.assertIn("const uint64_t slot_ts = (now != 0ULL) ? now : 1ULL;", nvme)
@@ -35,7 +35,7 @@ class TestNvmeBkAudit(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         parts = [
             "void reset_tail_pace_locked(",
             "void wake_offline_waiters_locked(",

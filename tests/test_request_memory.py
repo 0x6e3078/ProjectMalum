@@ -44,7 +44,7 @@ class TestRequestMemory(unittest.TestCase):
                         + cut(source, "IOReturn blk_doAsyncReadWrite("))
 
     def test_nvme(self):
-        source = (KEXT / "nvme_bcm2712.cpp").read_text()
+        source = source_tree.nvme_driver()
         self.run_driver("nvme_request_memory_driver", "nvme_request.inc",
                         cut(source, "enum class CacheOp", "\n")
                         + cut(source, "struct BufferMapping {", "\n};\n")

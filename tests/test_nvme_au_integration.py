@@ -26,7 +26,7 @@ class TestNvmeAuIntegration(unittest.TestCase):
             raise unittest.SkipTest("no host C++ compiler")
 
     def _build_and_run(self, extra_flags=()):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         types = nvme[
             nvme.index("/* NVMe Controller Registers (BAR0) */") : nvme.index(
                 "/* Host memory buffer chunks stay allocated"
@@ -117,7 +117,7 @@ class TestNvmeAuIntegration(unittest.TestCase):
         self._build_and_run(extra_flags=("-fsanitize=thread", "-g"))
 
     def test_boot_args_default_off_and_kill_switches(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         self.assertIn("uint32_t bg_chunk_kb = 256u;", nvme)
         self.assertIn("uint32_t lowqd_spin_us = 1u;", nvme)
         self.assertIn("uint32_t zeromap = 1u;", nvme)

@@ -2,7 +2,7 @@
 
 #include "vc_mailbox.hpp"
 #include "malum_platform.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "board_info.hpp"
 #include "status_bcm2712.hpp"
 #include "vma2_kpi.hpp"

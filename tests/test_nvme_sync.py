@@ -23,7 +23,7 @@ class TestNvmeSync(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "nvme_sync.inc").write_text(cut(nvme, "bool submit_sync_cmd("))
             exe = Path(tmp) / "nvme_sync_driver"

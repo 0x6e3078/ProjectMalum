@@ -21,7 +21,7 @@ def cut(source, start, end="\n}\n"):
 
 class TestNvmeDmaSafety(unittest.TestCase):
     def test_register_nvme_offline_guard(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         reg = cut(nvme, "bool register_nvme(")
         self.assertIn("if (NvmeDriver *existing = __atomic_load_n(&g_nvme, __ATOMIC_ACQUIRE)) return driver_online(*existing);", reg)
         self.assertNotIn("if (g_nvme && g_nvme->online)", reg)
@@ -30,7 +30,7 @@ class TestNvmeDmaSafety(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         types = nvme[nvme.index("/* NVMe Controller Registers (BAR0) */"):
                      nvme.index("/* Host memory buffer chunks stay allocated")]
         parts = [

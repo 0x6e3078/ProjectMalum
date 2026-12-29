@@ -23,7 +23,7 @@ class TestNvmeStop(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         functions = [
             "void release_queue_pair(",
             "void cleanup_driver(",

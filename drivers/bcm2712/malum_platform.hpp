@@ -63,6 +63,11 @@ inline constexpr dma_addr_t phys_to_bcm2712_dma(phys_addr_t phys) noexcept {
     return phys | kRp1DmaWindowBase;
 }
 
+/* The same under the name that nvme_drive_code.hpp has for it on every chip */
+inline constexpr dma_addr_t phys_to_dma(phys_addr_t phys) noexcept {
+    return phys_to_bcm2712_dma(phys);
+}
+
 inline constexpr dma_addr_t phys_to_rp1_dma(phys_addr_t phys) noexcept {
     return phys_to_bcm2712_dma(phys);
 }

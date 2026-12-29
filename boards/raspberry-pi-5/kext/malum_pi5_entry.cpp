@@ -23,7 +23,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "netdisk.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"

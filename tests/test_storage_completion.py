@@ -25,7 +25,7 @@ class TestStorageCompletion(unittest.TestCase):
             raise unittest.SkipTest("no host C++ compiler")
         request = "IOReturn blk_doAsyncReadWrite("
         sd = (KEXT / "sdhci_bcm2712.cpp").read_text()
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "sd_request.inc").write_text(
                 cut(sd, "inline constexpr uint32_t kMaxDirectSegs", "\n};\n")

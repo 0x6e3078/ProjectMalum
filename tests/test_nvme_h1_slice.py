@@ -22,7 +22,7 @@ class TestNvmeH1Slice(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         types = nvme[
             nvme.index("/* NVMe Controller Registers (BAR0) */"):
             nvme.index("NvmeDriver *g_nvme = nullptr;")
@@ -57,6 +57,8 @@ class TestNvmeH1Slice(unittest.TestCase):
             "bool start_controller(",
             "bool recover_host_memory_locked(",
             "bool nvme_recover_controller_locked(",
+            ("struct Endpoint {", "\n};\n"),
+            "bool find_drive(",
             "bool register_nvme(",
             "void reap_io_locked(",
             "bool issue_io_rw_fast(",

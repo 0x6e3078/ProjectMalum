@@ -23,7 +23,7 @@ class TestNvmeIrq(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         types = nvme[nvme.index("/* NVMe Controller Registers (BAR0) */"):
                      nvme.index("/* Host memory buffer chunks stay allocated")]
         parts = [
@@ -78,7 +78,7 @@ class TestNvmeIrq(unittest.TestCase):
         self.assertIn('struct.pack("<II", 255 + 32, 0)', pack)
 
     def test_the_interrupt_is_the_default(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         self.assertIn('int irq = 1;\n    (void)kpi_PE_parse_boot_argn("malum_nvme_irq"', nvme)
 
 

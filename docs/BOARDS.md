@@ -83,6 +83,8 @@ A few things to know:
   `malum_platform.hpp` is the one exception: each main chip has its own, and a board lists only one of them.
 - If the port needs something from a Pi driver, don't copy it and don't include it. Move the shared part to core in a pull
   request of its own.
+- An NVMe drive: `core/kext/nvme_drive_code.hpp` is the driver, and its first lines say what it needs from the chip's file.
+  `drivers/bcm2712/nvme_bcm2712.cpp` is the example.
 - The Metal plug-in only knows the V3D GPU so far. Its shared part has to come out of `drivers/v3d71/metal/` before a
   second GPU can use it. That is a separate piece of work, so please ask before you start it.
 - The Compute Module 5 has the Pi 5's chips and uses its code. One person has started v0.3.5 on one three
@@ -102,7 +104,7 @@ needs a test on a Pi, because it can change the Pi's kernel.
 | `core/kext/build_malum_kext.py` | The default board, the name of the entry function, names of output files |
 | `core/kernel/hw_crypt.S` | A key text with the chip's name. Changing it makes existing data unreadable |
 | `drivers/bcm2712/malum_platform.hpp` | Registers of BCM2712 and RP1, and helpers that any board needs |
-| `drivers/bcm2712/nvme_bcm2712.cpp`, `sdhci_bcm2712.cpp`, `display_bcm2712.cpp`, `display_edid.cpp`, `trap_census.cpp`, `freeze_probe.*`, `sd_cid.*` | General logic and this chip's registers or defaults |
+| `drivers/bcm2712/sdhci_bcm2712.cpp`, `display_bcm2712.cpp`, `display_edid.cpp`, `trap_census.cpp`, `freeze_probe.*`, `sd_cid.*` | General logic and this chip's registers or defaults |
 | `drivers/rp1/netdisk.cpp`, `usb_storage_rp1.cpp`, `xhci_rp1.cpp` | The same |
 | `drivers/cyw43455/` | Includes the SDIO header of `bcm2712` |
 | `drivers/v3d71/metal/`, `drivers/v3d71/air2v3d/` | The Metal API, and the V3D GPU |

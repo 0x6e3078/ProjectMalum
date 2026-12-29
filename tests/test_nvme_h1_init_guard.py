@@ -23,7 +23,7 @@ class TestNvmeH1InitGuard(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8")
+        nvme = source_tree.nvme_driver()
         types = nvme[
             nvme.index("/* NVMe Controller Registers (BAR0) */") : nvme.index("NvmeDriver *g_nvme = nullptr;")
         ]
@@ -56,6 +56,8 @@ class TestNvmeH1InitGuard(unittest.TestCase):
             "bool shutdown_notify(",
             "void quarantine_exposed_driver(",
             "bool start_controller(",
+            ("struct Endpoint {", "\n};\n"),
+            "bool find_drive(",
             "bool register_nvme(",
         ]
         with tempfile.TemporaryDirectory() as tmp:

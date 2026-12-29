@@ -2,7 +2,7 @@
 #include "status_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "led_bcm2712.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "pmic_rails.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "vma2_kpi.hpp"

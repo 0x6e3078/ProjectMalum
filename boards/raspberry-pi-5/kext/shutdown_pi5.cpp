@@ -16,7 +16,7 @@
 #include "eth_rp1_macb.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "netdisk.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "nvram_controller.hpp"
 #include "quiesce_policy.hpp"
 #include "vma2_kpi.hpp"

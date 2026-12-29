@@ -20,7 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 

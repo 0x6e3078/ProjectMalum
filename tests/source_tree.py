@@ -9,6 +9,7 @@ files are different in all of these folders; scripts/check_boards.py checks that
 folders with Python modules on sys.path.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -41,6 +42,30 @@ class Folders:
 
 KEXT = Folders("core/kext", "drivers/*", f"{PI}/kext")
 XLATE = Folders("core/kernel", "core/installer", f"{PI}/boot", f"{PI}/installer", "drivers/*", f"{PI}/config")
+
+
+def nvme_driver() -> str:
+    """The Pi's NVMe driver in one piece, as the compiler sees it: nvme_bcm2712.cpp with core's nvme_drive_code.hpp in it. What
+    the core part has from the chip's file is filled in, so that a test can cut single functions out."""
+    chip, include = (KEXT / "nvme_bcm2712.cpp").read_text(encoding="utf-8"), '#include "nvme_drive_code.hpp"\n'
+    core = (KEXT / "nvme_drive_code.hpp").read_text(encoding="utf-8").replace("#pragma once\n", "")
+    names = dict(re.findall(r'(\w+) =\s*("[^"]*");', chip[chip.index("namespace chip {"):chip.index("} // namespace chip")]))
+    log = re.search(r'#define MALUM_NVME_LOG "(.*)"', chip)[1]
+    busy = re.search(r"void busy\(\) noexcept \{\s*(.*);\s*\}", chip)[1]
+    core = re.sub(r'MALUM_NVME_LOG\s*"', f'"{log}', re.sub(r"chip::(k\w+)", lambda m: names[m[1]], core))
+    core = core.replace("chip::busy()", busy).replace("phys_to_dma(", "phys_to_bcm2712_dma(")
+    for declared in ("DeviceDone stop_controller_dma(", "const char *setup_interrupt(", "static bool find_drive("):
+        core, n = re.subn(re.escape(declared) + r"[^;{]*;\n", "", core)
+        assert n == 1 and chip.count(declared) == 1, declared
+    constants = re.findall(r"inline constexpr uint32_t kPci\w+ = .*\n", chip)
+    for line in constants:
+        chip = chip.replace(line, "")
+    top = "/* NVMe Controller Registers (BAR0) */\n"  # where the tests that take all types and constants start
+    assert constants and core.count(top) == 1
+    core = core.replace(top, top + "".join(constants))
+    assert chip.count(include) == 1
+    return chip.replace(include, core)
+
 
 for _folder in {f.parent for f in (*KEXT.glob("*.py"), *XLATE.glob("*.py"))}:
     if str(_folder) not in sys.path:

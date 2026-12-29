@@ -25,7 +25,7 @@
 
 #include "device_memory.hpp"
 #include "irq_wait.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "nvme_cpu_slayer.hpp"
 #include "nvme_frontier_opt.hpp"
 #include "nvme_host_memory.hpp"

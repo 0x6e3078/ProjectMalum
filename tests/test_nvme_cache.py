@@ -92,7 +92,7 @@ class TestNvmeCache(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        source = (KEXT / "nvme_bcm2712.cpp").read_text()
+        source = source_tree.nvme_driver()
         cls.path = (
             cut(source, "inline constexpr uint64_t kMaxDramPhys", "\n")
             + cut(source, "enum class CacheOp", "\n")

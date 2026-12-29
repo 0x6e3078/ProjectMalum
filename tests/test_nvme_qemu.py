@@ -55,7 +55,12 @@ class TestNvmeQemu(unittest.TestCase):
         out.mkdir()
         subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
                        check=True, capture_output=True)
-        (out / "nvme_bcm2712.cpp").write_text(replaced((KEXT / "nvme_bcm2712.cpp").read_text(), (STOP, *changes)))
+        files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp")}
+        for old, new in (STOP, *changes):
+            assert sum(text.count(old) for text in files.values()) == 1, old
+            files = {name: text.replace(old, new) for name, text in files.items()}
+        for name, text in files.items():
+            (out / name).write_text(text)
         (out / "rp1_msi.hpp").write_text(replaced((KEXT / "rp1_msi.hpp").read_text(), MESSAGE))
         subprocess.run(["clang++", *FLAGS, "-I", out, *KEXT.includes, "-c", TESTS / "nvme_qemu.cpp", "-o",
                         out / "nvme.o"], check=True)

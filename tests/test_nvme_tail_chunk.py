@@ -20,7 +20,7 @@ def cut(source, start, end="\n}\n"):
 
 class TestNvmeTailChunk(unittest.TestCase):
     def test_default_chunk_in_source(self):
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         self.assertIn("uint32_t bg_chunk_kb = 256u;", nvme)
         self.assertIn('kpi_PE_parse_boot_argn("malum_nvme_bg_chunk_kb"', nvme)
         self.assertIn('"TailChunkBytes"', nvme)
@@ -40,7 +40,7 @@ class TestNvmeTailChunk(unittest.TestCase):
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
-        nvme = (KEXT / "nvme_bcm2712.cpp").read_text()
+        nvme = source_tree.nvme_driver()
         parts = [
             "inline bool driver_online(",
             "void wake_offline_waiters_locked(",

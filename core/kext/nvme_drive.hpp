@@ -1,11 +1,6 @@
 #pragma once
-/* Clean-room BCM2712 PCIe1 x1 Root Complex & NVMe 1.4+ Native Block Storage Driver
- * (`MalumPi5NVMe`) for Project Malum (macOS 27.2.1 on Raspberry Pi 5).
- *
- * Uses BCM2712's hardware-verified 64 GiB inbound DMA setup (platform::configure_bcm2712_inbound_dma),
- * explicit ARM64 cache maintenance on host block buffers, uncached Admin/IO SQ/CQ rings,
- * SMART/Health telemetry, TRIM/DSM, HMB capability reporting, and CSTS.CFS reset recovery.
- */
+/* An NVMe drive, for the rest of the kernel extension. The driver is nvme_drive_code.hpp together with the file of the chip
+ * that includes it. */
 
 #include "irq_wait.hpp"
 #include "nvme_smart.hpp"

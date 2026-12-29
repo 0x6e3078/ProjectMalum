@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* The whole NVMe driver against QEMU's emulated drive, without an operating system: test_nvme_qemu.py builds this
- * and boots it on `-M virt` with eight CPUs, each of which is one thread. nvme_bcm2712.cpp is compiled as it is;
- * only the kernel functions it calls and the Pi's PCIe registers are stand-ins.
+ * and boots it on `-M virt` with eight CPUs, each of which is one thread. nvme_bcm2712.cpp and nvme_drive_code.hpp are
+ * compiled as they are; only the kernel functions it calls and the Pi's PCIe registers are stand-ins.
  *
  * Every 512-byte unit on the disk says where it belongs and which write it came from, so data that is lost, old,
  * torn or in the wrong place shows. The scenarios are at the end of the file. What this can't show: the CPU's cache
