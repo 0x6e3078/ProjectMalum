@@ -1113,14 +1113,15 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
                 nir_vec2(b, nir_channel(b, pc, 0), nir_fsub_imm(b, 1.0, nir_channel(b, pc, 1)));
             c->info->reads_point_coord = true;
         } else if (!strcmp(kind, "air.vertex_id")) {
-            new_val(c, arg, AV_VALUE)->def = nir_load_vertex_id(b);
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_vertex_id(b), ty);
         } else if (!strcmp(kind, "air.instance_id")) {
             /* Metal's instance_id counts from baseInstance; V3D's starts at 0 */
-            new_val(c, arg, AV_VALUE)->def = nir_iadd(b, nir_load_instance_id(b), nir_load_base_instance(b));
+            new_val(c, arg, AV_VALUE)->def =
+                cast_compute_sysval(b, nir_iadd(b, nir_load_instance_id(b), nir_load_base_instance(b)), ty);
         } else if (!strcmp(kind, "air.base_instance")) {
-            new_val(c, arg, AV_VALUE)->def = nir_load_base_instance(b);
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_instance(b), ty);
         } else if (!strcmp(kind, "air.base_vertex")) {
-            new_val(c, arg, AV_VALUE)->def = nir_load_base_vertex(b);
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_vertex(b), ty);
         } else if (!c->simd32 && !strcmp(kind, "air.thread_position_in_grid")) {
             /* (a tile function's thread positions and indices: tile_thread, below - these generic
           * branches used to come first and shadowed it, so tile functions ran row-major threads

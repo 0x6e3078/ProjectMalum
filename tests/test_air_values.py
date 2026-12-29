@@ -74,7 +74,7 @@ class AirValuesTest(unittest.TestCase):
             link += llvm("--ldflags", "--libs", "--system-libs") + ["-lz", "-lzstd", "-lm", "-lpthread"]
             subprocess.run(link, check=True)
             llvm_as = Path(llvm("--bindir")[0]) / "llvm-as"
-            for name in ("values", "odd_vectors", "varyings", "fc_float", "safe_math", "short_layout"):
+            for name in ("values", "odd_vectors", "varyings", "fc_float", "safe_math", "short_layout", "draw_ids"):
                 ll = ROOT / "tests" / "graphics" / "air-unit" / f"{name}.ll"
                 subprocess.run([str(llvm_as), str(ll), "-o", f"{tmp}/{name}.bc"], check=True)
             run = subprocess.run([f"{tmp}/values", tmp], capture_output=True, text=True)

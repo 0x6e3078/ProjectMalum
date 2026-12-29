@@ -55,7 +55,7 @@ done
 # The values some intrinsics give, evaluated by NIR's constant folding.
 "$("$llvm" --bindir)/llvm-as" "$unit/values.ll" -o values.bc
 "$("$llvm" --bindir)/llvm-as" "$unit/odd_vectors.ll" -o odd_vectors.bc
-for name in varyings fc_float safe_math short_layout; do
+for name in varyings fc_float safe_math short_layout draw_ids; do
     "$("$llvm" --bindir)/llvm-as" "$unit/$name.ll" -o "$name.bc"
 done
 ./air_values .

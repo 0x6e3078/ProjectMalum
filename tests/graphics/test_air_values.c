@@ -2,8 +2,8 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc, fc_float.bc, safe_math.bc and
- *   short_layout.bc, assembled from the .ll of the same name in tests/graphics/air-unit.
+ *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc, fc_float.bc, safe_math.bc,
+ *   short_layout.bc and draw_ids.bc, assembled from the .ll of the same name in tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
@@ -854,6 +854,78 @@ static void check_frexp(const void *bc, size_t bc_size, const char *name, bool h
     }
 }
 
+/* The indices of a draw, for functions that declare them ushort and uint (draw_ids.ll). */
+static const struct draw_ids {
+    uint32_t vertex, instance, base_vertex, base_instance;
+} draws[] = {{0, 0, 0, 0},
+             {1, 1, 1, 0},
+             {2, 0, 3, 4},
+             {4, 2, 0, 5},
+             {65535, 65535, 65535, 0},
+             {65537, 65535, 65537, 2}};
+
+static void set_draw_ids(nir_shader *s, const struct draw_ids *d) {
+    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr_safe(instr, block) {
+        if (instr->type != nir_instr_type_intrinsic) continue;
+        nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
+        uint32_t value;
+        switch (load->intrinsic) {
+        case nir_intrinsic_load_vertex_id:
+            value = d->vertex;
+            break;
+        case nir_intrinsic_load_instance_id:
+            value = d->instance;
+            break;
+        case nir_intrinsic_load_base_vertex:
+            value = d->base_vertex;
+            break;
+        case nir_intrinsic_load_base_instance:
+            value = d->base_instance;
+            break;
+        default:
+            continue;
+        }
+        nir_builder b = nir_builder_at(nir_before_instr(instr));
+        nir_def_replace(&load->def, nir_imm_int(&b, (int)value));
+    }
+}
+
+static void check_draw_ids(const void *bc, size_t bc_size, const char *name, uint32_t mask) {
+    static const char *const ids[] = {"vertex_id", "instance_id", "base_vertex", "base_instance"};
+    unsigned bad = 0;
+    for (unsigned k = 0; k < sizeof(draws) / sizeof(draws[0]); k++) {
+        const struct draw_ids *d = &draws[k];
+        /* Metal's instance_id includes the base instance */
+        const uint32_t in[4] = {d->vertex, d->instance + d->base_instance, d->base_vertex, d->base_instance};
+        struct mf_air_varyings shared = {0};
+        struct mf_air_info info;
+        nir_const_value v[NIR_MAX_VEC_COMPONENTS] = {0};
+        unsigned n = 0;
+        char err[256] = "the results do not fold to constants";
+        nir_shader *s = mf_air_to_nir(NULL, bc, bc_size, name, NULL, &shared, &info, err, sizeof(err));
+        if (s) {
+            /* folded before anything rewrites the operations on the indices */
+            set_draw_ids(s, d);
+            NIR_PASS(_, s, nir_opt_constant_folding);
+            optimise(s);
+        }
+        const bool ok = s && stored_value(s, VARYING_SLOT_VAR0, v, &n) && n == 4;
+        ralloc_free(s);
+        if (!ok) {
+            fprintf(stderr, "FAIL %s: %s\n", name, err);
+            failures++;
+            return;
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            const uint32_t want = (in[i] * 40000) & mask;
+            if (v[i].u32 == want) continue;
+            fprintf(stderr, "FAIL %s: %s %u * 40000 = %u, want %u\n", name, ids[i], in[i], v[i].u32, want);
+            bad++;
+        }
+    }
+    failures += bad != 0;
+}
+
 static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t max) {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.bc", dir, name);
@@ -996,6 +1068,9 @@ int main(int argc, char **argv) {
     check_safe_math(bc, size);
     size = read_module(argv[1], "short_layout", bc, sizeof(bc));
     check_short_layout(bc, size);
+    size = read_module(argv[1], "draw_ids", bc, sizeof(bc));
+    check_draw_ids(bc, size, "ids_ushort", 0xffff);
+    check_draw_ids(bc, size, "ids_uint", 0xffffffff);
 
     glsl_type_singleton_decref();
     if (failures)

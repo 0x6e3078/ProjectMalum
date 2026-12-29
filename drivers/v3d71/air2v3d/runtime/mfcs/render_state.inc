@@ -491,12 +491,14 @@ static struct rp_aff rp_aff_of(nir_scalar s, unsigned depth) {
         r = a.ok ? a : b;
         break;
     }
+    case nir_op_u2u16:
+        /* at most its source, wrapped or not */
+        return rp_aff_of(nir_scalar_chase_alu_src(s, 0), depth + 1);
     case nir_op_u2u32:
     case nir_op_u2u64:
     case nir_op_i2i32:
     case nir_op_i2i64: {
-        /* zero extension keeps the value, sign extension one below 2^(source bits - 1), narrowing
-         * one below 2^bits (the lim below) */
+        /* zero extension keeps the value, sign extension one below 2^(source bits - 1) */
         const nir_scalar src = nir_scalar_chase_alu_src(s, 0);
         const unsigned sbits = src.def->bit_size;
         r = rp_aff_of(src, depth + 1);

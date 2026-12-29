@@ -63,6 +63,9 @@ int main(void)
    /* rects[inst].c: instance_id (it includes the base instance) * 24 + 16 + 8 */
    for (uint64_t I = 0; I < 300; I += 11)
       check(end_of(&r[5], 0, I, &e) && e >= 24 * I + 24 && e <= 2 * (24 * I + 24) && !r[5].ptr_v, "instance_id index");
+   /* a ushort index bounds offsets past 64 KiB too */
+   for (uint64_t I = 300; I <= UINT16_MAX; I += 5)
+      check(end_of(&r[5], 0, I, &e) && e >= 24 * I + 24 && e <= 2 * (24 * I + 24), "ushort index past 64 KiB");
    /* prev[vid - 1]: vid 0 reads 4 * 0xffffffff bytes on, wrapped; no bound holds */
    for (uint64_t V = 0; V < 300; V += 13)
       check(!end_of(&r[6], V, 0, &e), "wrapping index");
