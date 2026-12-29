@@ -16,6 +16,7 @@ def find(name: str) -> Path:
     return next(folder / name for folder in FOLDERS if (folder / name).is_file())
 
 
-for _folder in FOLDERS:
-    if str(_folder) not in sys.path:
-        sys.path.append(str(_folder))
+# In front of everything else: an installed package can have the name of one of our modules (there is one called gpt).
+# None of ours has the name of a module of Python; tests/test_malum_paths.py checks that.
+_ours = [str(folder) for folder in FOLDERS]
+sys.path[:] = _ours + [path for path in sys.path if path not in _ours]
