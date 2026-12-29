@@ -310,14 +310,17 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     }
     const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     if (s_pi5_active) {
+        uint64_t root_id = 0u;
         if (rootName && rootNameSize) {
-            const uint64_t root_id = malum::bootdev::root_resolved(rootName);
+            root_id = malum::bootdev::root_resolved(rootName);
             if (status == 0) malum::bootdev::publish_boot_uuid(root_id);
         }
-        malum::usb_stor::root_device_resolved();
-        malum::sdhci::root_device_resolved();
-        malum::nvme::root_device_resolved();
-        malum::netdisk::root_device_resolved();
+        malum::bootdev::publish_other_disks(root_id, []() {
+            malum::usb_stor::root_device_resolved();
+            malum::sdhci::root_device_resolved();
+            malum::nvme::root_device_resolved();
+            malum::netdisk::root_device_resolved();
+        });
         if (status == 0 && rootName && rootNameSize) malum::nvram::root_device_resolved(rootName);
     }
     return status;

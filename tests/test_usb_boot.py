@@ -60,6 +60,9 @@ class TestUsbBootAndStorage(unittest.TestCase):
     def test_bootdev_existing_and_fallbacks(self):
         self.run_case("bootdev_existing_and_fallbacks")
 
+    def test_bootdev_other_disks_wait(self):
+        self.run_case("bootdev_other_disks_wait")
+
     def test_gpt_and_block_io(self):
         self.run_case("gpt_and_block_io")
 

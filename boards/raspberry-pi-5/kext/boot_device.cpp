@@ -55,8 +55,14 @@ static_assert(pcie_link_speed_cell(kGenCells[2], 4u) == 0u && pcie_link_speed_ce
 static_assert(pcie_link_speed_cell(kGenCells[4], 4u) == 0u && pcie_link_speed_cell(kGenCells[1], 8u) == 0u);
 static_assert(pcie_link_speed_cell(nullptr, 0u) == 0u);
 
+/* The Data volume is mounted a few seconds after root. This limit is for starts without one (single-user mode,
+ * a recovery system), which get the other disks late instead of never. */
+inline constexpr uint32_t kOtherDisksWaitMs = 60000u;
+
 struct State {
     bool enabled;
+    bool root_known; /* IOFindBSDRoot is done */
+    void (*publish_others)();
     bool fdt_ok;
     bool have_boot_mode;
     bool have_partition;
@@ -474,9 +480,21 @@ bool below_root(const IORegistryEntry *volume, uint64_t root_id) noexcept {
     return false;
 }
 
-/* The startup volume is the first one on the root partition that APFS mounts with a volume group:
- * "VolGroupMntFromName" appears on it ("/dev/disk5s1") when it is mounted. */
-bool mounted_group(uint64_t root_id, char (&out)[37]) noexcept {
+/* Volume roles as APFS stores them ("RoleValue"). */
+inline constexpr uint64_t kRoleData = 0x40u;
+
+bool has_role(const IORegistryEntry *volume, uint64_t role) noexcept {
+    OSObject *prop = kpi_IORegistryEntry_copyProperty(volume, "RoleValue");
+    if (!prop) return false;
+    const OSObject *number = kpi_OSMetaClassBase_metaCast(prop, "OSNumber");
+    const bool same = number && kpi_OSNumber_unsigned64BitValue(number) == role;
+    kpi_OSObject_release(prop);
+    return same;
+}
+
+/* The volume group of the first volume on the root partition that APFS has mounted, or of the first one with
+ * `role` if that isn't 0: "VolGroupMntFromName" appears on a volume ("/dev/disk5s1") when it is mounted. */
+bool mounted_group(uint64_t root_id, char (&out)[37], uint64_t role = 0u) noexcept {
     OSDictionary *matching = kpi_IOService_serviceMatching("AppleAPFSVolume", nullptr);
     if (!matching) return false;
     bool found = false;
@@ -492,7 +510,8 @@ bool mounted_group(uint64_t root_id, char (&out)[37]) noexcept {
                 uint8_t any = 0;
                 if (!string_property(volume, "VolGroupMntFromName", from, sizeof(from)) ||
                     !string_property(volume, "VolGroupUUID", text, sizeof(text)) ||
-                    !below_root(volume, root_id) || kpi_uuid_parse(text, id) != 0) {
+                    (role && !has_role(volume, role)) || !below_root(volume, root_id) ||
+                    kpi_uuid_parse(text, id) != 0) {
                     continue;
                 }
                 for (uint8_t b : id)
@@ -534,6 +553,21 @@ void boot_uuid_thread(void *arg) noexcept {
     } else {
         klog("[MALUM-BOOT] no mounted volume group after %u ms; kern.bootuuid stays empty\n", tries * 100u);
     }
+    kpi_IOExitThread();
+}
+
+void other_disks_thread(void *arg) noexcept {
+    const uint64_t root_id = reinterpret_cast<uintptr_t>(arg);
+    char text[37]{};
+    bool mounted = false;
+    uint32_t waited = 0u;
+    while (!(mounted = mounted_group(root_id, text, kRoleData)) && waited < kOtherDisksWaitMs) {
+        kpi_IOSleep(100u);
+        waited += 100u;
+    }
+    klog("[MALUM-BOOT] startup Data volume %s after %u ms -> publishing the other disks\n",
+         mounted ? "mounted" : "NOT mounted", waited);
+    g.publish_others();
     kpi_IOExitThread();
 }
 
@@ -656,6 +690,11 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
     if (!g.enabled) return true;
     bool early = false;
     const char *why = nullptr;
+    if (__atomic_load_n(&g.root_known, __ATOMIC_ACQUIRE)) {
+        klog("[MALUM-BOOT] %s disk %s came after root -> published with the other disks\n",
+             transport_name(transport), who ? who : "");
+        return false;
+    }
     const bool known = g.transport != Transport::Unknown && g.transport != Transport::Other;
     if (g.recorded) {
         if (!holds_recorded_root) {
@@ -710,6 +749,7 @@ OSDictionary *copy_root_media_matching(char *label, size_t label_len) noexcept {
 }
 
 uint64_t root_resolved(const char *root_name) noexcept {
+    __atomic_store_n(&g.root_known, true, __ATOMIC_RELEASE);
     if (!g.enabled || !root_name || !root_name[0]) return 0u;
     OSDictionary *matching = kpi_IOBSDNameMatching(root_name, nullptr);
     if (!matching) return 0u;
@@ -760,6 +800,15 @@ void publish_boot_uuid(uint64_t root_id) noexcept {
     if (!kpi_IOCreateThread(boot_uuid_thread, reinterpret_cast<void *>(static_cast<uintptr_t>(root_id)))) {
         klog("[MALUM-BOOT] boot-uuid thread NOT started\n");
     }
+}
+
+void publish_other_disks(uint64_t root_id, void (*publish)()) noexcept {
+    g.publish_others = publish;
+    if (g.enabled && root_id &&
+        kpi_IOCreateThread(other_disks_thread, reinterpret_cast<void *>(static_cast<uintptr_t>(root_id)))) {
+        return;
+    }
+    publish();
 }
 
 } // namespace malum::bootdev

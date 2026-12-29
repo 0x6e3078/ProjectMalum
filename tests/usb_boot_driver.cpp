@@ -39,6 +39,29 @@ Fixture g_chosen{"IORegistryEntry"};
 Fixture g_fdt_prop{"OSData"};
 Fixture g_dict{"OSDictionary"};
 Fixture g_string{"OSString"};
+Fixture g_iterator{"OSCollectionIterator"};
+
+// AppleAPFSVolume entries below a partition, as macOS shows them. APFS adds "VolGroupMntFromName" on mounting.
+struct Volume {
+    const char *type = "AppleAPFSVolume";
+    uint64_t partition;
+    uint64_t role;
+    const char *group;
+    const char *mounted_from = nullptr;
+};
+struct Text {
+    const char *type = "OSString";
+    std::string text;
+};
+struct Number {
+    const char *type = "OSNumber";
+    uint64_t value;
+};
+std::vector<Volume> g_volumes;
+size_t g_next_volume = 0;
+uint32_t g_slept_ms = 0;
+void (*g_while_sleeping)() = nullptr;
+bool g_threads_work = false;
 
 uint8_t g_fdt_range[16]{};
 bool g_have_range = false;
@@ -210,14 +233,25 @@ malum::IOService *kpi_IOService_getPlatform(void) {
 bool kpi_IORegistryEntry_setPropU64(void *, const char *, uint64_t, unsigned int) {
     return true;
 }
-malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *, const malum::IORegistryPlane *) {
+// A volume's parent is its partition: the address of that field stands for the registry entry ID.
+malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self, const malum::IORegistryPlane *) {
+    for (Volume &v : g_volumes)
+        if (self == &v) return reinterpret_cast<malum::IORegistryEntry *>(&v.partition);
     return nullptr;
 }
-void *kpi_IOCreateThread(malum::IOThreadFunc, void *) {
-    return nullptr;
+void *kpi_IOCreateThread(malum::IOThreadFunc run, void *arg) {
+    if (!g_threads_work) return nullptr;
+    run(arg);
+    return &g_threads_work;
 }
 void kpi_IOExitThread(void) {}
-void kpi_IOSleep(unsigned int) {}
+void kpi_IOSleep(unsigned int ms) {
+    g_slept_ms += ms;
+    if (g_while_sleeping) g_while_sleeping();
+}
+uint64_t kpi_OSNumber_unsigned64BitValue(const malum::OSObject *self) {
+    return reinterpret_cast<const Number *>(self)->value;
+}
 void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 
 malum::IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *path) {
@@ -233,6 +267,19 @@ malum::OSObject *kpi_IORegistryEntry_copyProperty(const void *self, const char *
             return reinterpret_cast<malum::OSObject *>(&g_string);
         if (std::strcmp(key, "boot-uuid") == 0 && g_dt_boot_uuid)
             return reinterpret_cast<malum::OSObject *>(&g_string);
+    }
+    for (const Volume &v : g_volumes) {
+        if (self != &v) continue;
+        static Text from, group;
+        static Number role;
+        role.value = v.role;
+        group.text = v.group;
+        if (std::strcmp(key, "RoleValue") == 0) return reinterpret_cast<malum::OSObject *>(&role);
+        if (std::strcmp(key, "VolGroupUUID") == 0) return reinterpret_cast<malum::OSObject *>(&group);
+        if (std::strcmp(key, "VolGroupMntFromName") == 0 && v.mounted_from) {
+            from.text = v.mounted_from;
+            return reinterpret_cast<malum::OSObject *>(&from);
+        }
     }
     return nullptr;
 }
@@ -291,16 +338,23 @@ malum::OSDictionary *kpi_IOBSDNameMatching(const char *, malum::OSDictionary *) 
     return nullptr;
 }
 void *kpi_IOService_getMatchingServices(malum::OSDictionary *) {
-    return nullptr;
+    g_next_volume = 0;
+    return g_volumes.empty() ? nullptr : &g_iterator;
 }
 malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
-    return nullptr;
+    return g_next_volume < g_volumes.size()
+               ? reinterpret_cast<malum::OSObject *>(&g_volumes[g_next_volume++])
+               : nullptr;
 }
-uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *) {
+uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self) {
+    for (const Volume &v : g_volumes)
+        if (self == &v.partition) return v.partition;
     return 0;
 }
-const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *) {
-    return "";
+const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *self) {
+    return self == reinterpret_cast<malum::OSObject *>(&g_string)
+               ? ""
+               : reinterpret_cast<const Text *>(self)->text.c_str();
 }
 
 } // extern "C"
@@ -479,6 +533,64 @@ void test_bootdev_existing_and_fallbacks() {
         assert(malum::bootdev::publish_before_root(T::Nvme, false, false, "nvme"));
     }
     std::free(buf);
+}
+
+// macOS takes xART, iSCPreboot and Hardware from the disk with an iSC partition that appeared last. With two Malum drives,
+// the second one may only appear once the startup disk's Data volume is mounted, which comes after those.
+void test_bootdev_other_disks_wait() {
+    static constexpr uint64_t kRoot = 0x1001, kOther = 0x2002;
+    constexpr const char *kGroup = "D3F24DD7-5B3F-4C02-875C-DFC64081E9E4";
+    static int published;
+    static std::vector<uint64_t> isc; // the disks with an iSC partition, in the order they appeared
+    isc = {kRoot};
+    const auto publish = [] {
+        ++published;
+        isc.push_back(kOther);
+    };
+    using T = malum::bootdev::Transport;
+    reset_bootdev_env();
+    malum::bootdev::init();
+    assert(malum::bootdev::publish_before_root(T::Usb, true, false, "usb"));
+    g_threads_work = true;
+
+    // The System volume is mounted at once and Data after two seconds. Another disk's Data doesn't count.
+    g_volumes = {{.partition = kOther, .role = 0x40, .group = kGroup, .mounted_from = "/dev/disk9s2"},
+                 {.partition = kRoot, .role = 1, .group = kGroup, .mounted_from = "/dev/disk2s1"},
+                 {.partition = kRoot, .role = 0x40, .group = kGroup}};
+    g_while_sleeping = [] {
+        assert(!published);
+        if (g_slept_ms == 1000) assert(isc.back() == kRoot); // macOS mounts xART, iSCPreboot and Hardware
+        if (g_slept_ms == 2000) g_volumes[2].mounted_from = "/dev/disk2s2";
+    };
+    malum::bootdev::publish_other_disks(kRoot, publish);
+    assert(published == 1 && g_slept_ms == 2000);
+    assert(isc.back() == kOther); // and would take the other disk's from now on
+
+    // A start without a Data volume gets the other disks late, not never.
+    isc = {kRoot};
+    published = 0;
+    g_slept_ms = 0;
+    g_volumes.pop_back();
+    malum::bootdev::publish_other_disks(kRoot, publish);
+    assert(published == 1 && g_slept_ms == 60000);
+
+    // Nothing to wait for: root isn't a disk, the selection is switched off, or there's no thread.
+    published = 0;
+    g_slept_ms = 0;
+    malum::bootdev::publish_other_disks(0, publish);
+    g_threads_work = false;
+    malum::bootdev::publish_other_disks(kRoot, publish);
+    g_threads_work = true;
+    g_bootdev_arg = 0;
+    malum::bootdev::init();
+    malum::bootdev::publish_other_disks(kRoot, publish);
+    assert(published == 3 && g_slept_ms == 0);
+
+    // A disk that comes between root and Data waits with the others, even a copy of the startup disk.
+    g_bootdev_arg = -1;
+    malum::bootdev::init();
+    malum::bootdev::root_resolved("disk0s2");
+    assert(!malum::bootdev::publish_before_root(T::Usb, true, true, "late copy"));
 }
 
 template <class T> void put_le(uint8_t *p, T v) {
@@ -921,6 +1033,8 @@ int main(int argc, char **argv) {
         test_bootdev_last_token_and_malformed();
     else if (c == "bootdev_existing_and_fallbacks")
         test_bootdev_existing_and_fallbacks();
+    else if (c == "bootdev_other_disks_wait")
+        test_bootdev_other_disks_wait();
     else if (c == "gpt_and_block_io")
         test_gpt_and_block_io();
     else if (c == "usb_attachment")

@@ -107,9 +107,12 @@ Do you have another drive? [Tell us](https://github.com/Cam396/ProjectMalum/issu
   drawn at all. We measured both on a Pi with a test page in Safari; v0.3.3 has the same code.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
-- Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, macOS can mix them up: in
-  our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and once used the key storage of the
-  other drive. Take one of them out.
+- Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, v0.3.6 and older mix them
+  up: macOS takes the volumes with its keys from the drive that showed up last, which usually isn't the one it started
+  from. In our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and twice used the key storage
+  of the other drive. The kernel now shows macOS the second drive only after the first one is mounted. On a Pi that
+  starts from NVMe, with a second Malum on the SD card, everything came from the right drive in three starts. Starting
+  from the card with the NVMe drive in isn't tested yet. What counts is the version on the drive you start from.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.
