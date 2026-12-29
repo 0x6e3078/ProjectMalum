@@ -519,9 +519,11 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint32_t nbytes = 1u << sz;
         /* Unallocated: LDAPURSW-style opc=3 at 32 bits, sign-extending opc>=2 at 64 bits. */
         if ((sz == 2u && opc == 3u) || (sz == 3u && opc >= 2u)) return SHIM_UNHANDLED;
-        /* Unaligned inside 16 bytes: atomic on an Apple chip. lse2_emulate.h needs interrupts on, so pass it on as
-         * the alignment fault that LDAR or STLR would raise. Across 16 bytes it goes byte by byte, not atomic. */
-        int pass_on = !current_thread_translated() && lse2_inside(addr & ~(0xffULL << 56), nbytes);
+        /* Unaligned: lse2_emulate.h needs interrupts on, so pass it on as the alignment fault that LDAR or STLR would
+         * raise. Inside 16 bytes it is atomic on an Apple chip, across them XNU sends SIGBUS. Threads of Rosetta go on
+         * byte by byte: XNU's helper for them doesn't know these instructions, and would end the program. */
+        int pass_on = !current_thread_translated() &&
+                      (lse2_inside(addr & ~(0xffULL << 56), nbytes) || lse2_across(addr, nbytes));
         if (!pass_on && (addr & (nbytes - 1u)) == 0ULL) {
             /* RAM that the program has mapped uncached or write-combined, a graphics buffer for example. The kernel's
              * alias of it is cached: a store would stay in the cache, and later go over what the device wrote. So it

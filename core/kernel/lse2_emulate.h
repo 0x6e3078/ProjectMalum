@@ -43,6 +43,7 @@ struct lse2_access {
     uint32_t out;    /* register for the result (CAS: the new value) */
     uint32_t extend; /* LDAPURS: 2 sign-extends to 64 bits, 3 to 32 */
     uint64_t va;
+    uint64_t used; /* the same with the tag, for the signal */
 };
 
 static inline int lse2_decode(const arm_saved_state64_t *ss, uint32_t w, struct lse2_access *a) {
@@ -72,7 +73,7 @@ static inline int lse2_decode(const arm_saved_state64_t *ss, uint32_t w, struct 
     } else {
         return 0;
     }
-    a->va = get_reg_sp(ss, (w >> 5) & 31u) + (uint64_t)offset;
+    a->va = a->used = get_reg_sp(ss, (w >> 5) & 31u) + (uint64_t)offset;
     if ((a->va >> 55 & 1u) == 0ULL) a->va &= ~(0xffULL << 56); /* the tag */
     return 1;
 }
@@ -80,6 +81,12 @@ static inline int lse2_decode(const arm_saved_state64_t *ss, uint32_t w, struct 
 /* Unaligned, inside 16 aligned bytes, and a user address: a kernel address must not get to EL1's loads and stores. */
 static inline int lse2_inside(uint64_t va, uint32_t bytes) {
     return (va & (bytes - 1u)) != 0ULL && (va & 15u) + bytes <= 16u && va < (1ULL << 47);
+}
+
+/* Over the end of 16 aligned bytes. An Apple chip then raises the alignment fault before it looks at the page tables: it
+ * is the same for missing, protected and kernel memory (tried on an M1). */
+static inline int lse2_across(uint64_t va, uint32_t bytes) {
+    return (va & 15u) + bytes > 16u;
 }
 
 static inline uint64_t lse2_result(const struct lse2_access *a, uint64_t was, uint64_t operand,
@@ -226,9 +233,10 @@ int malum_lse2_align_fault(arm_saved_state64_t *ss, int *kr) {
     const uint32_t store = a.kind != LSE2_LOAD;
     const uint64_t par = lse2_probe(a.va, (int)store);
     if ((par & 1ULL) != 0ULL) {
-        /* Not mapped, read-only or copy-on-write: what the instruction would have met on an Apple chip. */
-        (void)raise_el0_dabt(ss, a.va, par, store);
-        ((lse2_user_abort_t)VMA2_USER_ABORT_VA)(ss, ss->esr, a.va, ss->esr & 0x3fu, store ? 3u : 1u);
+        /* Not mapped, read-only or copy-on-write: what the instruction would have met on an Apple chip. XNU takes the
+         * tag off to look the page up, and reports the address with it. */
+        (void)raise_el0_dabt(ss, a.used, par, store);
+        ((lse2_user_abort_t)VMA2_USER_ABORT_VA)(ss, ss->esr, a.used, ss->esr & 0x3fu, store ? 3u : 1u);
         return 0;
     }
     uint64_t was = 0;

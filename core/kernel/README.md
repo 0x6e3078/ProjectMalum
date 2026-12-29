@@ -383,7 +383,6 @@ Some differences are expected and are not emulation bugs:
 
 - **LDRAA/LDRAB:** the test's base register is not a signed pointer, so real hardware fails the authentication and faults, while a translation that drops the authentication performs the load.
 - **XPACI/XPACD:** real hardware clears the PAC field; a core without pointer authentication leaves the value alone.
-- **Unaligned LDAPUR/STLUR that cross a 16-byte boundary:** Apple cores raise an alignment fault (SIGBUS); an emulation that splits the access does not. Inside 16 bytes both are atomic (`lse2_emulate.h`).
 - **Instructions nothing handles** (SIGILL on the system under test): a gap rather than a wrong result. Whether it matters depends on whether shipped code uses the instruction.
 
 Anything reported as `values` for an instruction the shim emulates is a wrong result delivered to the application.
