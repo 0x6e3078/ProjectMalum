@@ -16,7 +16,7 @@ static struct {
 } gDev;
 static MalumDisplay gDisplay;
 static MalumDisplay gSecondDisplay = {.index = 1}; /* only drawn to directly, see rv_direct_target */
-/* A display shows HDR: WindowServer composites for it in BT.2020 half-float, with values above white */
+/* A display shows HDR: WindowServer composites for it in Display P3 half-float, with values above white */
 static inline bool rv_hdr_desktop(void) {
     return gDisplay.mode.white || gSecondDisplay.mode.white;
 }

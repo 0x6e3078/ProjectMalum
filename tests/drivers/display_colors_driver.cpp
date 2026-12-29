@@ -187,4 +187,24 @@ int main(int argc, char **argv) {
     for (const char *key : {"SupportsPQEOTF", "SupportsBT2020YCC", "SupportsHDRStaticMetadataType1"})
         CHECK(attributes[key]->number == (offered ? 1u : 0u));
     CHECK((attributes.count("Luminance") != 0u) == offered);
+    CHECK(attributes["DefaultColorSpaceIsSRGB"]->number == (offered ? 0u : 1u)); // Display P3 with HDR
+
+    // How far HDR goes above white, for macOS in a virtual machine. An M28U says 102 (454 nits).
+    const auto headroom = [&](uint8_t peak) {
+        d.edid_mode.hdr.peak = peak;
+        publish_iomfb_display_attributes(d, &service);
+        auto &caps = service.properties["ParavirtBrightnessCaps"]->keys;
+        CHECK(caps.size() == 2u && caps["BuiltIn"]->number == 0u);
+        const uint32_t bits = static_cast<uint32_t>(caps["EDRPotentialHeadroom"]->number);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    };
+    CHECK((service.properties.count("ParavirtBrightnessCaps") != 0u) == offered);
+    if (offered) {
+        const float m28u = headroom(102u), not_given = headroom(0u), dim = headroom(1u);
+        CHECK(m28u > 2.2f && m28u < 2.3f);
+        CHECK(not_given > 4.9f && not_given < 5.1f);
+        CHECK(dim == 1.0f);
+    }
 }

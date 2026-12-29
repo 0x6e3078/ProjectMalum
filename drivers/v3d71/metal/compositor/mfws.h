@@ -290,10 +290,10 @@ struct mfws_draw {
 /* The colour program that turns a finished desktop picture into HDR10. Ported from Pectin (8faf196d, MIT). */
 static inline void mfws_hdr10_colors(struct mfws_surface *tex, float white, float params[MFWS_CPROG_FLOATS]) {
     static const float decode[5] = {2.4f, 1.0f / 1.055f, 0.055f / 1.055f, 1.0f / 12.92f, 0.04045f};
-    /* sRGB's primaries in BT.2020, a column each; the same matrix as the pointer's in display_hdr.hpp */
-    static const float bt2020[3][3] = {{0.627404f, 0.069097f, 0.016391f},
-                                       {0.329283f, 0.919540f, 0.088013f},
-                                       {0.043313f, 0.011362f, 0.895595f}};
+    /* Display P3's primaries in BT.2020, a column each: what published_colors() tells macOS of an HDR display */
+    static const float bt2020[3][3] = {{0.753833f, 0.045744f, -0.001210f},
+                                       {0.198597f, 0.941777f, 0.017602f},
+                                       {0.047570f, 0.012479f, 0.983609f}};
     for (int i = 0; i < MFWS_CPROG_FLOATS; i++)
         params[i] = 0.0f;
     for (int c = 0; c < 3; c++) {

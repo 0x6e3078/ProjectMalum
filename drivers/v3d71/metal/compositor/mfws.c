@@ -3905,9 +3905,7 @@ static int draw_locked(const struct mfws_draw *d) {
     uint32_t cp_blocks = 0;
     for (int t = 0; t < ntex; t++) {
         const struct mfws_surface *s = &d->tex[t];
-        /* The copy to an HDR display converts the desktop, whatever its format is */
-        const bool managed = hdr10 || mfws_fmt_is_ycc(n.fmt[t]) || n.fmt[t] == MFWS_FMT_RGBA16F;
-        const unsigned id = n.used[t] && s->cparams && managed ? cprog_id(s->cprog) : 0;
+        const unsigned id = n.used[t] && s->cparams ? cprog_id(s->cprog) : 0;
         if (id) {
             cp_key |= (uint64_t)id << (t ? 52 : 47) | (uint64_t)(s->cclamp != 0) << (t ? 58 : 57);
             cp_blocks++;

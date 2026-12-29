@@ -77,8 +77,9 @@ static void colors() {
     data[35] = 0x20;
     checksum(data);
     assert(parse_edid_full(data, sizeof data, mode)); // no colours at all
-    assert(is_srgb(published_colors(&mode, false)) && is_srgb(published_colors(&mode, true)));
-    assert(is_srgb(published_colors(nullptr, false)) && is_srgb(published_colors(nullptr, true)));
+    const auto published = [](const EdidMode *m, bool own) { return published_colors(m, own, false); };
+    assert(is_srgb(published(&mode, false)) && is_srgb(published(&mode, true)));
+    assert(is_srgb(published(nullptr, false)) && is_srgb(published(nullptr, true)));
 
     // Display P3: red .680 .320, green .265 .690, blue .150 .060, white .3127 .3290.
     const uint8_t p3[10] = {0x0f, 0x91, 0xae, 0x52, 0x43, 0xb0, 0x26, 0x0f, 0x50, 0x54};
@@ -86,15 +87,18 @@ static void colors() {
     data[24] = 0x02;
     checksum(data);
     assert(parse_edid_full(data, sizeof data, mode) && edid_colors_ok(mode));
-    assert(is_srgb(published_colors(&mode, false)));
-    const PublishedColors own = published_colors(&mode, true);
+    assert(is_srgb(published(&mode, false)));
+    // With HDR macOS gets the same colours, whatever the display reports.
     const uint32_t want[8] = {680, 320, 265, 690, 150, 60, 313, 329};
-    for (unsigned i = 0; i < 8; ++i)
-        assert((own.xy[i] * 1000 + 32768) / 65536 == want[i]);
-    assert(!own.srgb);
+    for (const PublishedColors &c : {published(&mode, true), published_colors(&mode, true, true),
+                                     published_colors(nullptr, false, true)}) {
+        for (unsigned i = 0; i < 8; ++i)
+            assert((c.xy[i] * 1000 + 32768) / 65536 == want[i]);
+        assert(!c.srgb);
+    }
     data[24] = 0x06;
     checksum(data);
-    assert(parse_edid_full(data, sizeof data, mode) && published_colors(&mode, true).srgb);
+    assert(parse_edid_full(data, sizeof data, mode) && published(&mode, true).srgb);
 
     for (unsigned at = 27; at < 35; ++at) { // one coordinate missing
         uint8_t other[128];
@@ -102,11 +106,11 @@ static void colors() {
         other[at] = 0;
         other[25] = other[26] = 0;
         checksum(other);
-        assert(parse_edid_full(other, sizeof other, mode) && is_srgb(published_colors(&mode, true)));
+        assert(parse_edid_full(other, sizeof other, mode) && is_srgb(published(&mode, true)));
     }
     std::swap(data[27], data[29]); // red and green the wrong way round
     checksum(data);
-    assert(parse_edid_full(data, sizeof data, mode) && is_srgb(published_colors(&mode, true)));
+    assert(parse_edid_full(data, sizeof data, mode) && is_srgb(published(&mode, true)));
 }
 
 // A third block with the size of the panel and two timings: one fits through the port.

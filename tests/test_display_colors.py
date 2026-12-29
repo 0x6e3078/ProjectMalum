@@ -28,6 +28,8 @@ class TestDisplayColors(unittest.TestCase):
         parts = [*defaults, "void read_option() noexcept {\n" + option.group(0) + "}\n",
                  *re.findall(r"^inline constexpr uint32_t kColorId\w+ = \d+u;$", source, re.M),
                  cut(source, r"void set_hdr\("), cut(source, r"uint8_t hdr_peak\("),
+                 cut(source, r"uint32_t u32_to_f32_bits\("),
+                 cut(source, r"\[\[gnu::cold\]\] void publish_brightness_caps\("),
                  cut(source, r"\[\[gnu::cold, clang::minsize\]\] void publish_iomfb_display_attributes\(")]
         work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(work.cleanup)

@@ -606,7 +606,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
                 d.tex[s].level[l].pitch = (uint32_t)t->_rvLvlPitch[l];
             }
         }
-        if (t->_rvYccOrder || d.tex[s].fmt == MFWS_FMT_RGBA16F) {
+        if (R->hdr || t->_rvYccOrder || d.tex[s].fmt == MFWS_FMT_RGBA16F) {
             d.tex[s].cprog = R->cprog[s];
             d.tex[s].cparams = R->cparams[s];
             d.tex[s].cclamp = (uint8_t)R->cclamp;

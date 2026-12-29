@@ -691,6 +691,9 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             if (*t == 'u') pso->_rvUnbounded = 1;
         break;
     }
+    /* SkyLight's plain copy does not clamp. It brings what was not redrawn from one desktop buffer to the
+     * other: clamped, highlights of an HDR display blink as the buffers alternate. */
+    if (strcmp(fn, "SimpleTextureFragment") == 0) pso->_rvUnbounded = 1;
 }
 
 static void malum_rv_read_pipeline(MalumV3DRenderPipelineState *pso, id desc) {
