@@ -5,6 +5,11 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "sd_card_status.hpp"
+#include "sd_retune.hpp"
+
+using namespace malum::sdhci;
+
 namespace {
 
 int g_failures = 0;
@@ -26,7 +31,11 @@ struct {
     uint8_t *bounce;
     PhysSeg dma_segs[1];
     uint32_t dma_seg_count, last_err;
-    bool use_adma2, retune_enabled, online;
+    bool use_adma2, retune_enabled, online, has_cmd23;
+    uint64_t block_count;
+    struct {
+        uint32_t rd32(uint32_t) const { return 0u; }
+    } mmio;
     const char *mode_name;
     struct {
         void on_success() {}
@@ -35,7 +44,7 @@ struct {
 
 /* The controller: the DMA engine runs from the first ADMA2 attempt until a reset or the power stops it. */
 bool g_dma, g_data_resets, g_all_resets, g_powered, g_works;
-constexpr uint32_t kResp48Busy = 0u;
+constexpr uint32_t kResp48Busy = 0u, kRegResp0 = 0x10u;
 
 bool transfer_adma2_once(uint64_t, uint32_t, bool, uint8_t *, const PhysSeg *, uint32_t) {
     g_dma = !g_works;
@@ -53,7 +62,17 @@ void gio_set_sd_rails(bool power, bool) {
     g_powered = power;
     if (!power) g_dma = false;
 }
-void send_cmd(uint32_t, uint32_t, uint32_t, uint32_t *) {}
+bool send_cmd(uint32_t, uint32_t, uint32_t, uint32_t *) {
+    return false;
+}
+/* The card has no complaints here; sd_card_errors_driver.cpp has one that does. */
+enum class CardState : uint8_t { Ready, Busy, Lost };
+CardState wait_card(uint32_t &) {
+    return CardState::Ready;
+}
+bool card_confirms(bool, bool, uint32_t, uint32_t &) {
+    return true;
+}
 bool recover_bus(uint32_t) {
     return false;
 }
@@ -80,7 +99,7 @@ int main() {
     };
     for (const auto &c : cases) {
         g_case = c.name;
-        g_ctl = {bounce, {{0x50000000u, 512u}}, 1u, 0u, true, false, true, "test", {}};
+        g_ctl = {bounce, {{0x50000000u, 512u}}, 1u, 0u, true, false, true, true, 64u, {}, "test", {}};
         g_dma = false;
         g_powered = true;
         g_works = c.works;

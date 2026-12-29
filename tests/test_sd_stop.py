@@ -28,7 +28,7 @@ class TestSdStop(unittest.TestCase):
             (Path(tmp) / "sd_stop.inc").write_text(cut(source, "void stop_card(") + cut(source, "bool transfer("))
             exe = Path(tmp) / "sd_stop_driver"
             subprocess.run(
-                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp,
+                [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp, *KEXT.includes,
                  TESTS / "sd_stop_driver.cpp", "-o", exe],
                 check=True,
             )

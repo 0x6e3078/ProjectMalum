@@ -47,6 +47,16 @@ inline constexpr bool is_signal_error(uint32_t int_status) noexcept {
     return (int_status & kSignalErrors) != 0u;
 }
 
+/* No bit error, only silence. The card's own trouble looks like this too, so ask it first (sd_card_status.hpp). */
+inline constexpr bool is_only_timeout(uint32_t int_status) noexcept {
+    return (int_status & kSignalErrors & ~(kErrCmdTimeout | kErrDataTimeout)) == 0u;
+}
+
+/* The data command itself got its answer (no error in bits 16-19, none in the controller's own command). */
+inline constexpr bool was_answered(uint32_t int_status) noexcept {
+    return int_status != 0u && (int_status & (0xFu << 16 | kErrAutoCmd)) == 0u;
+}
+
 /* Next slower mode the card supports, or None at the floor (or when not tracking a mode). */
 inline constexpr Mode next_lower(Mode m, uint8_t g1_mask) noexcept {
     switch (m) {
