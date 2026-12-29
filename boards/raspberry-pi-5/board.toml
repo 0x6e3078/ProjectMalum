@@ -70,6 +70,7 @@ sources = [
     "freeze_probe.cpp",
     "trap_census.cpp",
     "jit_code.cpp",
+    "kext_runtime.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -135,6 +136,7 @@ small = [
     "freeze_probe.cpp",
     "trap_census.cpp",
     "jit_code.cpp",
+    "kext_runtime.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
     "netdisk.cpp",

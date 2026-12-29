@@ -78,6 +78,7 @@ python3 core/kext/build_malum_kext.py --board orange-pi-5 --experimental --compi
 A few things to know:
 
 - Start with a serial log: the kernel's first lines, then a disk, then the screen. The GPU comes last.
+- List `kext_runtime.cpp` in `sources`: `klog()` needs it, and so does code in which clang calls `memcpy()` by itself.
 - File names have to be different everywhere, because a header is found by its name alone. Put the chip into the name.
   `malum_platform.hpp` is the one exception: each main chip has its own, and a board lists only one of them.
 - If the port needs something from a Pi driver, don't copy it and don't include it. Move the shared part to core in a pull
