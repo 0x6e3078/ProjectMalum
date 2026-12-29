@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: MIT
+"""Where everything goes in an RK3588's memory, and the Apple device tree and boot_args that say so to the kernel.
+
+The input is DeviceTree.vma2macosap.bin of macOS 27.2.1 (26B131), which describes Apple's virtual machine. One CPU for now:
+the Cortex-A55 that the boot loader runs on (MPIDR 0). Its core number is 0 for the kernel and for the GICv3, so Apple's
+interrupt controller driver finds the right redistributor without a change.
+
+The addresses of the devices are those of Linux's rk3588-base.dtsi (GPL-2.0+ or MIT, used under MIT). The same ones are in
+malum_platform.hpp, and tests/test_rk3588_boot.py compares the two.
+"""
+from __future__ import annotations
+
+import os
+import struct
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO / "core/kernel"))
+from appledt import DeviceTree  # noqa: E402
+from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
+
+UART2 = (0xFEB5_0000, 0x1000)
+GICD = (0xFE60_0000, 0x1_0000)
+GICR = (0xFE68_0000, 0x10_0000)  # eight cores, 128 KiB each
+GIC_ITS = (0xFE64_0000, 0x2_0000)
+ARM_IO = (0xF000_0000, 0x1000_0000)
+TIMER_HZ = 24_000_000
+A55_HZ = 1_800_000_000  # only what the kernel says; the core runs as the boot loader has set it
+
+VIRT_BASE = 0xFFFF_FE00_06F0_4000
+KERNEL_ENTRY_VA = 0xFFFF_FE00_09ED_0480
+PAGE = 0x4000
+# The kernel's memory starts at PHYS_BASE, and the kernel in it at the same distance as VIRT_BASE has to its own address.
+EL2_PA = 0x4008_0000
+PHYS_BASE = 0x42F0_4000
+TC_PA = PHYS_BASE
+KC_PA = 0x4300_4000
+DT_PA = 0x4820_0000
+BA_PA = 0x4828_0000
+RD_PA = 0x4840_0000
+MEM_SIZE = 0xAC00_0000  # to 0xeef04000. The RAM below 4 GiB ends at 0xf0000000, where the devices begin
+LOW_RAM_END = 0xF000_0000
+# Nodes of the virtual machine that an RK3588 has nothing for. Without a clock chip the kernel waits a minute for one and
+# starts in 1970.
+NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic", "iosurface-mapper",
+             "pl031-rtc")
+BOOT_ARGS = "debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw"
+PREBOOT_UUID = b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00"  # of the APFS volume group on Apple's RAM disk
+
+
+@dataclass(frozen=True)
+class Board:
+    name: str
+    ram: str  # e.g. LPDDR4X
+
+
+class LayoutError(ValueError):
+    pass
+
+
+def kernel_entry() -> int:
+    return KERNEL_ENTRY_VA - VIRT_BASE + PHYS_BASE
+
+
+def check_layout(ramdisk_bytes: int) -> None:
+    if PHYS_BASE + MEM_SIZE > LOW_RAM_END:
+        raise LayoutError(f"the kernel's memory ends at {PHYS_BASE + MEM_SIZE:#x}, after the RAM's end at {LOW_RAM_END:#x}")
+    if RD_PA + ramdisk_bytes > PHYS_BASE + MEM_SIZE:
+        raise LayoutError(f"the RAM disk ends at {RD_PA + ramdisk_bytes:#x}, after the kernel's memory")
+
+
+def _remove(dt: DeviceTree, path: str) -> None:
+    parent = path.rsplit("/", 1)[0]
+    if path in dt.children.get(parent, []):
+        dt.children[parent].remove(path)
+        dt.nodes.pop(path, None)
+        dt.children.pop(path, None)
+
+
+def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0) -> bytes:
+    dt = DeviceTree(stock)
+    dt.resolve_placeholders()
+    chosen = "/device-tree/chosen"
+    dt.set_u32("/device-tree", "clock-frequency", TIMER_HZ)
+    dt.set("/device-tree", "platform-name", b"vma2macos\x00")
+    dt.put_u64(chosen, "dram-base", PHYS_BASE)
+    dt.put_u64(chosen, "dram-size", MEM_SIZE)
+    dt.put(chosen, "dram-type", board.ram.encode() + b"\x00")
+    dt.put(chosen, "random-seed", os.urandom(256))
+    dt.put(chosen, "protected-data-access", bytes(4))
+    dt.put(chosen, "sepfw-load-at-boot", bytes(4))
+    # Neither a Secure Enclave nor iBoot's own partition. These have to be absent; 0 is not enough.
+    for node, name in (("defaults", "has-xart"), ("defaults", "force-sep-nonce"), ("filesystems-props", "isc_size")):
+        dt.nodes.get(f"/device-tree/{node}", {}).pop(name, None)
+    bank = 0x4000
+    dt.put(chosen, "nvram-proxy-data",
+           empty_bank(NVRAMBootSpec(format="chrp-v2", bank_size=bank, bank_count=1, common_end=0x2000)))
+    for name, value in (("nvram-bank-size", bank), ("nvram-bank-count", 1), ("nvram-current-bank", 0),
+                        ("nvram-total-size", bank)):
+        dt.put(chosen, name, struct.pack("<I", value))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, MEM_SIZE))
+    dt.put(f"{chosen}/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, trustcache_bytes))
+    if ramdisk_bytes:
+        dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", ramdisk_bytes))
+        dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, ramdisk_bytes))
+        dt.put(chosen, "apfs-preboot-uuid", PREBOOT_UUID)
+
+    product = "/device-tree/product"
+    dt.set(product, "product-name", board.name.encode() + b"\x00")
+    dt.set(product, "product-description", f"{board.name} running Project Malum".encode() + b"\x00")
+    dt.put(product, "product-soc-name", b"Rockchip RK3588\x00")
+
+    cpu = "/device-tree/cpus/cpu0"
+    for path in list(dt.children["/device-tree/cpus"]):
+        if path != cpu:
+            _remove(dt, path)
+    dt.set(cpu, "reg", struct.pack("<I", 0))
+    dt.set(cpu, "cpu-id", struct.pack("<I", 0))
+    dt.set(cpu, "state", b"running\x00")
+    for name, hz in (("timebase-frequency", TIMER_HZ), ("fixed-frequency", TIMER_HZ), ("clock-frequency", A55_HZ)):
+        dt.set(cpu, name, struct.pack("<Q", hz))
+
+    # The children of arm-io count from its start, which must not be 0.
+    io = "/device-tree/arm-io"
+    dt.set(io, "ranges", struct.pack("<QQQ", 0, *ARM_IO))
+    dt.set(f"{io}/uart0", "reg", struct.pack("<QQ", UART2[0] - ARM_IO[0], UART2[1]))
+    dt.set(f"{io}/gic", "reg", b"".join(struct.pack("<QQ", at - ARM_IO[0], size) for at, size in (GICD, GICR, GIC_ITS)))
+    for name in NOT_THERE:
+        _remove(dt, f"{io}/{name}")
+    _remove(dt, "/device-tree/port-virtual-1")
+    blob = dt.serialize()
+    if len(blob) > BA_PA - DT_PA:
+        raise LayoutError(f"the device tree has {len(blob)} bytes and would run into boot_args")
+    return blob
+
+
+def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:
+    """struct boot_args, revision 2, version 2 (xnu, pexpert/pexpert/arm64/boot.h), without a picture on the screen."""
+    line = " ".join(p for p in (BOOT_ARGS, extra.strip(), "rd=disk1s1 -s" if ramdisk_bytes else "") if p).encode()
+    if len(line) > 1023:
+        raise LayoutError(f"{len(line)} bytes of boot-args; there is room for 1023")
+    free = (RD_PA + ramdisk_bytes + 0x3F_FFFF) & ~0x3F_FFFF  # after everything that was loaded
+    args = bytearray(0x1000)
+    struct.pack_into("<HH", args, 0, 2, 2)
+    struct.pack_into("<QQQQ", args, 8, VIRT_BASE, PHYS_BASE, MEM_SIZE, free)
+    struct.pack_into("<QI", args, 0x60, VIRT_BASE + DT_PA - PHYS_BASE, device_tree_bytes)
+    args[0x6C:0x6C + len(line)] = line
+    struct.pack_into("<Q", args, 0x478, MEM_SIZE)
+    return bytes(args)
