@@ -3,6 +3,7 @@
 #include "g610_as.hpp"
 #include "g610_mcu.hpp"
 #include "g610_tables.hpp"
+#include "g610_stream.hpp"
 
 namespace malum::g610 {
 namespace {
@@ -64,6 +65,9 @@ bool Device::boot() noexcept {
                           (s.flags & 24) != 8);
     });
     if (!control || !tables.root()) return false;
+    if (!tables.map(queue_va, arena_pa + queue_offset, queue_count * queue_bytes, true, false, true) ||
+        !tables.map(suspend_va, arena_pa + suspend_offset, suspend_bytes, true, false, false))
+        return false;
     __asm__ volatile("dsb sy" ::: "memory");
     AddressSpaces spaces(regs, features, kpi_IODelay);
     if (!spaces.install(0, tables.root())) {
@@ -78,12 +82,8 @@ bool Device::boot() noexcept {
              f.status, static_cast<unsigned long long>(f.va));
         return false;
     }
-    if (!ping_mcu(regs, control, kpi_IODelay)) {
-        klog("[MALI] MCU ping timeout state=%x\n", regs.rd32(0x704));
-        return false;
-    }
     shared = control;
-    klog("[MALI] AS0 MCU iface=%x groups=%u stride=%x ping OK\n", control[0], control[4], control[5]);
+    klog("[MALI] AS0 MCU iface=%x groups=%u stride=%x\n", control[0], control[4], control[5]);
     return true;
 }
 

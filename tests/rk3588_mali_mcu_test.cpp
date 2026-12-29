@@ -17,9 +17,8 @@ alignas(16384) static uint32_t storage[region_bytes / 4];
 
 struct Model {
     uint32_t state{}, job_status{}, fault{};
-    unsigned starts{}, doorbells{};
-    bool ready{}, fatal{}, reply_ping{};
-    volatile uint32_t *global{}, *reply{};
+    unsigned starts{};
+    bool ready{}, fatal{};
     uint32_t rd32(unsigned off) const {
         if (off == 0x704) return state;
         if (off == 0x1000) return job_status;
@@ -35,10 +34,6 @@ struct Model {
             ++starts;
             state = fatal ? 3 : 1;
             if (ready) job_status |= global_irq;
-        } else if (off == 0x80000) {
-            CHECK(value == 1);
-            ++doorbells;
-            if (reply_ping && global && reply) reply[0] = (reply[0] & ~(1u << 8)) | (global[0] & (1u << 8));
         } else
             CHECK(off == 0x1008 && value == 0);
     }
@@ -114,14 +109,6 @@ int main(int argc, char **argv) {
     r = {};
     r.ready = true;
     CHECK(boot_mcu(r, p, delay) == Boot::Ready && r.job_status == 0);
-    if (argc == 1) {
-        r.global = p + (p[2] - shared_va) / 4;
-        r.reply = p + (p[3] - shared_va) / 4;
-        elapsed = 0;
-        CHECK(!ping_mcu(r, p, delay) && elapsed == 100000 && r.doorbells == 1);
-        r.reply_ping = true;
-        CHECK(ping_mcu(r, p, delay) && r.doorbells == 2 && r.global[1] == (1u << 8));
-    }
     p[1024 + 17] = shared_va + shared_bytes - 4;
     CHECK(!valid_control(p));
     p[5] = 0xfffffffc;

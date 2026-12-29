@@ -150,20 +150,4 @@ Boot boot_mcu(Region &r, const volatile uint32_t *shared, Delay delay_us) noexce
     return Boot::Timeout;
 }
 
-template <class Region, class Delay>
-bool ping_mcu(Region &r, volatile uint32_t *shared, Delay delay_us) noexcept {
-    if (!shared || !valid_control(shared)) return false;
-    auto *global = shared + (shared[2] - shared_va) / 4;
-    auto *reply = shared + (shared[3] - shared_va) / 4;
-    constexpr uint32_t ping = 1u << 8; // GLB_PING
-    global[1] = ping;
-    global[0] = (global[0] & ~ping) | (~reply[0] & ping);
-    r.wr32(0x80000, 1); // CSF_DOORBELL(0)
-    for (unsigned i = 0; i < 10000; ++i) {
-        if (!((global[0] ^ reply[0]) & ping)) return true;
-        delay_us(10);
-    }
-    return false;
-}
-
 } // namespace malum::g610

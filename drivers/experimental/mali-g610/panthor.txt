@@ -17,7 +17,7 @@ used here under the MIT license:
 - panthor_mmu.c:
   Copyright 2019 Linaro, Ltd, Rob Herring <robh@kernel.org>
   Copyright 2023 Collabora ltd.
-- panthor_fw.c, panthor_fw.h:
+- panthor_fw.c, panthor_fw.h, panthor_sched.c:
   Copyright 2023 Collabora ltd.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -13,6 +13,7 @@ sources = [
     "rtc_rk3588.cpp",
     "g610_interrupts.cpp",
     "g610_boot.cpp",
+    "g610_queue.cpp",
     "rk3588_gpu.cpp",
     "rk3588_entry.cpp",
     "orange_pi_5_entry.cpp",

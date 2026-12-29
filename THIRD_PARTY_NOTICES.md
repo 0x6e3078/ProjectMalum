@@ -129,6 +129,12 @@ Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
 - `g610_tables.hpp` uses memory attributes from `panthor_mmu.c` alongside Arm DDI 0487B.a D4.
 - `g610_mcu.hpp` follows `panthor_fw.c`, `panthor_fw.h` (Copyright 2023 Collabora ltd.) and
   `panthor_regs.h`.
+- `rk3588_mali_csf_proto.hpp` follows `panthor_fw.h` and `panthor_sched.c` (Copyright 2023
+  Collabora ltd.), Mesa 26.3.2 `v10.xml` (MIT), and retains parts of 0x6e3078's Project Malum
+  work (`5322ce30`, MIT).
+- `rk3588_mali_queue.hpp` follows `panthor_sched.c` and `panthor_mmu.c`.
+- `g610_stream.hpp` and `g610_queue.cpp` follow `panthor_sched.c`, `panthor_fw.c`,
+  `panthor_fw.h` and `panthor_regs.h`.
 
 The arch10.8 Mali CSF firmware (`mali_csffw.bin`) is not tracked in this repository.
 `drivers/experimental/mali-g610/g610_firmware.py` downloads it from `linux-firmware` under
