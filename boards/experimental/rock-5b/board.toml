@@ -1,0 +1,10 @@
+# The parts of Malum that make the Radxa ROCK 5B's kernel. docs/BOARDS.md explains the fields.
+name = "Radxa ROCK 5B"
+owner = "0x6e3078"
+drivers = ["experimental/rk3588"]
+boot = "u-boot"
+
+sources = [
+    "rk3588_entry.cpp",
+    "rock_5b_entry.cpp",
+]
