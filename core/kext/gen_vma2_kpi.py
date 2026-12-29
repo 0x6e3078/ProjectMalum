@@ -207,6 +207,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_ifnet_set_hdrlen", "_ifnet_set_hdrlen"),
     ("kpi_ifnet_set_baudrate", "_ifnet_set_baudrate"),
     ("kpi_ifnet_set_lladdr", "_ifnet_set_lladdr"),
+    ("kpi_ifnet_stat_increment", "_ifnet_stat_increment"),
     ("kpi_ifnet_stat_increment_out", "_ifnet_stat_increment_out"),
     ("kpi_ifnet_link_status_report", "_ifnet_link_status_report"),
     ("kpi_ether_demux", "_ether_demux"),

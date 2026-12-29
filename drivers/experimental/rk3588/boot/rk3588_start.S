@@ -22,6 +22,7 @@ entry:
     msr     daifset, #0xf
     adr     x1, stack_end
     mov     sp, x1
+    mov     x2, x0                  /* the device tree, as Linux's boot protocol has it */
     adr     x0, _start
     mrs     x1, sctlr_el2
     bl      loader_main             /* does not return */

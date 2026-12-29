@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  *
  * Copies what rk3588_pack.py has put behind this code to where it belongs (EL2 stub, trust cache, device tree, boot_args, kernel,
- * RAM disk), and enters the EL2 stub.
+ * RAM disk), keeps U-Boot's device tree for the drivers, and enters the EL2 stub.
  *
  * Runs with the MMU and caches off, so all memory is Device memory: no atomics and no unaligned access (-mstrict-align), and
  * copies through volatile pointers, so that the compiler makes no memcpy of them. No line of the data cache may be left over a
@@ -12,6 +12,8 @@
 #define MAX_COPIES 8u
 #define LINE_BYTES 64u
 #define SCTLR_M_C 0x5u /* MMU, data cache */
+#define FDT_MAGIC 0xd00dfeedu
+#define FDT_HEADER 40u
 
 struct copy {
     uint64_t src_offset; /* from the image start */
@@ -32,7 +34,7 @@ struct plan {
 
 struct plan loader_plan __attribute__((section(".data"), used));
 
-void loader_main(uintptr_t image_base, uint64_t sctlr) __attribute__((noreturn));
+void loader_main(uintptr_t image_base, uint64_t sctlr, uintptr_t fdt) __attribute__((noreturn));
 
 static void __attribute__((noreturn)) fail(const char *why) {
     uart_puts("[RK3588-LOADER] FAIL ");
@@ -71,7 +73,29 @@ static void copy_words(uint64_t src, uint64_t dst, uint64_t len) {
         d[i] = s[i];
 }
 
-void loader_main(uintptr_t image_base, uint64_t sctlr) {
+/* First of all copies, as U-Boot's may be where one of them goes. Without a good one no magic is left there. */
+static void keep_device_tree(uint64_t from) {
+    const volatile uint32_t *header = (const volatile uint32_t *)from;
+    uint64_t size = 0;
+    if (from && !(from & 7u) && __builtin_bswap32(header[0]) == FDT_MAGIC)
+        size = __builtin_bswap32(header[1]);
+    if (size < FDT_HEADER || size > FDT_MAX || overlaps(from, from + size, FDT_PA, FDT_PA + FDT_MAX)) {
+        invalidate_lines(FDT_PA, LINE_BYTES);
+        *(volatile uint64_t *)FDT_PA = 0;
+        uart_puts("[RK3588-LOADER] no usable device tree from U-Boot\n");
+        return;
+    }
+    const uint64_t bytes = (size + LINE_BYTES - 1u) & ~(uint64_t)(LINE_BYTES - 1u);
+    uart_puts("[RK3588-LOADER] U-Boot's device tree, ");
+    uart_hex(size);
+    uart_puts(" bytes -> ");
+    uart_hex(FDT_PA);
+    uart_puts("\n");
+    invalidate_lines(FDT_PA, bytes);
+    copy_words(from, FDT_PA, (size + 7u) & ~7ULL);
+}
+
+void loader_main(uintptr_t image_base, uint64_t sctlr, uintptr_t fdt) {
     const struct plan *p = &loader_plan;
     uart_puts("\n[RK3588-LOADER] at ");
     uart_hex(image_base);
@@ -94,6 +118,7 @@ void loader_main(uintptr_t image_base, uint64_t sctlr) {
         fail("load the image lower, for example at ${kernel_addr_r}");
     }
 
+    keep_device_tree(fdt);
     for (uint32_t i = 0; i < p->count; i++) {
         const struct copy *c = &p->copies[i];
         if (c->src_offset > p->image_bytes || c->len > p->image_bytes - c->src_offset ||

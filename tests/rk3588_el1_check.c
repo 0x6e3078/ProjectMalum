@@ -98,6 +98,11 @@ void check(uint64_t boot_args) {
     /* A register of Apple's own */
     is("another maker's register", READ("S3_7_C15_C0_0"), 0);
     __asm__ volatile("msr S3_7_C15_C0_0, xzr");
+    uart_puts("EL1: device tree ");
+    uart_hex(*(const volatile uint64_t *)FDT_PA);
+    uart_puts(" ");
+    uart_hex(*(const volatile uint64_t *)(FDT_PA + 0x1230u));
+    uart_puts("\n");
     uart_puts(g_wrong ? "EL1: FAILED\n" : "EL1: good\n");
     uint64_t off[4] = {0x84000008u};
     (void)call(off, 0);

@@ -516,6 +516,8 @@ malum::errno_t kpi_ifnet_set_addrlen(malum::ifnet_t interface, uint8_t addrlen);
 malum::errno_t kpi_ifnet_set_hdrlen(malum::ifnet_t interface, uint8_t hdrlen);
 malum::errno_t kpi_ifnet_set_baudrate(malum::ifnet_t interface, uint64_t baudrate);
 malum::errno_t kpi_ifnet_set_lladdr(malum::ifnet_t interface, const void *lladdr, size_t lladdr_len);
+malum::errno_t kpi_ifnet_stat_increment(malum::ifnet_t interface,
+                                        const malum::ifnet_stat_increment_param *counts);
 malum::errno_t kpi_ifnet_stat_increment_out(malum::ifnet_t interface, uint64_t packets_out,
                                             uint64_t bytes_out, uint64_t errors_out);
 malum::errno_t kpi_ifnet_link_status_report(malum::ifnet_t interface, const void *buffer, size_t buffer_len);

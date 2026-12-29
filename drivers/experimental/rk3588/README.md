@@ -1,16 +1,19 @@
 # RK3588
 
-What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core.
+What the boards with Rockchip's RK3588 share. So far it is enough for a kernel that prints to the serial console, on one core, and Ethernet on the Orange Pi 5.
 
 | File | What it does |
 |---|---|
 | `malum_platform.hpp` | Where the devices are |
+| `rk3588_entry.cpp`, `rk3588_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
 | `boot/rk3588_pack.py` | Makes the boot image, one file for U-Boot's `booti`. Each board has a small script that calls it |
 | `boot/rk3588_start.S`, `rk3588_loader.c` | The first code in the image: copies the parts to where they belong |
 | `boot/rk3588_el2.S`, `rk3588_el2.c` | The EL2 stub: answers what Apple's kernel asks of a hypervisor, and passes PSCI on to TF-A |
 | `boot/rk3588_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
 | `boot/rk3588_console.py` | Lets the kernel's console use the chip's 16550 instead of a PL011 (7 instructions) |
 | `boot/rk3588_timer_irq.py` | Lets the kernel take the timer as an IRQ |
+| `rk3588_gmac*.?pp`, `rk3588_eth*.?pp` | Ethernet: GMAC1 with a YT8531, as `en0`. The pins and the PHY's reset are the Orange Pi 5's |
+| `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
 different from Apple's virtual machine. TF-A keeps the GIC's security on, so the timer cannot be moved to Group 0 and comes as an IRQ and not
@@ -21,6 +24,9 @@ difference yet.
 Because of that security Group 0 is not the kernel's. The kernel still writes two of its registers at the start (`ICC_BPR0_EL1`, `ICC_IGRPEN0_EL1`). The
 Orange Pi 5 Plus's TF-A lets that pass, the Orange Pi 5's vendor TF-A v2.3 resets the board without a message. So the EL2 stub takes these accesses and ignores them.
 
+**U-Boot's device tree.** The loader copies it to `0x42000000`, between the EL2 stub and the kernel's memory, and the drivers read a board's own values there:
+the MAC address, the serial number and Ethernet's transmit delay. If U-Boot passes none, Ethernet stays off and says why.
+
 ## Where the details come from
 
 | What | From |
@@ -29,9 +35,12 @@ Orange Pi 5 Plus's TF-A lets that pass, the Orange Pi 5's vendor TF-A v2.3 reset
 | Registers of the UART | A 16550's, which are common knowledge; that they are 4 bytes apart is from the same `.dtsi` |
 | EL2, the GIC's registers, PSCI | Written from general knowledge of Arm's architecture and tried in QEMU and on the board. Arm describes them in DDI 0487, IHI 0069 and DEN0022, which were not opened for this |
 | Memory layout, what the kernel asks of the stub, the timer as an IRQ | Malum, and measurements on an Orange Pi 5 Plus |
+| Registers, descriptors, clocks, resets, pins and start order of GMAC1, and its power | Rockchip's RK3588 TRM Part 1 V1.0, with page numbers in the code and in [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md). An earlier version had them from Linux and U-Boot. This one was written again from the manual, without the earlier code |
+| Which pins GMAC1 uses, the PHY's reset and its timing | The Orange Pi 5's device tree, as U-Boot loads it |
+| RGMII, its delays and the PHY's status | [docs/clean-room/rk3588-gmac.md](../../../docs/clean-room/rk3588-gmac.md): the TRM, the YT8531's datasheet, and measurements on an Orange Pi 5 |
 
-No code, table or order of steps is from a GPL driver. The author, an AI model (Claude) working for the board's owner, has read GPL drivers for other parts of this chip,
-but for none of the files here.
+No code, table or order of steps is from a GPL driver. The author of the files other than Ethernet's, an AI model (Claude) working for the board's owner, has read GPL drivers for other parts of this chip,
+but for none of them.
 
 ## Not there yet
 

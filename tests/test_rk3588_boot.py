@@ -36,7 +36,7 @@ class Layout(unittest.TestCase):
         there = {name: int(value, 0) for name, value in re.findall(r"(k\w+) =\s+(0x[0-9A-F]+|\d+)U?L*u?;", text)}
         self.assertEqual((there["kUart2Base"], there["kGicdBase"], there["kGicrBase"], there["kGicItsBase"], there["kTimerHz"]),
                          (data.UART2[0], data.GICD[0], data.GICR[0], data.GIC_ITS[0], data.TIMER_HZ))
-        self.assertEqual(there["kGicdBytes"], data.GICD[1])
+        self.assertEqual((there["kGicdBytes"], there["kFirmwareFdtPhys"], there["kFirmwareFdtMaxBytes"]), (data.GICD[1], data.FDT_PA, data.FDT_MAX))
 
     def test_kernel_is_where_its_addresses_say(self) -> None:
         self.assertEqual(data.KC_PA - data.PHYS_BASE, timer.VIRT_BASE - data.VIRT_BASE)
@@ -152,7 +152,7 @@ class Image(unittest.TestCase):
         cls.el2 = pack.build_el2(pack.QEMU, cls.work, entry=data.KC_PA)
         elf, program = cls.work / "el1.elf", cls.work / "el1.bin"
         subprocess.run([GCC, *pack.CFLAGS, "-DUART_PL011", f"-DUART_BASE={pack.QEMU.uart:#x}ULL", f"-DBOOT_ARGS_PA={data.BA_PA:#x}",
-                        f"-DCOUNTERS={COUNTERS}", "-I", str(CHIP / "boot"), "-static", f"-Wl,--defsym=el2_pa={data.KC_PA:#x}",
+                        f"-DCOUNTERS={COUNTERS}", f"-DFDT_PA={data.FDT_PA:#x}ULL", "-I", str(CHIP / "boot"), "-static", f"-Wl,--defsym=el2_pa={data.KC_PA:#x}",
                         "-Wl,-T", str(CHIP / "boot/rk3588_el2.ld"),
                         str(ROOT / "tests/rk3588_el1_check.c"), "-o", str(elf)], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(program)], check=True)
@@ -199,6 +199,31 @@ class Image(unittest.TestCase):
                                   "mov x0, #0xf\nmsr S3_4_C12_C9_5, x0\nisb\nmov x0, #1\nmsr S3_0_C12_C12_7, x0")
         self.assertEqual(status, 0, log)
         self.assertIn("EL1: good", log)
+
+    @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
+    def test_device_tree_from_u_boot(self) -> None:
+        def number(register: str, value: int) -> str:
+            return "\n".join([f"mov {register}, #{value & 0xFFFF}"] + [f"movk {register}, #{value >> n & 0xFFFF}, lsl #{n}" for n in (16, 32, 48)])
+
+        def header(size: int, magic: int = 0xD00DFEED) -> int:
+            return int.from_bytes(struct.pack(">II", magic, size), "little")
+
+        last, old = 0x1122_3344_5566_7788, header(0x2000)  # the last word of a tree with 0x1234 bytes; what was there before
+        for name, at, first in (("whole", 0x4800_0000, header(0x1234)), ("too long", 0x4800_0000, header(data.FDT_MAX + 1)),
+                                ("too short", 0x4800_0000, header(39)), ("no magic", 0x4800_0000, header(0x1000, 0)),
+                                ("none", 0, 0), ("in the way", data.FDT_PA, header(0x1000))):
+            before = [number("x1", old), number("x2", data.FDT_PA), "str x1, [x2]", number("x0", at)]
+            if at:
+                before += [number("x1", first), "str x1, [x0]", number("x1", last), "mov x2, #0x1230", "str x1, [x0, x2]"]
+            with self.subTest(name):
+                status, log = self.run_at(pack.pack(self.loader, self.pieces), LOAD_AT + ALIGN, "\n".join(before))
+                self.assertEqual(status, 0, log)
+                self.assertIn("EL1: good", log)
+                if name == "whole":
+                    self.assertIn(f"EL1: device tree {first:#018x} {last:#018x}", log)
+                else:
+                    self.assertIn("[RK3588-LOADER] no usable device tree from U-Boot", log)
+                    self.assertIn(f"EL1: device tree {0:#018x} ", log)
 
     @unittest.skipUnless(QEMU, "needs qemu-system-aarch64")
     def test_loader_refuses_caches_that_are_on(self) -> None:

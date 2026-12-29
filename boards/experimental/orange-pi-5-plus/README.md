@@ -35,8 +35,8 @@ booti 0x2000000 - ${fdtcontroladdr}
 The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. After about a minute, in which the kernel looks for a clock chip, these lines are there:
 
 ```
-[MALUM-RK3588] Orange Pi 5 Plus: no drivers yet
 [MALUM-RK3588] interrupt controller: GICv3
+[MALUM-RK3588] Orange Pi 5 Plus: no drivers yet
 Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
 ```
 

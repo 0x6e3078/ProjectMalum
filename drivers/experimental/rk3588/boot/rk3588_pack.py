@@ -73,7 +73,8 @@ def _symbols(elf: Path) -> dict[str, int]:
 def build_loader(machine: Machine, work: Path) -> tuple[bytes, int, int]:
     """The loader, where its struct plan is in it, and how much memory it uses."""
     elf, binary = work / "loader.elf", work / "loader.bin"
-    _run("aarch64-linux-gnu-gcc", *CFLAGS, *machine.flags, f"-DUART_BASE={machine.uart:#x}ULL", "-fpie", "-fno-plt", "-static-pie",
+    _run("aarch64-linux-gnu-gcc", *CFLAGS, *machine.flags, f"-DUART_BASE={machine.uart:#x}ULL", f"-DFDT_PA={data.FDT_PA:#x}ULL",
+         f"-DFDT_MAX={data.FDT_MAX:#x}ULL", "-fpie", "-fno-plt", "-static-pie",
          "-Wl,--no-dynamic-linker", "-Wl,-z,text", "-Wl,--no-warn-rwx-segments", "-Wl,-T", HERE / "rk3588_loader.ld",
          HERE / "rk3588_start.S", HERE / "rk3588_loader.c", "-o", elf)
     if "R_AARCH64" in _run("aarch64-linux-gnu-readelf", "-rW", elf):
@@ -91,8 +92,8 @@ def build_el2(machine: Machine, work: Path, entry: int | None = None) -> bytes:
          f"-DBOOT_ARGS_PA={data.BA_PA:#x}", f"-Wl,--defsym=el2_pa={data.EL2_PA:#x}", "-static", "-Wl,-T", HERE / "rk3588_el2.ld",
          HERE / "rk3588_el2.S", HERE / "rk3588_el2.c", "-o", elf)
     _run("aarch64-linux-gnu-objcopy", "-O", "binary", elf, binary)
-    if _symbols(elf)["__bss_end"] > data.PHYS_BASE:
-        raise PackError("the EL2 stub runs into the kernel's memory")
+    if _symbols(elf)["__bss_end"] > data.FDT_PA:
+        raise PackError("the EL2 stub runs into the place of U-Boot's device tree")
     return binary.read_bytes()
 
 

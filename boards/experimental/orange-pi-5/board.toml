@@ -5,5 +5,10 @@ drivers = ["experimental/rk3588"]
 boot = "u-boot"
 
 sources = [
+    "kext_runtime.cpp",
+    "osmetaclass_lock.cpp",
+    "rk3588_eth_registry.cpp",
+    "rk3588_gmac.cpp",
+    "rk3588_entry.cpp",
     "orange_pi_5_entry.cpp",
 ]

@@ -34,6 +34,7 @@ KERNEL_ENTRY_VA = 0xFFFF_FE00_09ED_0480
 PAGE = 0x4000
 # The kernel's memory starts at PHYS_BASE, and the kernel in it at the same distance as VIRT_BASE has to its own address.
 EL2_PA = 0x4008_0000
+FDT_PA, FDT_MAX = 0x4200_0000, 0x10_0000  # U-Boot's device tree for our drivers, between the EL2 stub and the kernel's memory
 PHYS_BASE = 0x42F0_4000
 TC_PA = PHYS_BASE
 KC_PA = 0x4300_4000

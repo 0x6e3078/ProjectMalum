@@ -1,7 +1,7 @@
 # Orange Pi 5
 
-Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. There are no drivers yet. What this board shares with others
-that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
+Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. The only driver so far is the one for Ethernet. What this board
+shares with others that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
 |---|---|
@@ -21,7 +21,7 @@ python3 boards/experimental/orange-pi-5/boot/pack_orange_pi_5.py
 ```
 
 The image, `build/work/orange-pi-5/orange-pi-5.img`, has 78 MiB. Apple's kernel is in it, so don't
-give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that (not tried on this board).
+give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that. Apple's RAM disk has no `ifconfig` or `ping`.
 
 ## Start
 
@@ -39,8 +39,9 @@ booti 0x28000000 - 0x8300000
 The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. After about a minute, in which the kernel looks for a clock chip, these lines are there:
 
 ```
-[MALUM-RK3588] Orange Pi 5: no drivers yet
 [MALUM-RK3588] interrupt controller: GICv3
+[MALUM-RK3588] Orange Pi 5
+[RK3588-ETH] en0 is GMAC1, MAC ...
 Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
 ```
 

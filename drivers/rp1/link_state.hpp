@@ -4,6 +4,7 @@
  * twice; Broadcom BCM54213PE Auxiliary Status Summary (reg 0x19) bits [10:8] = HCD, as noted in
  * eth_rp1_macb.cpp and the bcm2712-rpi-5-b.dts ethernet-phy@1 binding. */
 
+#include "ethernet_link.hpp"
 #include <stdint.h>
 
 namespace malum::link {
@@ -85,26 +86,6 @@ constexpr Step step(const State &prev, int bmsr, int aux) noexcept {
     const State next{up, spd, fdx, false};
     const bool changed = (up != prev.up) || (spd != prev.speed_mbps) || (fdx != prev.full_duplex);
     return {next, changed, changed, !up, false};
-}
-
-/* IOKit IONetworkController IOLinkStatus bits: bit 0 = kIONetworkLinkValid (1),
- * bit 1 = kIONetworkLinkActive (2). */
-struct RegistryLinkProps {
-    uint64_t status;
-    uint64_t speed_bps;
-};
-
-constexpr RegistryLinkProps registry_link_props(bool up, uint32_t speed_mbps) noexcept {
-    if (!up) return {1ULL, 0ULL};
-    return {3ULL, static_cast<uint64_t>(speed_mbps) * 1000000ULL};
-}
-
-/* Poll quickly (200 ms) while link is negotiating after reset, then twice a second. */
-inline constexpr uint64_t kPollIntervalNegotiatingUs = 200000ULL;
-inline constexpr uint64_t kPollIntervalUpUs = 500000ULL;
-
-constexpr uint64_t poll_interval_us(bool up) noexcept {
-    return up ? kPollIntervalUpUs : kPollIntervalNegotiatingUs;
 }
 
 } // namespace malum::link

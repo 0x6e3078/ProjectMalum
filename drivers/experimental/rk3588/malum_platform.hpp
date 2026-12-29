@@ -13,6 +13,10 @@ inline constexpr uint64_t kGicrBase =
 inline constexpr uint64_t kGicItsBase = 0xFE640000ULL;
 inline constexpr uint64_t kTimerHz = 24000000ULL;
 
+/* Where the loader leaves U-Boot's device tree, outside the kernel's memory */
+inline constexpr uint64_t kFirmwareFdtPhys = 0x42000000ULL;
+inline constexpr uint64_t kFirmwareFdtMaxBytes = 0x100000u;
+
 inline constexpr uint64_t kGicdBytes = 0x10000u;
 inline constexpr uint32_t kGicdPidr2 = 0xFFE8u; /* bits 7:4: the GIC's version (Arm IHI 0069) */
 
