@@ -24,6 +24,9 @@ python3 boards/experimental/orange-pi-5-plus/boot/pack_orange_pi_5_plus.py
 The image, `build/work/orange-pi-5-plus/orange-pi-5-plus.img`, has 78 MiB. Apple's kernel is in it, so don't
 give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes into it as well, and the kernel starts a shell from that (tried in QEMU only).
 
+The loader reads the RAM from U-Boot's device tree and gives macOS one block: above 4 GiB if that is large enough, else below. On the 16 GB board that is
+11.9 GiB. Other sizes are not tried on this board.
+
 ## Start
 
 Put the image on a FAT partition that U-Boot can read, for example the first one of an SD card, and type at its prompt:

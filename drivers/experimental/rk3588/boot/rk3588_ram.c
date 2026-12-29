@@ -45,7 +45,6 @@ struct node_buf {
     uint32_t reg_count;
     uint32_t alloc_count;
     int has_reg;
-    int has_size;
     int disabled;
 };
 
@@ -107,7 +106,6 @@ static void reset_node_buf(struct node_buf *nb) {
     nb->reg_count = 0;
     nb->alloc_count = 0;
     nb->has_reg = 0;
-    nb->has_size = 0;
     nb->disabled = 0;
 }
 
@@ -203,12 +201,10 @@ static int parse_fdt(const uint8_t *fdt, uint64_t max_bytes, struct fdt_found *f
                 if (nb.has_reg) {
                     if (!commit_ranges(nb.reg, nb.reg_count, f->reserved, &f->reserved_count, MAX_RESERVED))
                         return RK3588_RAM_BAD_RESERVED;
-                } else if (nb.has_size && nb.alloc_count) {
-                    /* With size alone the OS chooses a location later. */
-                    if (!commit_ranges(nb.alloc_ranges, nb.alloc_count, f->reserved, &f->reserved_count,
-                                       MAX_RESERVED))
-                        return RK3588_RAM_BAD_RESERVED;
                 }
+                /* Without `reg` nothing is there yet: an OS that wants such a pool places it later, and
+                 * `alloc-ranges` only says where it may. The Orange Pi 5 Plus has one for its HDMI input
+                 * that may go anywhere below 4 GiB. */
             }
             if (--depth < 2u) top = OTHER;
         } else if (token == FDT_PROP) {
@@ -252,7 +248,6 @@ static int parse_fdt(const uint8_t *fdt, uint64_t max_bytes, struct fdt_found *f
                         return top == RESERVED ? RK3588_RAM_BAD_RESERVED : RK3588_RAM_BAD_FDT;
                 } else if (top == RESERVED && named(key, strings_end, "size", 0)) {
                     if (len != 8u) return RK3588_RAM_BAD_RESERVED;
-                    nb.has_size = 1;
                 } else if (top == RESERVED && named(key, strings_end, "alloc-ranges", 0)) {
                     if (!parse_tuples(v, len, nb.alloc_ranges, &nb.alloc_count, MAX_NODE_RANGES) ||
                         !nb.alloc_count)

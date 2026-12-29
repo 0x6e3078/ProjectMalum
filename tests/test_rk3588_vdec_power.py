@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rk3588_iommu.hpp and rk3588_vdec_power.hpp with the test that their writer delivered (docs/clean-room/rk3588-video-decoder)."""
 
 import shutil

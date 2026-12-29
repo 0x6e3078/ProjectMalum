@@ -21,7 +21,7 @@ inline constexpr const char *kDriveClass = "MalumNVMe";
 inline constexpr const char *kProduct = "NVMe drive"; /* for a drive without a name */
 inline constexpr const char *kInfo = "RK3588 PCIe NVMe, read-only";
 inline constexpr const char *kHmbBootArg = "malum_nvme_hmb_mb";
-inline constexpr uint64_t kMaxDramPhys = platform::kLowRamEnd;
+inline constexpr uint64_t kMaxDramPhys = platform::kRamEnd;
 inline constexpr bool kReadOnly = true;
 inline void busy() noexcept {}
 } // namespace chip

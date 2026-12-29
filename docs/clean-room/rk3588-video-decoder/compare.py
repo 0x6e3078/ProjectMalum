@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Compares the two headers with the drivers that their writer must not have used: compare.py [DIRECTORY FOR DOWNLOADS]
 
 For each pair the longest run of the same symbols, the longest run when all names and all numbers count as equal

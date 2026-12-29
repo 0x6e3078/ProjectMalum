@@ -8,6 +8,7 @@ DeviceTree + boot_args patching without stray writes, and verifies Orange Pi 5 P
 from __future__ import annotations
 
 import random
+import re
 import runpy
 import shutil
 import struct
@@ -381,12 +382,12 @@ class Rk3588RamTests(unittest.TestCase):
         fdt2 = fdt_tree(banks, reserved=[(0x1_0000_0000, 0x1_00F0_4000)])
         row2 = self.select_one(fdt2)
         self.assertEqual(row2[:4], [OK, 1, 0x1_00F0_4000, 0x3_FC00_0000 - 0x1_00F0_4000])
-        # alloc-ranges dynamic reservation clamps the high window conservatively.
+        # A pool that an OS may place in a range later takes nothing of it now.
         dyn = (b"dyn@0", [(b"size", struct.pack(">Q", 0x10_0000)),
                           (b"alloc-ranges", cells((0x3_0000_0000, 0x3_1000_0000)))], [])
         fdt3 = fdt_tree(banks, extra_rsv_children=[dyn])
         row3 = self.select_one(fdt3)
-        self.assertEqual(row3[:4], [OK, 1, 0x1_00F0_4000, 0x3_0000_0000 - 0x1_00F0_4000])
+        self.assertEqual(row3[:4], [OK, 1, 0x1_00F0_4000, 0x3_FC00_0000 - 0x1_00F0_4000])
         # Disabled dynamic reservation is ignored.
         dyn_off = (b"dyn-off@0", [(b"size", struct.pack(">Q", 0x10_0000)), (b"status", b"disabled\0")], [])
         row4 = self.select_one(fdt_tree(banks, extra_rsv_children=[dyn_off]))
@@ -409,6 +410,16 @@ class Rk3588RamTests(unittest.TestCase):
         # Both high and low banks unusable -> TOO_LITTLE.
         self.assertEqual(self.select_one(fdt_tree([(0x0020_0000, 0x8000_0000), (0x1_0000_0000, 0x1_2000_0000)]))[0],
                          TOO_LITTLE)
+
+    def test_orange_pi_5_plus_16gb(self) -> None:
+        # What U-Boot 2026.10 gives macOS on the board: `fdt print /memory` and `/reserved-memory`
+        banks = [(0x0020_0000, 0xF000_0000), (0x1_0000_0000, 0x3_FC00_0000), (0x3_FC50_0000, 0x3_FFF0_0000),
+                 (0x4_F000_0000, 0x5_0000_0000)]
+        hdmi_input = (b"hdmi-receiver-cma", [(b"alloc-ranges", struct.pack(">QQ", 0, 0xFFFF_FFFF)),
+                                             (b"size", struct.pack(">Q", 0x0A00_0000)), (b"status", b"okay\0")], [])
+        tree = fdt_tree(banks, reserved=[(0x10_F000, 0x10_F100)], memreserve=[(0x8D_60E0, 0x90_8000)],
+                        extra_rsv_children=[hdmi_input])
+        self.assertEqual(self.select_one(tree)[:4], [OK, 1, 0x1_00F0_4000, 0x3_FC00_0000 - 0x1_00F0_4000])
 
     def test_unplaced_pool(self) -> None:
         banks = [(0x0020_0000, 0xF000_0000)]
@@ -545,9 +556,16 @@ class Rk3588RamTests(unittest.TestCase):
         self.assertEqual(out2[:3], [BAD_PACKED_LAYOUT, 0, 0])
         self.assertEqual(patched_dt2, bytes(dt_bad))
 
-    def test_orange_pi_5_plus_unchanged(self) -> None:
-        self.assertFalse(self.plus.dynamic_ram)
-        self.assertTrue(self.opi5.dynamic_ram)
+    def test_a_drive_reaches_all_ram_that_the_loader_may_choose(self) -> None:
+        platform = (ROOT / "drivers/experimental/rk3588/malum_platform.hpp").read_text()
+        loader = (ROOT / "drivers/experimental/rk3588/boot/rk3588_ram.c").read_text()
+        ends = [re.search(pattern, text) for pattern, text in ((r"kRamEnd = (\d+)ULL << 30;", platform), (r"MAX_BANK_END \((\d+)ULL << 30\)", loader))]
+        self.assertTrue(all(ends))
+        self.assertEqual(*(int(end[1]) for end in ends if end))
+        self.assertIn("kMaxDramPhys = platform::kRamEnd;", (ROOT / "drivers/experimental/rk3588/nvme_rk3588.cpp").read_text())
+
+    def test_boards_and_their_packed_tree(self) -> None:
+        self.assertTrue(self.plus.dynamic_ram and self.opi5.dynamic_ram)
         self.assertEqual((self.plus.soc, self.opi5.soc), ("RK3588", "RK3588S"))
         dt_plus = DeviceTree(data.device_tree(synthetic_apple_dt(), self.plus, 32))
         self.assertEqual(struct.unpack("<QQ", dt_plus.get("/device-tree/memory", "reg")),

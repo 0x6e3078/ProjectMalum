@@ -15,6 +15,7 @@ inline constexpr uint64_t kGicrBase =
 inline constexpr uint64_t kGicItsBase = 0xFE640000ULL;
 inline constexpr uint64_t kTimerHz = 24000000ULL;
 inline constexpr uint64_t kLowRamEnd = 0xF0000000ULL; /* the devices begin here; more RAM comes after 4 GiB */
+inline constexpr uint64_t kRamEnd = 36ULL << 30; /* no board's RAM ends later: MAX_BANK_END in rk3588_ram.c */
 
 /* The PCIe controller with four lanes, "pcie3x4": its registers, which begin with the configuration space of its own port, and
  * where it passes accesses on to devices */
