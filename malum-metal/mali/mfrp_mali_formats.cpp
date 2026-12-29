@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "mfrp_mali_internal.h"
+#include "util/format/u_formats.h"
 #include "util/half_float.h"
 
 namespace {
@@ -473,6 +474,48 @@ uint32_t mali_3d_pack_v3d_blend_chan(uint8_t mode, uint8_t src_f, uint8_t dst_f,
         inv_c = false;
     }
     return mali_pack_blend_fn(a, neg_a, b, neg_b, c, inv_c);
+}
+
+bool mali_3d_blend_can_ff(enum mf_format fmt, uint8_t mode, uint8_t src_f, uint8_t dst_f, bool is_alpha) {
+    /* Valhall fixed-function blend (A + B*C) supports ADD/SUB/REV_SUB only; MIN(3)/MAX(4) need shader blend.
+     * Matches Mesa pan_blend.c can_fixed_function_equation() (MIT). */
+    if (mode > 2u) return false;
+    if (src_f == 14u || dst_f == 14u) return false; /* SRC_ALPHA_SATURATE */
+    const Mali3dRtFmtInfo fi = mali_3d_rt_fmt_info(fmt);
+    if (!fi.supported || fi.is_raw) return false;
+    if (fi.is_float) {
+        if (mode == 0u && src_f == 0u && (dst_f == 3u || dst_f == 8u)) return true;
+        auto ok_f = [](uint8_t f) { return f == 0u || f == 1u || f == 6u || f == 7u; };
+        return ok_f(src_f) && ok_f(dst_f);
+    }
+    /* Multi-channel CONST_COLOR (10/11) needs full RGBA blend_color in shader; CONST_ALPHA (12/13) is scalar. */
+    if (src_f == 10u || src_f == 11u || dst_f == 10u || dst_f == 11u) return false;
+    if (src_f == 0u || src_f == 1u || dst_f == 0u || dst_f == 1u) return true;
+    if (src_f == dst_f) return true;
+    if (mode == 0u && ((src_f == 4u && dst_f == 2u) || (is_alpha && src_f == 8u && dst_f == 6u))) return true;
+    if (bf_base(src_f) == bf_base(dst_f) && bf_is_inv(src_f) != bf_is_inv(dst_f)) return true;
+    return false;
+}
+
+uint32_t mali_3d_mf_to_pipe_format(enum mf_format fmt) {
+    switch (fmt) {
+    case MF_FORMAT_BGRA8_UNORM: return PIPE_FORMAT_B8G8R8A8_UNORM;
+    case MF_FORMAT_BGRA8_SRGB: return PIPE_FORMAT_B8G8R8A8_SRGB;
+    case MF_FORMAT_RGBA8_UNORM: return PIPE_FORMAT_R8G8B8A8_UNORM;
+    case MF_FORMAT_RGBA8_SRGB: return PIPE_FORMAT_R8G8B8A8_SRGB;
+    case MF_FORMAT_R8_UNORM: return PIPE_FORMAT_R8_UNORM;
+    case MF_FORMAT_RG8_UNORM: return PIPE_FORMAT_R8G8_UNORM;
+    case MF_FORMAT_RGB10A2_UNORM: return PIPE_FORMAT_R10G10B10A2_UNORM;
+    case MF_FORMAT_BGR10A2_UNORM: return PIPE_FORMAT_B10G10R10A2_UNORM;
+    case MF_FORMAT_R16F: return PIPE_FORMAT_R16_FLOAT;
+    case MF_FORMAT_RG16F: return PIPE_FORMAT_R16G16_FLOAT;
+    case MF_FORMAT_RGBA16F: return PIPE_FORMAT_R16G16B16A16_FLOAT;
+    case MF_FORMAT_R11G11B10F: return PIPE_FORMAT_R11G11B10_FLOAT;
+    case MF_FORMAT_R32F: return PIPE_FORMAT_R32_FLOAT;
+    case MF_FORMAT_RG32F: return PIPE_FORMAT_R32G32_FLOAT;
+    case MF_FORMAT_RGBA32F: return PIPE_FORMAT_R32G32B32A32_FLOAT;
+    default: return PIPE_FORMAT_R8G8B8A8_UNORM;
+    }
 }
 
 bool mali_3d_blend_reads_dest(const struct mf_draw_rt *rt) {

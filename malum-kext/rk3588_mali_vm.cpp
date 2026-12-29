@@ -43,12 +43,12 @@ struct BoCreateResult {
 
 namespace {
 
-inline constexpr uint32_t kMaxBos = 1024u;
-inline constexpr uint64_t kMaxTotalBoBytes = 1024ULL * 1024ULL * 1024ULL;
+inline constexpr uint32_t kMaxBos = 8192u;
+inline constexpr uint64_t kMaxTotalBoBytes = 2048ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kGpuFbVa = 0x20000000ULL;
 inline constexpr uint32_t kGpuFbMaxBytes = 16u * 1024u * 1024u;
 inline constexpr uint64_t kUserVaBase = 0x40000000ULL;
-inline constexpr uint64_t kUserVaLimit = 0x80000000ULL; /* 1 GiB userspace VA arena */
+inline constexpr uint64_t kUserVaLimit = 0xFC000000ULL; /* ~3 GiB userspace VA arena (< 4 GiB for 32-bit mf_bo.offset) */
 inline constexpr uint64_t kUserVaGuard = kHostPageSize; /* 16 KiB unmapped guard gap between BOs */
 inline constexpr uint32_t kIOMapWriteThruCache = 0x00000200u;
 
@@ -315,6 +315,12 @@ IOReturn create_bo(uint64_t req_size, uint32_t flags, uintptr_t owner, BoCreateR
 
     if (g_vm_lock) kpi_IOLockUnlock(g_vm_lock);
     if (rc != kIOReturnSuccess) {
+        static uint32_t s_fail_logs = 0u;
+        if (++s_fail_logs <= 16u) {
+            klog("[RK3588-MALI] create_bo failed: sz=%llu slot=%d h=%u va=0x%llx total=%lluMiB\n",
+                 static_cast<unsigned long long>(aligned), slot, handle, static_cast<unsigned long long>(gpu_va),
+                 static_cast<unsigned long long>(g_total_bytes >> 20));
+        }
         kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(bmd));
     }
@@ -570,7 +576,11 @@ IOReturn submit_csf(uintptr_t owner, const MalumMaliCsfSubmit &req, uint64_t &ou
 
     for (uint32_t i = 0u; i < req.bo_count; ++i) {
         if (pinned[i].do_pre) {
-            cpu_cache_clean_range(pinned[i].kvaddr, pinned[i].size);
+            if (pinned[i].do_post) {
+                cpu_cache_clean_inv(pinned[i].kvaddr, pinned[i].size);
+            } else {
+                cpu_cache_clean_range(pinned[i].kvaddr, pinned[i].size);
+            }
         }
     }
 

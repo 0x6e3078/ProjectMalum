@@ -163,7 +163,8 @@ inline constexpr uint32_t kGpuIrqMcuStatusChanged = 1u << 19;
 
 inline constexpr uint32_t kGpuCmdSoftReset = 1u | (1u << 8);
 inline constexpr uint32_t kGpuCmdHardReset = 1u | (2u << 8);
-inline constexpr uint32_t kGpuCmdCleanInvCaches = 0x3304u; /* L2 + LSC clean & invalidate (Panthor MIT) */
+inline constexpr uint32_t kGpuCmdCleanInvCaches =
+    0x23304u; /* L2=CLEAN_INV(3), LSC=CLEAN_INV(3), OTHER=INV(2) (Panthor MIT) */
 inline constexpr uint32_t kGpuCoherencyNone = 31u;
 
 /* Mali-G610 identity constants (panthor_gpu.c: GPU_MODEL(g610, 10, 7)). */

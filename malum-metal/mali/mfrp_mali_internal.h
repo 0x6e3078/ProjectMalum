@@ -48,10 +48,11 @@ typedef struct {
     uint32_t pad;
 } Mali3dVsPush;
 
-/* Fragment Shader FAU push constants (16 B = 4 u32s = 2 FAU slots). */
+/* Fragment Shader FAU push constants (32 B = 8 u32s = 4 FAU slots). */
 typedef struct {
-    uint64_t table_va; /* 96 x Mali3dBinding */
-    uint64_t pad;
+    uint64_t table_va;   /* 96 x Mali3dBinding */
+    uint64_t pad;        /* preload: row_stride in low 32 bits */
+    float blend_color[4];
 } Mali3dFsPush;
 
 typedef struct {
@@ -131,7 +132,9 @@ void mali_3d_pack_clear_color(enum mf_format fmt, const double clear[4], uint32_
 uint8_t mali_3d_v3d_stencil(uint8_t op);
 uint32_t mali_3d_v3d_prim(uint8_t prim);
 uint32_t mali_3d_pack_v3d_blend_chan(uint8_t mode, uint8_t src_f, uint8_t dst_f, bool is_alpha);
+bool mali_3d_blend_can_ff(enum mf_format fmt, uint8_t mode, uint8_t src_f, uint8_t dst_f, bool is_alpha);
 bool mali_3d_blend_reads_dest(const struct mf_draw_rt *rt);
+uint32_t mali_3d_mf_to_pipe_format(enum mf_format fmt);
 
 /* Shared Mali BO helpers (exposed from mfcs_mali.cpp). */
 uint32_t mf_mali_get_conn(void);
@@ -163,7 +166,8 @@ typedef struct {
 
 bool mf_mali_render_compile_host(struct nir_shader *vs, struct nir_shader *fs, uint32_t nattrs,
                                  const uint8_t *attr_loc, const uint8_t *attr_type, const uint8_t *attr_comps,
-                                 const enum mf_format *rt_fmt, uint32_t nrt, Mali3dCompileResult *res, FILE *log);
+                                 const enum mf_format *rt_fmt, uint32_t nrt, const struct mf_fs_ms *ms,
+                                 Mali3dCompileResult *res, FILE *log);
 
 #ifdef __cplusplus
 }

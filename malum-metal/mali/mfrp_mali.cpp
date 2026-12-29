@@ -434,8 +434,24 @@ bool execute_mali_job(MaliJobRec *rec) {
     uint32_t emitted_draws = 0u;
     bool ok = true;
 
+    uint64_t sr_valid = 0ULL;
+    uint32_t sr_val[64] = {};
+    auto emit32 = [&](uint8_t reg, uint32_t val) {
+        if ((sr_valid & (1ULL << reg)) && sr_val[reg] == val) return;
+        batch.req.cmds[batch.req.cmd_count++] = mali_cs_move32(reg, val);
+        sr_val[reg] = val; sr_valid |= (1ULL << reg);
+    };
+    auto emit48 = [&](uint8_t reg, uint64_t val) {
+        const uint32_t lo = static_cast<uint32_t>(val), hi = static_cast<uint32_t>((val >> 32) & 0xFFFFULL);
+        const uint64_t mask = (3ULL << reg);
+        if ((sr_valid & mask) == mask && sr_val[reg] == lo && sr_val[reg + 1u] == hi) return;
+        batch.req.cmds[batch.req.cmd_count++] = mali_cs_move48(reg, val);
+        sr_val[reg] = lo; sr_val[reg + 1u] = hi; sr_valid |= mask;
+    };
+
     auto start_batch_preamble = [&]() -> bool {
         if (batch.req.cmd_count != 0u) return true;
+        sr_valid = 0ULL;
         if (!batch_add_bo(&batch, g_rp.desc_bo.handle, true, false) ||
             !batch_add_bo(&batch, g_rp.heap_bo.handle, true, false) ||
             !batch_add_bo(&batch, g_rp.geom_bo.handle, false, true) ||
@@ -446,11 +462,11 @@ bool execute_mali_job(MaliJobRec *rec) {
         uint32_t &n = batch.req.cmd_count;
         batch.req.cmds[n++] = mali_cs_req_resource(0xFu);
         batch.req.cmds[n++] = mali_cs_set_sb_entry(0u, 0u);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_SRT_0, 0ULL);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_SRT_2, 0ULL);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_TSD_0, tsd_va);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_TILER_CTX, tiler_ctx_va);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_OQ, 0ULL);
+        emit48(MALI_IDVS_SR_SRT_0, 0ULL);
+        emit48(MALI_IDVS_SR_SRT_2, 0ULL);
+        emit48(MALI_IDVS_SR_TSD_0, tsd_va);
+        emit48(MALI_IDVS_SR_TILER_CTX, tiler_ctx_va);
+        emit48(MALI_IDVS_SR_OQ, 0ULL);
         return true;
     };
 
@@ -472,33 +488,26 @@ bool execute_mali_job(MaliJobRec *rec) {
         }
 
         /* Pin shader BOs + draw bindings/vattrs/IB in this batch's BO list. */
-        bool bos_ok = batch_add_bo(&batch, prog->vs_bo.handle, false, false) &&
-                      batch_add_bo(&batch, prog->fs_bo.handle, false, false);
-        if (dr->indexed) bos_ok = bos_ok && batch_add_bo(&batch, dr->index_handle, false, false);
-        for (uint32_t i = 0; i < dr->binding_count && bos_ok; ++i)
-            bos_ok = batch_add_bo(&batch, dr->binding_handles[i], dr->binding_write[i], false);
-        for (uint32_t i = 0; i < dr->nattrs && bos_ok; ++i)
-            bos_ok = batch_add_bo(&batch, dr->vattr_handles[i], false, false);
-        if (!bos_ok) {
-            /* Single draw exceeded 32 BOs — flush current batch and retry on a fresh batch. */
+        auto pin_draw_bos = [&]() -> bool {
+            bool r = batch_add_bo(&batch, prog->vs_bo.handle, false, false) &&
+                     batch_add_bo(&batch, prog->fs_bo.handle, false, false) &&
+                     (!dr->indexed || batch_add_bo(&batch, dr->index_handle, false, false));
+            for (uint32_t i = 0; i < dr->binding_count && r; ++i)
+                r = batch_add_bo(&batch, dr->binding_handles[i], dr->binding_write[i], false);
+            for (uint32_t i = 0; i < dr->nattrs && r; ++i)
+                r = batch_add_bo(&batch, dr->vattr_handles[i], false, false);
+            return r;
+        };
+        if (!pin_draw_bos()) {
+            /* Current batch exceeded 32 BOs — flush and retry on a fresh batch. */
+            bool retry_ok = false;
             if (batch.req.cmd_count > 7u) {
                 batch.req.cmds[batch.req.cmd_count++] = mali_cs_wait(1u << 0);
-                if (!batch_flush(conn, &batch, &pass_elapsed_us) || !start_batch_preamble()) {
-                    ok = false;
-                    break;
-                }
-                bos_ok = batch_add_bo(&batch, prog->vs_bo.handle, false, false) &&
-                         batch_add_bo(&batch, prog->fs_bo.handle, false, false);
-                if (dr->indexed) bos_ok = bos_ok && batch_add_bo(&batch, dr->index_handle, false, false);
-                for (uint32_t i = 0; i < dr->binding_count && bos_ok; ++i)
-                    bos_ok = batch_add_bo(&batch, dr->binding_handles[i], dr->binding_write[i], false);
-                for (uint32_t i = 0; i < dr->nattrs && bos_ok; ++i)
-                    bos_ok = batch_add_bo(&batch, dr->vattr_handles[i], false, false);
+                retry_ok = batch_flush(conn, &batch, &pass_elapsed_us) && start_batch_preamble() && pin_draw_bos();
             }
-            if (!bos_ok) {
+            if (!retry_ok) {
                 mfws_log("[mfrp-mali] single draw exceeds %u BOs", MALUM_MALI_MAX_SUBMIT_BOS);
-                ok = false;
-                break;
+                ok = false; break;
             }
         }
 
@@ -571,12 +580,9 @@ bool execute_mali_job(MaliJobRec *rec) {
 
         /* Fill FS FAU push constants + compiler FAU constants. */
         Mali3dFsPush fpush{};
-        if (dr->is_preload) {
-            fpush.table_va = dr->preload_base_va;
-            fpush.pad = static_cast<uint64_t>(dr->preload_stride);
-        } else {
-            fpush.table_va = tbl_va;
-        }
+        if (dr->is_preload) { fpush.table_va = dr->preload_base_va; fpush.pad = static_cast<uint64_t>(dr->preload_stride); }
+        else { fpush.table_va = tbl_va; }
+        if (dr->has_blend_color) memcpy(fpush.blend_color, dr->blend_color, sizeof(fpush.blend_color));
         memcpy(fs_fau_cpu, &fpush, sizeof(fpush));
         auto *fs_fau_u32 = static_cast<uint32_t *>(fs_fau_cpu);
         for (uint32_t w = sizeof(Mali3dFsPush) / 4u; w < prog->fs_fau_words; ++w) {
@@ -669,37 +675,36 @@ bool execute_mali_job(MaliJobRec *rec) {
         const uint32_t idx_off = dr->indexed ? dr->first_vertex : 0u;
         const float psize = (dr->point_size > 0.0f) ? dr->point_size : 1.0f;
 
-        uint32_t &n = batch.req.cmd_count;
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_FAU_0, static_cast<uint32_t>(vs_fau_ptr));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_FAU_0 + 1u, static_cast<uint32_t>(vs_fau_ptr >> 32));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_FAU_2, static_cast<uint32_t>(fs_fau_ptr));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_FAU_2 + 1u, static_cast<uint32_t>(fs_fau_ptr >> 32));
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_SPD_0, spd_pos_va);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_SPD_1, spd_var_va);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_SPD_2, spd_fs_va);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_GLOBAL_ATTR_OFF, 0u);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_INDEX_COUNT, dr->vertex_count);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_INSTANCE_COUNT, inst_cnt);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_INDEX_OFFSET, idx_off);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_VERTEX_OFFSET, vtx_off);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_INSTANCE_OFFSET, 0u);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_DCD2, dcd2);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_INDEX_BUFFER_SIZE, dr->indexed ? dr->index_size : 0u);
         const uint64_t sc_box = mali_pack_scissor(static_cast<uint16_t>(sx0), static_cast<uint16_t>(sy0),
                                                   static_cast<uint16_t>(sx1 - 1u), static_cast<uint16_t>(sy1 - 1u));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_SCISSOR_BOX, static_cast<uint32_t>(sc_box));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_SCISSOR_BOX + 1u, static_cast<uint32_t>(sc_box >> 32));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_LOW_DEPTH_CLAMP, mali_f32_bits(zmin < zmax ? zmin : zmax));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_HIGH_DEPTH_CLAMP, mali_f32_bits(zmin < zmax ? zmax : zmin));
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_VARY_SIZE, prog->vary_size);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_BLEND_DESC, blend_va | static_cast<uint64_t>(rt_count));
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_ZSD, zsd_va);
-        batch.req.cmds[n++] = mali_cs_move48(MALI_IDVS_SR_INDEX_BUFFER, dr->indexed ? dr->index_va : 0ULL);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_TILER_FLAGS, tflags);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_DCD0, dcd0);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_DCD1, dcd1);
-        batch.req.cmds[n++] = mali_cs_move32(MALI_IDVS_SR_PRIMITIVE_SIZE, mali_f32_bits(psize));
-        batch.req.cmds[n++] = mali_cs_run_idvs(0u, true, true);
+        emit32(MALI_IDVS_SR_FAU_0, static_cast<uint32_t>(vs_fau_ptr));
+        emit32(MALI_IDVS_SR_FAU_0 + 1u, static_cast<uint32_t>(vs_fau_ptr >> 32));
+        emit32(MALI_IDVS_SR_FAU_2, static_cast<uint32_t>(fs_fau_ptr));
+        emit32(MALI_IDVS_SR_FAU_2 + 1u, static_cast<uint32_t>(fs_fau_ptr >> 32));
+        emit48(MALI_IDVS_SR_SPD_0, spd_pos_va);
+        emit48(MALI_IDVS_SR_SPD_1, spd_var_va);
+        emit48(MALI_IDVS_SR_SPD_2, spd_fs_va);
+        emit32(MALI_IDVS_SR_GLOBAL_ATTR_OFF, 0u);
+        emit32(MALI_IDVS_SR_INDEX_COUNT, dr->vertex_count);
+        emit32(MALI_IDVS_SR_INSTANCE_COUNT, inst_cnt);
+        emit32(MALI_IDVS_SR_INDEX_OFFSET, idx_off);
+        emit32(MALI_IDVS_SR_VERTEX_OFFSET, vtx_off);
+        emit32(MALI_IDVS_SR_INSTANCE_OFFSET, 0u);
+        emit32(MALI_IDVS_SR_DCD2, dcd2);
+        emit32(MALI_IDVS_SR_INDEX_BUFFER_SIZE, dr->indexed ? dr->index_size : 0u);
+        emit32(MALI_IDVS_SR_SCISSOR_BOX, static_cast<uint32_t>(sc_box));
+        emit32(MALI_IDVS_SR_SCISSOR_BOX + 1u, static_cast<uint32_t>(sc_box >> 32));
+        emit32(MALI_IDVS_SR_LOW_DEPTH_CLAMP, mali_f32_bits(zmin < zmax ? zmin : zmax));
+        emit32(MALI_IDVS_SR_HIGH_DEPTH_CLAMP, mali_f32_bits(zmin < zmax ? zmax : zmin));
+        emit32(MALI_IDVS_SR_VARY_SIZE, prog->vary_size);
+        emit48(MALI_IDVS_SR_BLEND_DESC, blend_va | static_cast<uint64_t>(rt_count));
+        emit48(MALI_IDVS_SR_ZSD, zsd_va);
+        emit48(MALI_IDVS_SR_INDEX_BUFFER, dr->indexed ? dr->index_va : 0ULL);
+        emit32(MALI_IDVS_SR_TILER_FLAGS, tflags);
+        emit32(MALI_IDVS_SR_DCD0, dcd0);
+        emit32(MALI_IDVS_SR_DCD1, dcd1);
+        emit32(MALI_IDVS_SR_PRIMITIVE_SIZE, mali_f32_bits(psize));
+        batch.req.cmds[batch.req.cmd_count++] = mali_cs_run_idvs(0u, true, true);
         ++emitted_draws;
     }
 
@@ -718,12 +723,11 @@ bool execute_mali_job(MaliJobRec *rec) {
         if (ok && start_batch_preamble()) {
             for (uint32_t i = 0; i < rec->nrt; ++i) {
                 const struct mf_rt_target *rt = &rec->rts[i];
-                if (rt->surf.bo) batch_add_bo(&batch, rt->surf.bo->handle, rt->store, rt->load != MF_LOAD_LOAD);
+                if (rt->surf.bo) batch_add_bo(&batch, rt->surf.bo->handle, rt->store, false);
             }
             if (rec->has_zs) {
                 for (uint32_t i = 0; i < 2u; ++i) {
-                    if (rec->zs[i].surf.bo)
-                        batch_add_bo(&batch, rec->zs[i].surf.bo->handle, rec->zs[i].store, !rec->zs[i].load);
+                    if (rec->zs[i].surf.bo) batch_add_bo(&batch, rec->zs[i].surf.bo->handle, rec->zs[i].store, false);
                 }
             }
             uint32_t &n = batch.req.cmd_count;

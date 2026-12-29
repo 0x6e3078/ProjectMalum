@@ -136,8 +136,9 @@ extern SEL sel_registerName(const char *name);
 /* Software RK3588 build has no GPU 3D backend. */
 #define mfrp_backend_available(conn) (0)
 #elif defined(MALUM_RK3588_MALI_METAL)
-/* WindowServer uses the dedicated Valhall compositor (mfws_mali); apps run on Mali-G610 3D (mfrp_mali). */
-#define mfrp_backend_available(conn) (!gIsWindowServer && mfcs_init(conn))
+/* WindowServer uses mfws_mali for fast-path quads and mfrp_mali for QuartzCore AIR (Liquid Glass,
+ * rounded corners, SDF rims); application 3D pipelines also run on mfrp_mali. */
+#define mfrp_backend_available(conn) mfcs_init(conn)
 #else
 #define mfrp_backend_available(conn) mfcs_init(conn)
 #endif

@@ -30,6 +30,7 @@
 #include "util/ralloc.h"
 #include "util/u_dynarray.h"
 extern "C" {
+#include "compiler/nir/nir_lower_blend.h"
 #include "panfrost/compiler/pan_compiler.h"
 #include "panfrost/model/pan_model.h"
 }
@@ -55,6 +56,12 @@ nir_def *load_push_u32(nir_builder *b, uint32_t byte_off) {
 
 nir_def *load_push_u64(nir_builder *b, uint32_t byte_off) {
     return nir_pack_64_2x32_split(b, load_push_u32(b, byte_off), load_push_u32(b, byte_off + 4u));
+}
+
+nir_def *in_range(nir_builder *b, nir_def *va, nir_def *off32, nir_def *sz, uint32_t bytes) {
+    nir_def *has_sz = nir_uge(b, sz, nir_imm_int(b, static_cast<int>(bytes)));
+    nir_def *lim = nir_iadd_imm(b, sz, -static_cast<int>(bytes));
+    return nir_iand(b, nir_ine_imm(b, va, 0), nir_iand(b, has_sz, nir_uge(b, lim, off32)));
 }
 
 void load_binding_entry(nir_builder *b, nir_def *slot_idx, uint32_t slot_base, nir_def **out_va, nir_def **out_sz) {
@@ -216,7 +223,11 @@ bool lower_vs_input_deref(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     nir_def *inst_idx = nir_udiv(b, iid, safe_div);
     nir_def *elem_idx = nir_bcsel(b, nir_ieq_imm(b, divisor, 0), vid, inst_idx);
     nir_def *byte_off = nir_imul(b, elem_idx, stride);
-    nir_def *ok = nir_iand(b, nir_ine_imm(b, base_va, 0), nir_ult(b, byte_off, limit));
+    const uint8_t at = ctx->attr_type[slot];
+    const uint32_t elem_b = (at == MF_ATTR_FLOAT || at == MF_ATTR_UINT || at == MF_ATTR_INT) ? 4u
+                            : (at == MF_ATTR_HALF || at == MF_ATTR_USHORT || at == MF_ATTR_SHORT ||
+                               at == MF_ATTR_USHORT_NORM || at == MF_ATTR_SHORT_NORM) ? 2u : 1u;
+    nir_def *ok = in_range(b, base_va, byte_off, limit, elem_b * ctx->attr_comps[slot]);
     nir_def *addr = nir_iadd(b, base_va, nir_u2u64(b, byte_off));
 
     nir_variable *res = nir_local_variable_create(b->impl, glsl_vector_type(uint_base_type(bsz), ncomp), "mali_va");
@@ -316,7 +327,7 @@ bool lower_mali_3d_io_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
         nir_def *va = nullptr, *sz = nullptr;
         load_binding_entry(b, in->src[0].ssa, base, &va, &sz);
         nir_def *off32 = in->src[1].ssa;
-        nir_def *ok = nir_iand(b, nir_ine_imm(b, va, 0), nir_ult(b, off32, sz));
+        nir_def *ok = in_range(b, va, off32, sz, (ncomp * bsz) / 8u);
         nir_def *addr = nir_iadd(b, va, nir_u2u64(b, off32));
         nir_variable *res =
             nir_local_variable_create(b->impl, glsl_vector_type(uint_base_type(bsz), ncomp), "mali_ld");
@@ -343,7 +354,8 @@ bool lower_mali_3d_io_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
         nir_def *va = nullptr, *sz = nullptr;
         load_binding_entry(b, in->src[1].ssa, base, &va, &sz);
         nir_def *off32 = in->src[2].ssa;
-        nir_def *ok = nir_iand(b, nir_ine_imm(b, va, 0), nir_ult(b, off32, sz));
+        const uint32_t hi_lane = wmask ? static_cast<uint32_t>(32 - __builtin_clz(wmask)) : 1u;
+        nir_def *ok = in_range(b, va, off32, sz, (hi_lane * bsz) / 8u);
         nir_def *addr = nir_iadd(b, va, nir_u2u64(b, off32));
         nir_push_if(b, ok);
         {
@@ -363,7 +375,7 @@ bool lower_mali_3d_io_instr(nir_builder *b, nir_intrinsic_instr *in, void *data)
         nir_def *va = nullptr, *sz = nullptr;
         load_binding_entry(b, in->src[0].ssa, base, &va, &sz);
         nir_def *off32 = in->src[1].ssa;
-        nir_def *ok = nir_iand(b, nir_ine_imm(b, va, 0), nir_ult(b, off32, sz));
+        nir_def *ok = in_range(b, va, off32, sz, bsz / 8u);
         nir_def *addr = nir_iadd(b, va, nir_u2u64(b, off32));
         nir_variable *res =
             nir_local_variable_create(b->impl, glsl_scalar_type(uint_base_type(bsz)), "mali_atom");
@@ -429,6 +441,16 @@ bool lower_post_vs_sysvals(nir_builder *b, nir_intrinsic_instr *in, void *data) 
 
 bool lower_post_fs_sysvals(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     const auto *ctx = static_cast<const PostSysvalCtx *>(data);
+    if (in->intrinsic == nir_intrinsic_load_blend_const_color_rgba) {
+        b->cursor = nir_before_instr(&in->instr);
+        nir_def *c = nir_vec4(b, load_push_u32(b, offsetof(Mali3dFsPush, blend_color[0])),
+                              load_push_u32(b, offsetof(Mali3dFsPush, blend_color[1])),
+                              load_push_u32(b, offsetof(Mali3dFsPush, blend_color[2])),
+                              load_push_u32(b, offsetof(Mali3dFsPush, blend_color[3])));
+        if (in->def.bit_size == 16) c = nir_f2f16(b, c);
+        nir_def_replace(&in->def, c);
+        return true;
+    }
     if (in->intrinsic != nir_intrinsic_load_rt_conversion_pan) return false;
     const unsigned rt = nir_intrinsic_base(in);
     const enum mf_format fmt = (rt < ctx->nrt) ? ctx->rt_fmt[rt] : MF_FORMAT_BGRA8_UNORM;
@@ -472,9 +494,10 @@ void copy_fau_consts(const struct pan_shader_info *info, uint32_t reserved, uint
 
 bool compile_vs_fs_internal(nir_shader *vs, nir_shader *fs, uint32_t nattrs, const uint8_t *attr_loc,
                             const uint8_t *attr_type, const uint8_t *attr_comps, const enum mf_format *rt_fmt,
-                            uint32_t nrt, struct util_dynarray *vs_bin, struct util_dynarray *fs_bin,
-                            struct pan_shader_info *vs_info, struct pan_shader_info *fs_info,
-                            uint32_t *out_vary_size, bool *out_reads_outputs, FILE *log) {
+                            uint32_t nrt, const struct mf_fs_ms *ms, struct util_dynarray *vs_bin,
+                            struct util_dynarray *fs_bin, struct pan_shader_info *vs_info,
+                            struct pan_shader_info *fs_info, uint32_t *out_vary_size, bool *out_reads_outputs,
+                            FILE *log) {
     if (!vs || !fs) return false;
     const struct pan_model *model = pan_get_model(MALI_3D_GPU_ID, 0u, 4u, 0ULL);
     if (!model) return false;
@@ -513,6 +536,21 @@ bool compile_vs_fs_internal(nir_shader *vs, nir_shader *fs, uint32_t nattrs, con
     NIR_PASS(_, vs, nir_lower_io, nir_var_shader_out, glsl_count_attribute_slots, (nir_lower_io_options)0);
     NIR_PASS(_, fs, nir_lower_io, nir_var_shader_in | nir_var_shader_out, glsl_count_attribute_slots,
              nir_lower_io_use_interpolated_input_intrinsics);
+    if (ms && ms->soft_blend) {
+        nir_lower_blend_options bopts{};
+        for (uint32_t i = 0; i < nrt && i < MF_MAX_RTS; ++i) {
+            bopts.rt[i].format = static_cast<enum pipe_format>(mali_3d_mf_to_pipe_format(rt_fmt[i]));
+            bopts.rt[i].colormask = 0xFu;
+            bopts.rt[i].rgb.func = static_cast<enum pipe_blend_func>(ms->blend[i].func_rgb);
+            bopts.rt[i].rgb.src_factor = static_cast<enum pipe_blendfactor>(ms->blend[i].src_rgb);
+            bopts.rt[i].rgb.dst_factor = static_cast<enum pipe_blendfactor>(ms->blend[i].dst_rgb);
+            bopts.rt[i].alpha.func = static_cast<enum pipe_blend_func>(ms->blend[i].func_a);
+            bopts.rt[i].alpha.src_factor = static_cast<enum pipe_blendfactor>(ms->blend[i].src_a);
+            bopts.rt[i].alpha.dst_factor = static_cast<enum pipe_blendfactor>(ms->blend[i].dst_a);
+        }
+        NIR_PASS(_, fs, nir_lower_blend, &bopts);
+        if (fs->info.outputs_read != 0u) fio.reads_outputs = true;
+    }
     NIR_PASS(_, vs, nir_opt_constant_folding);
     NIR_PASS(_, fs, nir_opt_constant_folding);
     NIR_PASS(_, vs, nir_opt_dce);
@@ -576,7 +614,8 @@ extern "C" {
 
 bool mf_mali_render_compile_host(struct nir_shader *vs, struct nir_shader *fs, uint32_t nattrs,
                                  const uint8_t *attr_loc, const uint8_t *attr_type, const uint8_t *attr_comps,
-                                 const enum mf_format *rt_fmt, uint32_t nrt, Mali3dCompileResult *res, FILE *log) {
+                                 const enum mf_format *rt_fmt, uint32_t nrt, const struct mf_fs_ms *ms,
+                                 Mali3dCompileResult *res, FILE *log) {
     if (!res) return false;
     memset(res, 0, sizeof(*res));
     glsl_type_singleton_init_or_ref();
@@ -588,8 +627,8 @@ bool mf_mali_render_compile_host(struct nir_shader *vs, struct nir_shader *fs, u
     uint32_t vary_size = 0u;
     bool reads_outputs = false;
 
-    const bool ok = compile_vs_fs_internal(vs, fs, nattrs, attr_loc, attr_type, attr_comps, rt_fmt, nrt, &vs_bin,
-                                           &fs_bin, &vs_info, &fs_info, &vary_size, &reads_outputs, log);
+    const bool ok = compile_vs_fs_internal(vs, fs, nattrs, attr_loc, attr_type, attr_comps, rt_fmt, nrt, ms,
+                                           &vs_bin, &fs_bin, &vs_info, &fs_info, &vary_size, &reads_outputs, log);
     ralloc_free(vs);
     ralloc_free(fs);
     if (!ok) {
@@ -664,7 +703,7 @@ bool mf_mali_render_compile(struct mf_device *dev, struct nir_shader *vs, struct
     uint32_t vary_size = 0u;
     bool reads_outputs = false;
 
-    const bool ok = compile_vs_fs_internal(vs, fs, nattrs, attr_loc, attr_type, attr_comps, rt_fmt, nrt, &vs_bin,
+    const bool ok = compile_vs_fs_internal(vs, fs, nattrs, attr_loc, attr_type, attr_comps, rt_fmt, nrt, ms, &vs_bin,
                                            &fs_bin, &vs_info, &fs_info, &vary_size, &reads_outputs, log);
     ralloc_free(vs);
     ralloc_free(fs);
@@ -875,8 +914,8 @@ bool mali_3d_compile_preload(uint32_t conn, enum mf_format fmt, uint32_t rt_idx,
     uint32_t vary_size = 0u;
     bool reads_outputs = false;
     const bool ok = compile_vs_fs_internal(vb.shader, fb.shader, 0u, nullptr, nullptr, nullptr, fmts,
-                                           is_depth ? 1u : (rt_idx + 1u), &vs_bin, &fs_bin, &vs_info, &fs_info,
-                                           &vary_size, &reads_outputs, nullptr);
+                                           is_depth ? 1u : (rt_idx + 1u), nullptr, &vs_bin, &fs_bin, &vs_info,
+                                           &fs_info, &vary_size, &reads_outputs, nullptr);
     ralloc_free(vb.shader);
     ralloc_free(fb.shader);
     if (!ok) {

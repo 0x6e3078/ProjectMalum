@@ -43,6 +43,7 @@ bool mf_mali_job_end(struct mf_job *job, struct mf_submit_cl *submit);
 bool mf_mali_submit_cl(void *ctx, const struct mf_submit_cl *submit);
 void mf_mali_job_destroy(struct mf_job *job);
 void mf_mali_job_pool_finish(struct mf_device *dev, struct mf_job_pool *pool);
+bool mali_3d_blend_can_ff(enum mf_format fmt, uint8_t mode, uint8_t src_f, uint8_t dst_f, bool is_alpha);
 
 static inline void mf_mali_job_noop_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntouch,
                                           const struct mf_rect *full, uint32_t nfull) {

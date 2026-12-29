@@ -24,7 +24,7 @@ uint8_t *fw_shared_va(uint32_t &out_size) noexcept;
 namespace {
 
 inline constexpr uint32_t kIOMapWriteThruCache = 0x00000200u;
-inline constexpr uint32_t kMaxPtChunks = 128u;   /* Up to 128 x 16 KiB = 512 x 4 KiB extra LPAE tables (~1 GiB VA) */
+inline constexpr uint32_t kMaxPtChunks = 512u;   /* Up to 512 x 16 KiB = 2048 x 4 KiB extra LPAE tables (~4 GiB VA) */
 inline constexpr uint32_t kMaxPtTables = (kMaliAs1PtBytes / kMaliPageSize) + kMaxPtChunks * 4u;
 
 struct PhysMapping {
@@ -228,7 +228,7 @@ PhysMapping g_cs0_io{};
 PhysMapping g_work{};
 MmioRegion g_doorbell1{};
 
-inline constexpr uint32_t kMaxClientAs = 32u;
+inline constexpr uint32_t kMaxClientAs = 128u;
 
 struct ClientAsEntry {
     bool used;
@@ -405,7 +405,7 @@ bool recover_cs0_after_fault_locked() noexcept {
     nc_wr32(&g_cs0_in->req, nc_rd32(&g_cs0_in->req) & ~kCsStateMask /* CS_STATE_STOP */);
 
     /* 3. Clear AS1 fault IRQ after terminate, then reprogram boot AS1 + flush GPU caches. */
-    g_gpu_mmio.wr32(kMmuIntClear, 1u << 1);
+    g_gpu_mmio.wr32(kMmuIntClear, (1u << 1) | (1u << 17));
     const uint64_t transcfg = make_as_transcfg_aarch64_4k(g_as1_va_bits, false);
     g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabLo), static_cast<uint32_t>(g_as1_l0_pa & 0xFFFFFFFFULL));
     g_gpu_mmio.wr32(mmu_as_reg(1u, kAsTranstabHi), static_cast<uint32_t>(g_as1_l0_pa >> 32));
@@ -578,14 +578,13 @@ void as1_client_destroy_detached(void *opaque, uint64_t l0_pa) noexcept {
 /* Lock order: callers in rk3588_mali_vm.cpp must NOT hold g_vm_lock across submit_cs0_commands(). */
 bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t cmd_count, uint32_t timeout_us,
                          uint64_t &out_seqno, uint32_t &out_elapsed_us) noexcept {
-    if (!g_csf_ready || !g_gpu_mmio.valid() || !client_l0_pa || !cmds || cmd_count == 0u ||
+    if (!g_csf_ready || !g_cs0_lock || !g_gpu_mmio.valid() || !client_l0_pa || !cmds || cmd_count == 0u ||
         cmd_count > MALUM_MALI_MAX_SUBMIT_CMDS) {
         return false;
     }
     if (timeout_us == 0u || timeout_us > MALUM_MALI_MAX_TIMEOUT_US) timeout_us = 1000000u;
 
-    if (!g_cs0_lock) g_cs0_lock = kpi_IOLockAlloc();
-    if (g_cs0_lock) kpi_IOLockLock(g_cs0_lock);
+    kpi_IOLockLock(g_cs0_lock);
 
     /* Atomically switch hardware AS1 page table to this client's isolated LPAE root (or flush TLB). */
     __asm__ volatile("dsb sy" ::: "memory");
@@ -634,7 +633,7 @@ bool submit_cs0_commands(uint64_t client_l0_pa, const uint64_t *cmds, uint32_t c
         pos += 8u;
     }
 
-    g_gpu_mmio.wr32(kMmuIntClear, 1u << 1);
+    g_gpu_mmio.wr32(kMmuIntClear, (1u << 1) | (1u << 17));
     const uint64_t target_seq = g_sync_seq + 1ULL;
     const uint64_t next_insert = g_ring_insert + total_bytes;
 
@@ -833,6 +832,8 @@ bool run_compute_selftest(const MmioRegion &gpu, MaliHardwareInfo &info) noexcep
     g_rb_out = rb_out;
     g_shader_present = info.shader_present;
     g_tiler_present = info.tiler_present;
+    if (!g_cs0_lock) g_cs0_lock = kpi_IOLockAlloc();
+    if (!g_cs0_lock) return false;
     g_ring_insert = 0ULL;
     g_sync_seq = 0ULL;
     g_csf_ready = true;

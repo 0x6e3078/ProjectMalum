@@ -997,6 +997,13 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
             if (p->color[i].src_a != 10) p->color[i].src_a = rp_opaque_factor(p->color[i].src_a);
         }
         p->ms.soft_blend |= !mf_format_tlb_resolvable(p->rt_fmt[i]);
+#ifdef MALUM_MALI_COMPUTE
+        p->ms.soft_blend |=
+            !mali_3d_blend_can_ff(p->rt_fmt[i], p->color[i].op_rgb, rp_blend_factor(p->color[i].src_rgb),
+                                  rp_blend_factor(p->color[i].dst_rgb), false) ||
+            !mali_3d_blend_can_ff(p->rt_fmt[i], p->color[i].op_a, rp_blend_factor(p->color[i].src_a),
+                                  rp_blend_factor(p->color[i].dst_a), true);
+#endif
     }
     for (unsigned i = 0; p->ms.soft_blend && i < p->nrt; i++) {
         struct mfrp_color_desc *t = &p->color[i];

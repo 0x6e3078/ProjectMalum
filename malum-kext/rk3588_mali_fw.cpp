@@ -150,18 +150,36 @@ void log_mmu_fault_state(const MmioRegion &gpu, const uint8_t *shared_va) noexce
 
 } // namespace
 
-bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_bits) noexcept {
-    if (!wait_as_ready(gpu, as)) {
-        klog("[RK3588-MALI] AS%u busy before flush\n", as);
-        return false;
+bool flush_gpu_caches(const MmioRegion &gpu) noexcept {
+    gpu.wr32(kGpuIntClear, kGpuIrqCleanCachesCompleted);
+    __asm__ volatile("dsb sy" ::: "memory");
+    gpu.wr32(kGpuCmd, kGpuCmdCleanInvCaches);
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t i = 0u; i < 10000u; ++i) {
+        if ((gpu.rd32(kGpuIntRawstat) & kGpuIrqCleanCachesCompleted) != 0u) {
+            gpu.wr32(kGpuIntClear, kGpuIrqCleanCachesCompleted);
+            return true;
+        }
+        kpi_IODelay(10u);
     }
+    klog("[RK3588-MALI] GPU_CMD_CLEAN_INV_CACHES timeout (raw=0x%x)\n", gpu.rd32(kGpuIntRawstat));
+    return false;
+}
+
+bool flush_as_pt(const MmioRegion &gpu, uint32_t as) noexcept {
+    /* Panthor (GPL-2.0 or MIT) Valhall CSF MMU flush: AS_LOCK -> GPU_CMD_CLEAN_INV_CACHES -> AS_UNLOCK.
+     * Legacy AS_COMMAND_FLUSH_PT/FLUSH_MEM are deprecated on Valhall CSF and leave stale TLB/L2 entries. */
+    if (!wait_as_ready(gpu, as)) return false;
     wr64_pair(gpu, mmu_as_reg(as, kAsLockaddrLo), mmu_as_reg(as, kAsLockaddrHi), kAsLockFullSpace);
-    if (!write_as_cmd(gpu, as, kAsCmdLock)) {
-        klog("[RK3588-MALI] AS%u LOCK timeout\n", as);
-        return false;
-    }
-    if (!write_as_cmd(gpu, as, kAsCmdFlushMem) || !wait_as_ready(gpu, as)) {
-        klog("[RK3588-MALI] AS%u FLUSH_MEM timeout\n", as);
+    if (!write_as_cmd(gpu, as, kAsCmdLock) || !wait_as_ready(gpu, as)) return false;
+    const bool flushed = flush_gpu_caches(gpu);
+    const bool unlocked = write_as_cmd(gpu, as, kAsCmdUnlock) && wait_as_ready(gpu, as);
+    return flushed && unlocked;
+}
+
+bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_bits) noexcept {
+    if (!flush_as_pt(gpu, as)) {
+        klog("[RK3588-MALI] AS%u pre-switch flush timeout\n", as);
         return false;
     }
 
@@ -173,14 +191,7 @@ bool enable_as(const MmioRegion &gpu, uint32_t as, uint64_t l0_pa, uint32_t va_b
         klog("[RK3588-MALI] AS%u UPDATE timeout\n", as);
         return false;
     }
-    return true;
-}
-
-bool flush_as_pt(const MmioRegion &gpu, uint32_t as) noexcept {
-    if (!wait_as_ready(gpu, as)) return false;
-    wr64_pair(gpu, mmu_as_reg(as, kAsLockaddrLo), mmu_as_reg(as, kAsLockaddrHi), kAsLockFullSpace);
-    if (!write_as_cmd(gpu, as, kAsCmdLock)) return false;
-    return write_as_cmd(gpu, as, kAsCmdFlushPt) && wait_as_ready(gpu, as);
+    return flush_gpu_caches(gpu);
 }
 
 bool map_as0_range(const MmioRegion &gpu, uint64_t va, uint64_t pa, uint32_t bytes, bool wr, bool ex,

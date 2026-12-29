@@ -491,8 +491,10 @@ static struct rp_aff rp_aff_of(nir_scalar s, unsigned depth) {
         r = a.ok ? a : b;
         break;
     }
+    case nir_op_u2u16:
     case nir_op_u2u32:
     case nir_op_u2u64:
+    case nir_op_i2i16:
     case nir_op_i2i32:
     case nir_op_i2i64: {
         /* zero extension keeps the value, sign extension one below 2^(source bits - 1), narrowing

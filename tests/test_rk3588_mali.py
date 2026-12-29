@@ -730,13 +730,34 @@ int main() {
             subprocess.run([str(exe)], env=_clean_env(), check=True)
 
     def test_mfrp_mali_3d_contract_and_descriptors(self) -> None:
-        # WindowServer keeps its dedicated Valhall compositor (mfws_mali), while application
-        # Metal 3D pipelines route through mfrp_mali (!gIsWindowServer && mfcs_init(conn)).
+        # Both WindowServer QuartzCore AIR (Liquid Glass, rounded corners, SDF rims) and
+        # application Metal 3D pipelines route through mfrp_mali (mfcs_init(conn)).
         metal_src = "".join(
             p.read_text(encoding="utf-8") for p in sorted((ROOT / "malum-metal/plugin").glob("*.inc"))
         )
-        self.assertIn("#define mfrp_backend_available(conn) (!gIsWindowServer && mfcs_init(conn))", metal_src)
+        self.assertIn("#define mfrp_backend_available(conn) mfcs_init(conn)", metal_src)
         self.assertEqual(metal_src.count("mfrp_backend_available(gDev.conn)"), 4)
+        vm_src = (ROOT / "malum-kext/rk3588_mali_vm.cpp").read_text(encoding="utf-8")
+        csf_src = (ROOT / "malum-kext/rk3588_mali_csf.cpp").read_text(encoding="utf-8")
+        fw_src = (ROOT / "malum-kext/rk3588_mali_fw.cpp").read_text(encoding="utf-8")
+        self.assertIn("kMaxBos = 8192u", vm_src)
+        self.assertIn("kUserVaLimit = 0xFC000000ULL", vm_src)
+        self.assertIn("kMaxClientAs = 128u", csf_src)
+        # Regression: Valhall CSF AS flush must use AS_LOCK -> GPU_CMD_CLEAN_INV_CACHES -> AS_UNLOCK
+        # (never deprecated AS_COMMAND_FLUSH_PT/FLUSH_MEM, which caused cross-client AS1 stale TLB faults)
+        # and include OTHER=INV (0x23304u) to invalidate read-only/tiler caches across AS1 switches.
+        proto_src = (ROOT / "malum-kext/rk3588_mali_proto.hpp").read_text(encoding="utf-8")
+        self.assertIn("0x23304u", proto_src)
+        self.assertIn("kGpuCmdCleanInvCaches", fw_src)
+        self.assertIn("kAsCmdUnlock", fw_src)
+        self.assertNotIn("kAsCmdFlushPt", fw_src)
+        self.assertNotIn("kAsCmdFlushMem", fw_src)
+        # Regression: Metal ushort [[vertex_id]] / [[instance_id]] must match LLVM arg bit width in NIR
+        # so Valhall does not see mixed 32/16-bit iand/icmp and replicate 16-bit constants to 0x20002/0x30003.
+        air2nir_src = (ROOT / "malum-air2v3d/runtime/air2nir.c").read_text(encoding="utf-8")
+        self.assertIn("cast_compute_sysval(b, nir_load_vertex_id(b), ty)", air2nir_src)
+        self.assertIn("cast_compute_sysval(b, nir_load_base_instance(b), ty)", air2nir_src)
+        self.assertIn("cast_compute_sysval(b, nir_load_base_vertex(b), ty)", air2nir_src)
         mfcs_src = "".join(
             p.read_text(encoding="utf-8") for p in sorted((ROOT / "malum-air2v3d/runtime/mfcs").glob("*.inc"))
         )
@@ -915,11 +936,77 @@ int main() {
         const uint8_t comps[2] = {2, 4};
         const enum mf_format rts[1] = {MF_FORMAT_BGRA8_UNORM};
         Mali3dCompileResult res = {};
-        CHECK(mf_mali_render_compile_host(vb.shader, fb.shader, 2u, locs, types, comps, rts, 1u, &res, stderr));
+        CHECK(mf_mali_render_compile_host(vb.shader, fb.shader, 2u, locs, types, comps, rts, 1u, nullptr, &res, stderr));
         CHECK(res.vs_code != nullptr && res.vs_bytes >= 64u && (res.vs_bytes % 8u) == 0u);
         CHECK(res.fs_code != nullptr && res.fs_bytes >= 64u && (res.fs_bytes % 8u) == 0u);
         CHECK(res.vs_has_secondary && res.vary_size == 16u);
         CHECK(res.fs_reads_outputs);
+        free(res.vs_code);
+        free(res.fs_code);
+    }
+
+    // 4. Regression: 16-bit [[vertex_id]] arithmetic (RenderBox vector path shaders) must emit
+    //    Valhall .v2u16/.v2s16 compares (0x0f1/0x0f9), never 32-bit ICMP_OR.u32 (0x0f0) with 0x20002.
+    {
+        nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, vs_opts, "test_16bit_vid_vs");
+        nir_variable *out_pos = nir_variable_create(vb.shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+        out_pos->data.location = VARYING_SLOT_POS;
+        nir_def *vid16 = nir_u2u16(&vb, nir_load_vertex_id(&vb));
+        nir_def *m = nir_iand(&vb, vid16, nir_imm_intN_t(&vb, 3, 16));
+        nir_def *c1 = nir_ult(&vb, m, nir_imm_intN_t(&vb, 2, 16));
+        nir_def *c2 = nir_ige(&vb, m, nir_imm_intN_t(&vb, 3, 16));
+        nir_def *px = nir_bcsel(&vb, c2, nir_imm_float(&vb, -0.5f), nir_imm_float(&vb, 0.5f));
+        nir_def *py = nir_bcsel(&vb, c1, nir_imm_float(&vb, -0.5f), nir_imm_float(&vb, 0.5f));
+        nir_store_var(&vb, out_pos, nir_vec4(&vb, px, py, nir_imm_float(&vb, 0.0f), nir_imm_float(&vb, 1.0f)), 0xF);
+
+        nir_builder fb = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, fs_opts, "test_16bit_vid_fs");
+        nir_variable *fo = nir_variable_create(fb.shader, nir_var_shader_out, glsl_vec4_type(), "o");
+        fo->data.location = FRAG_RESULT_DATA0;
+        nir_store_var(&fb, fo, nir_imm_vec4(&fb, 0, 1, 0, 1), 0xF);
+
+        const enum mf_format rts[1] = {MF_FORMAT_RG16F};
+        Mali3dCompileResult res = {};
+        CHECK(mf_mali_render_compile_host(vb.shader, fb.shader, 0u, nullptr, nullptr, nullptr, rts, 1u, nullptr, &res, stderr));
+        bool has_v2u16_cmp = false, has_v2s16_cmp = false, has_u32_cmp = false;
+        for (uint32_t i = 0; i < res.vs_bytes / 8u; ++i) {
+            const uint32_t op = static_cast<uint32_t>((res.vs_code[i] >> 48) & 0x1FFu);
+            if (op == 0x0F1u) has_v2u16_cmp = true;
+            if (op == 0x0F9u) has_v2s16_cmp = true;
+            if (op == 0x0F0u) has_u32_cmp = true;
+        }
+        CHECK(has_v2u16_cmp && has_v2s16_cmp && !has_u32_cmp);
+        free(res.vs_code);
+        free(res.fs_code);
+    }
+
+    // 5. Regression: Valhall fixed-function blend limits (MIN/MAX, float-target DST/SRC_COLOR factors,
+    //    CONST_COLOR) must trigger shader-based nir_lower_blend with LD_TILE + blend_color push constants.
+    {
+        CHECK(!mali_3d_blend_can_ff(MF_FORMAT_RGBA16F, 3u, 1u, 1u, false)); // MIN
+        CHECK(!mali_3d_blend_can_ff(MF_FORMAT_RGBA16F, 4u, 1u, 1u, false)); // MAX
+        CHECK(!mali_3d_blend_can_ff(MF_FORMAT_RGBA16F, 0u, 1u, 3u, false)); // float + INV_SRC_COLOR
+        CHECK(!mali_3d_blend_can_ff(MF_FORMAT_RGBA16F, 0u, 4u, 7u, false)); // float + DST_COLOR
+        CHECK(mali_3d_blend_can_ff(MF_FORMAT_RGBA16F, 0u, 1u, 7u, false));  // float + ONE / INV_SRC_ALPHA
+        CHECK(mali_3d_blend_can_ff(MF_FORMAT_BGRA8_UNORM, 0u, 1u, 3u, false)); // unorm + ONE / INV_SRC_COLOR
+        CHECK(!mali_3d_blend_can_ff(MF_FORMAT_BGRA8_UNORM, 0u, 10u, 11u, false)); // CONST_COLOR
+
+        nir_builder vb = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, vs_opts, "test_softblend_vs");
+        nir_variable *op = nir_variable_create(vb.shader, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+        op->data.location = VARYING_SLOT_POS;
+        nir_store_var(&vb, op, nir_imm_vec4(&vb, 0, 0, 0, 1), 0xF);
+
+        nir_builder fb = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, fs_opts, "test_softblend_fs");
+        nir_variable *fo = nir_variable_create(fb.shader, nir_var_shader_out, glsl_vec4_type(), "o");
+        fo->data.location = FRAG_RESULT_DATA0;
+        nir_store_var(&fb, fo, nir_imm_vec4(&fb, 0.5f, 0.25f, 0.125f, 1.0f), 0xF);
+
+        struct mf_fs_ms ms = {};
+        ms.soft_blend = true;
+        ms.blend[0] = {4u /* PIPE_BLEND_MAX */, 1u, 1u, 4u /* PIPE_BLEND_MAX */, 1u, 1u};
+        const enum mf_format rts[1] = {MF_FORMAT_RGBA16F};
+        Mali3dCompileResult res = {};
+        CHECK(mf_mali_render_compile_host(vb.shader, fb.shader, 0u, nullptr, nullptr, nullptr, rts, 1u, &ms, &res, stderr));
+        CHECK(res.fs_reads_outputs && res.fs_code != nullptr && res.fs_bytes >= 32u);
         free(res.vs_code);
         free(res.fs_code);
     }
