@@ -568,7 +568,7 @@ class TestScreens(Folder):
         line = next(x.strip() for x in run.take().splitlines() if "--clean" in x)
         args = mi.build_parser().parse_args(line.split()[1:])
         self.assertEqual((args.command, args.clean, args.disk, args.out), ("install", "all", None, None))
-        self.assertEqual(args.cache, run.args.cache)
+        self.assertEqual(args.cache.expanduser(), run.args.cache)  # it's ~/... if it's in the home folder
 
     def test_system_errors_in_words(self) -> None:
         self.assertIn("unplugged", ui.in_words("install_drive: [Errno 6] Device not configured: '/dev/rdisk4'"))
@@ -972,6 +972,7 @@ class TestTerminal(cli.Contract):
                       mock.patch.object(mi, "stage", lambda args, rep, p, work: {"format": 1}),
                       mock.patch.object(install_linux, "missing_tools", lambda drive=True: []),
                       mock.patch.object(install_linux.platform, "system", lambda: "Linux"),
+                      mock.patch.object(sys, "platform", "linux"),
                       mock.patch.object(install_linux, "fetch_parts", lambda args, rep: self.dir / "parts"),
                       mock.patch.object(install_linux, "SPACE_CACHE", 1)):
                 stack.enter_context(p)
@@ -986,8 +987,7 @@ class TestTerminal(cli.Contract):
         code, text, left = self.guided(self.ANSWERS)
         self.assertEqual((code, left), (0, []), text)
         plain = ui.SGR.sub("", text)
-        tools = "Apple's command line tools" if sys.platform == "darwin" else "The tools it needs"
-        for part in ("Welcome to Malum", "This computer is supported", f"{tools} are installed", "The plan",
+        for part in ("Welcome to Malum", "This computer is supported", "The tools it needs are installed", "The plan",
                      "Put macOS 27.2.1 on the drive", "Make the volumes", "Your drive is ready"):
             self.assertIn(part, plain)
         said = " ".join(plain.split())

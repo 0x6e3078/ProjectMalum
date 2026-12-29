@@ -36,42 +36,42 @@ MmioRegion g_gicc{};
 struct AArch64SysRegs {
     uint64_t mpidr() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST) /* needs EL1 */
         __asm__ volatile("mrs %0, mpidr_el1" : "=r"(v));
 #endif
         return v;
     }
     uint64_t isr() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
         __asm__ volatile("mrs %0, isr_el1" : "=r"(v));
 #endif
         return v;
     }
     uint64_t cntv_ctl() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
         __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(v));
 #endif
         return v;
     }
     uint64_t cntv_cval() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
         __asm__ volatile("mrs %0, cntv_cval_el0" : "=r"(v));
 #endif
         return v;
     }
     uint64_t cntvct() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
         __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(v));
 #endif
         return v;
     }
     uint64_t cntfrq() const noexcept {
         uint64_t v = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
 #endif
         return v;
@@ -79,7 +79,7 @@ struct AArch64SysRegs {
 };
 
 void sample_this_cpu(Sample &s) noexcept {
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
     uint64_t daif = 0;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     __asm__ volatile("msr daifset, #3" ::: "memory"); /* IRQ + FIQ off: stay on this CPU */
@@ -87,7 +87,7 @@ void sample_this_cpu(Sample &s) noexcept {
 
     collect_sample(g_gicd, g_gicc, AArch64SysRegs{}, udelay, s);
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
     __asm__ volatile("msr daif, %0" ::"r"(daif) : "memory");
 #endif
 }
@@ -101,7 +101,7 @@ void log_event(const char *what, uint32_t n, uint32_t up_s, uint32_t detail, con
 
 /* EL2's counters for one CPU (MALUM_HVC_IRQ_STATS in boards/raspberry-pi-5/boot/malum_el2.c); zeros from an older EL2. */
 void read_el2(uint32_t cpu, InterruptStats::Cpu &out) noexcept {
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
     register uint64_t x0 __asm__("x0") = 0x77770020ULL;
     register uint64_t x1 __asm__("x1") = cpu;
     register uint64_t x2 __asm__("x2") = 0u;

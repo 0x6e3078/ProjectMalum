@@ -52,6 +52,9 @@ def stage(boot, args):
 def command(args, image, size, boot, work, private):
     return [sys.executable, str(here / "helper.py"), str(private), str(image), str(work / "receipt.json"), str(here)]
 
+if os.environ["SYSTEM"] == "Darwin":  # its helper isn't started with sudo here
+    mock.patch.object(mi, "check_sudo", lambda args: None).start()
+
 # The Linux flow: linux_build.py's stand-in is started the real way, through install_helper.py.
 if os.environ["SYSTEM"] == "Linux":
     real = mi.helper

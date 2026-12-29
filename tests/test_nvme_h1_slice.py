@@ -73,6 +73,7 @@ class TestNvmeH1Slice(unittest.TestCase):
             cmd = [
                 cxx,
                 "-std=c++20",
+                "-DMALUM_HOST_TEST",
                 "-O2",
                 "-Wall",
                 "-Wextra",

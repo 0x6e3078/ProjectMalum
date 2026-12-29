@@ -67,7 +67,8 @@ def main() -> int:
             input=Path(name).read_bytes(), capture_output=True,
         )
         if result.returncode != 0:
-            print(result.stderr.decode(errors="replace"), file=sys.stderr)
+            # newer versions say <stdin> instead of the name they were given
+            print(result.stderr.decode(errors="replace").replace("<stdin>:", f"{shown}:"), file=sys.stderr)
             failed = True
         else:
             print(f"[FMT] PASS {name} ({', '.join(spans)})")

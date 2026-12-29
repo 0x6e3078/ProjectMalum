@@ -64,7 +64,7 @@ def hook_dcache_range(func_text):
 
 def hook_slayer(header_text):
     """Replace only the ARM64 cache instructions in dcache_4k_aligned_unrolled with the model."""
-    header_text = replace_once(header_text, "#if defined(__aarch64__)", "#if 1")
+    header_text = replace_once(header_text, "#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)", "#if 1")
     for op, fn in (("cvac", "model_dc_cvac"), ("ivac", "model_dc_ivac"), ("civac", "model_dc_civac")):
         asm = (
             f'            __asm__ volatile("dc {op}, %0\\n\\t"\n'

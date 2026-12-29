@@ -57,7 +57,7 @@ void acknowledge(unsigned line) noexcept {
 }
 } // namespace malum::rp1::msi
 
-extern "C" uintptr_t kpi_ml_io_map(uint64_t phys, size_t) {
+extern "C" uintptr_t kpi_ml_io_map(uint64_t phys, uint64_t) {
     if (phys == 0x10000ULL) return reinterpret_cast<uintptr_t>(g_mock_ctrl);
     if (phys == 0x20000ULL) return reinterpret_cast<uintptr_t>(g_mock_pads);
     if (phys == 0x30000ULL) return reinterpret_cast<uintptr_t>(g_mock_rio);

@@ -43,6 +43,11 @@ static int fp_emulate(arm_saved_state64_t *ss, const uint32_t *code) {
     if ((w & 0x9e000000u) == 0x0e000000u && fcma_run_emulate(ss, code, 8) == SHIM_HANDLED) return SHIM_HANDLED;
     return -1;
 }
+#ifdef __APPLE__
+#define SYMBOL "_"
+#else
+#define SYMBOL ""
+#endif
 /* malum_fp_lanes may change nothing but its result and the caller-saved x registers. */
 static int fp_lanes_restores(uint64_t fpcr, uint32_t op) {
     uint64_t v[6] = {1, 2, 3, 4, 5, 6}, after[6] = {0}, d[2] = {7, 7}, n[2] = {~0ull / 3, 9}, m[2] = {9, ~0ull / 5};
@@ -53,7 +58,7 @@ static int fp_lanes_restores(uint64_t fpcr, uint32_t op) {
     register uint64_t x3 __asm__("x3") = fpcr;
     register uint64_t x4 __asm__("x4") = op;
     __asm__ volatile("mrs x19, fpcr\n msr fpcr, %[cr0]\n msr fpsr, %[sr0]\n ldp q0, q1, [%[v]]\n ldr q2, [%[v], #32]\n"
-                     "bl malum_fp_lanes\n"
+                     "bl " SYMBOL "malum_fp_lanes\n"
                      "stp q0, q1, [%[after]]\n str q2, [%[after], #32]\n mrs %[cr], fpcr\n mrs %[sr], fpsr\n msr fpcr, x19"
                      : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), [cr] "=&r"(cr), [sr] "=&r"(sr)
                      : [v] "r"(v), [after] "r"(after), [cr0] "r"(0x00800000ul), [sr0] "r"(0x08000002ul)

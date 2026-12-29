@@ -132,7 +132,7 @@ class TestDirect(cli.Contract):
         drive = next(d for d in drv.drives([])[0] if d.name == "sdb")
         self.assertEqual(spec["drive"], {"name": "sdb", "size": drive.size, "fingerprint": drive.fingerprint})
         self.assertNotIn("out", spec)
-        self.assertIn(str(self.cache), spec["protect"])
+        self.assertIn(str(self.cache.resolve()), spec["protect"])  # a Mac's temporary folder is behind a link
         self.assertIn(str(self.dir / "ipsw"), spec["protect"])
         self.assertEqual(result["data"]["target"], "sdb")
         self.assertFalse(list((self.cache / "work").glob("*.img")))

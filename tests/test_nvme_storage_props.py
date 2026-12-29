@@ -81,6 +81,7 @@ class TestNvmeStorageProps(unittest.TestCase):
                 [
                     cxx,
                     "-std=c++20",
+                    "-DMALUM_HOST_TEST",
                     "-O2",
                     "-Wall",
                     "-Wextra",

@@ -96,7 +96,7 @@ class TestMalumBoot(unittest.TestCase):
             r"""
 case "$2" in
     %u) echo 0 ;;
-    %Lp) stat -c %a "$3" ;;
+    %Lp) stat -c %a "$3" 2>/dev/null || stat -f %Lp "$3" ;;  # GNU, or a Mac
     *) exit 2 ;;
 esac""",
         )

@@ -106,7 +106,8 @@ void mem_zero(void *to, size_t n) {
     std::memset(to, 0, n);
 }
 
-std::atomic<uint64_t> g_pauses; /* how often a thread looked again instead of sleeping */
+std::atomic<uint64_t> g_pauses;       /* how often a thread looked again without the interrupt */
+std::atomic<uint64_t> g_longest_spin; /* us that a thread had looked when it did so again before it slept */
 void pause_io() {
     ++g_pauses;
     std::this_thread::yield();
@@ -116,7 +117,12 @@ std::mutex g_simple;
 struct KernelWait {
     bool init() { return true; }
     uint64_t now_us() const { return now_usec(); }
-    void pause(uint64_t) const { pause_io(); }
+    void pause(uint64_t elapsed) const {
+        uint64_t longest = g_longest_spin;
+        while (elapsed > longest && !g_longest_spin.compare_exchange_weak(longest, elapsed)) {
+        }
+        std::this_thread::yield();
+    }
     static bool may_sleep() { return true; }
     int lock() {
         g_simple.lock();
@@ -459,20 +465,22 @@ struct Rig {
     }
 };
 
-uint64_t test_polling() {
+void test_polling() {
     Rig r("polling", false);
     r.load(6, 100);
     CHECK(g_irq.stats().sleeps == 0u && r.drive.messages == 0u && r.drive.resets == 0u);
-    return g_pauses;
+    CHECK(g_pauses > 0u);
 }
 
-void test_interrupt(uint64_t polled) {
+void test_interrupt() {
     Rig r("interrupt", true);
     CHECK(r.drive.messages == 0u);
     CHECK(r.start_msix() && r.d.msix && r.drive.messages == 1u && !r.drive.intms_all);
+    g_pauses = g_longest_spin = 0u;
     r.load(6, 100);
     CHECK(g_irq.enabled() && g_irq.stats().sleeps > 50u && r.drive.messages == 601u);
-    CHECK(g_pauses * 2u < polled);
+    /* A thread looks for a moment and then sleeps. How often it can look in that time is up to the host. */
+    CHECK(g_pauses == 0u && g_longest_spin < kPollerWait.spin_us);
     /* More callers than there are slots. */
     r.load(80, 10);
     CHECK(g_irq.enabled() && r.drive.resets == 0u);
@@ -626,7 +634,8 @@ void test_mip1() {
 int main() {
     test_table();
     test_mip1();
-    test_interrupt(test_polling());
+    test_polling();
+    test_interrupt();
     test_never_arrives();
     test_goes_missing();
     test_reset(true);

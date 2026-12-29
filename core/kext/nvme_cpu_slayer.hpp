@@ -110,7 +110,7 @@ inline bool can_use_pre_read_dc_ivac(bool ivac_pre_enabled, bool used_zeromap, u
  * Caller MUST guarantee kva is 64-byte aligned (guaranteed for 4 KiB-aligned buffers) and issue
  * the appropriate dsb sy after the call (or once per completion batch). */
 inline void dcache_4k_aligned_unrolled(uintptr_t kva, CacheSyncOp op) noexcept {
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST) /* dc ivac needs EL1 */
     uintptr_t p = kva;
     const uintptr_t end = kva + kFast4kBytes;
     if (op == CacheSyncOp::Clean) {

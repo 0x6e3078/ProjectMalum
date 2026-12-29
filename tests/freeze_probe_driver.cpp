@@ -303,7 +303,7 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int max_len) {
     return 0;
 }
 
-uintptr_t kpi_ml_io_map(uint64_t, size_t) {
+uintptr_t kpi_ml_io_map(uint64_t, uint64_t) {
     ++g_map_calls;
     if (g_map_calls == 1 && g_map_fail_gicd) return 0;
     if (g_map_calls == 2 && g_map_fail_gicc) return 0;

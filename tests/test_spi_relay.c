@@ -2,6 +2,8 @@
 #include "spi_relay.h"
 
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,12 +19,14 @@ enum { kThreads = 4, kRounds = 1000000, kBase = 304 };
 
 static volatile uint8_t relay[SPI_RELAY_LIMIT], gicd[0x1000];
 static int lost[kThreads];
-static pthread_barrier_t start;
+static atomic_int waiting; /* macOS has no pthread_barrier_t */
 
 /* Each thread owns one INTID; all four share one ITARGETSR word. A lost update shows up in the owner's byte. */
 static void *owner(void *arg) {
     const unsigned n = (unsigned)(uintptr_t)arg, intid = kBase + n;
-    pthread_barrier_wait(&start);
+    atomic_fetch_add(&waiting, 1);
+    while (atomic_load(&waiting) < kThreads)
+        sched_yield();
     for (int i = 0; i < kRounds; ++i) {
         const int on = i & 1;
         gicd[GICD_ITARGETSR + intid] = 1;
@@ -50,7 +54,6 @@ int main(void) {
     CHECK(gicd[GICD_ITARGETSR + 306] == GIC_ALL_CORES);
 
     pthread_t threads[kThreads];
-    pthread_barrier_init(&start, 0, kThreads);
     for (uintptr_t n = 0; n < kThreads; ++n)
         CHECK(pthread_create(&threads[n], 0, owner, (void *)n) == 0);
     for (int n = 0; n < kThreads; ++n)
