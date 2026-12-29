@@ -290,13 +290,20 @@ struct mfws_draw {
 /* The colour program that turns a finished desktop picture into HDR10. Ported from Pectin (8faf196d, MIT). */
 static inline void mfws_hdr10_colors(struct mfws_surface *tex, float white, float params[MFWS_CPROG_FLOATS]) {
     static const float decode[5] = {2.4f, 1.0f / 1.055f, 0.055f / 1.055f, 1.0f / 12.92f, 0.04045f};
+    /* sRGB's primaries in BT.2020, a column each; the same matrix as the pointer's in display_hdr.hpp */
+    static const float bt2020[3][3] = {{0.627404f, 0.069097f, 0.016391f},
+                                       {0.329283f, 0.919540f, 0.088013f},
+                                       {0.043313f, 0.011362f, 0.895595f}};
     for (int i = 0; i < MFWS_CPROG_FLOATS; i++)
         params[i] = 0.0f;
-    for (int i = 0; i < 5; i++)
-        for (int c = 0; c < 3; c++)
+    for (int c = 0; c < 3; c++) {
+        for (int i = 0; i < 5; i++)
             params[4 * i + c] = decode[i];
-    params[28] = white / 10000.0f;
-    tex->cprog = 5u | (16u << 5);
+        for (int i = 0; i < 3; i++)
+            params[28 + 4 * i + c] = bt2020[i][c];
+    }
+    params[56] = white / 10000.0f;
+    tex->cprog = 5u | (1u << 5) | (16u << 10);
     tex->cparams = params;
 }
 /* Can mfws run this colour program? The opcodes that read curves or cubes from textures are not done. */
