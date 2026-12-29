@@ -41,7 +41,7 @@ static void parsing() {
         assert(rejected(bad));
 
     Setting s{};
-    const char *args = "-v malum_underscan_ui=0 malum_underscan1=3 malum_underscan=2.5 debug=0x14e";
+    const char *args = "-v malum_underscan_ui=0 malum_underscan1=3 malum_underscan=2.5 debug=0x14a";
     assert(underscan::from_boot_args(args, "malum_underscan", s) == underscan::Arg::Set && s.permille == 25);
     assert(underscan::from_boot_args(args, "malum_underscan1", s) == underscan::Arg::Set && s.permille == 30);
     assert(underscan::from_boot_args("malum_underscan", "malum_underscan", s) == underscan::Arg::Absent);

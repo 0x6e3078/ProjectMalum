@@ -274,9 +274,10 @@ def host_label() -> str:
 
 
 def boot_args(kernel: bytes) -> str:
-    start = kernel.find(b"debug=0x14e")
-    if start < 0:
+    found = re.search(rb"debug=0x14[ae] ", kernel)  # e: kernels up to v0.3.6
+    if not found:
         raise InstallError("no boot-args in the kernel; is it from malum_pack.py?", events.PREFLIGHT)
+    start = found.start()
     end = kernel.find(b"\0", start, start + 1024)
     return kernel[start:end].decode(errors="replace")
 

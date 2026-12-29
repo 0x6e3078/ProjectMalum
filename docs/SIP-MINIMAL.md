@@ -17,7 +17,7 @@ Related APFS root-authentication patches live immediately after `patch_csr_confi
 - `0xFFFFFE0009BCC3EC`: `_is_root_hash_authentication_required` -> `mov w0, #0; ret`
 - `0xFFFFFE0009BD431C`: `_apfs_vfsop_mount` sealed-snapshot lookup branch -> `nop`
 
-Note: Older documentation (`README.md`, `docs/MACOS-27-PI5-PORTING-GUIDE.md`) previously referred to `0x1fff`; PR #12 changed the value to `0x1ff7` because bit 3 (`CSR_ALLOW_KERNEL_DEBUGGER = 0x8`) causes `debug=0x14e` in `boot-args` to hang boot.
+Note: Older documentation (`README.md`, `docs/MACOS-27-PI5-PORTING-GUIDE.md`) previously referred to `0x1fff`; PR #12 changed the value to `0x1ff7` because bit 3 (`CSR_ALLOW_KERNEL_DEBUGGER = 0x8`) causes `debug=0x14e` in `boot-args` to hang boot. The packer now passes `debug=0x14a` ([uart.md](uart.md#after-a-kernel-panic)); nobody has measured yet whether bit 3 still hangs with it.
 
 ## 2. XNU `CSR_ALLOW_*` Bit-by-Bit Analysis (`0x1ff7`)
 

@@ -7,6 +7,8 @@ finds at boot):
   - 0x00080000 : Pi 5 EEPROM loads kernel_2712.img (~78 MiB, ends < 0x05000000)
   - 0x06000000 : VideoCore Property Mailbox request/response buffer (144 B)
   - 0x06001000 : Stage-1 EL2 4 KiB L1 identity page table (1 GiB blocks, torn down before EL2 entry)
+  - 0x20000000 : how many kernel panics in a row (12 B, panic_restart.h says why here). Leave it alone: it has to
+                 survive the restart and the next run of macOS
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
   - 0x42FE4000 : PHYS_BASE & External TrustCache (23.3 KiB, < segLOWEST!)
   - 0x43004000 : vma2_arm64_e.img (81.67 MB static arm64e->v8.2 + 3.2 KiB EL1 (e)/GICv2 shim)
@@ -57,6 +59,7 @@ STAGE1_DRAM_GIB_COUNT = 16
 STAGE1_MMIO_GIB_START = 64
 STAGE1_MMIO_GIB_COUNT = 64
 INITRD_STAGE_PA = 0x08000000  # Optional 358 MiB initramfs staging (if used)
+PANIC_NOTE_PA   = 0x20000000  # panic_restart.h
 CONSOLE_UART_PA = {"rp1": 0x1c00030000, "debug": 0x107d001000}  # RP1 UART0 (GPIO14/15), J14 debug UART
 ARM_IO_BASE     = 0x1000000000
 VC_MBOX_PA      = 0x107c013880
@@ -730,6 +733,8 @@ def main():
     assert len(tc_blob) <= (KC_PA - TC_PA), f"TrustCache too large: {len(tc_blob)}"
     kc_blob = KC_IMG.read_bytes()
     rd_sz = RD_IMG.stat().st_size if args.with_ramdisk else 0
+    if INITRD_STAGE_PA + rd_sz > PANIC_NOTE_PA:
+        raise SystemExit(f"The ramdisk ends above {PANIC_NOTE_PA:#x}, where the EL2 stub counts kernel panics")
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3fffff) & ~0x3fffff
     if top_kd + 0x1000000 > panic_pa:
         raise SystemExit(f"Boot payloads end at {top_kd:#x}, too close to the panic region at {panic_pa:#x}")
@@ -907,7 +912,8 @@ def main():
     # -engineering_sample_hide_status: stock XNU then reports hw.engineering_sample = 0 instead of 1 (the
     # vma2 /chosen says certificate-production-status 0). Only that sysctl reads it; Geekbench Browser
     # drops results from machines that report 1.
-    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw",
+    # debug: without DB_NMI (0x4). With it, and SIP off, XNU stays in a panic until the power goes.
+    parts = ["debug=0x14a", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw",
              "-engineering_sample_hide_status"]
     if args.cpus != 4:
         parts.append(f"cpus={args.cpus}")

@@ -37,7 +37,7 @@ DROP_NODES = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx
 def build_el2() -> Path:
     elf, binary = WORK / "vma2_el2_qemu.elf", WORK / "vma2_el2_qemu.bin"
     subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
-                    "-mcpu=cortex-a76", "-Wl,-T," + str(SRC / "malum_el2.ld"),
+                    "-mcpu=cortex-a76", "-DPANIC_NOTE_PA=0x400f0000ULL", "-Wl,-T," + str(SRC / "malum_el2.ld"),
                     str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"), "-o", str(elf)], check=True)
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binary)], check=True)
     return binary
@@ -112,7 +112,7 @@ def build_boot_args(dt_len: int, rd_len: int, extra: str) -> bytes:
     struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, MEM_SIZE, top_kd)
     struct.pack_into("<Q", ba, 0x60, VIRT_BASE + (DT_PA - PHYS_BASE))
     struct.pack_into("<I", ba, 0x68, dt_len)
-    parts = ["debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw", extra.strip(), "rd=disk1s1 -s"]
+    parts = ["debug=0x14a serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw", extra.strip(), "rd=disk1s1 -s"]
     cmdline = " ".join(p for p in parts if p).encode()
     if len(cmdline) > 1023:
         raise SystemExit(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")

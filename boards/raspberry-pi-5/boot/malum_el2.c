@@ -15,6 +15,7 @@
  */
 #include <stdint.h>
 
+#include "panic_restart.h"
 #include "spi_relay.h"
 #include "tlb_pages.h"
 
@@ -122,7 +123,6 @@ static inline void el2_relay_clear(uint64_t cpu) {
     }
 }
 
-#ifdef TARGET_PI5
 static inline uint64_t read_cntpct(void) {
     uint64_t v = 0;
     __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
@@ -135,6 +135,7 @@ static inline uint64_t read_cntfrq(void) {
     return v;
 }
 
+#ifdef TARGET_PI5
 static inline uint64_t read_cntv_ctl(void) {
     uint64_t v = 0;
     __asm__ volatile("mrs %0, cntv_ctl_el0" : "=r"(v));
@@ -436,6 +437,26 @@ static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     return x0;
 }
 
+static uint64_t g_start_ct; /* CNTPCT when this start began */
+
+/* Before the firmware restarts or turns off the Pi; panic_restart.h says why a panic waits. */
+static void el2_before_reset(int reset, uint64_t spsr) {
+    volatile uint32_t *note = (volatile uint32_t *)PANIC_NOTE_PA;
+    if (!reset || !panic_masked(spsr)) {
+        panic_note_write(note, 0u);
+        return;
+    }
+    const uint64_t begin = read_cntpct(), hz = read_cntfrq();
+    if (hz == 0ULL) return;
+    const uint32_t wait = panic_note_add(note, (begin - g_start_ct) / hz);
+    uart_puts("[EL2] kernel panic, in a row: ");
+    uart_hex(panic_note_read(note));
+    uart_puts(wait == PANIC_WAIT_S ? ". Restart in 20 seconds\n" : ". Restart in 5 minutes\n");
+    uart_flush();
+    while (read_cntpct() - begin < wait * hz)
+        __asm__ volatile("yield");
+}
+
 void el2_handle_unhandled(TrapFrame *tf);
 
 void el2_handle_irq(TrapFrame *tf) {
@@ -577,6 +598,7 @@ void el2_handle_sync(TrapFrame *tf) {
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {
             /* PSCI SYSTEM_OFF / SYSTEM_RESET: advertised by PSCI_FEATURES below, so they
              * must actually reach firmware. On success neither call returns. */
+            el2_before_reset(fid == 0x84000009ULL, tf->spsr);
             uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
             uart_flush();
             uint64_t rc = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
@@ -725,6 +747,7 @@ void el2_main(void) {
     g_hvc_logs = 0u;
     g_t1_logs = 0u;
     g_unhandled_el0_logs = 0u;
+    g_start_ct = read_cntpct();
 
     uart_puts("\n============================================================\n");
     uart_puts("[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!\n");
@@ -737,6 +760,13 @@ void el2_main(void) {
     uart_puts("[PI5-M27-EL2] MIDR="); uart_hex(midr);
     uart_puts(" MMFR0="); uart_hex(mmfr0);
     uart_puts(" CNTFRQ="); uart_hex(cntfrq); uart_puts("\n");
+
+    const uint32_t panics = panic_note_read((const volatile uint32_t *)PANIC_NOTE_PA);
+    if (panics != 0u) {
+        uart_puts("[PI5-M27-EL2] The last start ended in a kernel panic, in a row: ");
+        uart_hex(panics);
+        uart_puts("\n");
+    }
 
     el2_setup_cpu(0);
 #ifdef MALUM_EL2_RAMDISK_CHECK

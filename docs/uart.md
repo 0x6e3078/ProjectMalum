@@ -31,7 +31,7 @@ has the Debug Probe colours.
 
 ## How much is logged
 
-The packer passes `debug=0x14e serial=3 -v` to XNU, so by default the macOS log is verbose: the
+The packer passes `debug=0x14a serial=3 -v` to XNU, so by default the macOS log is verbose: the
 kernel log, then early userspace.
 
 To turn it off, add the word `quiet` to `cmdline.txt` and keep `root=PARTUUID=...`:
@@ -54,5 +54,29 @@ packer draws that seed only once per image. One line says whether it did; if not
 Verbose output costs boot time, because the kernel waits for the UART at 115200 baud.
 [BOOT_PROFILE.md](BOOT_PROFILE.md) puts the serial traffic in early userspace at about 1.2 to 2.0 s.
 
+## After a kernel panic
+
+The kernel writes its report to the serial port, also with `quiet`. Then the Pi restarts by itself:
+
+- 20 seconds after the report.
+- 5 minutes after it, from the third panic in a row on. In a row means that each start lasted less than
+  10 minutes. A restart, turning the Pi off, or a power cut begins the count again.
+
+The report is only on the serial port. The screen keeps its last picture until the restart, and macOS doesn't
+save the report.
+
+Up to v0.3.6 the Pi stayed in the panic until the power was cut. The setting for it is inside `kernel_2712.img`,
+so a newer kernel brings the new behaviour, and nothing in `cmdline.txt` or `config.txt` has to change.
+
+What the packed `debug=0x14a` asks of macOS 27.2.1 (XNU's `osfmk/kern/debug.h`):
+
+| Bit | Name | In the packed kernel |
+| --- | --- | --- |
+| `0x002` | `DB_PRT` | The panic report goes to the serial port even when the serial console is off |
+| `0x008` | `DB_KPRT` | The same for `kprintf()` |
+| `0x040` | `DB_ARP` | Network debugger; nothing here uses it |
+| `0x100` | `DB_LOG_PI_SCRN` | No effect, it is obsolete |
+| `0x004` | `DB_NMI` | **Left out.** With it and SIP off, the kernel waits in a panic for a debugger instead of restarting |
+
 This guide follows Pectin's `docs/uart.md` (github.com/Cosmo/pectin, `f49f198`) by Cosmo. The
-`quiet` switch follows Pectin's runtime console selection (`f2e29a0`).
+`quiet` switch follows Pectin's runtime console selection (`f2e29a0`). `debug=0x14a` follows its `dd06800e`.

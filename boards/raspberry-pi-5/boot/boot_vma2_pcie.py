@@ -127,7 +127,7 @@ struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, MEM_SIZE, TOP_KD)
 dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
 struct.pack_into("<Q", ba, 0x60, dt_va)
 struct.pack_into("<I", ba, 0x68, len(dt_blob))
-cmdline = f"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw rd={ARGS.root_dev} {ARGS.extra_args}".encode()
+cmdline = f"debug=0x14a serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw rd={ARGS.root_dev} {ARGS.extra_args}".encode()
 ba[0x6c:0x6c + len(cmdline)] = cmdline
 struct.pack_into("<Q", ba, 0x470, 0)
 struct.pack_into("<Q", ba, 0x478, MEM_SIZE)

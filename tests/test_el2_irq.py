@@ -51,7 +51,7 @@ class TestEl2Interrupts(unittest.TestCase):
                 source, n = re.subn(r'__asm__ volatile\("mrs %0, isr_el1" : "=r"\(v\)\);', "", source)
                 self.assertEqual(n, 1)
             (tmp / "malum_el2_c.c").write_text(source)
-            el2 = ["-DTARGET_PI5", "-DMALUM_UART_BASE=0x09000000ULL", "-DGICD_BASE=0x08000000ULL",
+            el2 = ["-DTARGET_PI5", "-DMALUM_UART_BASE=0x09000000ULL", "-DGICD_BASE=0x08000000ULL", "-DPANIC_NOTE_PA=0x400f0000ULL",
                    "-DGICC_BASE=0x08010000ULL", "-DMALUM_PSCI_AFF_SHIFT=0", "-DKERNEL_ENTRY_PA=0x44000000ULL"]
             payload = [f'-DCMDLINE="{cmdline}"', f"-DEXPECT_NATIVE={native}", f"-DDEAF={int(deaf)}"]
             jobs = [(tmp / "malum_el2_c.c", el2), (XLATE / "malum_el2.S", el2), (TESTS / "el2_irq_qemu.c", payload)]

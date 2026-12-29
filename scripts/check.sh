@@ -87,7 +87,7 @@ python3 -m py_compile malum-bmc/firmware/*.py malum-bmc/host/*.py
 python3 -m unittest discover -s tests -v
 
 echo "=== [6/8] Freestanding AArch64 EL2 micro-hypervisor build (-Werror, zero RWX) ==="
-EL2_MAX_BYTES=10944
+EL2_MAX_BYTES=11264
 for target in pi5 qemu; do
     extra_defs=()
     if [ "$target" = "pi5" ]; then
