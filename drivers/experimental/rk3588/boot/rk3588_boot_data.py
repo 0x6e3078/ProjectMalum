@@ -36,6 +36,7 @@ KERNEL_ENTRY_VA = 0xFFFF_FE00_09ED_0480
 PAGE = 0x4000
 # The kernel's memory starts at PHYS_BASE, and the kernel in it at the same distance as VIRT_BASE has to its own address.
 EL2_PA = 0x4008_0000
+SCANOUT_PA = 0x4100_0000  # two 8 MiB display banks, checked by the dynamic loader
 FDT_PA, FDT_MAX = 0x4200_0000, 0x10_0000  # U-Boot's device tree for our drivers, between the EL2 stub and the kernel's memory
 DMA_PA = 0x4220_0000  # from here to the kernel's memory: for devices that only have 32-bit addresses
 PHYS_BASE = 0x42F0_4000
@@ -65,6 +66,7 @@ class Board:
     soc: str = "RK3588"
     dynamic_ram: bool = False
     nvme: bool = False  # its kernel has the driver for an NVMe drive
+    hdmi: bool = False
 
 
 class LayoutError(ValueError):
@@ -171,6 +173,21 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     dt.set(io, "ranges", struct.pack("<QQQ", 0, *ARM_IO))
     dt.set(f"{io}/uart0", "reg", struct.pack("<QQ", UART2[0] - ARM_IO[0], UART2[1]))
     dt.set(f"{io}/gic", "reg", b"".join(struct.pack("<QQ", at - ARM_IO[0], size) for at, size in (GICD, GICR, GIC_ITS)))
+    if board.hdmi:
+        if not board.dynamic_ram:
+            raise LayoutError("scanout requires the loader's RAM reservation checks")
+        # IOMobileFramebuffer enumerates display-subsystem nodes. VOP is high level, GIC INTID 188
+        # (RK3588 TRM Part 1 pp. 21, 25). Use the stock tree's two-cell interrupt format.
+        node = f"{io}/disp0"
+        dt.children[io].append(node)
+        dt.children[node] = []
+        dt.nodes[node] = {}
+        dt.put(node, "name", b"disp0\x00")
+        dt.put(node, "device_type", b"display-subsystem\x00")
+        dt.put(node, "compatible", b"malum,rk3588-vop2\x00")
+        dt.put(node, "reg", struct.pack("<QQ", 0xFDD9_0000 - ARM_IO[0], 0x10000))
+        dt.put(node, "interrupt-parent", dt.get(f"{io}/gic", "AAPL,phandle"))
+        dt.put(node, "interrupts", struct.pack("<II", 188, 1))
     for name in NOT_THERE:
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")

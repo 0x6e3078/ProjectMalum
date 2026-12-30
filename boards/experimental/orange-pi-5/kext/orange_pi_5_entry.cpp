@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* The drivers of the Orange Pi 5: Ethernet, clock and optional GPU. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
+/* The drivers of the Orange Pi 5: Ethernet, clock, HDMI and optional GPU. drivers/experimental/rk3588/rk3588_entry.cpp calls this. */
 
 #include "g610_queue.hpp"
 #include "malum_platform.hpp"
 #include "rk3588_board.hpp"
+#include "rk3588_display.hpp"
 #include "rk3588_power_proto.hpp"
 #include "rtc_boot.hpp"
 #include "vma2_kpi.hpp"
@@ -43,6 +44,7 @@ void start_drivers() noexcept {
     kpi_IOLog("[MALUM-RK3588] Orange Pi 5\n");
     if (!rtc::start_clock()) kpi_IOLog("[MALUM-RK3588] RTC not enabled\n");
     start_gpu();
+    rk3588_hdmi::start_display(true);
     /* A read from a part of the chip without power can hang the bus. */
     MmioRegion pmu;
     if (!pmu.map(kPmuPhys, 0x10000u)) return;
@@ -58,6 +60,7 @@ void stop_drivers() noexcept {
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     if ((daif & 0x80u) != 0u) return; /* after a panic: the driver's lock may never be free */
     if (!g610::quiesce()) kpi_IOLog("[MALI] shutdown failed\n");
+    rk3588_hdmi::stop_display();
     rk3588_gmac::quiesce_ethernet();
 }
 

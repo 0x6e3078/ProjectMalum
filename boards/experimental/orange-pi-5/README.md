@@ -45,6 +45,21 @@ registered`. Save all Mali lines on failure. Omit `malum_mali_test=1` to start
 the [experimental service](../../../drivers/experimental/mali-g610/README.md)
 without the test. Without firmware the kernel continues without the GPU.
 
+## HDMI
+
+Experimental, 1920x1080 at 60 Hz only. For a test picture, run the packing command above with
+`--extra-args malum_hdmi_pattern=1`. The kernel can boot with HDMI unplugged. A worker checks hot plug every
+100 ms. Connect a monitor to HDMI out and look for `[RK3588-HDMI]` lines for HPD, power, EDID, PHY lock, the
+first frame interrupt and the flip to `41800000`. Expect eight vertical color bars. Only the second bank has a gray ramp along the bottom.
+Unplug and reconnect to repeat. A missing or invalid 1080p60 timing logs a reason and still selects 1080p60.
+The DDC reader checks the base block and up to seven extensions with a shared 500 ms polling budget.
+
+Without the argument, the driver asks the kernel for a text console and registers IOMobileFramebuffer after
+the first interrupt. It releases the console on the first desktop swap. The experimental client accepts root and
+WindowServer (UID 88), the 26B131 0x6e0-byte swap layout, a full-screen linear BGRA desktop and a separate
+pointer, of which 128 × 128 pixels are shown. When macOS turns the display off, VP0 goes into standby. Other modes,
+accelerated presentation, audio and content protection are outside this port.
+
 ## Start
 
 Put the image on a FAT partition that U-Boot can read, together with the board's device tree, `rk3588s-orangepi-5.dtb` from its Linux image: the

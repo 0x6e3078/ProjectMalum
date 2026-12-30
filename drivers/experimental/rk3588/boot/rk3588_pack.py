@@ -141,7 +141,7 @@ def make_ram_plan(dt_offsets: dict[str, int], dt_bytes: int, ramdisk_bytes: int 
         dt_offsets["memory"],
         dt_offsets["trustcache"],
         dt_offsets["ramdisk"] if ramdisk_bytes else 0,
-        data.FDT_PA,
+        data.SCANOUT_PA,
         dt_offsets.get("gpu", 0),
     )
 

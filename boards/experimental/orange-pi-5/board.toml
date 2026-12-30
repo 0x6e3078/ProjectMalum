@@ -19,6 +19,9 @@ sources = [
     "rk3588_mali_heap.cpp",
     "rk3588_mali_sync.cpp",
     "rk3588_gpu.cpp",
+    "rk3588_hdmi_frame.cpp",
+    "rk3588_hdmi_iomfb.cpp",
+    "rk3588_display.cpp",
     "rk3588_entry.cpp",
     "orange_pi_5_entry.cpp",
 ]

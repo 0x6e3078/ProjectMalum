@@ -40,6 +40,8 @@ class Layout(unittest.TestCase):
         self.assertEqual((there["kUart2Base"], there["kGicdBase"], there["kGicrBase"], there["kGicItsBase"], there["kTimerHz"]),
                          (data.UART2[0], data.GICD[0], data.GICR[0], data.GIC_ITS[0], data.TIMER_HZ))
         self.assertEqual((there["kGicdBytes"], there["kFirmwareFdtPhys"], there["kFirmwareFdtMaxBytes"]), (data.GICD[1], data.FDT_PA, data.FDT_MAX))
+        self.assertEqual(there["kScanoutPhys"], data.SCANOUT_PA)
+        self.assertEqual(data.SCANOUT_PA + (16 << 20), data.FDT_PA)
         self.assertEqual(there["kDmaPhys"], data.DMA_PA)
         self.assertTrue(data.FDT_PA + data.FDT_MAX <= data.DMA_PA and data.DMA_PA + there["kDmaBytes"] <= data.PHYS_BASE)
         self.assertEqual(there["kLowRamEnd"], data.LOW_RAM_END)

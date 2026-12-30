@@ -525,8 +525,8 @@ class Rk3588RamTests(unittest.TestCase):
         self.assertEqual(self.select_one(fdt_tree(base_banks, reserved=[(0x4008_1000, 0x4008_2000)]))[0],
                          EL2_UNCOVERED)
 
-        # So is the drivers' memory, from the device tree's copy up to the kernel's memory below 4 GiB.
-        for start in (data.FDT_PA, data.DMA_PA, data.PHYS_BASE - 0x4000):
+        # So is the drivers' memory, from the first display bank up to the kernel's memory below 4 GiB.
+        for start in (data.SCANOUT_PA, data.FDT_PA - 0x4000, data.FDT_PA, data.DMA_PA, data.PHYS_BASE - 0x4000):
             self.assertEqual(self.select_one(fdt_tree(base_banks, reserved=[(start, start + 0x1000)]))[0], EL2_UNCOVERED)
             self.assertEqual(self.select_one(valid_fdt, img_base=start, img_bytes=0x1000)[0], IMAGE_OVERLAP)
 
@@ -614,6 +614,11 @@ class Rk3588RamTests(unittest.TestCase):
                          (data.PHYS_BASE, data.MEM_SIZE))
         self.assertEqual(struct.unpack("<Q", dt_plus.get("/device-tree/chosen", "dram-base")), (data.PHYS_BASE,))
         self.assertEqual(struct.unpack("<Q", dt_plus.get("/device-tree/chosen", "dram-size")), (data.MEM_SIZE,))
+        disp = "/device-tree/arm-io/disp0"
+        self.assertNotIn(disp, dt_plus.nodes)
+        dt = DeviceTree(data.device_tree(synthetic_apple_dt(), self.opi5, 32))
+        self.assertEqual(dt.get(disp, "interrupt-parent"), struct.pack("<I", 3))
+        self.assertEqual(dt.get(disp, "interrupts"), struct.pack("<II", 188, 1))
         gic = struct.unpack("<6Q", dt_plus.get("/device-tree/arm-io/gic", "reg"))
         self.assertEqual(gic[4] + data.ARM_IO[0], data.GIC_ITS[0])
 

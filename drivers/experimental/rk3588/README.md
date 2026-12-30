@@ -19,6 +19,7 @@ the Orange Pi 5 Plus.
 | `rk3588_gmac*.?pp`, `rk3588_eth*.?pp` | Ethernet: GMAC1 with a YT8531, as `en0`. The pins and the PHY's reset are the Orange Pi 5's |
 | `rtc_*.?pp`, `i2c_rk3588.hpp` | Orange Pi 5 only. Read the HYM8563 on I2C6 at boot and save calendar corrections |
 | `rk3588_gpu.cpp`, `rk3588_gpu_power.hpp` | Optional Orange Pi 5 Mali-G610 power, clocks, reset, ID and IRQ probe (off unless `malum_mali=1`) |
+| `rk3588_display.cpp`, `rk3588_hdmi_*`, `hdptx_rk3588.hpp` | TX0, DDC and VP0 on the Orange Pi 5. [Board test](../../../boards/experimental/orange-pi-5/README.md#hdmi) |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -36,6 +37,12 @@ the MAC address, the serial number and Ethernet's transmit delay. If U-Boot pass
 **RAM.** The kernel gets one block. A board either takes a fixed 2.7 GiB below 4 GiB, or sets `dynamic_ram` in its `Board`: then the loader reads the RAM
 and what the firmware has reserved from U-Boot's device tree, and takes the RAM above 4 GiB if there is enough, else what is below. From `0x42200000` to the
 kernel's memory below 4 GiB nothing is used by macOS on any board: that is for devices that only have 32-bit addresses, such as Ethernet.
+
+**Display.** On the Orange Pi 5 the loader checks the two 8 MiB banks in `[0x41000000, 0x42000000)` against the firmware
+reservations and the loaded image. Each holds a linear BGRA desktop and a 128 × 128 pointer at its end. Only the kernel maps
+these banks. The compositor copies task-owned IOSurfaces into the inactive banks and VP0 loads their addresses at frame start.
+The interrupt acknowledges FS and records the time. A timeout keeps the old banks busy until an interrupt or a hardware reset.
+The load sequence assumes the current single CPU. Run `python3 -m unittest tests/test_rk3588_hdmi.py` with Clang and its sanitizers.
 
 ## Where the details come from
 
@@ -57,8 +64,11 @@ kernel's memory below 4 GiB nothing is used by macOS on any board: that is for d
 | I2C6 and the HYM8563 | Written from the TRM, see [docs/clean-room/rk3588-i2c.md](../../../docs/clean-room/rk3588-i2c.md) |
 | GPU clocks, gates, power, memory repair and resets | Rockchip's RK3588 TRM Part 1 V1.0, page numbers in `rk3588_gpu_power.hpp`. GPLL divided by 12, voltage left as U-Boot sets it |
 | Mali-G610 (`drivers/experimental/mali-g610/`) | Adapted from Linux v6.14 Panthor (`panthor_gpu.c`, `panthor_regs.h`, `panthor_device.h`, `panthor_mmu.c`, `panthor_fw.c`, `panthor_fw.h`, `panthor_heap.c`, `panthor_sched.c`, "GPL-2.0 or MIT", used under MIT; see `drivers/experimental/mali-g610/panthor.txt` and `README.md`). Stage-1 4 KiB translation tables follow Arm DDI 0487B.a D4; CS instructions follow Mesa 26.3.2 `v10.xml` (MIT) |
+| HDMI TX0 and VOP2 | The TRM, Parts 1 and 2, with page numbers in the code. DDC, packets, VP0's dividers and the pre-scan delay are adapted from Rockchip's edk2-rk3588 sources under [BSD-2-Clause-Patent](../../../THIRD_PARTY_NOTICES.md#rk3588-display). Codex wrote it from these. The first version gave no picture on the board. A new Claude session fixed that with only these sources and the board's measurements, see [its task](../../../docs/clean-room/rk3588-hdmi-task.md). A comparison by script with Linux v6.14 and with an earlier version, which had its registers from Linux and is not here, found nothing copied |
+| The HDMI PHY, `hdptx_rk3588.hpp` | The TRM. Written by Gemini without other sources: [docs/clean-room/rk3588-hdptx.md](../../../docs/clean-room/rk3588-hdptx.md) |
+| IOMobileFramebuffer, frame notices and the pointer | 0x6e3078's ROCK 5B display code from pull request #57, Malum's Raspberry Pi 5 display code, and measurements on 26B131. The timing is CTA-861's VIC 16 |
 
-No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's, `rk3588_ram.c` and the GPU driver for the board's owner. It has read GPL drivers for
+No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's, HDMI's, `rk3588_ram.c` and the GPU driver for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,
 which uses the controller as the boot loader leaves it.
 

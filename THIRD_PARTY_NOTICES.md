@@ -288,3 +288,17 @@ Files with their own `SPDX-License-Identifier` header, such as
 is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
 is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
 covers every tracked patch and names only files that exist.
+
+## RK3588 display
+
+`drivers/experimental/rk3588/rk3588_hdmi_hw.hpp` adapts display setup and DDC from
+edk2-rk3588 under [BSD-2-Clause-Patent](licenses/experimental/BSD-2-Clause-Patent.txt).
+Malum additions are MIT. The combined file is marked `BSD-2-Clause-Patent AND MIT`.
+The source files are from commit `bc21dd8f263bf053d5eca18894767fd27966637d` of
+https://github.com/edk2-porting/edk2-rk3588 and have these SHA-256 digests.
+
+    4b4ff13ad889f3946aa320a7c07568cb5768ac6f0a7310c8c3f04e949321a8db  DwHdmiQpLib.c
+    f3d9bc3990f00bedbd5ddff7439ac6f4ae4ef6e46852c4c6d1391f6fa70e0d37  Vop2Dxe.c
+    c9ac1c257497f99d21a53f161b126b6900e410701099593310bb5af087539f84  DwHdmiQpLib.h
+    6565c721d33026569440f6e80df4a30cbb6eb003d54605b45d7173b3c8667156  Vop2Dxe.h
+    d3a9458e1ca4f442692c745122f47916214b8161287bbe2db9be8d2d2ea0d94a  Vop2Regs.h

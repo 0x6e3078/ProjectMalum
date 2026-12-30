@@ -27,6 +27,8 @@ inline constexpr dma_addr_t phys_to_dma(phys_addr_t phys) noexcept {
     return phys;
 }
 
+inline constexpr uint64_t kScanoutPhys = 0x41000000ULL; /* two 8 MiB banks before the device tree */
+
 /* Where the loader leaves U-Boot's device tree, outside the kernel's memory */
 inline constexpr uint64_t kFirmwareFdtPhys = 0x42000000ULL;
 inline constexpr uint64_t kFirmwareFdtMaxBytes = 0x100000u;
