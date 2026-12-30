@@ -9,6 +9,21 @@ Programs use the GPU through the IOKit service `MalumRk3588Accelerator`; `rk3588
 calls. Each connection has its own page tables, buffers and tiler heap. Mesa, Metal, and pictures straight
 from the GPU to the screen are not here.
 
+`metal/drm/` is the part of libdrm that Mesa's Panfrost needs, on top of that service: Mesa's Panthor requests
+become calls from `rk3588_mali_uapi.h`. No kernel or bundle links it yet.
+An Orange Pi 5 has run it with Mesa on top. What to know about it:
+
+- The kernel takes one call at a time per connection, so an allocation waits while a stream runs.
+- The registers of the command stream belong to the connection. Only one Mesa context at a time can use it.
+- When a stream fails, everything queued behind it is lost too. The program replaces its Panthor group and then
+  calls `malum_drm_clear_loss()`.
+
+Its host test needs Mesa's headers, which the Metal builds unpack under `build/graphics/`:
+
+```sh
+python3 -m unittest tests.test_rk3588_mali
+```
+
 ## Where it comes from
 
 The GPU's registers, its firmware's interface and the way to use them follow Linux v6.14's Panthor driver,
@@ -31,5 +46,7 @@ for the shader cores doesn't count against a job's time limit. Both are gone.
 | `g610_service.cpp` | Feature register reads from `panthor_gpu.c`, `panthor_regs.h`, `panthor_fw.c`, `panthor_fw.h` (Linux v6.14, MIT); IOKit service/user-client in Project Malum (MIT) |
 | `rk3588_mali_uapi.h` | Project Malum v3 IOKit ABI, retaining parts of 0x6e3078 (`5322ce30`, MIT) |
 | `g610_device.hpp`, `g610_interrupts.cpp`, `g610_boot.cpp`, `g610_queue.hpp`, `g610_selftest.hpp`, `g610_bind.hpp`, `g610_client.hpp`, `g610_vm.{hpp,cpp}`, `rk3588_mali_heap.cpp`, `rk3588_mali_sync.{hpp,cpp}`, `g610_firmware.py` | Project Malum kernel/IOKit integration (MIT) |
+| `metal/drm/` without `malum_drm_chain.*` | `darwin-drm/drm_darwin.c` and `xf86drm.h` of [Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal/tree/ed4d549635fe993e3a24c85a63727399521c3ef6) (`ed4d549`) and `malum-metal/drm-mali/` of [MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e) (`bfaf2db`), BSD-2-Clause-Patent: [`bsd-2-clause-patent.txt`](metal/drm/bsd-2-clause-patent.txt) |
+| `metal/drm/malum_drm_chain.{h,c}` | Instructions from Mesa 26.3.2 `v10.xml` (MIT); the rest is Project Malum (MIT) |
 | `../rk3588/rk3588_gpu_power.hpp` | Rockchip RK3588 TRM Part 1 V1.0 (page numbers in code). Written by Codex, memory repair step by Gemini, without Linux's clock or power code |
 | `../rk3588/rk3588_gpu.cpp`, `../rk3588/rk3588_graphics_kpi.hpp` | Project Malum RK3588 glue (MIT) |

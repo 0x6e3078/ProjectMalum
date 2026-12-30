@@ -132,3 +132,17 @@ path = "drivers/experimental/rk3588/rk3588_hdmi_hw.hpp"
 precedence = "override"
 SPDX-FileCopyrightText = ["2022 Rockchip Electronics Co. Ltd.", "2024-2025 Mario Bălănică", "2017 ARM Ltd."]
 SPDX-License-Identifier = "BSD-2-Clause-Patent AND MIT"
+
+# libdrm for Mesa's Panfrost on macOS. malum_drm_chain.c and .h next to these are MIT.
+[[annotations]]
+path = [
+    "drivers/experimental/mali-g610/metal/drm/include/xf86drm.h",
+    "drivers/experimental/mali-g610/metal/drm/malum_drm_call.c",
+    "drivers/experimental/mali-g610/metal/drm/malum_drm_internal.h",
+    "drivers/experimental/mali-g610/metal/drm/malum_drm_mali.c",
+    "drivers/experimental/mali-g610/metal/drm/malum_drm_map.c",
+    "drivers/experimental/mali-g610/metal/drm/malum_drm_sync.c",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026, Ken-u. All rights reserved.", "2026 MordorMinion (ProjectMalum rk3588)", "2026 Project Malum contributors"]
+SPDX-License-Identifier = "BSD-2-Clause-Patent"

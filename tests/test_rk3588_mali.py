@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Host models for the experimental Mali-G610 kernel driver."""
+"""Host models for the experimental Mali-G610 kernel driver, and what programs use it through."""
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "drivers/experimental/rk3588"
 MALI = DRIVER.parent / "mali-g610"
+METAL = MALI / "metal"
+GRAPHICS = ROOT / "build/graphics"
 
 
 def clean_env():
@@ -40,3 +43,22 @@ class TestMali(unittest.TestCase):
                                     "-fno-sanitize-recover=all", f"-I{fakes}", f"-I{DRIVER}", f"-I{MALI}", f"-I{ROOT / 'core/kext'}",
                                     str(source), "-o", str(exe)], env=clean_env(), check=True)
                     subprocess.run([str(exe)], env=clean_env(), check=True, timeout=5)
+
+    def test_drm_layer(self):
+        # The Pi's build unpacks the same release, and its patches leave these headers alone.
+        headers = [GRAPHICS / "out-mali/mesa-src/include", GRAPHICS / "mesa/include"]
+        mesa = next((path for path in headers if (path / "drm-uapi/panthor_drm.h").is_file()), None)
+        if sys.platform != "darwin" or not mesa:
+            self.skipTest("needs macOS and Mesa's headers under build/graphics")
+        sources = [ROOT / "tests/rk3588_mali_drm_shim_test.c", *sorted((METAL / "drm").glob("*.c"))]
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "drm_shim"
+            for flags in (["-O0", "-g"], ["-O2", "-DNDEBUG"], ["-O1", "-fsanitize=address,undefined"],
+                          ["-O1", "-fsanitize=thread"]):
+                with self.subTest(flags=flags):
+                    subprocess.run(["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=15.0", "-std=c11",
+                                    "-Wall", "-Wextra", "-Werror", *flags, f"-I{MALI}", f"-I{METAL / 'drm'}",
+                                    f"-I{METAL / 'drm/include'}", "-isystem", str(mesa), *map(str, sources),
+                                    "-o", str(exe)], env=clean_env(), check=True)
+                    result = subprocess.run([str(exe)], env=clean_env(), capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stderr)

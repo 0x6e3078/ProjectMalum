@@ -141,6 +141,14 @@ Linux v6.14 Panthor files ("GPL-2.0 or MIT"), used here under the
   `panthor_fw.c` and `panthor_fw.h`.
 - `rk3588_mali_uapi.h` retains parts of 0x6e3078's Project Malum work (`5322ce30`, MIT).
 
+The libdrm layer in `drivers/experimental/mali-g610/metal/drm/` is under
+[BSD-2-Clause-Patent](drivers/experimental/mali-g610/metal/drm/bsd-2-clause-patent.txt), except for
+`malum_drm_chain.c` and `.h` (MIT). It derives from
+[Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal/blob/ed4d549635fe993e3a24c85a63727399521c3ef6/darwin-drm/drm_darwin.c)
+at `ed4d549` (Copyright (c) 2026, Ken-u) and from
+[MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/malum_drm_mali.c)
+at `bfaf2db`. A binary with this layer has to come with that notice. The Raspberry Pi 5's plug-in has nothing of it.
+
 The arch10.8 Mali CSF firmware (`mali_csffw.bin`) is not tracked in this repository.
 `drivers/experimental/mali-g610/g610_firmware.py` downloads it from `linux-firmware` under
 `LICENCE.mali_csffw`, checks its SHA-256 and saves the license next to it. Any boot image packed with
@@ -277,6 +285,7 @@ patch's context lines do not change the result. Summary:
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `drivers/v3d71/metal/mesa/patches/*.patch`, `drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `drivers/experimental/mali-g610/metal/drm/` without `malum_drm_chain.c` and `.h` | `BSD-2-Clause-Patent` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
