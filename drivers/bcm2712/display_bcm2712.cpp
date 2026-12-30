@@ -3389,9 +3389,9 @@ unsigned configured_scanout_buffers() noexcept {
 }
 
 /* Which buffers may HVS6 read now or from the next frame start on? Also records whether the newest flip
- * was taken over: confirmed when the list it executes (DISPX_DL.LACT) is the armed head and scans the
- * armed buffer, unconfirmed once two frame-counter steps have passed since it was armed (at least one frame
- * start, where LPTRS is latched, lies in between). */
+ * was taken over: confirmed when the list it executes (DISPX_DL.LACT) scans the armed buffer, even if a moved
+ * pointer has armed a newer list since; unconfirmed once two frame-counter steps have passed since it was armed
+ * (at least one frame start, where LPTRS is latched, lies in between). */
 uint32_t scanout_busy_locked(DisplayState &d) noexcept {
     if (d.offscreen) { // only the newest picture has to stay, for an add-on
         d.scan_pending = false;
@@ -3414,7 +3414,7 @@ uint32_t scanout_busy_locked(DisplayState &d) noexcept {
         if (stopped) {
             retire(false);
             seen = true;
-        } else if (lact == head) {
+        } else {
             const uint32_t base = kHvs6DlistOff + lact * 4u;
             const auto pointer = base + hvs::pointer_word(g_hvs.rd32(base)) * 4u;
             const uint32_t low = g_hvs.rd32(pointer + 4u);
