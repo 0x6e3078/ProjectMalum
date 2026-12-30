@@ -79,6 +79,7 @@ inline constexpr uint32_t kNvmeRwFuaBit = 1u << 30;
 inline constexpr uint32_t kIOStorageOptionForceUnitAccess = 0x0001u;
 
 inline constexpr uint32_t kAdminQDepth = 32u;
+inline constexpr uint32_t kAqaValue = (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16);
 inline constexpr uint32_t kIoQDepth = 64u;
 inline constexpr uint32_t kPrpPageSize = 4096u;
 inline constexpr uint32_t kMaxPrpListEntries = 512u;
@@ -260,6 +261,8 @@ uint64_t *g_blk_vptr = nullptr;
 void *g_prov_inst = nullptr;
 void *g_blk_inst = nullptr;
 bool g_publish_deferred = false;
+bool g_has_root = false; /* macOS started from this drive */
+bool g_lost_thread_started = false;
 SmartRefreshPolicy g_smart_policy{};
 
 inline void trim_ascii(char *dst, const uint8_t *src, size_t len) noexcept {
@@ -395,6 +398,84 @@ void cleanup_driver(NvmeDriver *drv, DeviceDone done) noexcept {
     kpi_IOFreeData(drv, sizeof(NvmeDriver));
 }
 
+/* Why the driver resets the drive, for the log. All of it is printed when it happens, and the reason once more before the
+ * panic: macOS can't save its log when the startup drive is gone, and what it prints after the loss is far more than a
+ * serial console keeps. */
+namespace diag {
+
+struct Reason {
+    const char *what; /* nullptr: nothing yet */
+    uint32_t detail, waited_ms;
+    uint32_t csts, cc, in_flight, silent_ms;
+    uint64_t reset_us;
+    bool resetting; /* what fails now is printed, but the reason was before it */
+} g_reason{};
+
+#ifdef MALUM_NVME_LINK_LOG
+/* The chip's: what PCIe noticed at both ends of the link. `again` prints what was read last and leaves the hardware alone. */
+void link(NvmeDriver &d, bool again) noexcept;
+void poll_link(NvmeDriver &d) noexcept; /* once a minute */
+#else
+inline void link(NvmeDriver &, bool) noexcept {}
+inline void poll_link(NvmeDriver &) noexcept {}
+#endif
+
+void note(const char *what, uint32_t detail, uint64_t waited_us) noexcept {
+    if (g_reason.resetting) return;
+    g_reason.what = what;
+    g_reason.detail = detail;
+    g_reason.waited_ms = static_cast<uint32_t>(waited_us / 1000ULL);
+}
+
+void no_answer(NvmeDriver &d, bool admin, uint32_t opcode, uint64_t waited_us) noexcept {
+    note(admin ? "no answer to admin command" : "no answer to I/O command", opcode, waited_us);
+    klog(MALUM_NVME_LOG " no answer to %s command 0x%02x in %u ms, CSTS=0x%08x\n", admin ? "admin" : "I/O",
+         opcode, static_cast<uint32_t>(waited_us / 1000ULL), d.bar0.rd32(kRegCsts));
+}
+
+void not_ready(NvmeDriver &d, bool expect_ready) noexcept {
+    klog(MALUM_NVME_LOG " the drive doesn't %s: CSTS=0x%08x, limit %u ms\n",
+         expect_ready ? "get ready" : "stop", d.bar0.rd32(kRegCsts), d.timeout_ms);
+}
+
+void print_reason() noexcept {
+    const Reason &r = g_reason;
+    klog(MALUM_NVME_LOG
+         " why: %s 0x%x, waited %u ms; CSTS=0x%08x CC=0x%08x, %u I/O commands in flight, last answer to one "
+         "%u ms ago\n",
+         r.what ? r.what : "the drive's status alone,", r.detail, r.waited_ms, r.csts, r.cc, r.in_flight,
+         r.silent_ms);
+}
+
+void reset_begins(NvmeDriver &d) noexcept {
+    g_reason.reset_us = now_usec();
+    g_reason.csts = d.bar0.rd32(kRegCsts);
+    g_reason.cc = d.bar0.rd32(kRegCc);
+    g_reason.in_flight = d.io.in_flight();
+    g_reason.silent_ms = static_cast<uint32_t>(
+        (g_reason.reset_us - __atomic_load_n(&d.io_progress_us, __ATOMIC_RELAXED)) / 1000ULL);
+    print_reason();
+    link(d, false);
+    g_reason.resetting = true;
+}
+
+void reset_ends(NvmeDriver &d, bool ok) noexcept {
+    g_reason.resetting = false;
+    klog(MALUM_NVME_LOG " the reset %s after %u ms\n", ok ? "worked" : "failed",
+         static_cast<uint32_t>((now_usec() - g_reason.reset_us) / 1000ULL));
+    if (ok)
+        g_reason.what = nullptr; /* the next reset has its own reason */
+    else
+        link(d, false);
+}
+
+void before_panic() noexcept {
+    print_reason();
+    link(*g_nvme, true);
+}
+
+} // namespace diag
+
 bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_us,
                      uint32_t *dw0_out = nullptr) noexcept {
     if constexpr (chip::kReadOnly) {
@@ -429,6 +510,7 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
          * leaving every later completion off by one. Only a controller reset resynchronizes. */
         (void)__atomic_add_fetch(&d.io_errors, 1ULL, __ATOMIC_RELAXED);
         __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
+        diag::no_answer(d, q.qid == 0u, cmd.opc, timeout_us);
         return false;
     }
     /* The barrier in the loop comes before the phase bit is read. Without one after it, the CPU may have
@@ -447,7 +529,10 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
     ring_cq_doorbell(d, q);
 
     if (dw0_out) *dw0_out = dw0;
-    if (cqe_cid != cid) __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
+    if (cqe_cid != cid) {
+        diag::note("an answer to another command, ID", cqe_cid, 0ULL);
+        __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
+    }
     if (cqe_cid != cid || status_code != 0u) {
         (void)__atomic_add_fetch(&d.io_errors, 1ULL, __ATOMIC_RELAXED);
         return false;
@@ -457,11 +542,16 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
 
 bool wait_csts_ready(NvmeDriver &d, bool expect_ready) noexcept {
     const uint64_t wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL;
-    return platform::wait_us_until(wait_us, 100u, [&]() noexcept {
+    quiesce::NvmeGone gone;
+    bool reached = false;
+    (void)platform::wait_us_until(wait_us, 100u, [&]() noexcept {
         const uint32_t csts = d.bar0.rd32(kRegCsts);
+        if (gone(csts, now_usec())) return true;
         if (expect_ready && (csts & (1u << 1))) return false; /* CSTS.CFS */
-        return ((csts & 1u) != 0u) == expect_ready;
+        reached = ((csts & 1u) != 0u) == expect_ready;
+        return reached;
     });
+    return reached;
 }
 
 /* Ends the controller's access to host memory. Needed before memory it knows about is freed when it did not
@@ -487,7 +577,10 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     /* With MSI-X on, the mask registers must be left alone. */
     if (!d.msix) d.bar0.wr32(kRegIntms, 0xFFFFFFFFu);
     d.bar0.wr32(kRegCc, 0u);
-    if (!wait_csts_ready(d, false)) return false;
+    if (!wait_csts_ready(d, false)) {
+        diag::not_ready(d, false);
+        return false;
+    }
 
     const uint32_t cap_lo = d.bar0.rd32(kRegCapLo);
     const uint32_t cap_hi = d.bar0.rd32(kRegCapHi);
@@ -510,14 +603,17 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     const uint64_t asq_dma = platform::phys_to_dma(d.admin_q.sq_dma.phys);
     const uint64_t acq_dma = platform::phys_to_dma(d.admin_q.cq_dma.phys);
     __atomic_store_n(&d.dma_exposed, true, __ATOMIC_RELEASE);
-    d.bar0.wr32(kRegAqa, (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16));
+    d.bar0.wr32(kRegAqa, kAqaValue);
     d.bar0.wr32(kRegAsqLo, static_cast<uint32_t>(asq_dma));
     d.bar0.wr32(kRegAsqHi, static_cast<uint32_t>(asq_dma >> 32));
     d.bar0.wr32(kRegAcqLo, static_cast<uint32_t>(acq_dma));
     d.bar0.wr32(kRegAcqHi, static_cast<uint32_t>(acq_dma >> 32));
     platform::dsb_st();
     d.bar0.wr32(kRegCc, 1u | (6u << 16) | (4u << 20));
-    if (!wait_csts_ready(d, true)) return false;
+    if (!wait_csts_ready(d, true)) {
+        diag::not_ready(d, true);
+        return false;
+    }
 
     auto ctrl_fatal = [&]() noexcept -> bool { return (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u; };
 
@@ -688,21 +784,23 @@ bool configure_power_management(NvmeDriver &d) noexcept {
 /* FACT-03: 3-stage non-fatal HMB reset recovery (MR=1 -> zero/clean + MR=0 -> HMB-off).
  * Safety invariant (AN): free HMB DMA buffers ONLY on definitive CQE rejection; uncertain completion
  * (needs_reset, CSTS.CFS, or all-ones) returns false so caller quarantines without freeing DMA. */
-bool recover_host_memory_locked(NvmeDriver &d) noexcept {
+bool recover_host_memory_locked(NvmeDriver &d, bool returning = true) noexcept {
     auto admin_uncertain = [&]() noexcept -> bool {
         return __atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u;
     };
     if (admin_uncertain()) return false;
     if (!d.hmb.count) return true;
-    if (enable_host_memory(d, true)) {
-        if (admin_uncertain()) {
-            d.hmb.enabled = false;
-            return false;
+    if (returning) {
+        if (enable_host_memory(d, true)) {
+            if (admin_uncertain()) {
+                d.hmb.enabled = false;
+                return false;
+            }
+            return true;
         }
-        return true;
+        if (admin_uncertain()) return false;
+        klog(MALUM_NVME_LOG " HMB MR=1 rejected after reset; retrying fresh MR=0\n");
     }
-    if (admin_uncertain()) return false;
-    klog(MALUM_NVME_LOG " HMB MR=1 rejected after reset; retrying fresh MR=0\n");
     d.hmb.zero_and_clean();
     if (admin_uncertain()) return false;
     if (enable_host_memory(d, false)) {
@@ -761,31 +859,48 @@ bool stop_dma_and_end_io_locked(NvmeDriver &d) noexcept {
     return true;
 }
 
+/* A reset that fails is tried again, up to three times and only in the first 5 s: a drive that is dead must not keep
+ * everybody waiting much longer. Until one works no command in flight ends, so none counts as done.
+ *
+ * A drive that has restarted by itself doesn't get a second one. It may have lost writes from its cache that it had
+ * confirmed, and nobody would notice. AQA tells: a controller reset keeps it, a restart makes it 0. */
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
+    constexpr uint32_t kTries = 3u;
+    constexpr uint64_t kPauseUs = 100000ULL, kNoneAfterUs = 5000000ULL;
     const uint32_t reset_seq = __atomic_add_fetch(&d.resets, 1u, __ATOMIC_RELEASE);
     klog(MALUM_NVME_LOG " Controller timeout/CFS detected; executing reset recovery #%u\n", reset_seq);
+    diag::reset_begins(d);
     /* A controller reset disables the host memory buffer and resets power state/APST. */
-    bool ok = enable_controller_and_create_ioq(d);
-    if (ok) {
-        ok = [](auto &drv) noexcept -> bool {
-            if constexpr (requires {
-                              drv.hmb.zero_and_clean();
-                              drv.hmb.release();
-                              drv.apst_keep_default;
-                          }) {
-                return recover_host_memory_locked(drv) && configure_power_management(drv);
-            } else {
-                return !drv.hmb.count || enable_host_memory(drv, true);
-            }
-        }(d);
+    auto reset = [](auto &drv, bool first) noexcept -> bool {
+        if (!enable_controller_and_create_ioq(drv)) return false;
+        bool done = false;
+        if constexpr (requires {
+                          drv.hmb.zero_and_clean();
+                          drv.hmb.release();
+                          drv.apst_keep_default;
+                      }) {
+            /* The reset before this one may have changed the buffer: not returned, but given as a new one */
+            done = recover_host_memory_locked(drv, first) && configure_power_management(drv);
+        } else {
+            done = !drv.hmb.count || enable_host_memory(drv, first);
+        }
+        return done && !__atomic_load_n(&drv.needs_reset, __ATOMIC_ACQUIRE) &&
+               (drv.bar0.rd32(kRegCsts) & (1u << 1)) == 0u;
+    };
+    const uint64_t start = now_usec();
+    bool same_run = d.bar0.rd32(kRegAqa) == kAqaValue;
+    bool ok = reset(d, true);
+    for (uint32_t tries = 1u; !ok && same_run && tries < kTries; ++tries) {
+        (void)platform::wait_us_until(kPauseUs, 1000u, []() noexcept { return false; });
+        same_run = d.bar0.rd32(kRegAqa) == kAqaValue;
+        if (!same_run || now_usec() - start >= kNoneAfterUs) break;
+        klog(MALUM_NVME_LOG " The reset failed, trying again (%u of %u)\n", tries + 1u, kTries);
+        ok = reset(d, false);
     }
+    diag::reset_ends(d, ok);
     /* After a controller reset (CSTS.RDY == 0 in enable_controller_and_create_ioq) nothing in flight can touch
      * memory any more. Without one, the drive has to be stopped before its commands may end. */
     reset_tail_pace_locked(d);
-    if (ok &&
-        (__atomic_load_n(&d.needs_reset, __ATOMIC_ACQUIRE) || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
-        ok = false;
-    }
     if (ok) {
         d.io.fail_issued();
         wake_done_locked(d);
@@ -826,6 +941,7 @@ void reap_io_locked(NvmeDriver &d) noexcept {
     }(d);
     if (strays) {
         (void)__atomic_add_fetch(&d.io_errors, strays, __ATOMIC_RELAXED);
+        diag::note("answers to commands that nobody sent, number", strays, 0ULL);
         __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE);
     }
     if (n) {
@@ -1304,6 +1420,7 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us, uint64_t lowqd_read_byt
             }
             if (!stalled(d, start, timeout_us)) continue; /* another waiter reaped some just now */
             (void)__atomic_add_fetch(&d.io_errors, 1ULL, __ATOMIC_RELAXED);
+            diag::note("no answer to the I/O command with ID", d.io.slots[i].cid, now_usec() - start);
             klog(MALUM_NVME_LOG " I/O command 0x%x timed out\n", d.io.slots[i].cid);
             (void)nvme_recover_controller_locked(d);
             d.lowqd_spin.reset_runtime();
@@ -1340,8 +1457,10 @@ bool await_io(NvmeDriver &d, int i, uint64_t timeout_us, uint64_t lowqd_read_byt
     const uint16_t st = d.io.slots[i].status;
     if (st != 0u && st != slots::kAborted) {
         (void)__atomic_add_fetch(&d.io_errors, 1ULL, __ATOMIC_RELAXED);
-        if ((d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)
+        if ((d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u) {
+            diag::note("I/O error with CSTS.CFS set, status", st, 0ULL);
             __atomic_store_n(&d.needs_reset, true, __ATOMIC_RELEASE); /* CFS */
+        }
     }
     return st == 0u;
 }
@@ -1457,7 +1576,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     smart_cmd.nsid = 0xFFFFFFFFu;
     smart_cmd.prp1 = platform::phys_to_dma(d.scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
-    if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
+    if (submit_sync_cmd(d, d.admin_q, smart_cmd, smart::kHealthTimeoutUs)) {
         if (admin_uncertain()) return false;
         platform::dsb_ld();
         smart::snapshot(d.health.bytes, d.scratch_dma.as<const volatile uint8_t>());
@@ -2525,10 +2644,13 @@ bool shutdown_notify() noexcept {
     const uint64_t t0 = now_usec();
     d.bar0.wr32(kRegCc, quiesce::nvme_cc_with_shutdown(d.bar0.rd32(kRegCc)));
     platform::dsb_sy();
-    const bool done =
-        platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
-            return quiesce::nvme_shutdown_complete(d.bar0.rd32(kRegCsts));
-        });
+    quiesce::NvmeGone gone;
+    bool done = false;
+    (void)platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
+        const uint32_t now = d.bar0.rd32(kRegCsts);
+        done = quiesce::nvme_shutdown_complete(now);
+        return done || gone(now, now_usec());
+    });
     const uint32_t took_ms = static_cast<uint32_t>((now_usec() - t0) / 1000ULL);
     reap_io_locked(d);
     if (done) {
@@ -2919,7 +3041,8 @@ bool register_nvme() noexcept {
                 {
                     platform::ScopedIoLock guard(d->lock);
                     if (!d->online) return kIOReturnOffline;
-                    if (!sample_health_locked(*d, 500000ULL, refreshed)) return kIOReturnIOError;
+                    if (!sample_health_locked(*d, smart::kHealthTimeoutUs, refreshed))
+                        return kIOReturnIOError;
                     summary = d->info.smart;
                     if (out_buf && copy_size > 0u) {
                         const uint32_t n = copy_size > smart::kHealthSize ? smart::kHealthSize : copy_size;
@@ -2968,6 +3091,36 @@ void root_device_resolved() noexcept {
     }
 }
 
+uint64_t registry_id() noexcept {
+    return is_online() && g_blk_inst ? kpi_IORegistryEntry_getRegistryEntryID(g_blk_inst) : 0u;
+}
+
+/* macOS doesn't panic by itself when the drive it runs from is gone: it goes on for minutes while every program that
+ * starts crashes. A thread of its own, because the driver gives the drive up with its lock held.
+ *
+ * The wait lets the first messages of the driver and of APFS out. On a Pi 5 the crashes begin 14 s after the loss, and
+ * from then on there is more to print than the serial line can take. */
+void lost_drive_thread(void *) noexcept {
+    constexpr uint32_t kLookMs = 1000u, kMessagesMs = 5000u;
+    while (is_online())
+        kpi_IOSleep(kLookMs);
+    kpi_IOSleep(kMessagesMs);
+    /* A shutdown takes the drive offline as well. It goes on as always, even if the drive was lost before it. */
+    if (__atomic_load_n(&g_has_root, __ATOMIC_ACQUIRE) && kpi_get_system_inshutdown() == 0) {
+        diag::before_panic();
+        kpi_panic("Malum: the startup drive (NVMe) stopped answering and was given up");
+    }
+    kpi_IOExitThread();
+}
+
+/* Can come more than once: if root can't be mounted, XNU looks for it again and may find another disk. */
+void panic_when_lost(bool has_root) noexcept {
+    __atomic_store_n(&g_has_root, has_root, __ATOMIC_RELEASE);
+    if (!has_root || __atomic_exchange_n(&g_lost_thread_started, true, __ATOMIC_ACQ_REL)) return;
+    if (!kpi_IOCreateThread(lost_drive_thread, nullptr))
+        klog(MALUM_NVME_LOG " no thread: if this drive is lost, macOS goes on without it\n");
+}
+
 void poll_smart(uint32_t now_ms) noexcept {
     NvmeDriver *dp = __atomic_load_n(&g_nvme, __ATOMIC_ACQUIRE);
     if (!dp || !driver_online(*dp) || !g_prov_inst) return;
@@ -2984,7 +3137,10 @@ void poll_smart(uint32_t now_ms) noexcept {
     bool ok = false;
     {
         platform::ScopedIoLock guard(g_nvme->lock);
-        ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, 1000000ULL);
+        if (driver_online(*g_nvme)) {
+            diag::poll_link(*g_nvme);
+        }
+        ok = submit_admin_cmd_locked(*g_nvme, smart_cmd, smart::kHealthTimeoutUs);
         if (ok) {
             platform::dsb_ld();
             smart::snapshot(g_nvme->health.bytes, g_nvme->scratch_dma.as<const volatile uint8_t>());

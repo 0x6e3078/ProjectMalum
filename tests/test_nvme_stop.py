@@ -36,6 +36,9 @@ class TestNvmeStop(unittest.TestCase):
         ]
         constants = [
             "inline constexpr uint32_t kRegCsts",
+            "inline constexpr uint32_t kRegAqa",
+            "inline constexpr uint32_t kAdminQDepth",
+            "inline constexpr uint32_t kAqaValue",
             "inline constexpr uint32_t kPcieStatusPhylinkup",
             "inline constexpr uint32_t kPcieStatusDlActive",
             "inline constexpr uint32_t kPciBusMaster",

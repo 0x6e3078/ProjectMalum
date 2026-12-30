@@ -111,4 +111,8 @@ void publish_other_disks(uint64_t root_id, void (*publish)()) noexcept;
  * found). */
 uint64_t root_resolved(const char *root_name) noexcept;
 
+/* After IOFindBSDRoot: whether root is on the drive with this registry entry ID. publish_before_root() can't tell: it
+ * may let more than one disk through. */
+bool root_is_on(uint64_t drive_id, const char *root_name) noexcept;
+
 } // namespace malum::bootdev

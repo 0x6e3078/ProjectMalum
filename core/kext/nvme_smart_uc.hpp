@@ -24,6 +24,9 @@ inline constexpr uint32_t kClientType = 12u;
 inline constexpr uint32_t kHealthSize = 512u;
 inline constexpr uint32_t kIdentifySize = 4096u;
 inline constexpr uint64_t kRefreshIntervalUs = 30000000ULL;
+/* How long the drive has for its health log: as long as for a read or write. No answer means a controller reset, and a
+ * drive that is only busy with itself for a moment shouldn't get one because of a question that can wait. */
+inline constexpr uint64_t kHealthTimeoutUs = 5000000ULL;
 
 inline constexpr int32_t kRetSuccess = 0;
 inline constexpr int32_t kRetBadArgument = static_cast<int32_t>(0xe00002c2U);

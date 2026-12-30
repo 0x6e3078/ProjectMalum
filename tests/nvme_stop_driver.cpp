@@ -36,15 +36,20 @@ struct Model {
     bool identify_ok = true, hmb_times_out = false, hmb_rejected = false;
     bool expose_before_enable_fail = false;
     int enables_ok = 100; /* how many times enabling works */
+    int enables_fail = 0; /* how many times it fails before that */
     int freed = 0, failed_io = 0, woken = 0;
     uint64_t last_writes_us = 0; /* how long what it wrote before it was stopped still takes to memory */
     bool can_write() const { return pending && ((link && bus_master) || last_writes_us != 0u); }
 } g_hw;
 
 constexpr uint32_t kRegCc = 0x14u, kStatus = 0x4068u, kUp = 0x30u;
+constexpr uint32_t kAqa = 0x24u, kAqaKept = 31u | 31u << 16; /* it hasn't restarted: a reset is tried again */
 
 struct MmioRegion {
-    uint32_t rd32(uint32_t off) const { return off == kStatus && g_hw.link ? kUp : 0u; }
+    uint32_t rd32(uint32_t off) const {
+        if (off == kAqa) return kAqaKept;
+        return off == kStatus && g_hw.link ? kUp : 0u;
+    }
     void wr32(uint32_t off, uint32_t v) const {
         CHECK(g_hw.link);
         if (off == kRegCc && v == 0u && !g_hw.hung) g_hw.pending = false;
@@ -99,6 +104,10 @@ void ep_wr32(MmioRegion &, uint16_t off, uint32_t v) {
 }
 } // namespace pcie
 
+uint64_t now_usec() {
+    return 0u;
+}
+
 struct IOLock {};
 IOLock g_lock;
 int g_driver_frees;
@@ -148,7 +157,7 @@ struct NvmeDriver {
 NvmeDriver *g_nvme = nullptr;
 
 bool enable_controller_and_create_ioq(NvmeDriver &d) {
-    if (g_hw.enables_ok-- <= 0) {
+    if (g_hw.enables_fail-- > 0 || g_hw.enables_ok-- <= 0) {
         if (g_hw.expose_before_enable_fail) d.dma_exposed = true;
         g_hw.pending = true;
         return false;
@@ -269,6 +278,7 @@ int main() {
           true);
     start_unstoppable();
     recover("recovery works", {.pending = true}, true);
+    recover("the third reset works", {.pending = true, .enables_fail = 2}, true);
     recover("recovery fails", {.hung = true, .pending = true, .enables_ok = 0, .last_writes_us = 9000u},
             false);
     recover("recovery fails, link lost",

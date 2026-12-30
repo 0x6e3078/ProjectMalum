@@ -66,6 +66,7 @@ def nvme_driver() -> str:
     top = "/* NVMe Controller Registers (BAR0) */\n"  # where the tests that take all types and constants start
     assert constants and core.count(top) == 1
     core = core.replace(top, top + "".join(constants))
+    core = re.sub(r"^ +diag::[^;]*;\n", "", core, flags=re.M)  # only for the log
     assert chip.count(include) == 1
     return chip.replace(include, core)
 

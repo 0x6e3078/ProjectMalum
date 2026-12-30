@@ -19,6 +19,7 @@
 #include "nvme_lowqd_spin.hpp"
 #include "nvme_msix.hpp"
 #include "nvme_tail_chunk.hpp"
+#include "quiesce_policy.hpp"
 #include "rp1_msi.hpp"
 
 namespace rp1 = malum::rp1;
@@ -26,6 +27,7 @@ namespace msix = malum::nvme::msix;
 namespace slots = malum::nvme::slots;
 namespace lowqd = malum::nvme::lowqd;
 namespace tail = malum::nvme::tail;
+namespace quiesce = malum::quiesce;
 
 namespace {
 using Clock = std::chrono::steady_clock;

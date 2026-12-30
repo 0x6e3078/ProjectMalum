@@ -7,6 +7,7 @@
  *   Axis C: Incomplete DMA / corrupt/stray/duplicate/stale CQEs and multi-chunk partial failures
  *   Axis D: Timeout with unrelated progress (kIoMaxWaitUs hard cap vs io_progress_us, stray CQEs)
  *   Axis E: FUA / Flush / DSM persistence semantics across controller resets
+ *   Axis G: a reset that fails is tried again, and what must not be
  *   Axis F: Normal-path hot-path cost audit (zero BAR0 CSTS reads on normal I/O + ns/op timing)
  */
 
@@ -35,12 +36,14 @@
 #include "nvme_smart.hpp"
 #include "nvme_smart_uc.hpp"
 #include "nvme_tail_chunk.hpp"
+#include "quiesce_policy.hpp"
 
 namespace msix = malum::nvme::msix;
 namespace slots = malum::nvme::slots;
 namespace lowqd = malum::nvme::lowqd;
 namespace smart = malum::nvme::smart;
 namespace tail = malum::nvme::tail;
+namespace quiesce = malum::quiesce;
 namespace hmb = malum::nvme::hmb;
 namespace w2 = malum::nvme::w2;
 using malum::DeviceDone;
@@ -432,6 +435,11 @@ struct MockHw {
     bool io_suppress_completions = false;
     bool io_delayed_dma_read_thread = false;
     uint32_t io_chunk_seen = 0u;
+    /* Axis G. AQA reads as 0 without the first, as in a drive that has restarted: then nothing is tried again. */
+    bool keeps_aqa = false;
+    uint32_t admin_lost = 0u; /* so many admin commands never get an answer */
+    uint64_t lost_us = 1100000ULL;
+    bool restarts_when_lost = false;
 
     /* Counters / telemetry */
     std::atomic<uint64_t> csts_reads{0};
@@ -443,6 +451,8 @@ struct MockHw {
     std::atomic<uint32_t> admin_cmds_seen{0};
     std::atomic<uint32_t> io_cmds_seen{0};
     std::atomic<uint32_t> create_ioq_cmds_seen{0};
+    std::atomic<uint32_t> cc_disables{0};
+    std::atomic<uint32_t> hmb_returned{0};
     std::vector<std::thread> bg_threads;
 
     void schedule_clock_advance(uint64_t delta_us) {
@@ -502,6 +512,12 @@ struct MockHw {
             const NvmeSqe cmd = sq[admin_sq_head];
             admin_sq_head = (admin_sq_head + 1u) % depth;
             admin_cmds_seen.fetch_add(1u, std::memory_order_relaxed);
+            if (admin_lost != 0u) {
+                --admin_lost;
+                if (restarts_when_lost) aqa = 0u;
+                schedule_clock_advance(lost_us);
+                return;
+            }
 
             uint16_t sc = 0u;
             uint32_t dw0 = 0u;
@@ -520,6 +536,7 @@ struct MockHw {
                 io_sq_head = 0u;
             } else if (cmd.opc == kAdminSetFeatures && (cmd.cdw10 & 0xFFu) == hmb::kFeatureId) {
                 const bool mr = (cmd.cdw11 & hmb::kReturn) != 0u;
+                if (mr) hmb_returned.fetch_add(1u, std::memory_order_relaxed);
                 if (mr && hmb_mr1_cfs) {
                     hmb_mr1_cfs = false;
                     csts |= (1u << 1); /* CFS */
@@ -663,6 +680,7 @@ uint32_t MmioRegion::rd32(uint32_t off) const noexcept {
         return ((g_hw->cap_mpsmin & 0xFu) << 16) | (g_hw->cap_dstrd & 0xFu);
     }
     if (off == kRegCc) return g_hw->cc;
+    if (off == kRegAqa) return g_hw->keeps_aqa ? g_hw->aqa : 0u;
     if (off == kRegCsts) {
         g_hw->csts_reads.fetch_add(1u, std::memory_order_relaxed);
         if (g_hw->csts_all_ones) return 0xFFFFFFFFu;
@@ -684,6 +702,7 @@ void MmioRegion::wr32(uint32_t off, uint32_t v) const noexcept {
     if (off == kRegCc) {
         g_hw->cc = v;
         if ((v & 1u) == 0u) {
+            g_hw->cc_disables.fetch_add(1u, std::memory_order_relaxed);
             if (!g_hw->hang_csts_ready) g_hw->csts = 0u;
             g_hw->admin_sq_head = 0u;
             g_hw->admin_cq_tail = 0u;
@@ -1500,6 +1519,98 @@ void test_axis_f_normal_path_perf_audit() {
     }
 }
 
+/* =========================================================================
+ * Axis G: Repeated Resets
+ * ========================================================================= */
+struct Again {
+    Rig rig;
+    uint32_t disables;
+
+    explicit Again(uint32_t lost, bool with_hmb = false) : rig(0x3Fu, with_hmb) {
+        rig.hw.keeps_aqa = true;
+        rig.hw.admin_lost = lost;
+        disables = rig.hw.cc_disables.load();
+    }
+    bool recover() {
+        platform::ScopedIoLock guard(rig.d->lock);
+        return nvme_recover_controller_locked(*rig.d);
+    }
+    /* How often the drive was reset. Taking it offline disables it once more. */
+    uint32_t tries() const {
+        return rig.hw.cc_disables.load() - disables - (driver_online(*rig.d) ? 0u : 1u);
+    }
+};
+
+void test_axis_g_repeated_resets() {
+    g_case = "G1_write_survives_resets_that_fail_once_or_twice";
+    for (uint32_t lost = 1u; lost <= 2u; ++lost) {
+        Again a(lost);
+        a.rig.hw.io_drop_next_write_trigger_reset = true;
+        TestBuf tb(4096u);
+        uint64_t moved = 0ULL;
+        bool fell_back = false;
+        const IOReturn st = direct_rw_fast_4k(*a.rig.d, &tb.md, 0ULL, 8u, true, true, moved, fell_back);
+        CHECK(st == kIOReturnSuccess && !fell_back && moved == 4096u);
+        CHECK(a.rig.hw.fua_writes_seen.load() ==
+              2u); /* it worked because the drive has answered the second */
+        CHECK(a.tries() == lost + 1u && a.rig.d->resets == 1u && driver_online(*a.rig.d));
+        CHECK(a.rig.d->io.in_flight() == 0u && !a.rig.d->needs_reset);
+    }
+
+    g_case = "G2_offline_after_the_third_and_the_write_fails";
+    {
+        Again a(100u);
+        a.rig.hw.io_drop_next_write_trigger_reset = true;
+        TestBuf tb(4096u);
+        uint64_t moved = 0ULL;
+        bool fell_back = false;
+        const IOReturn st = direct_rw_fast_4k(*a.rig.d, &tb.md, 0ULL, 8u, true, true, moved, fell_back);
+        CHECK(st == kIOReturnIOError && moved == 0u);
+        CHECK(a.rig.hw.fua_writes_seen.load() == 1u);
+        CHECK(a.tries() == 3u && !driver_online(*a.rig.d) && a.rig.d->io.in_flight() == 0u);
+    }
+
+    g_case = "G3_flush_fails_although_the_second_reset_works";
+    {
+        Again a(1u);
+        a.rig.hw.io_drop_next_flush_trigger_reset = true;
+        CHECK(blk_doSynchronizeCache(nullptr) == kIOReturnIOError);
+        CHECK(a.rig.hw.flush_cmds_seen.load() == 1u && a.tries() == 2u && driver_online(*a.rig.d));
+        CHECK(blk_doSynchronizeCache(nullptr) == kIOReturnSuccess);
+    }
+
+    /* It has lost its cache, and with it writes that it had confirmed. It must not come back as if nothing was. */
+    g_case = "G4_no_second_reset_for_a_drive_that_restarted_before";
+    {
+        Again a(1u);
+        a.rig.hw.aqa = 0u;
+        CHECK(!a.recover() && a.tries() == 1u && !driver_online(*a.rig.d));
+    }
+    g_case = "G5_no_second_reset_for_a_drive_that_restarted_during_the_first";
+    {
+        Again a(1u);
+        a.rig.hw.restarts_when_lost = true;
+        CHECK(!a.recover() && a.tries() == 1u && !driver_online(*a.rig.d));
+    }
+
+    g_case = "G6_no_second_reset_when_the_first_took_long";
+    {
+        Again a(1u);
+        a.rig.hw.lost_us = 6000000ULL;
+        CHECK(!a.recover() && a.tries() == 1u && !driver_online(*a.rig.d));
+    }
+
+    /* The first reset may have changed the host memory buffer, so the drive must not take it for its own. */
+    g_case = "G7_second_reset_gives_an_empty_host_memory_buffer";
+    {
+        Again a(0u, true);
+        a.rig.hw.hmb_mr1_cfs = true;
+        CHECK(a.recover() && a.tries() == 2u && driver_online(*a.rig.d));
+        CHECK(a.rig.hw.hmb_returned.load() == 1u && g_hmb_zero_cleans.load() > 0u);
+        CHECK(a.rig.d->hmb.enabled && g_hmb_chunk_frees.load() == 0u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1509,6 +1620,7 @@ int main() {
     test_axis_d_timeout_with_unrelated_progress();
     test_axis_e_fua_flush_persistence();
     test_axis_f_normal_path_perf_audit();
+    test_axis_g_repeated_resets();
 
     if (g_failures.load() != 0) {
         std::fprintf(stderr, "nvme_dc_reset_recovery_matrix: FAILED (%d failures)\n", g_failures.load());

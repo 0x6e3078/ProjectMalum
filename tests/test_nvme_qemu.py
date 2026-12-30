@@ -19,7 +19,8 @@ import source_tree
 TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 FULL = os.environ.get("MALUM_NVME_QEMU") == "full"
-MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN = range(1, 9)
+MIXED, HICCUP, DEAD, GONE, AGAIN, BAD, SILENT, STUBBORN, LONGER, SLOW, LATE = range(1, 12)
+START_DRIVE, SECOND_DRIVE, GOING_DOWN = range(1, 4)
 FIRST, REGION, TABLES, DISK, CPUS, UNIT = 1 << 20, 8 << 20, 128 << 20, 256 << 20, 8, 512
 MASK = (1 << 64) - 1
 # The test drives the driver itself, so the start ends before IOKit, with the drive online.
@@ -55,7 +56,8 @@ class TestNvmeQemu(unittest.TestCase):
         out.mkdir()
         subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", out],
                        check=True, capture_output=True)
-        files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp")}
+        files = {name: (KEXT / name).read_text() for name in ("nvme_bcm2712.cpp", "nvme_drive_code.hpp",
+                                                              "nvme_smart_uc.hpp", "quiesce_policy.hpp")}
         for old, new in (STOP, *changes):
             assert sum(text.count(old) for text in files.values()) == 1, old
             files = {name: text.replace(old, new) for name, text in files.items()}
@@ -76,9 +78,9 @@ class TestNvmeQemu(unittest.TestCase):
             f.truncate(DISK)
         return path
 
-    def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, nvme="", drive="",
+    def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, start=0, nvme="", drive="",
              blockdev=None, timeout=600):
-        words = [scenario, rounds, seed, pollers, irq]
+        words = [scenario, rounds, seed, pollers, irq, start]
         done = subprocess.run(
             ["qemu-system-aarch64", "-M", "virt,gic-version=2,virtualization=on,highmem-ecam=off", "-cpu",
              "cortex-a76", "-smp", str(CPUS), "-m", "66G", "-object", "memory-backend-ram,id=ram,size=66G,reserve=off",
@@ -159,6 +161,32 @@ class TestNvmeQemu(unittest.TestCase):
                 self.check_disk(disk)
                 self.passes(AGAIN, disk)
 
+    def test_drive_that_loses_the_reset_too(self):
+        for irq in (0, 1) if FULL else (0,):
+            with self.subTest(irq=irq):
+                disk = self.disk()
+                n = self.passes(LONGER, disk, seed=32, irq=irq)
+                self.assertEqual(n["resets"], 2)
+                self.check_disk(disk)
+                self.passes(AGAIN, disk)
+
+    def test_drive_that_resets_slowly(self):
+        for irq in (0, 1) if FULL else (0,):
+            with self.subTest(irq=irq):
+                disk = self.disk()
+                n = self.passes(SLOW, disk, seed=33, irq=irq)
+                self.assertEqual(n["resets"], 2)
+                self.check_disk(disk)
+                self.passes(AGAIN, disk)
+
+    def test_health_log_that_takes_long(self):
+        disk = self.disk()
+        n = self.passes(LATE, disk, seed=34)
+        self.assertEqual((n["resets"], n["errors"], n["failed"]), (0, 0, 0))
+        self.assertGreater(n["slowest_ms"], 2900)  # the others had to wait for it
+        self.check_disk(disk)
+        self.passes(AGAIN, disk)
+
     def test_drive_that_stops_answering(self):
         for scenario in (DEAD, GONE, SILENT, STUBBORN):
             for irq in (0, 1) if FULL else (0,):
@@ -167,6 +195,13 @@ class TestNvmeQemu(unittest.TestCase):
                     self.assertEqual(n["resets"], 1)
                     self.assertGreater(n["failed"], 0)
                     self.assertLess(n["slowest_ms"], 30000)
+
+    def test_panic_only_for_the_start_drive(self):
+        for scenario, start, panics in ((GONE, START_DRIVE, 1), (SILENT, START_DRIVE, 1), (GONE, SECOND_DRIVE, 0),
+                                        (GONE, GOING_DOWN, 0), (LONGER, START_DRIVE, 0), (MIXED, START_DRIVE, 0)):
+            with self.subTest(scenario=scenario, start=start):
+                n = self.passes(scenario, self.disk(), seed=42, start=start)
+                self.assertEqual(n["panics"], panics)
 
     def test_unreadable_units(self):
         first = FIRST // UNIT
@@ -201,8 +236,23 @@ class TestNvmeQemu(unittest.TestCase):
                   "prp_list[list_count] = dma_addr + (list_count == 20u ? 4096u : 0u), ++list_count;")]),
             "writes that a reset cut short not repeated": (
                 HICCUP, not_done, [("(!is_write || aborted(d, win_slot[k]))", "!is_write")]),
+            "offline after one reset that failed": (
+                LONGER, "marking offline", [("kTries = 3u", "kTries = 1u")]),
+            "a drive that's gone gets all of CAP.TO": (
+                GONE, r"FAIL line \d+: gave_up_ms",
+                [("        if (gone(csts, now_usec())) return true;\n", "(void)gone;")]),
+            "offline at the first look that reads all ones": (
+                SLOW, "slow reset: .* online=0", [("kNvmeGoneUs = 1000000u", "kNvmeGoneUs = 0u")]),
+            "all ones counted across breaks": (
+                SLOW, "slow reset: .* online=0", [("            counting = false;\n", "")]),
+            "a second for the health log": (
+                LATE, "executing reset recovery", [("kHealthTimeoutUs = 5000000ULL", "kHealthTimeoutUs = 1000000ULL")]),
+            "a second for every reset": (
+                SLOW, "slow reset: .* online=0",
+                [("wait_us = static_cast<uint64_t>(d.timeout_ms) * 1000ULL", "wait_us = 1000000u + 0u * d.timeout_ms")]),
+            # The next command in that slot gets the wrong data or the wrong answer, or the drive's answer fits none.
             "a slot given back before its command ended": (
-                MIXED, wrong_data,
+                MIXED, f"{wrong_data}|{not_done}|executing reset recovery",
                 [("        bool ok = await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n",
                   "        bool ok = win_cnt[k] == 7u || await_io(d, win_slot[k], 5000000ULL, lowqd_read_bytes);\n")]),
             "a buffer of a type that has no addresses to ask for": (
@@ -221,10 +271,29 @@ class TestNvmeQemu(unittest.TestCase):
             "a drive that is stopped late, and nobody told": (
                 STUBBORN, never_ended,
                 [("if (!stop_dma_and_end_io_locked(d))\n", "if (!stop_controller_dma(d))\n")]),
+            "a panic during a shutdown": (
+                MIXED, r"FAIL line \d+: g_kernel.panics ==",
+                [(" && kpi_get_system_inshutdown() == 0", "")], START_DRIVE),
+            "a panic for a drive that macOS didn't start from": (
+                GONE, r"FAIL line \d+: g_kernel.panics ==",
+                [("    __atomic_store_n(&g_has_root, has_root, __ATOMIC_RELEASE);\n    if (!has_root || ",
+                  "    __atomic_store_n(&g_has_root, true, __ATOMIC_RELEASE);\n    (void)has_root;\n    if (")], SECOND_DRIVE),
+            "a panic with the driver's lock held": (
+                GONE, r"FAIL line \d+: !l.held",
+                [("        kpi_panic(", "        kpi_IOLockLock(g_nvme->lock), kpi_panic(")], START_DRIVE),
+            "a panic where the drive is given up": (
+                GONE, r"FAIL line \d+: cpu\(\) == kCpus - 1u",
+                [("    wake_offline_waiters_locked(d);\n    return false;\n",
+                  "    wake_offline_waiters_locked(d);\n    kpi_panic(\"too early\");\n    return false;\n")], START_DRIVE),
+            "a thread each time root is looked for": (
+                GONE, r"FAIL line \d+: g_kernel.started ==",
+                [("!has_root || __atomic_exchange_n(&g_lost_thread_started, true, __ATOMIC_ACQ_REL)", "!has_root")],
+                START_DRIVE),
         }
-        for n, (name, (scenario, symptom, changes)) in enumerate(mistakes.items()):
+        for n, (name, (scenario, symptom, changes, *start)) in enumerate(mistakes.items()):
             with self.subTest(name):
-                done, _ = self.boot(scenario, self.disk(), program=self.build(f"mistake{n}", *changes), seed=61)
+                done, _ = self.boot(scenario, self.disk(), program=self.build(f"mistake{n}", *changes), seed=61,
+                                    start=start[0] if start else 0)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertRegex(done.stdout, symptom)
 

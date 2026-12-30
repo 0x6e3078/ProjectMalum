@@ -55,6 +55,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOCreateThread", "_IOCreateThread"),
     ("kpi_IOExitThread", "_IOExitThread"),
     ("kpi_current_thread", "_current_thread"),
+    ("kpi_panic", "_panic"),
+    ("kpi_get_system_inshutdown", "_get_system_inshutdown"),
     ("kpi_thread_policy_set", "_thread_policy_set"),
     ("kpi_nanoseconds_to_absolutetime", "_nanoseconds_to_absolutetime"),
     # Per-CPU idle accounting (PROCESSOR_CPU_LOAD_INFO) for CPU DVFS governor

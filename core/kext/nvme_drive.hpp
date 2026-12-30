@@ -53,6 +53,11 @@ struct TailStats {
 };
 TailStats tail_stats() noexcept;
 void root_device_resolved() noexcept;
+/* The drive's registry entry ID, 0 without a drive that works. */
+uint64_t registry_id() noexcept;
+/* After root is resolved: whether macOS started from this drive. If so, the kernel panics a few seconds after the driver
+ * has given the drive up. */
+void panic_when_lost(bool has_root) noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;

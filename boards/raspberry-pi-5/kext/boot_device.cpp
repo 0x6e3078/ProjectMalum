@@ -748,11 +748,10 @@ OSDictionary *copy_root_media_matching(char *label, size_t label_len) noexcept {
     return matching;
 }
 
-uint64_t root_resolved(const char *root_name) noexcept {
-    __atomic_store_n(&g.root_known, true, __ATOMIC_RELEASE);
-    if (!g.enabled || !root_name || !root_name[0]) return 0u;
+/* The IOMedia with this BSD name (the caller releases it), or nullptr. */
+static IORegistryEntry *copy_media(const char *root_name) noexcept {
     OSDictionary *matching = kpi_IOBSDNameMatching(root_name, nullptr);
-    if (!matching) return 0u;
+    if (!matching) return nullptr;
     IORegistryEntry *media = nullptr;
     if (void *iterator = kpi_IOService_getMatchingServices(matching)) {
         auto *iter_obj = static_cast<OSObject *>(iterator);
@@ -766,6 +765,21 @@ uint64_t root_resolved(const char *root_name) noexcept {
         kpi_OSObject_release(iter_obj);
     }
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(matching));
+    return media;
+}
+
+bool root_is_on(uint64_t drive_id, const char *root_name) noexcept {
+    IORegistryEntry *media = drive_id && root_name && root_name[0] ? copy_media(root_name) : nullptr;
+    if (!media) return false;
+    const bool below = below_root(media, drive_id);
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(media));
+    return below;
+}
+
+uint64_t root_resolved(const char *root_name) noexcept {
+    __atomic_store_n(&g.root_known, true, __ATOMIC_RELEASE);
+    if (!g.enabled || !root_name || !root_name[0]) return 0u;
+    IORegistryEntry *media = copy_media(root_name);
     if (!media) {
         klog("[MALUM-BOOT] BSD root %s: no IOMedia found\n", root_name);
         return 0u;

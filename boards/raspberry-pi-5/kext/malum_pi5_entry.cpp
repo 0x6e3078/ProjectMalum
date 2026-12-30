@@ -319,6 +319,9 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             root_id = malum::bootdev::root_resolved(rootName);
             if (status == 0) malum::bootdev::publish_boot_uuid(root_id);
         }
+        /* The panic makes the EL2 stub restart the Pi. */
+        malum::nvme::panic_when_lost(status == 0 && rootNameSize &&
+                                     malum::bootdev::root_is_on(malum::nvme::registry_id(), rootName));
         malum::bootdev::publish_other_disks(root_id, []() {
             malum::usb_stor::root_device_resolved();
             malum::sdhci::root_device_resolved();

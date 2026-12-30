@@ -59,6 +59,16 @@ struct Number {
 };
 std::vector<Volume> g_volumes;
 size_t g_next_volume = 0;
+// A disk in the registry, from the partition up to the driver.
+struct Node {
+    const char *type;
+    uint64_t id;
+    Node *parent;
+};
+std::vector<Node *> g_nodes;
+const char *g_bsd_name = nullptr; // of g_nodes[0]
+bool g_by_bsd_name = false;
+int g_media_refs = 0;
 uint32_t g_slept_ms = 0;
 void (*g_while_sleeping)() = nullptr;
 bool g_threads_work = false;
@@ -237,6 +247,11 @@ bool kpi_IORegistryEntry_setPropU64(void *, const char *, uint64_t, unsigned int
 malum::IORegistryEntry *kpi_IORegistryEntry_copyParentEntry(const void *self, const malum::IORegistryPlane *) {
     for (Volume &v : g_volumes)
         if (self == &v) return reinterpret_cast<malum::IORegistryEntry *>(&v.partition);
+    for (Node *n : g_nodes) {
+        if (self != n || !n->parent) continue;
+        ++g_media_refs;
+        return reinterpret_cast<malum::IORegistryEntry *>(n->parent);
+    }
     return nullptr;
 }
 void *kpi_IOCreateThread(malum::IOThreadFunc run, void *arg) {
@@ -294,8 +309,14 @@ const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *) {
 unsigned int kpi_OSData_getLength(const malum::OSObject *) {
     return 16u;
 }
-void kpi_OSObject_release(const malum::OSObject *) {}
-void kpi_OSObject_retain(const malum::OSObject *) {}
+void kpi_OSObject_release(const malum::OSObject *self) {
+    for (const Node *n : g_nodes)
+        g_media_refs -= reinterpret_cast<const Node *>(self) == n;
+}
+void kpi_OSObject_retain(const malum::OSObject *self) {
+    for (const Node *n : g_nodes)
+        g_media_refs += reinterpret_cast<const Node *>(self) == n;
+}
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
     return static_cast<uintptr_t>(pa);
 }
@@ -334,14 +355,20 @@ malum::OSObject *kpi_OSString_withCString(const char *cstr) {
 bool kpi_OSDictionary_setObject(malum::OSObject *, const char *, const malum::OSObject *) {
     return true;
 }
-malum::OSDictionary *kpi_IOBSDNameMatching(const char *, malum::OSDictionary *) {
-    return nullptr;
+malum::OSDictionary *kpi_IOBSDNameMatching(const char *name, malum::OSDictionary *) {
+    g_by_bsd_name = g_bsd_name && std::strcmp(name, g_bsd_name) == 0;
+    return g_by_bsd_name ? reinterpret_cast<malum::OSDictionary *>(&g_dict) : nullptr;
 }
 void *kpi_IOService_getMatchingServices(malum::OSDictionary *) {
     g_next_volume = 0;
+    if (g_by_bsd_name) return &g_iterator;
     return g_volumes.empty() ? nullptr : &g_iterator;
 }
 malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
+    if (g_by_bsd_name) {
+        g_by_bsd_name = false;
+        return reinterpret_cast<malum::OSObject *>(g_nodes[0]);
+    }
     return g_next_volume < g_volumes.size()
                ? reinterpret_cast<malum::OSObject *>(&g_volumes[g_next_volume++])
                : nullptr;
@@ -349,6 +376,8 @@ malum::OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self) {
     for (const Volume &v : g_volumes)
         if (self == &v.partition) return v.partition;
+    for (const Node *n : g_nodes)
+        if (self == n) return n->id;
     return 0;
 }
 const char *kpi_OSString_getCStringNoCopy(const malum::OSObject *self) {
@@ -591,6 +620,29 @@ void test_bootdev_other_disks_wait() {
     malum::bootdev::init();
     malum::bootdev::root_resolved("disk0s2");
     assert(!malum::bootdev::publish_before_root(T::Usb, true, true, "late copy"));
+}
+
+// Two drives that were both published before root, as with malum_bootdev=0 or a start from the network. Only the one
+// that root is on is the startup drive.
+void test_bootdev_root_is_on() {
+    using malum::bootdev::root_is_on;
+    Node nvme{"IOBlockStorageDevice", 100, nullptr}, sd{"IOBlockStorageDevice", 200, nullptr};
+    Node driver{"IOBlockStorageDriver", 101, &nvme}, disk{"IOMedia", 102, &driver};
+    Node scheme{"IOGUIDPartitionScheme", 103, &disk}, partition{"IOMedia", 104, &scheme};
+    g_nodes = {&partition, &scheme, &disk, &driver, &nvme, &sd};
+    g_bsd_name = "disk0s3";
+    for (int arg : {-1, 0}) {
+        g_bootdev_arg = arg;
+        malum::bootdev::init();
+        driver.parent = &nvme;
+        assert(root_is_on(nvme.id, "disk0s3") && !root_is_on(sd.id, "disk0s3"));
+        driver.parent = &sd;
+        assert(!root_is_on(nvme.id, "disk0s3") && root_is_on(sd.id, "disk0s3"));
+        assert(!root_is_on(nvme.id, "md0") && !root_is_on(nvme.id, "") && !root_is_on(nvme.id, nullptr));
+        assert(!root_is_on(0, "disk0s3")); // no NVMe drive
+        assert(malum::bootdev::root_resolved("disk0s3") == (arg ? partition.id : 0u));
+    }
+    assert(g_media_refs == 0);
 }
 
 template <class T> void put_le(uint8_t *p, T v) {
@@ -1035,6 +1087,8 @@ int main(int argc, char **argv) {
         test_bootdev_existing_and_fallbacks();
     else if (c == "bootdev_other_disks_wait")
         test_bootdev_other_disks_wait();
+    else if (c == "bootdev_root_is_on")
+        test_bootdev_root_is_on();
     else if (c == "gpt_and_block_io")
         test_gpt_and_block_io();
     else if (c == "usb_attachment")

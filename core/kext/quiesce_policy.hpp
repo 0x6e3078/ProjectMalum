@@ -60,6 +60,27 @@ inline constexpr bool nvme_shutdown_complete(uint32_t csts) noexcept {
     return csts != 0xFFFFFFFFu && (csts & kNvmeCstsShstMask) == kNvmeCstsShstComplete;
 }
 
+/* A drive that is gone reads all ones, which looks like RDY and CFS at once, so nothing that a wait for CSTS
+ * looks for ever comes. A link that recovers can read like that for a moment too. Only all ones for this long,
+ * without anything else in between, ends the wait early. */
+inline constexpr uint64_t kNvmeGoneUs = 1000000u;
+
+struct NvmeGone {
+    bool counting = false;
+    uint64_t since_us = 0u;
+
+    /* For every look at CSTS during one wait. */
+    constexpr bool operator()(uint32_t csts, uint64_t now_us) noexcept {
+        if (csts != 0xFFFFFFFFu) {
+            counting = false;
+            return false;
+        }
+        if (!counting) since_us = now_us;
+        counting = true;
+        return now_us - since_us >= kNvmeGoneUs;
+    }
+};
+
 inline constexpr uint32_t nvme_shutdown_timeout_ms(uint32_t rtd3e_us) noexcept {
     if (rtd3e_us == 0u) return kNvmeShutdownDefaultMs;
     const uint32_t ms = rtd3e_us / 1000u + ((rtd3e_us % 1000u) ? 1u : 0u);

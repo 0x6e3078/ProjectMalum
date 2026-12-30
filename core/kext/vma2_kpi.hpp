@@ -259,6 +259,10 @@ uint64_t kpi_mach_absolute_time(void);
 void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg);
 void kpi_IOExitThread(void);
 void *kpi_current_thread(void);
+/* A text without arguments only: XNU wants those on the stack, which klog() takes care of and this doesn't. */
+[[noreturn]] void kpi_panic(const char *text, ...) __attribute__((format(printf, 1, 2)));
+/* Not 0 from the start of reboot(2) on, before the file systems are unmounted. */
+int kpi_get_system_inshutdown(void);
 int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_info, uint32_t count);
 void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 int kpi_processor_info(void *processor, int flavor, void *host, int *info, uint32_t *count);

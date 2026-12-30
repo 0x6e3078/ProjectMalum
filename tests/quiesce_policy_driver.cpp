@@ -59,6 +59,23 @@ void nvme_shutdown() {
     CHECK(nvme_shutdown_timeout_ms(0xFFFFFFFFu) == kNvmeShutdownMaxMs);
 }
 
+void nvme_gone() {
+    constexpr uint32_t ones = 0xFFFFFFFFu;
+    NvmeGone gone;
+    CHECK(!gone(ones, 5u)); // the first look only starts the clock
+    CHECK(!gone(ones, 5u + kNvmeGoneUs - 1u));
+    CHECK(gone(ones, 5u + kNvmeGoneUs));
+    NvmeGone back;
+    CHECK(!back(ones, 0u));        // counts from 0 as well
+    CHECK(!back(1u, kNvmeGoneUs)); // it's there again: from here on it counts anew
+    CHECK(!back(ones, kNvmeGoneUs + 1u));
+    CHECK(!back(ones, 2u * kNvmeGoneUs));
+    CHECK(back(ones, 2u * kNvmeGoneUs + 1u));
+    NvmeGone fatal;
+    CHECK(!fatal(3u, 0u)); // RDY and CFS alone aren't all ones
+    CHECK(!fatal(3u, 100u * kNvmeGoneUs));
+}
+
 void xhci_halt() {
     CHECK(xhci_cmd_stopped(0x5u) == 0u);
     CHECK(xhci_cmd_stopped(0x1u | (1u << 3) | (1u << 2)) == (1u << 3)); // HSEE survives
@@ -70,6 +87,7 @@ void xhci_halt() {
 int main() {
     halt_action_decode();
     nvme_shutdown();
+    nvme_gone();
     xhci_halt();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
