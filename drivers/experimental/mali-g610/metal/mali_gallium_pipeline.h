@@ -29,7 +29,7 @@ struct mfrp_pipeline {
     char err[256];
 
     struct mfrp_pipeline_desc desc;
-    char vs_name[128], fs_name[128];
+    char *vs_name, *fs_name;          /* owned, and never NULL */
     uint8_t *vs_bc_copy, *fs_bc_copy; /* owned copies for defer_translation background compile */
     struct mfcs_constants vs_consts, fs_consts;
     bool has_vs_consts, has_fs_consts;

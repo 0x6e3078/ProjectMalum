@@ -11,6 +11,10 @@ fragment float4 fs_tex(VOut in [[stage_in]], constant float4 &tint [[buffer(0)]]
     constexpr sampler cs(address::clamp_to_edge, filter::linear);
     return t.sample(s, in.uv) * 0.5 + t.sample(cs, in.uv) * tint * 0.5;
 }
+vertex VOut vs_the_shaders_of_cxx_templates_have_mangled_names_that_are_longer_than_any_fixed_buffer_would_be_so_the_whole_name_is_needed_to_find_the_function(
+    VIn in [[stage_in]]) { return VOut{float4(in.pos, 0.0, 1.0), in.uv}; }
+fragment float4 fs_the_shaders_of_cxx_templates_have_mangled_names_that_are_longer_than_any_fixed_buffer_would_be_so_the_whole_name_is_needed_to_find_the_function(
+    VOut in [[stage_in]]) { return in.uv.xyxy; }
 fragment float4 fs_fbfetch(VOut in [[stage_in]], float4 dst [[color(0)]]) {
     return dst * 0.5 + float4(in.uv, 0.0, 1.0) * 0.5;
 }

@@ -120,6 +120,8 @@ static void mali_pipeline_free_now(struct mfrp_pipeline *p) {
     if (p->vs_nir) ralloc_free(p->vs_nir);
     if (p->fs_nir) ralloc_free(p->fs_nir);
     free_bc_copies_locked(p);
+    free(p->vs_name);
+    free(p->fs_name);
     pthread_mutex_destroy(&p->lock);
     free(p);
 }
@@ -459,8 +461,9 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     atomic_init(&p->state, 0);
     pthread_mutex_init(&p->lock, NULL);
     p->desc = *d;
-    snprintf(p->vs_name, sizeof(p->vs_name), "%s", d->vs_name);
-    if (d->fs_name) snprintf(p->fs_name, sizeof(p->fs_name), "%s", d->fs_name);
+    p->vs_name = strdup(d->vs_name);
+    p->fs_name = strdup(d->fs_name ? d->fs_name : "");
+    if (!p->vs_name || !p->fs_name) goto oom;
     if (d->vs_constants) {
         p->vs_consts = *d->vs_constants;
         p->has_vs_consts = true;

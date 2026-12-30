@@ -78,8 +78,10 @@ class TestMaliMetal(unittest.TestCase):
         "asan": ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"],
         "tsan": ["-O1", "-g", "-fsanitize=thread", "-fno-omit-frame-pointer"],
     }
+    LONG = ("_the_shaders_of_cxx_templates_have_mangled_names_that_are_longer_than_any_fixed_buffer_would_be"
+            "_so_the_whole_name_is_needed_to_find_the_function")
     SHADERS = ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins", "vs_ids", "cs_levels", "cs_block",
-               "cs_tile")
+               "cs_tile", "vs" + LONG, "fs" + LONG)
 
     @classmethod
     def setUpClass(cls):
@@ -168,5 +170,6 @@ class TestMaliMetal(unittest.TestCase):
         # Without metal/drm: the tests put a model of the kernel under its queues.
         self.run_tests(sorted(METAL.glob("mali_*.c")),
                        {"compute": ("cs_levels", "cs_block"),
-                        "gallium_backend": ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins"),
+                        "gallium_backend": ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins", "vs" + self.LONG,
+                                            "fs" + self.LONG),
                         "async": ("vs_main", "fs_tex")})

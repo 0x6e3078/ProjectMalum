@@ -158,7 +158,7 @@ static bool draw_once(const struct mfrp_pass_desc *desc, const struct mfrp_draw_
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 5);
+    CHECK(argc == 7);
     size_t vs_sz = 0u, fs_tex_sz = 0u, fs_fb_sz = 0u, fs_bi_sz = 0u;
     uint8_t *vs_air = read_file_all(argv[1], &vs_sz);
     uint8_t *fs_tex_air = read_file_all(argv[2], &fs_tex_sz);
@@ -277,6 +277,24 @@ int main(int argc, char **argv) {
     CHECK(rp_blended && rp_blended->fs_cso == rp_builtins->fs_cso &&
           rp_blended->vs_cso == rp_builtins->vs_cso);
     mfrp_pipeline_destroy(rp_blended);
+
+    /* The files of these two are named after their functions, whose names have more than 127 characters. */
+    size_t long_vs_size = 0u, long_fs_size = 0u;
+    struct mfrp_pipeline_desc named = pd;
+    uint8_t *long_vs = read_file_all(argv[5], &long_vs_size),
+            *long_fs = read_file_all(argv[6], &long_fs_size);
+    char vs_long[256], fs_long[256];
+    snprintf(vs_long, sizeof(vs_long), "%s", strrchr(argv[5], '/') + 1);
+    snprintf(fs_long, sizeof(fs_long), "%s", strrchr(argv[6], '/') + 1);
+    *strrchr(vs_long, '.') = *strrchr(fs_long, '.') = 0;
+    CHECK(strlen(vs_long) > 127u && strlen(fs_long) > 127u);
+    named.vs_bitcode = long_vs, named.vs_size = long_vs_size, named.vs_name = vs_long;
+    named.fs_bitcode = long_fs, named.fs_size = long_fs_size, named.fs_name = fs_long;
+    struct mfrp_pipeline *rp_named = mfrp_pipeline_create(&named, err, sizeof(err));
+    CHECK(rp_named && atomic_load(&rp_named->state) == 2);
+    mfrp_pipeline_destroy(rp_named);
+    free(long_vs);
+    free(long_fs);
 
     /* Another thread compiles and drops shaders while this one draws. */
     struct churn churn = {.desc = pd_fb};
