@@ -141,6 +141,13 @@ class TestPartitions(unittest.TestCase):
         with self.assertRaises(ValueError):
             gpt.partitions(img)
 
+    def test_rejects_truncated_header_and_table(self) -> None:
+        with self.assertRaises(ValueError):
+            gpt.partitions(io.BytesIO(bytes(550)))
+        img = disk([(APFS, 2048, 8191)])
+        with self.assertRaises(ValueError):
+            gpt.partitions(io.BytesIO(img.getvalue()[:1500]))
+
 
 if __name__ == "__main__":
     unittest.main()

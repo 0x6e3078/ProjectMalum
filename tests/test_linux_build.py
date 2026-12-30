@@ -223,6 +223,10 @@ class PartitionTest(unittest.TestCase):
             self.assertLessEqual(lb.span(apfs)[1], aw.MAX_BLOCKS)
             self.assertEqual(lb.span(isc)[1] * BLOCK, builder.ISC_BYTES)
 
+    def test_partitions_rejects_too_small_drive(self):
+        with self.assertRaises(ValueError):
+            lb.partitions(100 * 1024 * 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

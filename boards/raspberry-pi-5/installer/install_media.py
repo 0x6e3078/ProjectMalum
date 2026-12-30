@@ -209,7 +209,11 @@ def _urllib_fetch(url: str, part: Path, total: int | None, label: str, tries: in
                         out.write(chunk)
                         if size:
                             meter.add(len(chunk))
-            return
+            got = part.stat().st_size if part.exists() else 0
+            need = total if total is not None else size
+            if need is None or got >= need:  # too much is for the checksum to refuse
+                return
+            last = OSError(f"short download: {got} of {need} bytes")
         except urllib.error.HTTPError as error:
             if error.code == 416 and total is not None and have == total:
                 return
@@ -402,6 +406,8 @@ def hpke_unwrap(private_pem: bytes, enc: bytes, wrapped: bytes) -> bytes:
 
 def aea_key(header: bytes) -> bytes:
     """Unwrap the AEA profile 1 symmetric key named by the archive's auth data."""
+    if len(header) < 12:
+        raise MediaError("not an AEA profile 1 archive")
     magic, profile, auth_len = struct.unpack_from("<4sII", header)
     if magic != b"AEA1" or profile & 0xFFFFFF != 1 or len(header) < 12 + auth_len:
         raise MediaError("not an AEA profile 1 archive")

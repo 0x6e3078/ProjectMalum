@@ -110,9 +110,11 @@ def load_manifest(path: Path, stamp: bool = False) -> dict:
         m = json.loads(path.read_text())
     except (OSError, ValueError) as error:
         raise ComposeError(f"can't read the image manifest {path}: {error}", events.MEDIA) from None
-    image = m.get("image") if isinstance(m, dict) else None
-    if m.get("format") != MANIFEST_FORMAT or not isinstance(image, dict) or \
-            not str(image.get("sha256", "")).startswith(("sha256:", "unhashed:") if stamp else "sha256:") or not isinstance(image.get("size"), int):
+    if not isinstance(m, dict) or m.get("format") != MANIFEST_FORMAT:
+        raise ComposeError(f"{path} is not a malum-install image manifest ({MANIFEST_FORMAT})", events.MEDIA)
+    image = m.get("image")
+    if not isinstance(image, dict) or not str(image.get("sha256", "")).startswith(("sha256:", "unhashed:") if stamp else "sha256:") or \
+            isinstance(image.get("size"), bool) or not isinstance(image.get("size"), int) or image["size"] < 0:
         raise ComposeError(f"{path} is not a malum-install image manifest ({MANIFEST_FORMAT})", events.MEDIA)
     return m
 

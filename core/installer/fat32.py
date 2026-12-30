@@ -44,7 +44,10 @@ def geometry(sectors: int) -> dict:
 
 
 def _dos_time(when: float) -> tuple:
-    t = time.gmtime(max(when, 315532800))
+    # FAT32 DOS dates encode year - 1980 in 7 bits (1980..2107).
+    if when != when:
+        when = 315532800
+    t = time.gmtime(min(max(when, 315532800), 4354819198))
     return ((t.tm_year - 1980) << 9 | t.tm_mon << 5 | t.tm_mday,
             t.tm_hour << 11 | t.tm_min << 5 | t.tm_sec // 2)
 

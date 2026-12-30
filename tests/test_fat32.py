@@ -64,6 +64,14 @@ class TestFat32(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "don't fit"):
             self.make(files={"big.bin": bytes(41 << 20)})
 
+    def test_dos_time_clamps_out_of_range_clocks(self) -> None:
+        for when in (4354819200, float("nan"), float("inf"), float("-inf")):
+            date, clock = fat32._dos_time(when)
+            self.assertTrue(0 <= date <= 0xFFFF and 0 <= clock <= 0xFFFF)
+        with self.path.open("wb") as f:
+            f.truncate(40 << 20)
+            fat32.write(f, 0, 40 << 20, {"a.txt": b"hi"}, when=4354819200)
+
     def test_short_names(self) -> None:
         taken = set()
         self.assertEqual(fat32.short_name("config.txt", taken), b"CONFIG  TXT")

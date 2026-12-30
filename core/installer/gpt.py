@@ -17,6 +17,8 @@ ENTRY = struct.Struct("<16s16sQQQ72s")  # UEFI 2.10 table 5-6, 128 bytes
 def _read_header(f: BinaryIO, lba: int) -> list:
     f.seek(lba * SECTOR)
     raw = f.read(SECTOR)
+    if len(raw) < HEADER.size:
+        raise ValueError(f"no GPT header at LBA {lba}")
     hdr = list(HEADER.unpack_from(raw))
     if hdr[0] != b"EFI PART" or hdr[2] != HEADER.size or hdr[12] != ENTRY.size:
         raise ValueError(f"no GPT header at LBA {lba}")
@@ -38,6 +40,8 @@ def partitions(f: BinaryIO) -> list[dict]:
     primary = _read_header(f, 1)
     f.seek(primary[10] * SECTOR)
     table = f.read(primary[11] * ENTRY.size)
+    if len(table) < primary[11] * ENTRY.size:
+        raise ValueError("GPT partition entry table is truncated")
     if zlib.crc32(table) != primary[13]:
         raise ValueError("GPT partition entry CRC mismatch")
     found = []

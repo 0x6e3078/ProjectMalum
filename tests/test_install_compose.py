@@ -95,9 +95,12 @@ class TestBase(Base):
 
     def test_manifest_format_is_checked(self) -> None:
         bad = self.dir / "bad.json"
-        bad.write_text(json.dumps({"format": "other"}))
-        with self.assertRaisesRegex(compose.ComposeError, "not a malum-install image manifest"):
-            compose.load_manifest(bad)
+        for text in (json.dumps({"format": "other"}), "null", "[]",
+                     json.dumps({"format": compose.MANIFEST_FORMAT, "image": {"sha256": "sha256:abc", "size": True}}),
+                     json.dumps({"format": compose.MANIFEST_FORMAT, "image": {"sha256": "sha256:abc", "size": -1}})):
+            bad.write_text(text)
+            with self.assertRaisesRegex(compose.ComposeError, "not a malum-install image manifest"):
+                compose.load_manifest(bad)
 
     def test_obtain_from_a_gz_and_a_file_url(self) -> None:
         packed = self.dir / "base.img.gz"

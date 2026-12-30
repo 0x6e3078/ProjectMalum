@@ -64,6 +64,8 @@ class TestAeaHeader(unittest.TestCase):
             media.aea_key(b"AEA1" + (2).to_bytes(4, "little") + (0).to_bytes(4, "little"))
         with self.assertRaises(media.MediaError):
             media.aea_key(b"XXXX" + bytes(8))
+        with self.assertRaises(media.MediaError):
+            media.aea_key(b"AEA1")
 
     def test_fcs_url_must_be_https(self) -> None:
         with self.assertRaises(ValueError):
@@ -259,6 +261,54 @@ class TestCurl(unittest.TestCase):
         self.assertEqual(media.ipsw_left(cache), media.IPSW_BYTES - 1000)
         part.rename(final)
         self.assertEqual(media.ipsw_left(cache), 0)
+
+
+class TestUrllibFetch(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.part = Path(self.tmp.name) / "x.part"
+        self.addCleanup(self.tmp.cleanup)
+
+    def _serve(self, responses: list):
+        import http.server
+        left = list(responses)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                status, length, body = left.pop(0) if len(left) > 1 else left[0]
+                self.send_response(status)
+                if length is not None:
+                    self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}/f"
+
+    def test_resumes_after_truncated_response(self) -> None:
+        url = self._serve([(200, 10, b"0123"), (206, 6, b"456789")])
+        with mock.patch.object(media.time, "sleep", lambda _s: None):
+            media._urllib_fetch(url, self.part, 10, "test", tries=3)
+        self.assertEqual(self.part.read_bytes(), b"0123456789")
+
+    def test_restarts_when_server_ignores_range_after_truncation(self) -> None:
+        url = self._serve([(200, 10, b"0123"), (200, 10, b"0123456789")])
+        with mock.patch.object(media.time, "sleep", lambda _s: None):
+            media._urllib_fetch(url, self.part, 10, "test", tries=3)
+        self.assertEqual(self.part.read_bytes(), b"0123456789")
+
+    def test_raises_when_download_keeps_truncating(self) -> None:
+        url = self._serve([(200, 10, b"0123"), (206, 6, b"")])
+        with mock.patch.object(media.time, "sleep", lambda _s: None), \
+                self.assertRaisesRegex(media.MediaError, "short download"):
+            media._urllib_fetch(url, self.part, 10, "test", tries=3)
+        self.assertEqual(self.part.stat().st_size, 4)
 
 
 class TestPins(unittest.TestCase):

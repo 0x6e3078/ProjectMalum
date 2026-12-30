@@ -580,6 +580,30 @@ class TestDoctorAndClean(Contract):
         self.assertFalse((self.cache / "ipsw").exists())
         self.assertTrue((self.cache / "receipts/r.json").exists())
 
+    def test_space_sums_same_disk(self) -> None:
+        self.cache.mkdir(parents=True, exist_ok=True)
+        out = self.cache / "out.img"
+        pw = self.dir / "pw.txt"
+        pw.write_text("secret\n")
+        need_direct = mi.install_linux.SPACE_CACHE + mi.install_linux.SPACE_IMAGE
+        # the installer sets MALUM_TOOLS for the whole process
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(mi.platform, "system", lambda: "Linux"), \
+                mock.patch.object(mi.install_linux, "check_host", lambda: None), \
+                mock.patch.object(mi.shutil, "disk_usage", lambda p: SimpleNamespace(free=int(mi.install_linux.SPACE_IMAGE + 100))):
+            code, ev, err = run_cli(["--dry-run", "--json", "--cache", str(self.cache), "--out", str(out),
+                                     "--no-metal-bundle", "--non-interactive", "--account", "alice",
+                                     "--password-file", str(pw), "--timezone", "UTC"])
+            result = self.check_stream(ev, code)
+            self.assertEqual(code, events.PREFLIGHT, result["message"])
+            self.assertIn(f"about {need_direct / 1e9:.0f} GB", result["message"])
+        # Doctor in build mode must not count IPSW download space when --ipsw is given.
+        with mock.patch.object(mi.platform, "system", lambda: "Darwin"), \
+                mock.patch.object(mi.media, "ipsw_left", lambda cache: 15_000_000_000):
+            _, ev, _ = run_cli(["doctor", "--json", "--offline", "--cache", str(self.cache), "--ipsw", str(pw)])
+            checks = {c["name"]: c for c in ev[-1]["data"]["checks"]}
+            self.assertEqual(checks["space"]["data"]["need"], mi.SPACE_IMAGES + mi.SPACE_BUILD)
+
 
 class TestReporter(unittest.TestCase):
     def test_progress_is_throttled_and_well_formed(self) -> None:

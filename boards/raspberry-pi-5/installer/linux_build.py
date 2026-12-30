@@ -60,6 +60,8 @@ def partitions(size: int) -> list:
     length = builder.ISC_BYTES // gpt.SECTOR
     isc = (sectors - 33 - length) // align * align
     blocks = min((isc - APFS_FIRST) * gpt.SECTOR // BLOCK, aw.MAX_BLOCKS)
+    if blocks < 1:
+        raise ValueError(f"drive of {size} bytes is too small for Malum partitions")
     return [{"type": kind, "guid": str(uuid.uuid4()).upper(), "first_lba": first, "last_lba": last, "name": name,
              "index": i} for i, (kind, first, last, name) in enumerate((
                  (builder.EFI_TYPE, EFI_FIRST, APFS_FIRST - 1, "EFI System Partition"),
