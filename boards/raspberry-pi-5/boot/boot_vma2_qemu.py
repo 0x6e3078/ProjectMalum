@@ -37,7 +37,9 @@ DROP_NODES = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx
 def build_el2() -> Path:
     elf, binary = WORK / "vma2_el2_qemu.elf", WORK / "vma2_el2_qemu.bin"
     subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
-                    "-mcpu=cortex-a76", "-DPANIC_NOTE_PA=0x400f0000ULL", "-Wl,-T," + str(SRC / "malum_el2.ld"),
+                    "-mcpu=cortex-a76", "-mgeneral-regs-only", "-mstrict-align",
+                    "-fno-pic", "-fno-pie", "-no-pie", "-fno-stack-protector", "-Wl,--build-id=none",
+                    "-DPANIC_NOTE_PA=0x400f0000ULL", "-Wl,-T," + str(SRC / "malum_el2.ld"),
                     str(SRC / "malum_el2.S"), str(SRC / "malum_el2.c"), "-o", str(elf)], check=True)
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binary)], check=True)
     return binary

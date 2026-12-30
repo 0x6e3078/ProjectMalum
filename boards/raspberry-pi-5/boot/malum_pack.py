@@ -530,7 +530,7 @@ STAGE1_CONSOLE_C = SRC / "stage1_console.c"
 STAGE1_RANDOM_C = SRC / "stage1_random.c"
 STAGE1_RAM_C = SRC / "stage1_ram.c"
 STAGE1_CFLAGS = [
-    "-Os", "-mstrict-align", "-mgeneral-regs-only", "-fno-pie", "-fno-stack-protector",
+    "-Os", "-mstrict-align", "-mgeneral-regs-only", "-fno-pic", "-fno-pie", "-fno-stack-protector",
     "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
 ]
 STAGE1_STACK = 0x400  # Stage-1 keeps at least this much of its 0x2000 slot free for the C call's stack
@@ -560,8 +560,8 @@ def build_stage1(asm: str, limit: int) -> bytes:
         ld_s1 = Path(td) / "s1.ld"
         ld_s1.write_text(script)
         subprocess.run([
-            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib",
-            "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), str(r_obj), str(m_obj), "-o", str(elf_file)
+            "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-no-pie", "-Wl,--build-id=none",
+            "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), str(r_obj), str(m_obj), "-o", str(elf_file)
         ], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
                        check=True)
@@ -627,6 +627,8 @@ def main():
     el2_sources = [SRC / "malum_el2.S", SRC / "malum_el2.c"]
     el2_flags = [
         "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror", "-mcpu=cortex-a76",
+        # EL2 doesn't save the kernel's FP registers, and with its MMU off an unaligned access faults.
+        "-mgeneral-regs-only", "-mstrict-align", "-fno-pic", "-fno-pie", "-fno-stack-protector",
         "-DTARGET_PI5", f"-DMALUM_UART_BASE={uart_pa:#x}ULL",
         *(["-DMALUM_EL2_RAMDISK_CHECK"] if args.el2_ramdisk_check else []),
         # Rosetta 2's exec gate (docs/ROSETTA.md): on by default, MALUM_EL2_ROSETTA_AIDR=0 leaves it out.
@@ -639,7 +641,8 @@ def main():
         el2_bin.write_bytes(clang_tools.build(WORK / "el2", el2_sources, el2_flags, ld_script.read_text()).binary())
     else:
         el2_elf = str(WORK / "vma2_el2_pi5.elf")
-        subprocess.run(["aarch64-linux-gnu-gcc", *el2_flags, "-Wl,-T," + str(ld_script), *map(str, el2_sources),
+        subprocess.run(["aarch64-linux-gnu-gcc", *el2_flags, "-no-pie", "-Wl,--build-id=none",
+                        "-Wl,-T," + str(ld_script), *map(str, el2_sources),
                         "-o", el2_elf], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", el2_elf, str(el2_bin)], check=True)
     el2_blob = el2_bin.read_bytes()

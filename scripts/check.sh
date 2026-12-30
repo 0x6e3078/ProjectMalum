@@ -91,10 +91,11 @@ EL2_MAX_BYTES=11264
 for target in pi5 qemu; do
     extra_defs=()
     if [ "$target" = "pi5" ]; then
-        extra_defs=(-DTARGET_PI5)
+        extra_defs=(-DTARGET_PI5 -DMALUM_ROSETTA_AIDR)
     fi
     aarch64-linux-gnu-gcc -ffreestanding -nostdlib -Os -Wall -Wextra -Werror \
-        -mcpu=cortex-a76 ${extra_defs[@]+"${extra_defs[@]}"} \
+        -mcpu=cortex-a76 -mgeneral-regs-only -mstrict-align -fno-pic -fno-pie -no-pie -fno-stack-protector \
+        ${extra_defs[@]+"${extra_defs[@]}"} \
         -Wl,--build-id=none -Wl,--fatal-warnings -Wl,-T,boards/raspberry-pi-5/boot/malum_el2.ld \
         boards/raspberry-pi-5/boot/malum_el2.S boards/raspberry-pi-5/boot/malum_el2.c \
         -o "$TMP_WORK/malum_el2_${target}.elf"
@@ -118,6 +119,11 @@ python3 core/kext/build_malum_kext.py \
     --compile-only \
     --synthetic-kpi \
     --build-dir "$TMP_WORK/kext"
+# The Mac build links with core/kernel/elflink.py, which folds nothing: the slots must be big enough there too.
+MALUM_TOOLS=clang python3 core/kext/build_malum_kext.py \
+    --compile-only \
+    --synthetic-kpi \
+    --build-dir "$TMP_WORK/kext-clang"
 if [ -e "$TMP_WORK/kext/pi5_kext_ro.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext_rx.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext_rx2.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext_rw.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext.elf" ]; then
     echo "ERROR: synthetic KPI build emitted deployable binary artifact!" >&2
     exit 1
