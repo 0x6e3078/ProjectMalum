@@ -51,18 +51,6 @@ static inline void shim_log_unhandled(uint64_t pc, uint64_t insn, uint64_t pa) {
     __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
 }
 
-static inline uint64_t translate_el0_write(uint64_t va) {
-    uint64_t par = 1;
-    __asm__ volatile("at s1e0w, %1\n"
-                     "isb\n"
-                     "mrs %0, par_el1\n"
-                     : "=r"(par)
-                     : "r"(va)
-                     : "memory");
-    if (par & 1ULL) return 0ULL;
-    return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
-}
-
 /* The kernel's alias of pa, or 0. phystokv panics for anything that is not RAM, and programs can map such memory: a
  * graphics card's registers or VRAM, for example. */
 static __attribute__((noinline)) uint64_t call_phystokv(uint64_t pa) {
@@ -289,6 +277,19 @@ static __attribute__((noinline)) void flush_code_word(uint64_t kva) {
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %0\ndsb ish\nisb" ::"r"(kva) : "memory");
 }
 
+/* A lost exclusive reservation just declines this optional rewrite. The caller still
+ * maintains the instruction cache and retry policy for its particular trap. */
+static inline int replace_code_word(uint64_t kva, uint32_t expected, uint32_t replacement) {
+#ifdef MALUM_NO_LSE
+    return __atomic_compare_exchange_n((uint32_t *)kva, &expected, replacement, 1, __ATOMIC_RELAXED,
+                                       __ATOMIC_RELAXED);
+#else
+    uint32_t old = expected;
+    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(replacement) : "memory");
+    return old == expected;
+#endif
+}
+
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
 }
@@ -317,9 +318,7 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     }
     /* Only if the word is still the one that was analysed: another core or the page's owner may have
      * changed it since. */
-    uint32_t old = w;
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(FS_INSN_NOP) : "memory");
-    if (old != w) return 0;
+    if (!replace_code_word(kva, w, FS_INSN_NOP)) return 0;
     flush_code_word(kva);
     return 1;
 }
@@ -329,7 +328,7 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
  * thousand times the load. As for Tier 1, no page that EL0 can write is touched, and corecrypto only without its self-test.
  * Returns 1 when the instruction can be executed again. */
 static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w, struct shim_note *note) {
-    uint32_t plain, old = w;
+    uint32_t plain;
     uint64_t par_w = 1;
     if ((kva & 0x3fffULL) == 0ULL || !ldraa_in_library(pc, *(const volatile uint32_t *)(kva - 4ULL), w) ||
         !ldraa_plain(w, &plain) || (at_el0(pc, 1) & 1ULL) == 0ULL)
@@ -340,9 +339,9 @@ static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w, struct shim
         corecrypto_page((const volatile uint32_t *)(kva & ~0x3fffULL)))
         return 0;
     /* Another core may have been faster: then execute what is there now. */
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(plain) : "memory");
+    const int replaced = replace_code_word(kva, w, plain);
     flush_code_word(kva);
-    note->disp = old == w ? CENSUS_WORD_REWRITE : CENSUS_RETRY;
+    note->disp = replaced ? CENSUS_WORD_REWRITE : CENSUS_RETRY;
     return 1;
 }
 

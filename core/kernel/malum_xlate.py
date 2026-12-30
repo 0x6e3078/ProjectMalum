@@ -28,11 +28,14 @@ FAIRPLAY_START_VA = 0xFFFFFE0008C62A60
 FAIRPLAY_START_ORIG = 0xA9BE4FF4
 
 
-def translate_insn(w: int) -> tuple[int, str | None]:
+def translate_insn(w: int, *, no_rcpc: bool = False) -> tuple[int, str | None]:
     """Translate a single 32-bit little-endian ARMv8.3-A/8.4-A/8.5-A opcode to ARMv8.2-A.
 
     Returns (new_word, category) where category is None if the instruction is unchanged.
     """
+    if no_rcpc and (w & 0x3FFFFC00) == 0x38BFC000:
+        # LDAPR{B,H} -> LDAR{B,H}: stronger ordering, same width, Rn/SP and Rt/ZR.
+        return (w & 0xC00003FF) | 0x08DFFC00, "rcpc"
     top = (w >> 24) & 0xFF
     if top not in (0x9A, 0xD5, 0xD6, 0xD7, 0xDA):
         return w, None
@@ -68,6 +71,8 @@ def translate_buffer(
     text_exec_off: int = VMA2_TEXT_EXEC_OFF,
     text_exec_sz: int = VMA2_TEXT_EXEC_SIZE,
     apply_vma2_patches: bool = True,
+    *,
+    no_rcpc: bool = False,
 ) -> dict[str, int]:
     """Translate ARM64e instructions in-place across [text_exec_off, text_exec_off + text_exec_sz).
 
@@ -84,10 +89,12 @@ def translate_buffer(
         )
 
     counts = {"ret": 0, "eret": 0, "br": 0, "blr": 0, "nop": 0, "pacga": 0, "sb": 0, "fips": 0, "fairplay": 0}
+    if no_rcpc:
+        counts["rcpc"] = 0
     view = memoryview(buf)[text_exec_off : text_exec_off + text_exec_sz].cast("I")
     try:
         for i in range(len(view)):
-            new_w, kind = translate_insn(view[i])
+            new_w, kind = translate_insn(view[i], no_rcpc=no_rcpc)
             if kind is not None:
                 view[i] = new_w
                 counts[kind] += 1

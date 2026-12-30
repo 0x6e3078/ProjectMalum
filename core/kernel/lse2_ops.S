@@ -10,12 +10,17 @@
 //
 // They use the user's own address, so the access is checked against the page table when it happens: vma2 maps every
 // page EL0 may not write as read-only for EL1 too (pmap's AP values are 0xc0, and 0x80 for execute-only). The caller
-// clears PSTATE.PAN around the call.
+// clears PSTATE.PAN around the call where implemented. Without LSE, malum_user_cas also returns 1 on
+// reservation loss. In that case old[] is unchanged and the caller must retry the access.
 //
 // malum_lse2_start to malum_lse2_end is an entry of XNU's table of code that may fault on user memory. For a fault in
 // there the kernel's abort handler first tries vm_fault and repeats the instruction; if that fails it sets x0 = 14
 // and goes to 0xfffffe0009ed52fc (mov sp, x29; ldp x29, x30, [sp], #16; ret), so a frame must exist at each access.
+#ifdef MALUM_NO_LSE
+.arch armv8-a
+#else
 .arch armv8.2-a
+#endif
 
 #ifdef __APPLE__
 #define malum_user_read _malum_user_read
@@ -46,10 +51,37 @@ malum_user_cas:
     mov     x29, sp
     ldp     x4, x5, [x1]
     ldp     x6, x7, [x2]
+#ifdef MALUM_NO_LSE
+    // Loss of exclusivity returns 1 to lse2_access, which retries via EL0. Never
+    // return an unvalidated LDAXP pair: even a mismatch can be a torn read.
+    cbz     w3, 1f
+    ldaxp   x9, x10, [x0]
+    cmp     x9, x4
+    ccmp    x10, x5, #0, eq
+    csel    x6, x6, x9, eq
+    csel    x7, x7, x10, eq
+    stlxp   w11, x6, x7, [x0]
+    cbnz    w11, 3f
+    mov     x4, x9
+    mov     x5, x10
+    b       2f
+1:  ldaxr   x9, [x0]
+    cmp     x9, x4
+    mov     x4, x9
+    b.eq    4f
+    clrex
+    b       2f
+4:  stlxr   w11, x6, [x0]
+    cbz     w11, 2f
+3:  mov     w0, #1
+    ldp     x29, x30, [sp], #16
+    ret
+#else
     cbz     w3, 1f
     caspal  x4, x5, x6, x7, [x0]
     b       2f
 1:  casal   x4, x6, [x0]
+#endif
 2:  stp     x4, x5, [x1]
     mov     w0, #0
     ldp     x29, x30, [sp], #16

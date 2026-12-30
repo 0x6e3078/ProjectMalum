@@ -135,26 +135,35 @@ static inline int lse2_usable(uint64_t par) {
     return (par & 1ULL) == 0ULL && par >> 56 == 0xffULL;
 }
 
+/* Only targets without FEAT_PAN may omit the switch. Page permissions still apply. */
+#ifdef MALUM_NO_PAN
+#define lse2_pan(enable) __asm__ volatile("" ::: "memory")
+#else
+#define lse2_pan(enable) __asm__ volatile("msr pan, #" #enable::: "memory")
+#endif
+
 static inline uint32_t lse2_user_read(uint64_t va, uint64_t v[2], uint32_t pair) {
-    __asm__ volatile("msr pan, #0" ::: "memory");
+    lse2_pan(0);
     const uint32_t fault = malum_user_read((const void *)va, v, pair);
-    __asm__ volatile("msr pan, #1" ::: "memory");
+    lse2_pan(1);
     return fault;
 }
 static inline uint32_t lse2_user_cas(uint64_t va, uint64_t old[2], const uint64_t new_value[2],
                                      uint32_t pair) {
-    __asm__ volatile("msr pan, #0" ::: "memory");
+    lse2_pan(0);
     const uint32_t fault = malum_user_cas((void *)va, old, new_value, pair);
-    __asm__ volatile("msr pan, #1" ::: "memory");
+    lse2_pan(1);
     return fault;
 }
 
 static inline uint32_t lse2_user_store(uint64_t va, uint64_t value, uint32_t bytes) {
-    __asm__ volatile("msr pan, #0" ::: "memory");
+    lse2_pan(0);
     const uint32_t fault = malum_user_store((void *)va, value, bytes);
-    __asm__ volatile("msr pan, #1" ::: "memory");
+    lse2_pan(1);
     return fault;
 }
+
+#undef lse2_pan
 
 #ifndef LSE2_BEFORE_STORE /* tests/lse2_qemu.c changes the page here */
 #define LSE2_BEFORE_STORE(va) ((void)0)

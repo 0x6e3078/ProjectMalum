@@ -17,7 +17,11 @@
 //     mode. Interrupts are therefore masked while the user's FPCR is in place.
 //   - No exception can start here: the caller leaves the trap enable bits out of fpcr, and all memory is the
 //     shim's stack.
+#ifdef MALUM_NO_FP16
+.arch armv8-a
+#else
 .arch armv8.2-a+fp16
+#endif
 
 #ifdef __APPLE__
 #define malum_fp_lanes _malum_fp_lanes
@@ -44,20 +48,29 @@ malum_fp_lanes:
     ldr     q1, [x1]
     ldr     q2, [x2]
     tbnz    w4, #2, 4f
+#ifndef MALUM_NO_FP16
     tbz     w4, #1, 2f
+#endif
     tbnz    w4, #0, 3f
     fmla    v0.4s, v1.4s, v2.4s
     b       7f
+#ifndef MALUM_NO_FP16
 2:  fmla    v0.8h, v1.8h, v2.8h
     b       7f
+#endif
 3:  fmla    v0.2d, v1.2d, v2.2d
     b       7f
-4:  tbz     w4, #1, 5f
+4:
+#ifndef MALUM_NO_FP16
+    tbz     w4, #1, 5f
+#endif
     tbnz    w4, #0, 6f
     fadd    v0.4s, v1.4s, v2.4s
     b       7f
+#ifndef MALUM_NO_FP16
 5:  fadd    v0.8h, v1.8h, v2.8h
     b       7f
+#endif
 6:  fadd    v0.2d, v1.2d, v2.2d
 7:  mrs     x12, fpsr
     str     q0, [x0]

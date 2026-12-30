@@ -17,6 +17,20 @@ import malum_xlate  # noqa: E402
 
 
 class TestTranslateInsn(unittest.TestCase):
+    def test_without_rcpc(self) -> None:
+        # LDAPRB, LDAPRH, LDAPR W/X including SP, ZR, and an aliased destination.
+        for src, dst in ((0x38BFC020, 0x08DFFC20), (0x78BFC062, 0x48DFFC62),
+                         (0xB8BFC0A4, 0x88DFFCA4), (0xF8BFC3FF, 0xC8DFFFFF), (0xF8BFC0C6, 0xC8DFFCC6)):
+            self.assertEqual(malum_xlate.translate_insn(src), (src, None))
+            self.assertEqual(malum_xlate.translate_insn(src, no_rcpc=True), (dst, "rcpc"))
+        # Different Rs, opcode, and existing LDAR must all stay untouched.
+        for word in (0xF8BEC020, 0xF8BFC420, 0xC8DFFC20):
+            self.assertEqual(malum_xlate.translate_insn(word, no_rcpc=True), (word, None))
+        buf = bytearray(struct.pack("<3I", *([0x38BFC020] * 3)))
+        counts = malum_xlate.translate_buffer(buf, 4, 4, False, no_rcpc=True)
+        self.assertEqual(counts["rcpc"], 1)
+        self.assertEqual(struct.unpack("<3I", buf), (0x38BFC020, 0x08DFFC20, 0x38BFC020))
+
     def test_ret_pac_variants(self) -> None:
         self.assertEqual(malum_xlate.translate_insn(0xD65F0BFF), (0xD65F03C0, "ret"))  # RETAA -> RET
         self.assertEqual(malum_xlate.translate_insn(0xD65F0FFF), (0xD65F03C0, "ret"))  # RETAB -> RET

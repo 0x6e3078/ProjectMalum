@@ -91,6 +91,11 @@ static inline int fcma_emulate(arm_saved_state64_t *ss, uint32_t w) {
     } else if (!fhm && !fhm_e) {
         return SHIM_UNHANDLED;
     }
+#ifdef MALUM_NO_FP16
+    /* Widening a half-precision FMA and rounding again can change the result.
+     * FHM already computes in single precision with exact input conversion. */
+    if (!fhm && !fhm_e && size == FP_LANES_H) return SHIM_UNHANDLED;
+#endif
     if (!neon_state_ok(ss)) return SHIM_UNHANDLED;
 
     const uint32_t fpcr = *(const volatile uint32_t *)((const uint8_t *)ss + CTX_FPCR_OFF);

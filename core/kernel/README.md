@@ -26,6 +26,30 @@ file name is used twice. The installer's scripts are in `core/installer/` and `b
 | `tryboot.txt` | Bootloader config read instead of `config.txt` for one `tryboot` reboot. Boots `malum/kernel_2712.img`. |
 | `config.pi5.txt` | Pi 5 EEPROM/firmware config (`arm_64bit=1`, PCIe Gen 3, UART, VideoCore HDMI). |
 
+## Building the shared shim with fewer CPU features
+
+For the little-endian 26B131 vma2 ABI, keep the 16 KiB guest page layout and compile
+`malum_el1_shim.c`, `lse2_ops.S` and `fcma_fp.S` with the same feature definitions.
+The baseline test uses `-march=armv8-a -mno-outline-atomics` and all three definitions below.
+The normal build sets none of them.
+
+- `MALUM_NO_LSE` uses exclusive accesses for code rewrites and user CAS. Losing a reservation
+  declines the rewrite or returns to EL0 for retry. A pair mismatch writes the observed pair back
+  conditionally to validate both halves. This requires writable memory even on mismatch. The existing
+  read-only pair path still cannot guarantee a single atomic snapshot.
+- `MALUM_NO_PAN` is only for a CPU without privileged access never. User accesses still use the
+  user's mapping and the same fault recovery table. There is no hardware PAN protection on that CPU.
+- `MALUM_NO_FP16` reports half-precision FCADD and FCMLA as unhandled before changing registers,
+  flags or PC. Single and double precision remain available.
+
+Separately, `translate_buffer(..., no_rcpc=True)` replaces kernel LDAPR loads with the corresponding
+LDAR forms. They preserve the address, width, destination and NZCV, with stronger acquire ordering.
+Normal LDAR alignment and access faults apply. See Arm DDI 0602, LDAPR, LDAR, LDAXP and STLXP.
+These switches do not emulate arbitrary guest LSE instructions or change guest PAN or UAO reads.
+
+Run `python3 -m unittest discover -s tests -p 'test_armv8_shim.py'` with clang, ld.lld and
+qemu-system-aarch64, and repeat with `test_xlate.py` for the opcode tests.
+
 ## Preparing the kernelcache from a local IPSW
 
 Requires Python 3.10+. Run from the repository root.
