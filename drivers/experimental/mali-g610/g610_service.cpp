@@ -290,6 +290,20 @@ const OSMetaClass *client_class(const void *) noexcept {
 const OSMetaClass *service_class(const void *) noexcept {
     return service_meta.as_meta();
 }
+// Metal finds its bundle by these names (metal/build_mali_metal.py).
+bool describe(IOService *svc) noexcept {
+    const auto cores = static_cast<uint64_t>(__builtin_popcountll(info.shader_present));
+    return kpi_IORegistryEntry_setPropStr(svc, "IOClass", service_name) &&
+           kpi_IORegistryEntry_setPropStr(svc, "IOMatchCategory", "IOAccelerator") &&
+           kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", client_name) &&
+           kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "MalumMaliMetal") &&
+           kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "MalumMaliMTLDevice") &&
+           kpi_IORegistryEntry_setPropStr(svc, "model", "Arm Mali-G610") &&
+           kpi_IORegistryEntry_setPropU64(svc, "IOAccelRevision", 2, 32) &&
+           kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1, 32) &&
+           kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", cores, 32) &&
+           kpi_IORegistryEntry_setPropU64(svc, "gpu-core-count", cores, 32);
+}
 void destroy_service(void *self) noexcept {
     reinterpret_cast<Destructor>(service_base[2 + kpi::kSlotDtorD1])(self);
     kpi_IOFreeData(self, service_size);
@@ -304,10 +318,13 @@ bool publish(Device &device) noexcept {
     if (!init_vm((info.mmu_features >> 8) & 255)) return false;
     auto *provider = kpi_IOService_getResourceService();
     auto n = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOUserClient);
-    auto *base = &kpi_gMetaClass_IOService;
-    service_base = kpi_vtable_IOService;
-    auto slots = kpi::kVtableSlotsIOService;
-    auto ctor = kpi_IOService_ctor;
+    // Metal only looks at services of these classes, as for the V3D (malum_v3d_service.cpp).
+    const bool gpu = !kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily") &&
+                     *reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOGPU);
+    auto *base = gpu ? &kpi_gMetaClass_IOGPU : &kpi_gMetaClass_IOAccelerator;
+    service_base = gpu ? kpi_vtable_IOGPU : kpi_vtable_IOAccelerator;
+    const auto slots = gpu ? kpi::kVtableSlotsIOGPU : kpi::kVtableSlotsIOAccelerator;
+    const auto ctor = gpu ? kpi_IOGPU_ctor : kpi_IOAccelerator_ctor;
     service_size = kpi_OSMetaClass_getClassSize(base);
     if (!provider || !n || n > 65536 || !service_size || service_size > 65536) return false;
     client_offset = (n + 7) & ~7u;
@@ -335,8 +352,7 @@ bool publish(Device &device) noexcept {
     ctor(service, service_meta.as_meta());
     install_vptr(service, table);
     kpi_OSMetaClass_instanceConstructed(service_meta.as_meta());
-    if (kpi_IOService_init(service, nullptr) &&
-        kpi_IORegistryEntry_setPropStr(service, "IOClass", service_name)) {
+    if (kpi_IOService_init(service, nullptr) && describe(service)) {
         kpi_IORegistryEntry_setName(service, service_name, nullptr);
         if (kpi_IOService_attach(service, provider)) {
             if (kpi_IOService_start(service, provider)) {
