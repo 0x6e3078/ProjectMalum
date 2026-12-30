@@ -95,6 +95,18 @@ the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined mem
 `nvme_drive_code.hpp`) follows
 [Pectin 4174ba3](https://github.com/Cosmo/pectin/commit/4174ba3b) by Cosmo, under the same license.
 
+## PCIe1 start-up
+
+`drivers/bcm2712/pcie_bringup_bcm2712.cpp` and `.hpp` are a port of OpenBSD's `sys/dev/fdt/bcm2711_pcie.c`,
+`bcmstbrescal.c` and `bcmstbreset.c`, Copyright (c) 2020, 2025 Mark Kettenis, under the
+[ISC license](licenses/openbsd-pcie.txt). Parts are from `Bcm2712PciHostBridge.c`,
+`Silicon/Broadcom/Bcm27xx/Include/IndustryStandard/Bcm2712Pcie.h` and `Bcm2712.h` in
+[worproject/edk2-platforms](https://github.com/worproject/edk2-platforms/tree/8e1779b538bcc1e6dc68d7df625394f933651d7a),
+Copyright (c) 2023-2024, Mario Bălănică, under the [BSD-2-Clause-Patent license](licenses/edk2-pcie.txt).
+`Bcm2712Pcie.h` in `worproject/edk2-platforms` is also the source for the `RC_BAR7` inbound window offsets and
+remap-enable bit in `drivers/rp1/rp1_msi.hpp`, and for the `RC_BAR5` and `RC_BAR6` inbound window offsets in
+`drivers/bcm2712/malum_platform.hpp`.
+
 ## Pi 5 system counter
 
 The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)
@@ -296,8 +308,9 @@ patch's context lines do not change the result. Summary:
 | `drivers/experimental/mali-g610/metal/drm/` without `malum_drm_chain.c` and `.h` | `BSD-2-Clause-Patent` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
+| `drivers/bcm2712/pcie_bringup_bcm2712.cpp`, `.hpp` (built into the Pi 5 kext) | `MIT AND ISC AND BSD-2-Clause-Patent` |
 
-Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
+Of these, only the Mesa and TF-A patches and the PCIe start-up feed a Pi 5 build. The rest are legacy
 x86-64 and QEMU bring-up records.
 
 Files with their own `SPDX-License-Identifier` header, such as

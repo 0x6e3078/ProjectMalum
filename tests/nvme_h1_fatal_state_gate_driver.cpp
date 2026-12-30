@@ -509,7 +509,7 @@ struct LinkTuning {
 bool nvme_enabled(bool, uint32_t) {
     return true;
 }
-bool bring_up_pcie1(MmioRegion &, uint8_t) {
+bool start_pcie1(MmioRegion &, uint8_t) {
     return true;
 }
 bool tune_pcie1_link(MmioRegion &, LinkTuning &, uint16_t = 0u) {

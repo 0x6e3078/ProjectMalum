@@ -43,6 +43,7 @@ inline constexpr uint32_t kPcieMiscUbusBar2Remap = 0x40B4u;
 inline constexpr uint32_t kPcieMiscUbusBar2RemapHi = 0x40B8u;
 inline constexpr uint32_t kPcieMiscRcBar4CfgLo = 0x40D4u;
 inline constexpr uint32_t kPcieMiscRcBar4CfgHi = 0x40D8u;
+/* RC_BAR5/RC_BAR6 config and UBUS remap offsets: worproject/edk2-platforms Bcm2712Pcie.h (BSD-2-Clause-Patent). */
 inline constexpr uint32_t kPcieMiscRcBar5CfgLo = 0x40DCu;
 inline constexpr uint32_t kPcieMiscRcBar5CfgHi = 0x40E0u;
 inline constexpr uint32_t kPcieMiscRcBar6CfgLo = 0x40E4u;

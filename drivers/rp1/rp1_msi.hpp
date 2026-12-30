@@ -29,7 +29,7 @@ inline constexpr unsigned vectorCount = 64;
 /* MIP1 hands vectors 8 to 15 to GIC SPI 255 to 262. The NVMe drive has the first; its MSI data is the vector. */
 inline constexpr unsigned nvmeVector = 8, nvmeIntid = 32 + 247 + nvmeVector;
 
-/* PCIe root complex: RC_BAR7 configuration and UBUS remap register pairs. */
+/* RC_BAR7 offsets and remapEnable: worproject/edk2-platforms Bcm2712Pcie.h (BSD-2-Clause-Patent). */
 namespace window {
 inline constexpr unsigned configLo = 0x40ec, configHi = 0x40f0, remapLo = 0x4124, remapHi = 0x4128;
 inline constexpr uint32_t size4K = 0x1c, remapEnable = 1;

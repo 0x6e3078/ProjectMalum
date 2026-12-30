@@ -20,6 +20,7 @@ NOTICES = PROJECT / "THIRD_PARTY_NOTICES.md"
 REUSE = PROJECT / "REUSE.toml"
 KNOWN_LICENSES = {
     "MIT", "APSL-1.1", "APSL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "BSD-2-Clause-Patent", "BSD-3-Clause",
+    "ISC",
 }
 # Trees whose text quotes other projects' paths (exported upstream patches, archived logs).
 QUOTING_TREES = ("patches/", "arm64/docs/", "docs/archive/", "licenses/")
@@ -142,6 +143,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
             "patches/efiloader-vmware.patch": "BSD-2-Clause-Patent",
             "boards/raspberry-pi-5/boot/rpi5/syscnt.patch": "BSD-3-Clause",
             "tools/prepare-mac-v80-backport.py": "APSL-2.0",
+            "drivers/bcm2712/pcie_bringup_bcm2712.cpp": "ISC",
         }
         for rel, spdx in expected.items():
             with self.subTest(rel=rel):
@@ -224,3 +226,8 @@ class ProvenanceNoticeTests(unittest.TestCase):
         self.assertIn(rel, self.notices)
         self.assertIn("licenses/raspberry-pi.txt", self.notices)
         self.assertIn("Raspberry Pi is a trademark of Raspberry Pi Ltd.", self.notices)
+
+    def test_pcie_edk2_offsets_are_named(self):
+        for needle in ("drivers/rp1/rp1_msi.hpp", "drivers/bcm2712/malum_platform.hpp"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.notices)

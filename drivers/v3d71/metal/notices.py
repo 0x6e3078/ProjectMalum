@@ -11,6 +11,8 @@ SECTIONS = (
     ("Mesa", "licenses/mesa.txt"),
     ("Mesa build dependencies", "licenses/mesa-runtime.txt"),
     ("Broadcom brcmfmac (Wi-Fi driver)", "licenses/broadcom-isc.txt"),
+    ("OpenBSD bcm2711_pcie (PCIe start-up)", "licenses/openbsd-pcie.txt"),
+    ("edk2-platforms (PCIe start-up)", "licenses/edk2-pcie.txt"),
     ("Raspberry Pi 5 3D model", "licenses/raspberry-pi.txt"),
 )
 

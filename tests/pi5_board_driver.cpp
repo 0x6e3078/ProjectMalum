@@ -3,7 +3,7 @@
 #include "fan_control.hpp"
 #include "led_bcm2712.hpp"
 #include "link_state.hpp"
-#include "pcie_link_wait.hpp"
+#include "nvme_option.hpp"
 #include "rtc_policy.hpp"
 #include "nvme_smart.hpp"
 #include "sd_cid.hpp"
@@ -538,9 +538,6 @@ static bool sd_cid_decode() {
     CHECK(malum::link::poll_interval_us(false) == malum::link::kPollIntervalNegotiatingUs);
     CHECK(malum::link::poll_interval_us(true) == malum::link::kPollIntervalUpUs);
     CHECK(malum::link::poll_interval_us(false) < malum::link::poll_interval_us(true));
-    CHECK(malum::pcie::cem_remaining_ms(10u) == 90u);
-    CHECK(malum::pcie::cem_remaining_ms(100u) == 0u);
-    CHECK(malum::pcie::cem_remaining_ms(150u) == 0u);
     CHECK(malum::pcie::nvme_enabled(false, 0u));
     CHECK(malum::pcie::nvme_enabled(true, 1u));
     CHECK(!malum::pcie::nvme_enabled(true, 0u));

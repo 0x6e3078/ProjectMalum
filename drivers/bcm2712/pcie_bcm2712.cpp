@@ -1,51 +1,28 @@
-/* BCM2712 PCIe1 root complex bring-up. Register offsets, bit masks and values are taken from
- * raspberrypi/linux rpi-6.12.y (GPL-2.0, register facts only; this is an independent implementation):
- *   drivers/pci/controller/pcie-brcmstb.c   brcm_pcie_probe/setup/start_link, BCM2712 cfg
- *   drivers/reset/reset-brcmstb.c           SW_INIT set/clear bank layout ("bridge" reset 43)
- *   drivers/reset/reset-brcmstb-rescal.c    RESCAL start/status handshake
- *   arch/arm64/boot/dts/broadcom/bcm2712.dtsi and bcm2712-rpi-5-b.dts (pcie1 windows, clkreq "safe")
- */
+/* PCIe1, the Pi 5's external PCIe connector: how Malum starts it, and what it sets on the Pi's end and on the drive once the
+ * link is up. The start itself is in pcie_bringup_bcm2712.cpp, a port of OpenBSD's driver.
+ *
+ * The capability registers are the PCI Express Base Specification's. The controller's own two, kMiscCtrl and kPriv1LinkCap, and
+ * the bits used here are named in OpenBSD's bcm2711_pcie.c and in edk2-platforms' Bcm2712Pcie.h (THIRD_PARTY_NOTICES.md). */
 
 #include "pcie_bcm2712.hpp"
 #include "malum_platform.hpp"
-#include "pcie_link_wait.hpp"
+#include "rp1_msi.hpp"
 
 namespace malum::pcie {
 
 namespace {
 
-constexpr uint64_t kBcmResetPa = 0x1001504318ULL; /* brcm,brcmstb-reset @ soc 0x1504318 */
-constexpr uint64_t kRescalPa = 0x1000119500ULL;   /* brcm,bcm7216-pcie-sata-rescal @ soc 0x119500 */
-constexpr uint32_t kBridgeResetId = 43u;          /* pcie1 resets = <&bcm_reset 43> */
-constexpr uint32_t kSwInitSet = 0x00u, kSwInitClear = 0x04u, kSwInitBankSize = 0x18u;
-constexpr uint32_t kRescalStart = 0x0u, kRescalStatus = 0x8u;
+/* What a start needs besides the controller, from the Pi 5's device tree (bcm2712-rpi-5-b.dtb): the calibration block
+ * /soc@107c000000/reset-controller@119500, the reset block reset-controller@1504318, and the number that "resets" of
+ * /axi/pcie@1000110000 has for the bridge. */
+constexpr uint64_t kRescalPa = 0x1000119500ULL, kResetPa = 0x1001504318ULL;
+constexpr size_t kRescalSize = 0x10u, kResetSize = 0x30u;
+constexpr uint32_t kResetBanks = 2u; /* 24 bytes for every 32 resets */
+constexpr uint32_t kBridgeReset = 43u;
 
-/* RC registers (pcie_offsets_bcm7712 and pcie-brcmstb.c defines) */
 constexpr uint32_t kCapRegs = 0x00acu;
-constexpr uint32_t kVendorSpecificReg1 = 0x0188u;
-constexpr uint32_t kPriv1IdVal3 = 0x043cu;
 constexpr uint32_t kPriv1LinkCap = 0x04dcu;
-constexpr uint32_t kPriv1RootCap = 0x04f8u;
-constexpr uint32_t kMdioAddr = 0x1100u, kMdioWrData = 0x1104u;
-constexpr uint32_t kPlPhyCtl15 = 0x184cu;
 constexpr uint32_t kMiscCtrl = 0x4008u;
-constexpr uint32_t kMemWin0Lo = 0x400cu, kMemWin0Hi = 0x4010u;
-constexpr uint32_t kRcBar1CfgLo = 0x402cu, kRcBar1CfgHi = 0x4030u;
-constexpr uint32_t kRcConfigRetryTimeout = 0x405cu;
-constexpr uint32_t kPcieCtrl = 0x4064u;
-constexpr uint32_t kPcieStatus = 0x4068u;
-constexpr uint32_t kMemWin0BaseLimit = 0x4070u;
-constexpr uint32_t kMemWin0BaseHi = 0x4080u, kMemWin0LimitHi = 0x4084u;
-constexpr uint32_t kMiscCtrl1 = 0x40a0u, kUbusCtrl = 0x40a4u, kUbusTimeout = 0x40a8u;
-constexpr uint32_t kUbusBar1RemapLo = 0x40acu, kUbusBar1RemapHi = 0x40b0u;
-constexpr uint32_t kHardDebug = 0x4304u;
-constexpr uint32_t kAxiIntfCtrl = 0x416cu, kAxiReadErrorData = 0x4170u;
-
-constexpr uint32_t kCtrlPerstb = 1u << 2;
-constexpr uint32_t kStatusPhyLinkUp = 1u << 4, kStatusDlActive = 1u << 5, kStatusRcMode = 1u << 7;
-constexpr uint32_t kHdClkreqDebugEn = 1u << 1, kHdRefclkOvrdEn = 1u << 16, kHdRefclkOvrdOut = 1u << 20;
-constexpr uint32_t kHdL1ssEnable = 1u << 21, kHdSerdesIddq = 1u << 27;
-constexpr uint32_t kHdClkreqMask = kHdClkreqDebugEn | kHdRefclkOvrdEn | kHdRefclkOvrdOut | kHdL1ssEnable;
 
 /* PCIe Capability structure offsets (PCIe Base Spec, relative to capability header). */
 constexpr uint8_t kPciCapIdPcie = 0x10u;
@@ -63,14 +40,8 @@ constexpr uint16_t kLnkCtlAspmMask = 0x3u;
  * endpoints whose DEVCAP advertises >= 512 B. */
 constexpr uint8_t kBcm2712DefaultMaxMpsCode = 1u;
 constexpr uint8_t kBcm2712HardMaxMpsCode = 2u;
-constexpr uint8_t kDefaultMaxMrrsCode = 2u; /* 512 B: matches SCB_MAX_BURST_SIZE=512 B */
+constexpr uint8_t kDefaultMaxMrrsCode = 2u; /* 512 B: matches the controller's 512 B max burst size */
 constexpr uint32_t kPciClassNvme = 0x010802u;
-
-/* DT pcie1 windows: outbound PCIe 0 -> CPU 0x1b_0000_0000 (~4 GiB, 32-bit non-prefetchable);
- * inbound PCIe 0x10_0000_0000 -> CPU 0 (64 GiB, BAR1 size code log2(64G) - 15 = 0x15). */
-constexpr uint64_t kOutboundSize = 0xfffffffcULL;
-constexpr uint64_t kInboundPciBase = 0x1000000000ULL;
-constexpr uint32_t kInboundSizeCode = 0x15u;
 
 void rmw(MmioRegion &r, uint32_t off, uint32_t clear, uint32_t set) noexcept {
     r.wr32(off, (r.rd32(off) & ~clear) | set);
@@ -139,70 +110,7 @@ uint16_t find_ep_pcie_cap(MmioRegion &rc) noexcept {
     return 0u;
 }
 
-bool link_up(MmioRegion &rc) noexcept {
-    const uint32_t st = rc.rd32(kPcieStatus);
-    return (st & (kStatusPhyLinkUp | kStatusDlActive)) == (kStatusPhyLinkUp | kStatusDlActive);
-}
-
-void bridge_reset(MmioRegion &rst, bool assert) noexcept {
-    const uint32_t off = (kBridgeResetId >> 5) * kSwInitBankSize + (assert ? kSwInitSet : kSwInitClear);
-    rst.wr32(off, 1u << (kBridgeResetId & 31u));
-    udelay(200u); /* reset-brcmstb: up to 14 us worst case, plus slack */
-}
-
-bool rescal(MmioRegion &r) noexcept {
-    rmw(r, kRescalStart, 0u, 1u);
-    if (!(r.rd32(kRescalStart) & 1u)) return false;
-    bool done = false;
-    for (uint32_t us = 0; us <= 1000u && !done; us += 100u) {
-        done = (r.rd32(kRescalStatus) & 1u) != 0u;
-        if (!done) udelay(100u);
-    }
-    rmw(r, kRescalStart, 1u, 0u);
-    return done;
-}
-
-bool mdio_write(MmioRegion &rc, uint8_t regad, uint16_t data) noexcept {
-    rc.wr32(kMdioAddr, regad); /* port 0, cmd write */
-    (void)rc.rd32(kMdioAddr);
-    rc.wr32(kMdioWrData, 0x80000000u | data);
-    for (uint32_t us = 0; us <= 100u; us += 10u) {
-        if (!(rc.rd32(kMdioWrData) & 0x80000000u)) return true;
-        udelay(10u);
-    }
-    return false;
-}
-
-void set_outbound_win0(MmioRegion &rc, uint64_t cpu, uint64_t pci, uint64_t size) noexcept {
-    rc.wr32(kMemWin0Lo, static_cast<uint32_t>(pci));
-    rc.wr32(kMemWin0Hi, static_cast<uint32_t>(pci >> 32));
-    const uint64_t base_mb = cpu >> 20, limit_mb = (cpu + size - 1u) >> 20;
-    rmw(rc, kMemWin0BaseLimit, 0xfff0fff0u,
-        ((static_cast<uint32_t>(base_mb) & 0xfffu) << 4) |
-            ((static_cast<uint32_t>(limit_mb) & 0xfffu) << 20));
-    rmw(rc, kMemWin0BaseHi, 0xffu, static_cast<uint32_t>(base_mb >> 12) & 0xffu);
-    rmw(rc, kMemWin0LimitHi, 0xffu, static_cast<uint32_t>(limit_mb >> 12) & 0xffu);
-}
-
-/* brcm_pcie_post_setup_bcm2712: 54 MHz refclk PHY setup, timeouts, AXI QoS fixes. */
-bool post_setup_bcm2712(MmioRegion &rc) noexcept {
-    static constexpr uint8_t kRegs[] = {0x16, 0x17, 0x18, 0x19, 0x1b, 0x1c, 0x1e};
-    static constexpr uint16_t kData[] = {0x50b9, 0xbda1, 0x0094, 0x97b4, 0x5030, 0x5030, 0x0007};
-    if (!mdio_write(rc, 0x1f, 0x1600)) return false;
-    for (uint32_t i = 0; i < sizeof(kRegs); ++i) {
-        if (!mdio_write(rc, kRegs[i], kData[i])) return false;
-    }
-    udelay(200u);
-    rmw(rc, kPlPhyCtl15, 0xffu, 0x12u);              /* PM clock period 18.52 ns */
-    rmw(rc, kUbusCtrl, 0u, (1u << 13) | (1u << 19)); /* no UBUS error replies; reads return all-ones */
-    rc.wr32(kAxiReadErrorData, 0xffffffffu);
-    rc.wr32(kUbusTimeout, 0x0B2D0000u);          /* ~250 ms */
-    rc.wr32(kRcConfigRetryTimeout, 0x0ABA0000u); /* ~240 ms */
-    rmw(rc, kAxiIntfCtrl, 1u << 7, (1u << 13) | (1u << 12) | (1u << 11));
-    if (!(rc.rd32(kAxiIntfCtrl) & (1u << 12))) rmw(rc, kAxiIntfCtrl, 0x3fu, 15u);
-    rmw(rc, kMiscCtrl1, 1u << 5, 0u); /* VDM QoS reception off */
-    return true;
-}
+} // namespace
 
 /* Bridge bus numbers, BAR0 assignment at PCIe address 0, and a forwarding window covering it. */
 bool configure_endpoint(MmioRegion &rc) noexcept {
@@ -237,91 +145,37 @@ bool configure_endpoint(MmioRegion &rc) noexcept {
     return true;
 }
 
-} // namespace
+bool start_pcie1(MmioRegion &rc, uint8_t max_gen) noexcept {
+    constexpr uint32_t kCalibrate = 1u, kResetBridge = 2u, kBoth = kCalibrate | kResetBridge;
+    uint32_t resets = kBoth;
+    (void)kpi_PE_parse_boot_argn("malum_pcie_resets", &resets, sizeof(resets));
+    if (resets != kBoth)
+        klog("[PI5-PCIE] malum_pcie_resets=%u: calibration %s, bridge reset %s\n", resets,
+             (resets & kCalibrate) ? "on" : "off", (resets & kResetBridge) ? "on" : "off");
 
-uint32_t ep_rd32(MmioRegion &rc, uint16_t off) noexcept {
-    rc.wr32(platform::kPcieExtCfgIndex, 1u << 20); /* bus 1, devfn 0 */
-    platform::dsb_sy();
-    return rc.rd32(platform::kPcieExtCfgData + (off & 0xffcu));
-}
+    MmioRegion rescal{}, reset{};
+    Pcie1Blocks blocks{};
+    if (resets & kCalibrate) {
+        if (!rescal.map(kRescalPa, kRescalSize)) return false;
+        blocks.rescal = &rescal;
+    }
+    if (resets & kResetBridge) {
+        if (!reset.map(kResetPa, kResetSize)) return false;
+        blocks.reset = &reset;
+        blocks.reset_banks = kResetBanks;
+        blocks.bridge_id = kBridgeReset;
+    }
+    if (!bring_up_pcie1_with(rc, blocks, max_gen)) return false;
 
-void ep_wr32(MmioRegion &rc, uint16_t off, uint32_t val) noexcept {
-    rc.wr32(platform::kPcieExtCfgIndex, 1u << 20);
-    platform::dsb_sy();
-    rc.wr32(platform::kPcieExtCfgData + (off & 0xffcu), val);
-    platform::dsb_sy();
-}
-
-bool bring_up_pcie1(MmioRegion &rc, uint8_t max_gen) noexcept {
-    MmioRegion rst{}, rescal_regs{}, pcie2{};
-    if (!rst.map(kBcmResetPa, 0x30u) || !rescal_regs.map(kRescalPa, 0x10u) ||
-        !pcie2.map(platform::kPcie2RcBase, 0x10000u)) {
-        return false;
+    /* Without the bridge reset, the window for the drive's interrupts is still the one from before a restart, and
+     * map_message_window() never takes one that is in use. Nothing sends interrupts yet. */
+    if (!(resets & kResetBridge)) {
+        namespace window = rp1::msi::window;
+        constexpr uint32_t kWindow[] = {window::configLo, window::configHi, window::remapLo, window::remapHi};
+        for (const uint32_t off : kWindow)
+            rc.wr32(off, 0u);
     }
-
-    /* brcm_pcie_probe: release bridge reset, run resistor calibration (BCM2712 has no PHY ctl).
-     * RESCAL is shared by all RCs and Linux runs it once; if PCIe2 (RP1) is already linked, firmware
-     * has calibrated, and re-running it under the live RP1 link is avoided. */
-    bridge_reset(rst, false);
-    if (link_up(pcie2)) {
-        klog("[PI5-PCIE] RESCAL skipped: PCIe2 (RP1) link already up\n");
-    } else if (!rescal(rescal_regs)) {
-        klog("[PI5-PCIE] RESCAL timed out\n");
-        return false;
-    }
-
-    /* brcm_pcie_setup. PERST# is asserted first so a bootloader-trained link is cleanly reset. */
-    rmw(rc, kPcieCtrl, kCtrlPerstb, 0u);
-    bridge_reset(rst, true);
-    bridge_reset(rst, false);
-    rmw(rc, kHardDebug, kHdSerdesIddq, 0u);
-    udelay(200u);
-    /* SCB_ACCESS_EN, CFG_READ_UR_MODE, MAX_BURST_SIZE=512 B (2), RCB_MPS_MODE, RCB_64B_MODE */
-    rmw(rc, kMiscCtrl, 0x300000u, (1u << 12) | (1u << 13) | (2u << 20) | (1u << 10) | (1u << 7));
-    rc.wr32(kRcBar1CfgLo, static_cast<uint32_t>(kInboundPciBase) | kInboundSizeCode);
-    rc.wr32(kRcBar1CfgHi, static_cast<uint32_t>(kInboundPciBase >> 32));
-    rc.wr32(kUbusBar1RemapLo, 0x0u | 1u); /* CPU 0, ACCESS_EN */
-    rc.wr32(kUbusBar1RemapHi, 0x0u);
-    if (!(rc.rd32(kPcieStatus) & kStatusRcMode)) {
-        klog("[PI5-PCIE] Controller strapped as endpoint, not root complex\n");
-        return false;
-    }
-    /* Stop advertising ASPM L0s+L1 unless malum_pcie_aspm=1 so random 4K I/O avoids exit latency. */
-    rmw(rc, kPriv1LinkCap, 0xc00u, aspm_requested() ? (3u << 10) : 0u);
-    rmw(rc, kPriv1IdVal3, 0xffffffu, 0x060400u); /* class: PCI-PCI bridge */
-    set_outbound_win0(rc, platform::kPcie1MemBase, 0u, kOutboundSize);
-    rmw(rc, kVendorSpecificReg1, 0xcu, 0u); /* little-endian inbound */
-    if (!post_setup_bcm2712(rc)) {
-        klog("[PI5-PCIE] PHY MDIO write timed out\n");
-        return false;
-    }
-
-    /* brcm_pcie_start_link */
-    rmw(rc, kPriv1LinkCap, 0xfu, max_gen);
-    rc.wr16(kCapRegs + 0x30u, static_cast<uint16_t>((rc.rd16(kCapRegs + 0x30u) & ~0xfu) | max_gen));
-    rmw(rc, kHardDebug, kHdClkreqMask, 0u);
-    rmw(rc, kPcieCtrl, 0u, kCtrlPerstb);
-    kpi_IOSleep(kPerstSettleMs);
-    uint32_t elapsed_ms = kPerstSettleMs;
-    while (elapsed_ms < kLinkTimeoutMs && !link_up(rc)) {
-        kpi_IOSleep(kLinkPollStepMs);
-        elapsed_ms += kLinkPollStepMs;
-    }
-    if (!link_up(rc)) {
-        klog("[PI5-PCIE] Link did not train in %u ms (status=0x%08x)\n", elapsed_ms, rc.rd32(kPcieStatus));
-        return false;
-    }
-    const uint32_t rem_ms = cem_remaining_ms(elapsed_ms);
-    if (rem_ms != 0u) kpi_IOSleep(rem_ms); /* PCIe CEM T_pvperl before endpoint config */
-    /* clkreq-mode "safe" (bcm2712-rpi-5-b.dts): RC drives refclk; L1 substates un-advertised */
-    rmw(rc, kHardDebug, kHdClkreqMask, kHdRefclkOvrdOut | kHdRefclkOvrdEn);
-    rmw(rc, kPriv1RootCap, 0xf8u, 2u << 3);
-    if (rc.rd16(kCapRegs + 0x1eu) & 1u) { /* RTCAP.CRSVIS -> RTCTL.CRSSVE */
-        rc.wr16(kCapRegs + 0x1cu, static_cast<uint16_t>(rc.rd16(kCapRegs + 0x1cu) | (1u << 4)));
-    }
-    const uint16_t lnksta = rc.rd16(kCapRegs + 0x12u);
-    klog("[PI5-PCIE] PCIe1 link up: Gen%u x%u\n", lnksta & 0xfu, (lnksta >> 4) & 0x3fu);
-    return configure_endpoint(rc);
+    return true;
 }
 
 bool tune_pcie1_link(MmioRegion &rc, LinkTuning &out) noexcept {
@@ -372,7 +226,7 @@ bool tune_pcie1_link(MmioRegion &rc, LinkTuning &out) noexcept {
         kpi_PE_parse_boot_argn("malum_pcie_exttag", &exttag_arg, sizeof(exttag_arg)) == 0 || exttag_arg != 0u;
     const bool target_exttag = ep_exttag_sup && exttag_allowed;
 
-    /* MRRS: default to min(ep_cur_mrrs, 512 B) to match BCM2712 SCB_MAX_BURST_SIZE=512 B without
+    /* MRRS: default to min(ep_cur_mrrs, 512 B) to match the controller's 512 B max burst size without
      * forcing smaller-MRRS drives upward; allow explicit override via malum_pcie_mrrs=<128..4096>. */
     const uint16_t rc_devctl_cur = rc.rd16(kCapRegs + kPcieDevCtl);
     const uint16_t ep_devctl_cur = static_cast<uint16_t>(ep_rd32(rc, ep_cap + kPcieDevCtl) & 0xFFFFu);
@@ -387,9 +241,15 @@ bool tune_pcie1_link(MmioRegion &rc, LinkTuning &out) noexcept {
     }
     if (target_mrrs < target_mps) target_mrrs = target_mps;
 
-    /* Ensure BCM2712 RC RCB_MPS_MODE (bit 10), RCB_64B_MODE (bit 7), and SCB_MAX_BURST_SIZE=512 B
-     * (bits 21:20 = 2) are active even when the bootloader trained the link before us. */
-    rmw(rc, kMiscCtrl, 0x300000u, (2u << 20) | (1u << 10) | (1u << 7));
+    /* Ensure BCM2712 RC RCB_MPS_MODE (bit 10), RCB_64B_MODE (bit 7), and the burst size (bits 21:20) are active even when
+     * the bootloader trained the link before us. OpenBSD calls burst size 2 512 bytes, edk2 calls it 256 and 3 512:
+     * malum_pcie_burst=3 is there to measure it. */
+    uint32_t burst = 2u;
+    if (kpi_PE_parse_boot_argn("malum_pcie_burst", &burst, sizeof(burst)) != 0) {
+        if (burst != 3u) burst = 2u;
+        klog("[PI5-PCIE] burst size value %u\n", burst);
+    }
+    rmw(rc, kMiscCtrl, 0x300000u, (burst << 20) | (1u << 10) | (1u << 7));
 
     /* Program DEVCTL on both RC and EP. For EP, write 0 to upper 16 bits (DEVSTA) so RW1C error bits
      * are not spuriously cleared. */

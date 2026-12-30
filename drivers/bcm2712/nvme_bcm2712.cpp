@@ -11,9 +11,9 @@
 #include "led_bcm2712.hpp"
 #include "malum_platform.hpp"
 #include "nvme_msix.hpp"
+#include "nvme_option.hpp"
 #include "pcie_bcm2712.hpp"
 #include "pcie_errors.hpp"
-#include "pcie_link_wait.hpp"
 #include "rp1_msi.hpp"
 #include "vma2_kpi.hpp"
 
@@ -89,9 +89,8 @@ void read_link(NvmeDriver &d, bool clear) noexcept {
 void link(NvmeDriver &d, bool again) noexcept {
     if (!again) read_link(d, false);
     const auto &p = g_link.pi, &v = g_link.drive;
-    klog("[PI5-NVME] PCIe status=0x%08x; Pi: link 0x%04x dev 0x%04x corr 0x%08x uncorr 0x%08x; drive%s: link "
-         "0x%04x dev "
-         "0x%04x corr 0x%08x uncorr 0x%08x; signal errors in %u of %u minutes\n",
+    klog("[PI5-NVME] PCIe status=0x%08x; Pi: link 0x%04x dev 0x%04x corr 0x%08x uncorr 0x%08x; "
+         "drive%s: link 0x%04x dev 0x%04x corr 0x%08x uncorr 0x%08x; signal errors in %u of %u minutes\n",
          g_link.status, p.link, p.device, p.correctable, p.uncorrectable, v.answered ? "" : " (no answer)",
          v.link, v.device, v.correctable, v.uncorrectable, g_link.minutes_with_signal_errors, g_link.minutes);
 }
@@ -182,8 +181,8 @@ static bool find_drive(Endpoint &ep) noexcept {
     const uint32_t pcie_st = rc.rd32(platform::kPcieMiscPcieStatus);
     if ((pcie_st & (kPcieStatusPhylinkup | kPcieStatusDlActive)) !=
         (kPcieStatusPhylinkup | kPcieStatusDlActive)) {
-        /* Speed limit: boot-arg pi5_pcie_gen=1..3 wins, then config.txt dtparam=pciex1_gen
-         * (firmware FDT max-link-speed, as Linux brcm_pcie_set_gen() uses it), then Gen 2. */
+        /* Speed limit: boot-arg pi5_pcie_gen=1..3 wins, then the firmware FDT max-link-speed
+         * property (set by config.txt dtparam=pciex1_gen), otherwise default to Gen 2. */
         const uint32_t dt_gen = bootdev::pcie1_link_speed();
         uint32_t gen = 0u;
         const bool from_arg =
@@ -193,7 +192,7 @@ static bool find_drive(Endpoint &ep) noexcept {
              from_arg ? "pi5_pcie_gen"
              : dt_gen ? "dtparam=pciex1_gen"
                       : "default");
-        if (!pcie::bring_up_pcie1(rc, static_cast<uint8_t>(gen))) {
+        if (!pcie::start_pcie1(rc, static_cast<uint8_t>(gen))) {
             klog("[PI5-NVME] PCIe1 bring-up failed (no NVMe SSD attached?)\n");
             return false;
         }

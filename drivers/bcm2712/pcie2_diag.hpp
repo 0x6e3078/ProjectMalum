@@ -25,7 +25,7 @@ inline constexpr uint32_t kAxiReadErrorData = 0x4170u;
 inline constexpr uint32_t kStatusPhyLinkUp = 1u << 4;
 inline constexpr uint32_t kStatusDlActive = 1u << 5;
 /* UBUS_CTRL: with both set, a failed outbound access gets no error reply on the CPU bus and the
- * read returns AXI_READ_ERROR_DATA instead. PCIe1 bring-up sets both (pcie_bcm2712.cpp). */
+ * read returns AXI_READ_ERROR_DATA instead. PCIe1's start sets both (pcie_bringup_bcm2712.cpp). */
 inline constexpr uint32_t kUbusReplyErrDis = 1u << 13;
 inline constexpr uint32_t kUbusReplyDecErrDis = 1u << 19;
 

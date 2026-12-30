@@ -240,7 +240,7 @@ uint32_t io_seq;
 uint32_t io_active;
 } // namespace malum::led
 namespace malum::pcie {
-bool bring_up_pcie1(MmioRegion &, uint8_t) noexcept {
+bool start_pcie1(MmioRegion &, uint8_t) noexcept {
     return false;
 }
 uint32_t ep_rd32(MmioRegion &, uint16_t off) noexcept {

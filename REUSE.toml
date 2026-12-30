@@ -2,8 +2,8 @@
 # Format: REUSE.toml (https://reuse.software/spec-3.3/). Within this file the LAST
 # matching [[annotations]] table wins, so broad globs come first and exceptions after.
 # Files not listed here are covered by LICENSE (MIT) or by their own SPDX headers; see
-# THIRD_PARTY_NOTICES.md. Apart from the Mesa and TF-A build patches near the end,
-# none of the files below are built into the Raspberry Pi 5 kext, translator, armstub
+# THIRD_PARTY_NOTICES.md. Apart from the Mesa and TF-A build patches near the end
+# and the PCIe start-up, none of the files below are built into the Raspberry Pi 5 kext, translator, armstub
 # or Metal plug-in. They are legacy x86-64 / QEMU bring-up records.
 # tests/test_notices.py keeps this file in step with the tree.
 version = 1
@@ -158,3 +158,10 @@ path = "drivers/experimental/mali-g610/metal/air.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 cam396", "2026 Project Malum contributors"]
 SPDX-License-Identifier = "MIT"
+
+# PCIe1's start-up: a port of OpenBSD's driver (ISC) with parts from edk2-platforms.
+[[annotations]]
+path = ["drivers/bcm2712/pcie_bringup_bcm2712.cpp", "drivers/bcm2712/pcie_bringup_bcm2712.hpp"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2020, 2025 Mark Kettenis", "2023-2024 Mario Bălănică", "2026 cam396"]
+SPDX-License-Identifier = "MIT AND ISC AND BSD-2-Clause-Patent"
