@@ -22,8 +22,8 @@
 main() {
     set -eu
     # scripts/release_source.py writes these two when a release has been made.
-    local pinned=v0.3.6
-    local sha256=71a7035d26fa3586a41aef2a57f353d40ae2e5b797e5e25383fe7c8e93ac094f
+    local pinned=v0.3.7
+    local sha256=156d46b2fa5a4345d08067d3c36108a245099e588894f36da10edec14174e7da
 
     local version=${MALUM_VERSION:-$pinned}
     local dir=${MALUM_DIR:-$HOME/Malum}
