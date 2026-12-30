@@ -9,7 +9,8 @@ struct Args {
     unsigned asyncWakePort{}, asyncReferenceCount{};
     void *structureInputDescriptor{}, *structureOutputDescriptor{};
     unsigned scalarInputCount{}, scalarOutputCount{}, structureInputSize{}, structureOutputSize{};
-    void *scalarInput{}, *scalarOutput{}, *structureInput{}, *structureOutput{};
+    uint64_t *scalarInput{};
+    void *scalarOutput{}, *structureInput{}, *structureOutput{};
 };
 
 #define CHECK(test)                                                                                          \
@@ -21,6 +22,11 @@ struct Args {
     } while (0)
 
 int main() {
+    CHECK(plane_rights(88, "WindowServer") && plane_rights(0, "WindowServer"));
+    CHECK(!plane_rights(501, "WindowServer") && !plane_rights(88, "WindowServerX"));
+    CHECK(!plane_rights(0, "root") && !plane_rights(88, "Window") && !plane_rights(88, nullptr));
+    CHECK(only_waits(MALUM_MALI_WAIT_SWAP) && !only_waits(MALUM_MALI_ACQUIRE_SCANOUT) &&
+          !only_waits(MALUM_MALI_FINISH_SCANOUT));
     int task{}, other{};
     Access a{&task, Access::Idle};
     CHECK(!a.enter(nullptr) && !a.enter(&other) && a.enter(&task));
@@ -40,6 +46,27 @@ int main() {
     CHECK(!acquired && !a.enter(&task));
 
     Args args{};
+    uint64_t in[2]{1, MALUM_MALI_MAX_TIMEOUT_US}, reply[7]{};
+    args.scalarInput = in;
+    args.scalarOutput = reply;
+    args.scalarInputCount = 2;
+    args.scalarOutputCount = 2;
+    CHECK(scanout_shape(MALUM_MALI_WAIT_SWAP, args));
+    in[1] = 1ULL << 32;
+    CHECK(!scanout_shape(MALUM_MALI_WAIT_SWAP, args));
+    CHECK(scanout_shape(MALUM_MALI_FINISH_SCANOUT, args));
+    in[0] = 0;
+    CHECK(!scanout_shape(MALUM_MALI_FINISH_SCANOUT, args));
+    args.scalarOutputCount = 7;
+    CHECK(!scanout_shape(MALUM_MALI_ACQUIRE_SCANOUT, args));
+    args.scalarInputCount = 1;
+    CHECK(scanout_shape(MALUM_MALI_ACQUIRE_SCANOUT, args));
+    args.scalarOutputCount = 6;
+    CHECK(!scanout_shape(MALUM_MALI_ACQUIRE_SCANOUT, args));
+    args.scalarOutputCount = 7;
+    args.scalarInput = nullptr;
+    CHECK(!scanout_shape(MALUM_MALI_ACQUIRE_SCANOUT, args));
+    args = {};
     MalumMaliStreamSubmit stream{};
     uint64_t out[2]{};
     auto submit = [&] { return shape(args, 0, 2, sizeof(stream)); };

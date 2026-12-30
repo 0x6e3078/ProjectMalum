@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "g610_vm.hpp"
+#include "rk3588_display.hpp"
 #include "platform_helpers.hpp"
 
 namespace malum::rk3588_mali {
@@ -36,6 +37,9 @@ struct Vm {
     MalumMaliVmBind maps[max_maps];
     Program *program;
     uint64_t bytes, sequence;
+    rk3588_hdmi::BackBuffer back;
+    uint64_t acquired_at;
+    bool picture_lost;
     uint32_t next;
     bool active, poisoned, has_state;
     IOBufferMemoryDescriptor *failed_chunk;
@@ -195,6 +199,7 @@ void close_vm(uintptr_t owner) noexcept {
         klog("[MALI] eviction failed, quarantining VM and buffers\n");
         return;
     }
+    if (v.back.ticket) rk3588_hdmi::release_back(v.back.ticket, false);
     {
         ScopedIoLock guard(lock);
         vm_destroy_owner_heaps_locked(owner, done);
@@ -449,6 +454,64 @@ IOReturn bind_buffer(uintptr_t owner, const MalumMaliVmBind &op) noexcept {
     return kIOReturnSuccess;
 }
 
+// One temporary mapping outside VM_BIND and below the heap arena. Access
+// serializes reserve/submit/finish and destruction follows the last dispatch.
+constexpr uint64_t back_va = kPanthorUserVaRange + (16u << 20);
+static_assert(back_va > kGpuHeapCtxVa + 4096 && back_va + (8u << 20) <= kHeapVaBase);
+
+bool holds_back(uintptr_t owner) noexcept {
+    return vm(owner).back.ticket != 0;
+}
+
+IOReturn acquire_scanout(uintptr_t owner, uint64_t swap, uint64_t *out) noexcept {
+    auto &v = vm(owner);
+    if (holds_back(owner)) return kIOReturnBusy;
+    if (v.poisoned || v.active) return kIOReturnNotReady;
+    rk3588_hdmi::BackBuffer back{};
+    if (auto rc = rk3588_hdmi::reserve_back(swap, back)) return rc;
+    {
+        ScopedIoLock guard(lock);
+        if (back.bytes <= (8u << 20) && v.tree.map(back_va, back.phys, back.bytes, true, false, true)) {
+            v.publish();
+            g610::changed(owner);
+            v.back = back;
+            v.acquired_at = v.sequence;
+            v.picture_lost = false;
+            out[0] = back.plane;
+            out[1] = back.ticket;
+            out[2] = back_va;
+            out[3] = back.width;
+            out[4] = back.height;
+            out[5] = back.stride;
+            out[6] = back.bytes;
+            return kIOReturnSuccess;
+        }
+        // A failed map can have populated and removed intermediate entries.
+        if (!revoke_client(owner)) {
+            v.back = back;
+            return kIOReturnIOError;
+        }
+    }
+    rk3588_hdmi::release_back(back.ticket, false);
+    return kIOReturnNoMemory;
+}
+
+IOReturn finish_scanout(uintptr_t owner, uint64_t ticket, uint64_t seq) noexcept {
+    auto &v = vm(owner);
+    if (!ticket || ticket != v.back.ticket) return kIOReturnBadArgument;
+    {
+        ScopedIoLock guard(lock);
+        if (v.active || v.poisoned) return kIOReturnNotReady;
+        v.tree.remove(back_va, v.back.bytes);
+        // On failure only confirmed eviction at close may return the bank.
+        if (!revoke_client(owner)) return kIOReturnIOError;
+        v.back = {};
+    }
+    const bool show = seq && seq == v.sequence && seq > v.acquired_at && !v.picture_lost;
+    const auto rc = rk3588_hdmi::release_back(ticket, show);
+    return seq && !show && !rc ? kIOReturnAborted : rc;
+}
+
 IOReturn run_pinned_submit(uintptr_t owner, uint32_t priority, const JobPayload &job, uint32_t timeout,
                            uint64_t &seq, uint32_t &elapsed) noexcept {
     auto &v = vm(owner);
@@ -470,6 +533,7 @@ IOReturn run_pinned_submit(uintptr_t owner, uint32_t priority, const JobPayload 
         __atomic_add_fetch(&submitted, 1, __ATOMIC_RELAXED);
         return kIOReturnSuccess;
     }
+    if (v.back.ticket) v.picture_lost = true;
     // These two didn't run.
     if (result == JobResult::StateLost) return kIOReturnAborted;
     if (result == JobResult::Refused) return kIOReturnNotReady;

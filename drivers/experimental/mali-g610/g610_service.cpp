@@ -12,6 +12,7 @@
  */
 #include "g610_client.hpp"
 #include "g610_vm.hpp"
+#include "rk3588_display.hpp"
 #include "g610_stream.hpp"
 
 namespace malum::g610 {
@@ -71,6 +72,12 @@ template <class T> IOReturn copy_info(IOExternalMethodArguments &a, const T &val
     a.structureOutputSize = sizeof(T);
     a.scalarOutputCount = 0;
     return kIOReturnSuccess;
+}
+
+bool desktop_rights() noexcept {
+    char name[32]{};
+    kpi_proc_selfname(name, sizeof(name));
+    return plane_rights(kpi_kauth_getuid(), name);
 }
 
 IOReturn dispatch(Client &client, uint32_t selector, IOExternalMethodArguments &a) noexcept {
@@ -140,7 +147,17 @@ IOReturn dispatch(Client &client, uint32_t selector, IOExternalMethodArguments &
     case MALUM_MALI_HEAP_DESTROY:
         if (!shape(a, 1, 0) || in[0] > UINT32_MAX) break;
         return result(destroy_tiler_heap(owner, uint32_t(in[0])));
+    case MALUM_MALI_WAIT_SWAP:
+    case MALUM_MALI_ACQUIRE_SCANOUT:
+    case MALUM_MALI_FINISH_SCANOUT:
+        if (!desktop_rights()) return result(kIOReturnNotPrivileged);
+        if (!scanout_shape(selector, a)) return result(kIOReturnBadArgument);
+        if (selector == MALUM_MALI_WAIT_SWAP)
+            return result(rk3588_hdmi::wait_swap(in[0], uint32_t(in[1]), out), 2);
+        if (selector == MALUM_MALI_ACQUIRE_SCANOUT) return result(acquire_scanout(owner, in[0], out), 7);
+        return result(finish_scanout(owner, in[0], in[1]));
     case MALUM_MALI_SUBMIT_STREAM: {
+        if (holds_back(owner) && !desktop_rights()) return result(kIOReturnNotPrivileged);
         MalumMaliStreamSubmit req{};
         if (!shape(a, 0, 2, sizeof(req))) break;
         mem_copy(&req, a.structureInput, sizeof(req));
@@ -244,7 +261,9 @@ IOReturn open(void *self, task_t task, void *security, uint32_t type, OSDictiona
     kpi_OSMetaClass_instanceConstructed(client_meta.as_meta());
     auto &c = state(node);
     c.access.task = task;
-    if (kpi_IOUserClient_initWithTask4(node, task, security, type, props)) {
+    // Otherwise IOKit makes each mapping wait until SURFACE_WAIT or WAIT_SWAP returns. Access does the locking here.
+    if (kpi_IOUserClient_initWithTask4(node, task, security, type, props) &&
+        kpi_IORegistryEntry_setPropBool(node, "IOUserClientDefaultLocking", false)) {
         c.owner = open_vm(task);
         if (c.owner && kpi_IOService_attach(node, service)) {
             if (kpi_IOService_start(node, service)) {

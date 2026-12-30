@@ -383,7 +383,86 @@ void swaps() {
     p.to.x = 0;
     CHECK(!source.keep(p) && source.keep(p));
 }
+static void desktop_swaps() {
+    Desktop d{};
+    CHECK(!d.newer(0));
+    const auto first = d.begin_swap();
+    CHECK(!d.reserve(0));
+    auto next = d.begin_swap();
+    d.end_swap(first, 42);
+    CHECK(!d.newer(0) && !d.reserve(first));
+    d.end_swap(next, 43);
+    d.end_swap(first, 42);
+    CHECK(d.newer(first) && !d.newer(next) && d.surface == 43);
+    const auto ticket = d.reserve(next);
+    CHECK(ticket && !d.reserve(0) && d.current(ticket));
+    d.invalidate();
+    CHECK(!d.newer(0) && !d.current(ticket) && !d.reserve(0));
+    d.held = 0;
+    next = d.begin_swap();
+    d.invalidate();
+    d.end_swap(next, 44);
+    CHECK(!d.newer(0) && !d.reserve(next));
+    d.end_swap(d.begin_swap(), 0);
+    CHECK(!d.newer(0) && d.reserve(0));
+}
+
+static void frame_times() {
+    static_assert(kFrameNs == 16666666);
+    CHECK(next_frame(100, 10, 100) == 110); // the flip can't show at the start that has just passed
+    CHECK(next_frame(100, 10, 109) == 110 && next_frame(100, 10, 135) == 140);
+    CHECK(next_frame(0, 10, 7) == 7 && next_frame(100, 10, 99) == 99); // no frame start yet, or one meanwhile
+}
+
+static void desktop_offers() {
+    using State = Offer::State;
+    Desktop d{};
+    Offer mine{};
+    auto swap = d.begin_offer(7, mine);
+    CHECK(d.newer(0) && d.unclaimed(swap) && !d.unclaimed(swap - 1) && mine.state == State::open);
+    auto ticket = d.reserve(swap);
+    CHECK(ticket && !d.unclaimed(swap) && d.answers(ticket));
+    CHECK(d.reply(State::shown, 5) && mine.state == State::shown && mine.ticks == 5 && !d.reply(State::gone));
+    d.held = 0;
+
+    // Nothing of a declined frame can be taken any more.
+    Offer other{};
+    swap = d.begin_offer(8, other);
+    CHECK(d.reply(State::declined) && other.state == State::declined && !d.newer(0) && !d.reserve(swap));
+    CHECK(mine.state == State::shown);
+
+    // A declined frame must not be copied after a power cycle or a direct flip.
+    d.invalidate();
+    CHECK(d.swap != swap);
+    mine = {};
+    swap = d.begin_offer(9, mine);
+    CHECK(!d.reserve(0) && d.unclaimed(swap));
+    CHECK(d.reply(State::declined));
+    ticket = d.reserve(0);
+    CHECK(ticket && d.swap != swap);
+    d.held = 0;
+
+    // A ticket for no particular swap says nothing about this offer.
+    mine = {};
+    ticket = d.reserve(0);
+    d.begin_offer(9, mine);
+    CHECK(ticket && !d.answers(ticket) && mine.state == State::open);
+    d.reply(State::gone);
+    d.held = 0;
+
+    // Out of time while the GPU still has the bank.
+    mine = {};
+    ticket = d.reserve(d.begin_offer(10, mine));
+    CHECK(d.current(ticket));
+    d.abandon();
+    d.reply(State::declined);
+    CHECK(d.held == ticket && !d.current(ticket) && !d.answers(ticket) && !d.reserve(0));
+}
+
 int main() {
+    desktop_swaps();
+    desktop_offers();
+    frame_times();
     rk3588_hdptx::Pll pll{};
     CHECK(rk3588_hdptx::pll_for(kMode.pclk_hz / 1000, pll) == rk3588_hdptx::Error::kOk);
     connection();

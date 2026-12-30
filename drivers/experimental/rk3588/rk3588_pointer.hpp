@@ -59,6 +59,7 @@ struct PointerSource {
 
 struct Frame {
     Layer desktop, pointer;
+    uint64_t turn = 0;       // of a desktop that the GPU did not take
     uint32_t background = 0; // BGRA, for a frame without a desktop
 };
 

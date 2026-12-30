@@ -108,7 +108,7 @@ struct Mapping {
         return surface != nullptr;
     }
     bool read(MfbUcState &st, uint32_t sid, Layer &layer, bool pointer) noexcept {
-        if (!lookup(st, sid) || kpi_IOSurface_getPixelFormat(surface) != 0x42475241 ||
+        if ((!surface && !lookup(st, sid)) || kpi_IOSurface_getPixelFormat(surface) != 0x42475241 ||
             kpi_IOSurface_getBytesPerElement(surface) != 4)
             return false;
         auto *memory = kpi_IOSurface_getMemoryDescriptor(surface);
@@ -121,6 +121,12 @@ struct Mapping {
         layer.stride = row / 4;
         return layer.valid(kpi_IOSurface_getWidth(surface), kpi_IOSurface_getHeight(surface),
                            kpi_IOMemoryDescriptor_getLength(memory), pointer);
+    }
+    // The GPU draws whole surfaces on the whole screen, in any size and format that it knows.
+    bool whole(const Layer &l) const noexcept {
+        return !l.from.x && !l.from.y && uint64_t(l.from.width) == kpi_IOSurface_getWidth(surface) &&
+               uint64_t(l.from.height) == kpi_IOSurface_getHeight(surface) && !l.to.x && !l.to.y &&
+               l.to.width == int(kMode.width) && l.to.height == int(kMode.height);
     }
 };
 
@@ -150,13 +156,31 @@ IOReturn submit(void *self, MfbUcState &st, const IOExternalMethodArguments &arg
         ids[i] = in[0x9c / 4 + i];
         mem_copy(&layer.from, in + 0xac / 4 + 4 * i, sizeof(Rect));
         mem_copy(&layer.to, in + 0x10c / 4 + 4 * i, sizeof(Rect));
-        if (ids[i] && mappings[i].read(st, ids[i], layer, i != 0)) continue;
-        if (!i) return kIOReturnBadArgument;
+        if (!i) {
+            if (!ids[0] || !mappings[0].lookup(st, ids[0])) return kIOReturnBadArgument;
+            continue;
+        }
+        if (ids[i] && mappings[i].read(st, ids[i], layer, true)) continue;
         // Hide a pointer that can't be read, the desktop of this swap still counts.
         layer.pixels = nullptr;
     }
     uint64_t ticks = 0;
-    const auto rc = present(frame, ticks);
+    IOReturn rc = kIOReturnUnsupported;
+    if (ids[0] && mappings[0].whole(frame.desktop)) {
+        // The pointer doesn't wait for the GPU.
+        Frame pointer{};
+        pointer.pointer = frame.pointer;
+        if (pointer.pointer.updated) {
+            if ((rc = present(pointer, ticks)) != kIOReturnSuccess) return rc;
+            st.last_surface_id[1] = ids[1];
+            frame.pointer.updated = false;
+        }
+        rc = offer(ids[0], frame.turn, ticks);
+    }
+    if (rc == kIOReturnUnsupported) {
+        if (ids[0] && !mappings[0].read(st, ids[0], frame.desktop, false)) return kIOReturnBadArgument;
+        rc = present(frame, ticks);
+    }
     if (rc != kIOReturnSuccess) return rc;
     st.background = frame.background;
     for (unsigned i = 0; i < 2; i++)

@@ -6,6 +6,7 @@
 #include "platform_helpers.hpp"
 #include "rk3588_hdmi_hw.hpp"
 #include "rk3588_scanout.hpp"
+#include "rk3588_graphics_kpi.hpp"
 #include "rk3588_iomfb.hpp"
 
 namespace malum::rk3588_hdmi {
@@ -38,11 +39,15 @@ IOLock *lock;
 IOService *nub;
 uint8_t *banks;
 Scanout output{};
+Desktop desktop{};
+unsigned swap_waiters;
+uint64_t presenter_until; // somebody has called wait_swap() lately
+bool started;             // GPU service may already be accepting calls before start_display().
 KernelWait edge_lock{};
 bool live, stopping, bars, asleep;
 Hotplug hpd;
 bool copy_timed;
-uint64_t edges, after_load, shown_time; // the first frame start after the last load()
+uint64_t edges, edge_time, after_load, shown_time; // the last is the first frame start after the last load()
 unsigned pointer_front;
 bool pointer_pending, console, desktop_owned;
 constexpr unsigned kPointerBytes = 4 * kSide * kSide;
@@ -101,7 +106,9 @@ void frame_start(OSObject *, void *, IOService *, int) noexcept {
     const auto enabled = edge_lock.lock();
     if (vop.read(kFsStatus) & 1) {
         vop.write(kFsClear, masked(1, 1));
-        if (edges == after_load) __atomic_store_n(&shown_time, kpi_mach_absolute_time(), __ATOMIC_RELAXED);
+        const auto now = kpi_mach_absolute_time();
+        __atomic_store_n(&edge_time, now, __ATOMIC_RELAXED);
+        if (edges == after_load) __atomic_store_n(&shown_time, now, __ATOMIC_RELAXED);
         __atomic_add_fetch(&edges, 1, __ATOMIC_RELEASE);
         edge_lock.wake(&edges);
     }
@@ -208,14 +215,29 @@ void pointer_worker(void *) noexcept {
 }
 
 // The lock is held since wait_frame(), so the other bank is free.
-bool flip() noexcept {
+void start_flip() noexcept {
     output.pending = true;
     vop.write(kDesktop + 0x14, pa + (1 - output.front) * kBankBytes);
     load();
+}
+
+bool flip() noexcept {
+    start_flip();
     return wait_frame();
 }
 
+void reply(Offer::State state, uint64_t ticks = 0) noexcept {
+    if (desktop.reply(state, ticks)) kpi_IOLockWakeup(lock, &desktop.asked, false);
+}
+
+void end_desktop() noexcept {
+    reply(Offer::State::gone);
+    desktop.invalidate();
+    if (swap_waiters) kpi_IOLockWakeup(lock, &desktop, false);
+}
+
 void disable() noexcept {
+    end_desktop();
     vop.write(kFsEnable, masked(1));
     vop.write(kFsClear, masked(1, 1));
     vop.write(kVp, kStandby);
@@ -342,7 +364,8 @@ void worker(void *) noexcept {
             const bool seen = hpd.seen, present = hpd.present(sys);
             // If it failed without HPD, the first time that HPD rises is worth another try.
             const bool risen = high && !live && hpd.seen && !seen;
-            if (present != high || risen) {
+            // connect() writes bank zero. Retry after the old VM has relinquished it.
+            if ((present != high || risen) && !(present && desktop.held)) {
                 high = present;
                 const bool was = live;
                 if (high) {
@@ -378,6 +401,121 @@ void worker(void *) noexcept {
 
 } // namespace
 
+constexpr uint64_t kOfferNs = 100000000; // several frames, for a GPU that is busy
+
+static IOReturn availability() noexcept {
+    if (!live || stopping || bars || !hpd.present(sys)) return kIOReturnOffline;
+    return asleep ? kIOReturnNotReady : kIOReturnSuccess;
+}
+
+// The display lock alone protects the predicate and sleep. No VM or
+// scheduler lock is held. Spurious wakeups share the original deadline.
+IOReturn wait_swap(uint64_t previous, uint32_t timeout_us, uint64_t *out) noexcept {
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE)) return kIOReturnOffline;
+    uint64_t delta = 0;
+    kpi_nanoseconds_to_absolutetime(uint64_t(timeout_us) * 1000, &delta);
+    const auto deadline = kpi_mach_absolute_time() + delta;
+    uint64_t grace = 0;
+    kpi_nanoseconds_to_absolutetime(kOfferNs, &grace);
+    platform::ScopedIoLock guard(lock);
+    if (deadline + grace > presenter_until) presenter_until = deadline + grace;
+    // Asking for the next one without having reserved a buffer for this one is a no.
+    if (desktop.unclaimed(previous)) reply(Offer::State::declined);
+    // Goes on in standby and without a monitor: the first frame after that must find somebody waiting.
+    for (;;) {
+        if (stopping) return kIOReturnOffline;
+        if (desktop.newer(previous) && !availability()) {
+            out[0] = desktop.swap;
+            out[1] = desktop.surface;
+            return kIOReturnSuccess;
+        }
+        if (kpi_mach_absolute_time() >= deadline) return kIOReturnTimeout;
+        ++swap_waiters;
+        (void)kpi_IOLockSleepDeadline(lock, &desktop, deadline, kThreadUnint);
+        --swap_waiters;
+    }
+}
+
+IOReturn reserve_back(uint64_t swap, BackBuffer &back) noexcept {
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE)) return kIOReturnOffline;
+    platform::ScopedIoLock guard(lock);
+    if (auto rc = availability()) return rc;
+    if (desktop.busy(swap)) return kIOReturnBusy;
+    const auto epoch = desktop.epoch;
+    const bool ready = wait_frame();
+    if (auto rc = availability()) return rc;
+    if (epoch != desktop.epoch) return kIOReturnAborted;
+    if (!ready) return kIOReturnTimeout;
+    if (desktop.busy(swap)) return kIOReturnBusy;
+    if (!desktop.matches(swap)) return kIOReturnAborted;
+    if (console && !set_text(false)) return kIOReturnIOError;
+    const auto ticket = desktop.reserve(swap);
+    if (!ticket) return kIOReturnAborted;
+    desktop_owned = true;
+    const auto plane = 1 - output.front;
+    static_assert(kFrameBytes % 4096 == 0 && kFrameBytes <= kPointerOffset);
+    back = {ticket, pa + plane * kBankBytes, kFrameBytes, plane, kMode.width, kMode.height, kStride};
+    return kIOReturnSuccess;
+}
+
+// Leaves the drawing to the GPU and returns once the finished frame is loaded. Waiting until it shows would cost
+// WindowServer every second frame. The CPU then has nothing to copy, and may not even know the format.
+// kIOReturnUnsupported if the caller has to copy it: `turn` goes into that frame.
+IOReturn offer(uint32_t surface, uint64_t &turn, uint64_t &ticks) noexcept {
+    uint64_t patience = 0;
+    kpi_nanoseconds_to_absolutetime(kOfferNs, &patience);
+    Offer mine{};
+    platform::ScopedIoLock guard(lock);
+    const auto epoch = desktop.epoch;
+    if (availability() || kpi_mach_absolute_time() >= presenter_until || desktop.held)
+        return kIOReturnUnsupported;
+    const bool ready = wait_frame();
+    if (epoch != desktop.epoch) return kIOReturnAborted;
+    if (!ready || availability() || desktop.held) return kIOReturnUnsupported;
+    reply(Offer::State::gone);
+    turn = desktop.begin_offer(surface, mine);
+    if (swap_waiters) kpi_IOLockWakeup(lock, &desktop, false);
+    const auto start = kpi_mach_absolute_time();
+    while (mine.state == Offer::State::open) {
+        // With the bank reserved the GPU is at work, which may take longer than one frame.
+        const auto deadline = start + (desktop.held ? 10 : 1) * patience;
+        if (kpi_mach_absolute_time() >= deadline) {
+            if (desktop.held) {
+                desktop.abandon();
+                reply(Offer::State::gone);
+                return kIOReturnTimeout;
+            }
+            reply(Offer::State::declined);
+        } else
+            (void)kpi_IOLockSleepDeadline(lock, &desktop.asked, deadline, kThreadUnint);
+    }
+    ticks = mine.ticks;
+    return mine.state == Offer::State::shown      ? kIOReturnSuccess
+           : mine.state == Offer::State::declined ? kIOReturnUnsupported
+                                                  : kIOReturnAborted;
+}
+
+IOReturn release_back(uint64_t ticket, bool show) noexcept {
+    platform::ScopedIoLock guard(lock);
+    if (!ticket || ticket != desktop.held) return kIOReturnBadArgument;
+    IOReturn rc = kIOReturnSuccess;
+    uint64_t due = 0;
+    if (show) {
+        rc = availability();
+        if (!rc && !desktop.current(ticket)) rc = kIOReturnAborted;
+        if (!rc) {
+            desktop.surface = 0;
+            start_flip(); // the next one waits until this one shows
+            uint64_t period = 0;
+            kpi_nanoseconds_to_absolutetime(kFrameNs, &period);
+            due = next_frame(__atomic_load_n(&edge_time, __ATOMIC_RELAXED), period, kpi_mach_absolute_time());
+        }
+    }
+    if (desktop.answers(ticket)) reply(show && !rc ? Offer::State::shown : Offer::State::declined, due);
+    desktop.held = 0;
+    return rc;
+}
+
 // Standby stops the pixels, so the monitor goes to sleep. The transmitter and its PHY stay up.
 void power_picture(bool on) noexcept {
     platform::ScopedIoLock guard(lock);
@@ -385,6 +523,7 @@ void power_picture(bool on) noexcept {
     if (!on) (void)wait_frame();
     if (!live || on != asleep) return;
     vop.write(kVp, on ? 0 : kStandby);
+    end_desktop();
     asleep = !on;
     load();
 }
@@ -396,7 +535,8 @@ IOReturn present(const Frame &frame, uint64_t &ticks) noexcept {
     if (!live || bars || !hpd.present(sys)) return kIOReturnOffline;
     const auto &main = frame.desktop;
     if (main.updated) {
-        if (!wait_frame()) return kIOReturnBusy;
+        if (desktop.held || !wait_frame() || desktop.held) return kIOReturnBusy;
+        if (frame.turn && frame.turn != desktop.swap) return kIOReturnAborted; // there is a newer one
         if (console && !set_text(false)) return kIOReturnIOError;
         desktop_owned = true;
         auto *dst = banks + (1 - output.front) * kBankBytes;
@@ -417,7 +557,12 @@ IOReturn present(const Frame &frame, uint64_t &ticks) noexcept {
     }
     const bool moved = frame.pointer.updated && move_pointer(frame.pointer);
     if (main.updated) {
-        if (!flip()) return kIOReturnIOError;
+        // wait_frame drops the lock. A later swap can finish before this caller resumes.
+        reply(Offer::State::gone);
+        const auto swap = desktop.begin_swap();
+        const bool latched = flip();
+        desktop.end_swap(swap, 0);
+        if (!latched) return kIOReturnIOError;
     } else if (moved) {
         load();
     }
@@ -441,7 +586,9 @@ void start_display(bool hpd_optional) noexcept {
     if (!kpi_IOCreateThread(pointer_worker, nullptr) || !kpi_IOCreateThread(worker, nullptr)) {
         stopping = true; // the lock stays, the other thread may have started
         kpi_IOLog("[RK3588-HDMI] cannot start the display threads\n");
+        return;
     }
+    __atomic_store_n(&started, true, __ATOMIC_RELEASE);
 }
 
 void stop_display() noexcept {
@@ -449,7 +596,10 @@ void stop_display() noexcept {
     platform::ScopedIoLock guard(lock);
     stopping = true;
     kpi_IOLockWakeup(lock, &pointer_pending, true);
-    if (live) disable();
+    if (live)
+        disable();
+    else if (swap_waiters)
+        kpi_IOLockWakeup(lock, &desktop, false);
     // The interrupt nub also owns the published framebuffer. It lives until shutdown.
     if (nub) (void)kpi_IOService_disableInterrupt(nub, 0);
 }

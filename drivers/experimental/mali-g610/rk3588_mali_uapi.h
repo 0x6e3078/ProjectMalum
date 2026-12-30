@@ -31,7 +31,7 @@ static inline int malum_mali_client_type_matches(uint32_t type) {
 /* Mali-G610 IOKit externalMethod selectors on MalumRk3588Accelerator.
  *
  * One call at a time per connection: while a stream runs, every other one gets kIOReturnBusy, a mapping or an unmap
- * too. Only SURFACE_WAIT runs beside it. A program that wants to do more at once opens another connection.
+ * too. Only SURFACE_WAIT and WAIT_SWAP run beside it. A program that wants to do more at once opens another connection.
  *
  * A connection can have 1 GiB mapped with VM_BIND, or less if the addresses are far apart: kIOReturnNoMemory. All
  * connections of a program together get half of memory_bytes in MalumMaliPanthorInfo. The last 1/64 of memory_bytes is
@@ -66,6 +66,23 @@ enum MalumMaliMethod {
     MALUM_MALI_SURFACE_WRITING = 0x10Fu,
     /* structIn = MalumMaliSurfaceWait */
     MALUM_MALI_SURFACE_WAIT = 0x110u,
+
+    /* WindowServer only. WAIT_SWAP may run beside a submission.
+     * {previous sequence, timeout_us (0 polls, <= MAX_TIMEOUT_US)} -> {sequence, IOSurface ID}.
+     * Timeout if unchanged, also in standby. One presenter waits for whole-surface offers. Asking for
+     * the next sequence declines an unclaimed offer. After 100 ms without a claim, or on decline,
+     * SwapSubmit tries the BGRA8 copy. A held offer times out 1 s from the start without a copy.
+     * The owner must still finish or close to release the bank. */
+    MALUM_MALI_WAIT_SWAP = 0x11Bu,
+    /* {expected swap sequence (0 for direct)} -> {plane, ticket, gpu_va, width, height, stride, bytes}.
+     * Linear BGRA8, writable NC, valid until finish on this connection. No VM_BIND or CPU map.
+     * Busy if reserved or direct during an offer, Aborted on stale swap, NotReady in standby, Offline without HDMI. */
+    MALUM_MALI_ACQUIRE_SCANOUT = 0x11Cu,
+    /* {ticket, last SUBMIT_STREAM seqno since acquire (0 cancels)} -> no output.
+     * A matching ticket is consumed even on failed presentation. Any lost job invalidates
+     * the frame. Success for a nonzero seqno means that the flip is loaded. It shows at the
+     * next frame start, and the next ACQUIRE_SCANOUT waits for that. */
+    MALUM_MALI_FINISH_SCANOUT = 0x11Du,
 };
 
 enum MalumMaliInfoFlags {

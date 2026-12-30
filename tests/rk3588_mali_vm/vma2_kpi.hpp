@@ -21,7 +21,7 @@ constexpr unsigned kHostPageSize = 16384, kIODirectionInOut = 3, kIOMemoryKernel
 constexpr unsigned kIOMapCopybackCache = 0x300, kIOMapWriteCombineCache = 0x400;
 constexpr IOReturn kIOReturnSuccess = 0, kIOReturnNoMemory = 1, kIOReturnBadArgument = 2,
                    kIOReturnUnsupported = 3, kIOReturnNotFound = 4, kIOReturnIOError = 5,
-                   kIOReturnNotReady = 6, kIOReturnAborted = 7;
+                   kIOReturnNotReady = 6, kIOReturnAborted = 7, kIOReturnBusy = 8;
 uint64_t kpi_max_mem;
 
 struct IOLock {

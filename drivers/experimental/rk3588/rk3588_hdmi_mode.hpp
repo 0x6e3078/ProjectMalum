@@ -22,6 +22,8 @@ inline constexpr display::modes::TimingEntry kMode{display::modes::kTimingIdBase
                                                    true,
                                                    true};
 inline constexpr uint32_t kBankBytes = 8u << 20;
+inline constexpr uint64_t kFrameNs =
+    uint64_t(kMode.width + kMode.h_blank) * (kMode.height + kMode.v_blank) * 1000000000u / kMode.pclk_hz;
 inline constexpr uint32_t kStride = kMode.width * 4;
 inline constexpr uint32_t kFrameBytes = kStride * kMode.height;
 inline constexpr uint32_t kSide = 128;

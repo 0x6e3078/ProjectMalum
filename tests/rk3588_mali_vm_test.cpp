@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "g610_vm.cpp"
+#include "rk3588_scanout.hpp"
+#include "rk3588_hdmi_mode.hpp"
 #include <initializer_list>
 
 using namespace malum;
@@ -121,6 +123,89 @@ static uint64_t pte(uintptr_t id, uint64_t va) {
         CHECK(offset < pool.size_bytes);
     }
     std::abort();
+}
+
+namespace malum::rk3588_hdmi {
+static Desktop screen;
+static unsigned flips;
+static uint64_t bank = 0x41800000;
+IOReturn reserve_back(uint64_t swap, BackBuffer &back) noexcept {
+    CHECK(!mutex.held);
+    if (screen.held) return kIOReturnBusy;
+    const auto ticket = screen.reserve(swap);
+    if (!ticket) return kIOReturnAborted;
+    back = {ticket, bank, kFrameBytes, 1, kMode.width, kMode.height, kStride};
+    return kIOReturnSuccess;
+}
+IOReturn release_back(uint64_t ticket, bool show) noexcept {
+    CHECK(!mutex.held && ticket && ticket == screen.held);
+    const bool stale = !screen.current(ticket);
+    screen.held = 0;
+    if (show && stale) return kIOReturnAborted;
+    flips += show;
+    return kIOReturnSuccess;
+}
+} // namespace malum::rk3588_hdmi
+
+static void scanout() {
+    using namespace malum::rk3588_hdmi;
+    auto a = open_client(), b = open_client(tasks + 1);
+    uint64_t out[7]{}, other[7]{}, seq = 0;
+    uint32_t us = 0;
+    auto run = [&] { return run_pinned_submit(a, 0, {nullptr, 0, base, 8}, 1000, seq, us); };
+    CHECK(!map_bo(a, make_bo(a)) && !run());
+    screen.end_swap(screen.begin_swap(), 123);
+    auto old = screen.swap;
+    screen.end_swap(screen.begin_swap(), 123);
+    CHECK(acquire_scanout(a, old, out) == kIOReturnAborted);
+    CHECK(!acquire_scanout(a, screen.swap, out));
+    auto ticket = out[1], va = out[2];
+    CHECK(out[0] == 1 && ticket && va >= kPanthorUserVaRange && out[3] == 1920 && out[4] == 1080 &&
+          out[5] == 7680 && out[6] == 7680 * 1080);
+    CHECK(acquire_scanout(a, 0, other) == kIOReturnBusy && acquire_scanout(b, 0, other) == kIOReturnBusy);
+    CHECK(!pte(b, va) && !pte(a, va - 4096) && !pte(a, va + out[6]) && !pte(a, va + kPointerOffset));
+    for (uint64_t off = 0; off < out[6]; off += 4096)
+        CHECK(pte(a, va + off) == ((bank + off) | (1ULL << 54) | 0x447));
+    CHECK(unmap(a, va) == kIOReturnBadArgument);
+    CHECK(finish_scanout(b, ticket, seq) == kIOReturnBadArgument);
+    CHECK(finish_scanout(a, ticket + 1, seq) == kIOReturnBadArgument && screen.held == ticket);
+    CHECK(finish_scanout(a, ticket, seq) == kIOReturnAborted && !flips && !screen.held);
+    CHECK(!acquire_scanout(a, 0, out) && ticket != out[1]);
+    during_run = [](uintptr_t owner) {
+        CHECK(finish_scanout(owner, screen.held, 0) == kIOReturnNotReady);
+        CHECK(pte(owner, back_va) && screen.held);
+    };
+    CHECK(!run());
+    during_run = nullptr;
+    auto before = revocations;
+    CHECK(!finish_scanout(a, out[1], seq) && flips == 1 && !screen.held);
+    CHECK(revocations == before + 1 && !pte(a, va) && !pte(a, va + kFrameBytes - 4096));
+    CHECK(finish_scanout(a, out[1], seq) == kIOReturnBadArgument);
+    CHECK(!acquire_scanout(a, 0, out) && !run());
+    lost_state = true;
+    CHECK(run() == kIOReturnAborted);
+    lost_state = false;
+    CHECK(!run() && finish_scanout(a, out[1], seq) == kIOReturnAborted && flips == 1);
+    CHECK(!acquire_scanout(a, 0, out) && !run());
+    screen.invalidate();
+    CHECK(finish_scanout(a, out[1], seq) == kIOReturnAborted && flips == 1);
+    CHECK(!acquire_scanout(a, 0, out) && !finish_scanout(a, out[1], 0) && !pte(a, va));
+    bank += 1;
+    CHECK(acquire_scanout(a, 0, out) == kIOReturnNoMemory && !screen.held);
+    bank -= 1;
+    CHECK(!acquire_scanout(a, 0, out));
+    close_vm(a);
+    CHECK(!screen.held && !acquire_scanout(b, 0, other));
+    flush = false;
+    CHECK(finish_scanout(b, other[1], 0) == kIOReturnIOError && screen.held);
+    flush = true;
+    confirmed = false;
+    close_vm(b);
+    CHECK(screen.held && flips == 1);
+    confirmed = true;
+    close_vm(b);
+    CHECK(!screen.held && flips == 1);
+    empty();
 }
 
 static void quarantine() {
@@ -441,6 +526,7 @@ int main() {
     scattered();
     rollback();
     submission();
+    scanout();
     open_errors();
     buffer_errors();
 }

@@ -11,6 +11,9 @@ bool csf_ready() noexcept;
 bool init_vm(unsigned pa_bits) noexcept;
 uintptr_t open_vm(task_t task) noexcept;
 void close_vm(uintptr_t owner) noexcept;
+bool holds_back(uintptr_t owner) noexcept;
+IOReturn acquire_scanout(uintptr_t owner, uint64_t swap, uint64_t *out) noexcept;
+IOReturn finish_scanout(uintptr_t owner, uint64_t ticket, uint64_t seq) noexcept;
 IOReturn create_buffer(uintptr_t owner, task_t task, bool imported, uint64_t size_or_id, uint32_t flags,
                        uint64_t *out) noexcept;
 IOReturn free_buffer(uintptr_t owner, uint32_t handle) noexcept;

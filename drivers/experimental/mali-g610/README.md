@@ -6,8 +6,21 @@ boot-args and a verified arch10.8 `mali_csffw.bin` image is packed via `--mali-f
 ## What it does
 
 Programs use the GPU through the IOKit service `MalumRk3588Accelerator`; `rk3588_mali_uapi.h` has its
-calls. Each connection has its own page tables, buffers and tiler heap. Mesa, Metal, and pictures straight
-from the GPU to the screen are not here.
+calls. Each connection has its own page tables, buffers and tiler heap. Mesa and Metal userspace are separate.
+
+## Direct HDMI scanout
+
+WindowServer (UID 0 or 88, exact process name, opening task) can poll or wait for an IOMFB desktop
+swap, then acquire its back bank. The existing IOMFB BGRA copy still runs and provides the fallback.
+The sequence identifies a particular swap even when the same surface is reused. A direct presenter
+may pass zero instead. Cursor updates remain independent. The only supported timing is 1080p60.
+
+Use the returned VA as a temporary linear BGRA8 render target on that connection. Submit the blit
+synchronously, then finish with its sequence number before submitting other work. Cancel with zero
+on any encoding or source error. A sequence proves stream completion, not the content of its draws.
+There is no permanent plane BO or CPU mapping. The driver revokes the uncached GPU mapping before
+loading the VOP address. If revocation fails, close the connection. Failed eviction quarantines
+the bank along with the VM. Reconnection waits for any outstanding reservation to be returned.
 
 `metal/drm/` is the part of libdrm that Mesa's Panfrost needs, on top of that service: Mesa's Panthor requests
 become calls from `rk3588_mali_uapi.h`. No bundle links it yet.
