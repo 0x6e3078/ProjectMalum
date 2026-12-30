@@ -80,6 +80,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IORegistryEntry, IOService & IOReporter
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
     ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
+    ("kpi_IOService_getPMRootDomain", "__ZN9IOService15getPMRootDomainEv"),
+    ("kpi_IOPMrootDomain_publishFeature", "__ZN14IOPMrootDomain14publishFeatureEPKcjPj"),
     ("kpi_IOService_serviceMatching", "__ZN9IOService15serviceMatchingEPKcP12OSDictionary"),
     ("kpi_IOService_copyMatchingService", "__ZN9IOService19copyMatchingServiceEP12OSDictionary"),
     ("kpi_IOService_getMatchingServices", "__ZN9IOService19getMatchingServicesEP12OSDictionary"),
@@ -971,6 +973,7 @@ def main() -> None:
             ("kSlotDtorD1", 0), ("kSlotDtorD0", 1), ("kSlotGetMetaClass", 7),
             ("kSlotFree", 22), ("kSlotConfigureReport", 137), ("kSlotUpdateReport", 138),
             ("kSlotStart", 190), ("kSlotStop", 191), ("kSlotCallPlatformFunction", 221),
+            ("kSlotGetAggressiveness", 255),
             ("kSlotMatchPropertyTableScore", 205), ("kSlotMatchPropertyTable", 206),
             ("kSlotNewUserClient5", 244), ("kSlotNewUserClient4", 245),
             ("kSlotMetaClassAlloc", 11), ("kSlotUCExternalMethod", 295),
@@ -1194,6 +1197,7 @@ def main() -> None:
         # the halt/restart platform action entry point (shutdown_pi5.cpp).
         ("kSlotCallPlatformFunction", find_slot_exact(
             vt_svc, addr2sym, "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_")),
+        ("kSlotGetAggressiveness", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService17getAggressivenessEmPm")),
         ("kSlotMatchPropertyTableScore", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi")),
         ("kSlotMatchPropertyTable", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionary")),
         ("kSlotNewUserClient5", find_slot(vt_svc, addr2sym, "13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient")),

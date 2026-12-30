@@ -10,6 +10,7 @@ Start here:
 On a running system:
 
 - [TVs that cut off the edges](OVERSCAN.md)
+- [Wake on LAN](WAKE-ON-LAN.md)
 - [Rosetta 2 and Intel apps](ROSETTA.md)
 - [Background services and what they cost](DAEMON-DIET.md)
 - [Time and local network names](TIME-AND-MDNS.md)

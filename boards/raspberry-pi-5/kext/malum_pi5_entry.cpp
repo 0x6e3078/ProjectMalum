@@ -39,6 +39,7 @@
 #include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
+#include "wake_on_lan_pi5.hpp"
 #include "watchdog_bcm2712.hpp"
 #include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
@@ -292,6 +293,8 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             }
             /* Shutdown handler inspects live driver pointers, safe with async non-root workers. */
             malum::shutdown::register_quiesce();
+            /* Opt-in (malum_wol=1): Wake on LAN after a shutdown. */
+            malum::wol::prepare();
             /* Opt-in (malum_hb=1): read-only GIC/timer heartbeat thread for silent freezes. */
             (void)malum::freeze_probe::start();
             /* Before the root mounts, so the flags are fixed before cc_fips_test or any user code runs. */

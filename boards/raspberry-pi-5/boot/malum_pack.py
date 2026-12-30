@@ -7,6 +7,8 @@ finds at boot):
   - 0x00080000 : Pi 5 EEPROM loads kernel_2712.img (~78 MiB, ends < 0x05000000)
   - 0x06000000 : VideoCore Property Mailbox request/response buffer (144 B)
   - 0x06001000 : Stage-1 EL2 4 KiB L1 identity page table (1 GiB blocks, torn down before EL2 entry)
+  - 0x06100000 : received frames, only while the Wake on LAN listener runs (520 KiB, stage1_wol.c)
+  - 0x0b000040, 0x20000040 : note of a shutdown with Wake on LAN (20 B each, wol_packet.h)
   - 0x20000000 : how many kernel panics in a row (12 B, panic_restart.h says why here). Leave it alone: it has to
                  survive the restart and the next run of macOS
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
@@ -529,6 +531,8 @@ skip_rd:
 STAGE1_CONSOLE_C = SRC / "stage1_console.c"
 STAGE1_RANDOM_C = SRC / "stage1_random.c"
 STAGE1_RAM_C = SRC / "stage1_ram.c"
+STAGE1_WOL_C = SRC / "stage1_wol.c"
+WOL_RAM_PA = 0x06100000  # stage1_wol.c receives frames from here on
 STAGE1_CFLAGS = [
     "-Os", "-mstrict-align", "-mgeneral-regs-only", "-fno-pic", "-fno-pie", "-fno-stack-protector",
     "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
@@ -566,6 +570,22 @@ def build_stage1(asm: str, limit: int) -> bytes:
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
                        check=True)
         return checked_stage1(bin_file.read_bytes(), limit)
+
+
+def build_wol(address: int) -> bytes:
+    """The Wake on LAN listener (stage1_wol.c) for this place in RAM. Its first instruction is malum_wol()."""
+    script = f"ENTRY(malum_wol) SECTIONS {{ . = {address:#x}; .text : {{ *(.text.boot) *(.text*) *(.rodata*) }} " \
+             "/DISCARD/ : { *(.comment) *(.eh_frame*) } }"
+    with tempfile.TemporaryDirectory() as td:
+        if clang_tools.enabled():
+            objects = clang_tools.compile_objects(Path(td), [STAGE1_WOL_C], ["-ffreestanding", *STAGE1_CFLAGS])
+            return clang_tools.text_only(elflink.link(objects, script), "Wake on LAN")
+        ld, elf, out = (Path(td) / f"wol.{suffix}" for suffix in ("ld", "elf", "bin"))
+        ld.write_text(script)
+        subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", *STAGE1_CFLAGS, f"-Wl,-T,{ld}",
+                        str(STAGE1_WOL_C), "-o", str(elf)], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf), str(out)], check=True)
+        return out.read_bytes()
 
 
 def checked_stage1(blob: bytes, limit: int) -> bytes:
@@ -970,9 +990,12 @@ def main():
     dt_off  = tc_off  + align64(len(tc_blob))
     ba_off  = dt_off  + align64(len(dt_blob))
     kc_off  = ba_off  + align64(len(ba))
-    radio_off = kc_off + align64(len(kc_blob)) + radio_firmware.HEADER_BYTES
+    wol_off = kc_off + align64(len(kc_blob))
+    wol_blob = build_wol(STAGE_ADDR + wol_off)
+    radio_off = wol_off + align64(len(wol_blob)) + radio_firmware.HEADER_BYTES
     total_sz = radio_off + radio_firmware.SLOT_BYTES
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
+    assert STAGE_ADDR + radio_off <= WOL_RAM_PA, "the Wake on LAN listener would receive frames into itself"
     # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 and '-v' -> spaces (quiet console).
     # It said malum_native_irq=0: malum_native_irq=1 -> 0, so EL2 relays interrupts.
     verbose_off = verbose_patch_offset(cmdline)
@@ -1008,6 +1031,17 @@ real_start:
     ldr     x20, ={hex(uart_pa)}
     adr     x0, msg_banner
     bl      puts
+
+    /* Did macOS shut down with malum_wol=1? Then this listens for a magic packet and doesn't return. */
+    adr     x10, _start
+    add     x0, x10, #{hex(stage1_sz)}
+    mov     sp, x0
+    stp     x15, x17, [sp, #-16]!
+    ldr     x11, ={hex(wol_off)}
+    add     x10, x10, x11
+    mov     x0, x20
+    blr     x10
+    ldp     x15, x17, [sp], #16
 
     /* Copy vma2_el2_pi5.bin -> {hex(EL2_PA)} */
     adr     x10, _start
@@ -1288,6 +1322,7 @@ msg_quiet:   .asciz "[PI5-SILICON-M27] cmdline.txt says quiet: XNU serial consol
     out[dt_off:dt_off + len(dt_blob)] = dt_blob
     out[ba_off:ba_off + len(ba)] = ba
     out[kc_off:kc_off + len(kc_blob)] = kc_blob
+    out[wol_off:wol_off + len(wol_blob)] = wol_blob
     out[radio_off - radio_firmware.HEADER_BYTES:radio_off] = radio_firmware.slot_header(
         radio_off, *(dt_off + off for off, _ in radio_descs))
     out = radio_firmware.embed(out, wifi_fw, bt_fw)

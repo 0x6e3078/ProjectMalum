@@ -84,6 +84,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `pi5_nvme_hmb_mb` | `128` | Cap in MiB on the NVMe host memory buffer offered to DRAM-less controllers, never more than the controller's HMPRE. `0` turns it off. `HMBPreferredPages` and `HMBAllocatedPages` on `MalumPi5NVMeController` show what was asked for and what was allocated. |
 | `malum_quiesce` | `1` | At halt and restart, before PSCI: stops RP1 Ethernet DMA, halts both RP1 xHCIs and sends the NVMe a normal shutdown (CC.SHN), then waits for CSTS.SHST up to the drive's RTD3E clamped to 1–10 s, or 5 s if the drive doesn't report one. `0` publishes no `MalumPi5Quiesce` service and shuts down the old way. |
 | `malum_watchdog` | `1` | `0`, here or in `cmdline.txt`, leaves the hardware watchdog off, for example for a kernel debugger. |
+| `malum_wol` | `0` | `1` turns Wake on LAN on: after a shutdown the Pi listens on its Ethernet port and starts on a magic packet or a press of the power button. It isn't really off then and uses more power. `cmdline.txt` wins over the boot-args; there, `2` turns a packed `1` off again. See [docs/WAKE-ON-LAN.md](../docs/WAKE-ON-LAN.md). |
 | `pi5_pwrbtn` | `1` | Power button. `0` leaves the pin alone and publishes no service, `1` sends the macOS power key, `2` only logs and counts presses. |
 | `pi5_pwrbtn_debounce_ms` | `50` | Power-button debounce, 10–200 ms. |
 | `pi5_pwrbtn_poll_ms` | `20` | Power-button sample period, 5–25 ms. |

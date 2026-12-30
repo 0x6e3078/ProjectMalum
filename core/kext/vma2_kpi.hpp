@@ -305,6 +305,9 @@ struct PE_Video {
 
 malum::IOService *kpi_IOService_getResourceService(void);
 malum::IOService *kpi_IOService_getPlatform(void);
+malum::IOService *kpi_IOService_getPMRootDomain(void);
+void kpi_IOPMrootDomain_publishFeature(malum::IOService *root, const char *feature, uint32_t where,
+                                       uint32_t *id);
 malum::OSDictionary *kpi_IOService_serviceMatching(const char *name, malum::OSDictionary *table);
 malum::IOService *kpi_IOService_copyMatchingService(malum::OSDictionary *matching);
 void *kpi_IOService_getMatchingServices(malum::OSDictionary *matching);
