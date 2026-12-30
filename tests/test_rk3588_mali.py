@@ -61,8 +61,13 @@ class TestMali(unittest.TestCase):
                                     "-Wall", "-Wextra", "-Werror", *flags, f"-I{MALI}", f"-I{METAL / 'drm'}",
                                     f"-I{METAL / 'drm/include'}", "-isystem", str(mesa), *map(str, sources),
                                     "-o", str(exe)], env=clean_env(), check=True)
-                    result = subprocess.run([str(exe)], env=clean_env(), capture_output=True, text=True, timeout=60)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # The second time as in Safari's GPU process, whose sandbox refuses this call.
+                    sandbox = ["sandbox-exec", "-p", "(version 1)(allow default)"
+                               "(deny system-fcntl (fcntl-command F_DUPFD_CLOEXEC))"]
+                    for prefix in ([], sandbox):
+                        result = subprocess.run([*prefix, str(exe)], env=clean_env(), capture_output=True, text=True,
+                                                timeout=60)
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class TestMaliMetal(unittest.TestCase):
@@ -158,3 +163,8 @@ class TestMaliMetal(unittest.TestCase):
                         *(METAL / name for name in ("mali_air_nir.c", "mali_imageblock.c", "mali_shader_cache.c"))],
                        {"air": ("fs_builtins", "vs_ids", "cs_levels", "cs_block", "fs_fbfetch", "cs_tile"),
                         "shader_cache": ("vs_main", "fs_tex")})
+
+    def test_backend(self):
+        # Without metal/drm: the tests put a model of the kernel under its queues.
+        self.run_tests(sorted(METAL.glob("mali_*.c")),
+                       {"compute": ("cs_levels", "cs_block")})

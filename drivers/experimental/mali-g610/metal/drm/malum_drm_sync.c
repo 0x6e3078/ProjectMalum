@@ -569,8 +569,9 @@ static unsigned g_sync_file_count = 0u;
 
 int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd) {
     if (!sync_file_fd) return malum_drm_set_ret(-EINVAL);
-    int file = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    int file = dup(fd); /* the sandbox of Safari's GPU process refuses F_DUPFD_CLOEXEC */
     if (file < 0) return -errno;
+    (void)fcntl(file, F_SETFD, FD_CLOEXEC);
     pthread_mutex_lock(&g_malum_drm_lock);
     struct syncobj *so = syncobj_get_locked(handle);
     struct malum_drm_fence fence;
