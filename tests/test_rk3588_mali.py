@@ -167,4 +167,6 @@ class TestMaliMetal(unittest.TestCase):
     def test_backend(self):
         # Without metal/drm: the tests put a model of the kernel under its queues.
         self.run_tests(sorted(METAL.glob("mali_*.c")),
-                       {"compute": ("cs_levels", "cs_block")})
+                       {"compute": ("cs_levels", "cs_block"),
+                        "gallium_backend": ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins"),
+                        "async": ("vs_main", "fs_tex")})

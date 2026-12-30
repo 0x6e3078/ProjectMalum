@@ -43,8 +43,8 @@ MALUM_LLVM_BIN="$(brew --prefix llvm)/bin" drivers/experimental/mali-g610/metal/
 Everything goes to `build/graphics/out-mali/`, about 850 MB. `metal/mesa-patches/` has what is changed in Mesa; each
 patch says why at its top.
 
-The other files in `metal/` implement the compute half of the interface in `../../v3d71/air2v3d/runtime/mfcs.h` with
-that driver, and the queue that render passes will use too. Metal shaders come as AIR, `air2nir.c` makes NIR of them, and `mali_air_nir.c` turns what is meant for V3D
+The other files in `metal/` implement the compute and render interface of `../../v3d71/air2v3d/runtime/mfcs.h` with
+that driver. Metal shaders come as AIR, `air2nir.c` makes NIR of them, and `mali_air_nir.c` turns what is meant for V3D
 into what Panfrost takes. `air.patch` has the changes that `air2nir.c` needs for this GPU. It's applied to a copy, so
 the Pi's shaders stay as they are. There is no Metal plug-in for this GPU yet: only the tests build these files.
 

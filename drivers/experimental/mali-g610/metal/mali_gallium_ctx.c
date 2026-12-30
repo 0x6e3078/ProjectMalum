@@ -93,16 +93,23 @@ static int init_gallium_locked(struct mali_ctx *ctx, int drm_fd, uint32_t conn) 
         return 0;
     }
 
+    if (!mali_queue_start(ctx)) {
+        cso_destroy_context(cso);
+        pipe->destroy(pipe);
+        screen->destroy(screen);
+        ctx->failed = true;
+        return 0;
+    }
+
     ctx->drm_fd = drm_fd;
     ctx->conn = conn;
     ctx->screen = screen;
     ctx->pipe = pipe;
     ctx->cso = cso;
     ctx->max_wg_threads = screen->compute_caps.max_threads_per_block;
-    ctx->failed = !mali_queue_start(ctx);
     if (screen->get_disk_shader_cache) mali_shader_cache_use(screen->get_disk_shader_cache(screen));
     ctx->initialized = true;
-    return !ctx->failed;
+    return 1;
 }
 
 static bool shader_cache_folder(char *path, size_t size) {
@@ -361,8 +368,7 @@ bool mali_texture_staged(const struct mfcs_texture *mt, uint64_t *bytes) {
 bool mali_attachment_staged(const struct mfrp_attachment *att, uint32_t layers, uint64_t *bytes) {
     if (att->pixel_format != 253u && layers <= 1u && fits_in_place(MFCS_TEX_2D, 1u, att->pitch, att->offset))
         return false;
-    if (__builtin_mul_overflow((uint64_t)att->pitch * att->height, layers > 1u ? layers : 1u, bytes))
-        *bytes = UINT64_MAX;
+    *bytes = layers > 1u ? (uint64_t)att->layer_stride * layers : (uint64_t)att->pitch * att->height;
     return true;
 }
 
@@ -474,15 +480,24 @@ static uint64_t calc_tex_bo_extent(const struct mfcs_texture *mt, enum pipe_form
     return max_end;
 }
 
-bool mali_upload_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *dst,
-                              const struct mfcs_texture *mt) {
+/* `stride` is the distance between layers, or 0 if they follow each other. Only an attachment has one, with a
+ * single level. */
+static uint64_t staged_extent(const struct mfcs_texture *mt, enum pipe_format pf, uint32_t stride) {
+    const uint64_t extent = calc_tex_bo_extent(mt, pf);
+    if (!extent || !stride || mt->layers < 2u) return extent;
+    const uint64_t image = (uint64_t)mt->pitch * util_format_get_nblocksy(pf, mt->height);
+    return stride < image ? 0u : mt->offset + image + (uint64_t)(mt->layers - 1u) * stride;
+}
+
+static bool upload(struct mali_ctx *ctx, struct pipe_resource *dst, const struct mfcs_texture *mt,
+                   uint32_t stride) {
     if (!ctx || !dst || !mt || !mt->handle) return false;
     /* mali_queue_admit() waited for the writers of what is staged. This can only be a texture that should
      * have fitted in place, and nobody waits with the lock held. */
     if (mali_queue_writes(mt->handle)) return false;
     /* A GPU-only producer may have skipped the post-invalidate. Staging is a CPU read. */
     if (malum_drm_bo_sync(mt->handle, 0, 0, MALUM_MALI_SYNC_INV_FOR_CPU)) return false;
-    const uint64_t extent = calc_tex_bo_extent(mt, dst->format);
+    const uint64_t extent = staged_extent(mt, dst->format, stride);
     if (extent == 0u || extent > MALUM_MALI_MAX_BO_BYTES) return false;
     struct pipe_resource *bo = mali_wrap_buffer(ctx, mt->handle, extent, true);
     if (!bo) return false;
@@ -509,7 +524,7 @@ bool mali_upload_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *dst,
         struct pipe_box tbox = {
             .x = 0, .y = 0, .z = 0, .width = (int)lw, .height = (int)lh, .depth = (int)ld};
         ctx->pipe->texture_subdata(ctx->pipe, dst, l, PIPE_MAP_WRITE, &tbox, base + off, pitch,
-                                   (uintptr_t)((uint64_t)pitch * ny));
+                                   stride ? stride : (uintptr_t)((uint64_t)pitch * ny));
     }
 
     ctx->pipe->buffer_unmap(ctx->pipe, xfer);
@@ -517,10 +532,15 @@ bool mali_upload_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *dst,
     return true;
 }
 
-bool mali_readback_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *src,
-                                const struct mfcs_texture *mt) {
+bool mali_upload_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *dst,
+                              const struct mfcs_texture *mt) {
+    return upload(ctx, dst, mt, 0u);
+}
+
+static bool readback(struct mali_ctx *ctx, struct pipe_resource *src, const struct mfcs_texture *mt,
+                     uint32_t stride) {
     if (!ctx || !src || !mt || !mt->handle) return false;
-    const uint64_t extent = calc_tex_bo_extent(mt, src->format);
+    const uint64_t extent = staged_extent(mt, src->format, stride);
     if (extent == 0u || extent > MALUM_MALI_MAX_BO_BYTES) return false;
     struct pipe_resource *bo = mali_wrap_buffer(ctx, mt->handle, extent, true);
     if (!bo) return false;
@@ -547,6 +567,7 @@ bool mali_readback_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *src,
         const size_t nx = (size_t)util_format_get_nblocksx(src->format, lw);
         const size_t ny = (size_t)util_format_get_nblocksy(src->format, lh);
         const size_t row_bytes = nx * blocksize;
+        const size_t image = stride ? stride : pitch * ny;
         struct pipe_box tbox = {
             .x = 0, .y = 0, .z = 0, .width = (int)lw, .height = (int)lh, .depth = (int)ld};
         struct pipe_transfer *txfer = NULL;
@@ -559,7 +580,7 @@ bool mali_readback_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *src,
         {
             for (uint32_t z = 0u; z < ld; ++z) {
                 for (size_t y = 0u; y < ny; ++y) {
-                    memcpy(base + off + (size_t)z * pitch * ny + y * pitch,
+                    memcpy(base + off + (size_t)z * image + y * pitch,
                            map + (size_t)z * txfer->layer_stride + y * txfer->stride, row_bytes);
                 }
             }
@@ -573,12 +594,19 @@ bool mali_readback_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *src,
     return !malum_drm_bo_sync(mt->handle, 0, 0, MALUM_MALI_SYNC_CLEAN_FOR_GPU);
 }
 
+bool mali_readback_fallback_tex(struct mali_ctx *ctx, struct pipe_resource *src,
+                                const struct mfcs_texture *mt) {
+    return readback(ctx, src, mt, 0u);
+}
+
 /* Between a Stencil8 buffer and the stencil byte (the top one) of its Z24S8 stand-in. */
 static bool copy_stencil(struct mali_ctx *ctx, struct pipe_resource *res, const struct mfrp_attachment *att,
                          uint32_t layers, bool to_gpu) {
     if (!layers) layers = 1u;
-    if (res->nr_samples > 1u || att->pitch < att->width) return false;
-    const uint64_t extent = att->offset + (uint64_t)att->pitch * att->height * layers;
+    const uint64_t image = (uint64_t)att->pitch * att->height;
+    const uint64_t stride = layers > 1u ? att->layer_stride : image;
+    if (res->nr_samples > 1u || att->pitch < att->width || stride < image) return false;
+    const uint64_t extent = att->offset + image + (layers - 1u) * stride;
     if (extent > MALUM_MALI_MAX_BO_BYTES || (to_gpu && mali_queue_writes(att->handle))) return false;
     if (to_gpu && malum_drm_bo_sync(att->handle, 0, 0, MALUM_MALI_SYNC_INV_FOR_CPU)) return false;
     struct pipe_resource *bo = mali_wrap_buffer(ctx, att->handle, extent, true);
@@ -593,7 +621,7 @@ static bool copy_stencil(struct mali_ctx *ctx, struct pipe_resource *res, const 
               : NULL;
     for (uint32_t z = 0u; zs && z < layers; ++z) {
         for (uint32_t y = 0u; y < att->height; ++y) {
-            uint8_t *s = bytes + att->offset + ((uint64_t)z * att->height + y) * att->pitch;
+            uint8_t *s = bytes + att->offset + z * stride + (uint64_t)y * att->pitch;
             uint8_t *t = zs + (uint64_t)z * tx->layer_stride + (uint64_t)y * tx->stride;
             for (uint32_t x = 0u; x < att->width; ++x) {
                 if (to_gpu)
@@ -610,36 +638,31 @@ static bool copy_stencil(struct mali_ctx *ctx, struct pipe_resource *res, const 
     return to_gpu || !malum_drm_bo_sync(att->handle, 0, 0, MALUM_MALI_SYNC_CLEAN_FOR_GPU);
 }
 
+static struct mfcs_texture attachment_texture(const struct mfrp_attachment *att, uint32_t layers) {
+    return (struct mfcs_texture){
+        .handle = att->handle,
+        .offset = att->offset,
+        .width = att->width,
+        .height = att->height,
+        .pitch = att->pitch,
+        .pixel_format = att->pixel_format,
+        .kind = layers > 1u ? MFCS_TEX_2D_ARRAY : MFCS_TEX_2D,
+        .layers = layers > 1u ? layers : 1u,
+    };
+}
+
 bool mali_upload_fallback_att(struct mali_ctx *ctx, struct pipe_resource *dst,
                               const struct mfrp_attachment *att, uint32_t layers) {
     if (att->pixel_format == 253u) return copy_stencil(ctx, dst, att, layers, true);
-    struct mfcs_texture tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    tmp.handle = att->handle;
-    tmp.offset = att->offset;
-    tmp.width = att->width;
-    tmp.height = att->height;
-    tmp.pitch = att->pitch;
-    tmp.pixel_format = att->pixel_format;
-    tmp.kind = layers > 1u ? MFCS_TEX_2D_ARRAY : MFCS_TEX_2D;
-    tmp.layers = layers > 1u ? layers : 1u;
-    return mali_upload_fallback_tex(ctx, dst, &tmp);
+    const struct mfcs_texture mt = attachment_texture(att, layers);
+    return upload(ctx, dst, &mt, layers > 1u ? att->layer_stride : 0u);
 }
 
 bool mali_readback_fallback_att(struct mali_ctx *ctx, struct pipe_resource *src,
                                 const struct mfrp_attachment *att, uint32_t layers) {
     if (att->pixel_format == 253u) return copy_stencil(ctx, src, att, layers, false);
-    struct mfcs_texture tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    tmp.handle = att->handle;
-    tmp.offset = att->offset;
-    tmp.width = att->width;
-    tmp.height = att->height;
-    tmp.pitch = att->pitch;
-    tmp.pixel_format = att->pixel_format;
-    tmp.kind = layers > 1u ? MFCS_TEX_2D_ARRAY : MFCS_TEX_2D;
-    tmp.layers = layers > 1u ? layers : 1u;
-    return mali_readback_fallback_tex(ctx, src, &tmp);
+    const struct mfcs_texture mt = attachment_texture(att, layers);
+    return readback(ctx, src, &mt, layers > 1u ? att->layer_stride : 0u);
 }
 
 /* ---- Stage Resource Binding (UBOs, SSBOs, Sampler Views, Samplers, Storage Images) ---- */
