@@ -1,0 +1,46 @@
+Patch to Mesa 26.3.2 (MIT) for zero-copy IOSurface BO import in panthor_kmod.c on macOS.
+Adapted from one of MordorMinion's (MIT):
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0005-iosurface-import.patch
+
+On macOS, drmPrimeFDToHandle() receives an IOSurface ID or a token of the libdrm layer instead of a
+Linux dma-buf fd; query the BO size through malum_drm_surface_size() and initialize the
+import syncobj signaled so Panfrost tracks fences cleanly without Linux dma-buf implicit sync.
+
+--- a/src/panfrost/lib/kmod/panthor_kmod.c
++++ b/src/panfrost/lib/kmod/panthor_kmod.c
+@@ -485,7 +485,14 @@ panthor_kmod_bo_import_handle(struct pan_kmod_dev *dev, uint32_t handle,
+       return NULL;
+    }
+ 
++#ifdef __APPLE__
++   /* IOSurface imports do not use Linux dma-buf implicit sync; start signaled. */
++   uint32_t flags = 0;
++   const uint32_t sync_flags = DRM_SYNCOBJ_CREATE_SIGNALED;
++#else
+    uint32_t flags = PAN_KMOD_BO_FLAG_IMPORTED;
++   const uint32_t sync_flags = 0;
++#endif
+    if (pan_kmod_driver_version_at_least(&dev->driver, 1, 7)) {
+       struct drm_panthor_bo_query_info args = {
+          .handle = handle,
+@@ -512,7 +519,7 @@ panthor_kmod_bo_import_handle(struct pan_kmod_dev *dev, uint32_t handle,
+    /* Create a unsignalled syncobj on import. Will serve as a
+     * temporary container for the exported dmabuf sync file.
+     */
+-   ret = drmSyncobjCreate(dev->fd, 0, &panthor_bo->sync.handle);
++   ret = drmSyncobjCreate(dev->fd, sync_flags, &panthor_bo->sync.handle);
+    if (ret) {
+       mesa_loge("drmSyncobjCreate() failed (err=%d)", errno);
+       goto err_free_bo;
+@@ -545,7 +552,11 @@ panthor_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
+ 
+       p_atomic_inc(&bo->refcnt);
+    } else {
++#ifdef __APPLE__
++      size_t bo_size = malum_drm_surface_size(handle);
++#else
+       size_t bo_size = lseek(fd, 0, SEEK_END);
++#endif
+       if (bo_size == 0 || bo_size == (size_t)-1) {
+          mesa_loge("invalid dmabuf size");
+          goto err_close_handle;

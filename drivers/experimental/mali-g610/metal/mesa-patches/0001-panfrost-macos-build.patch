@@ -1,0 +1,205 @@
+Patch to Mesa 26.3.2 (MIT) for native macOS arm64 Gallium Panfrost (Panthor kmod) builds.
+Based on Project Malum's drm-xnu patches and on two of MordorMinion's (MIT):
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0001-panfrost-on-macos.patch
+  the libdrm condition in meson.build, panfrost_kmod.c left out (its lines 29-31, in kmod/meson.build), pan_kmod.c
+  (41-51), get_ctr_el0(), os_mman.h, and the numeric label in streaming-load-memcpy.c (113-133)
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0007-sandboxed-programs.patch
+  os_dupfd_cloexec() and __normal_user()
+
+- Enable dep_libdrm and with_gfx_compute on Darwin when building gallium panfrost.
+- Exclude Linux-only legacy panfrost_kmod.c (requires eventfd) on Darwin, keeping panthor_kmod.c.
+- Avoid trapped mrs ctr_el0 in macOS userspace (use RK3588 64-byte CWG/DminLine).
+- Route os_mmap / os_munmap through malum_drm_mmap / malum_drm_munmap on Apple + HAVE_LIBDRM.
+- Use a local numeric branch label in streaming-load-memcpy.c for Mach-O compatibility.
+- Use sandbox-safe dup()+F_SETFD and !issetugid() in os_file.c / u_debug.h on Apple.
+
+--- a/meson.build
++++ b/meson.build
+@@ -800,7 +800,7 @@ endif
+ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+-if system_has_kms_drm
++if system_has_kms_drm or (host_machine.system() == 'darwin' and with_gallium_panfrost)
+   dep_libdrm = dependency(
+     'libdrm', version : '>=' + _drm_ver,
+     required : with_dri2 or with_dri or with_gbm,
+@@ -1031,7 +1031,7 @@ with_driver_using_cl = [
+ 
+ if get_option('mesa-clc') == 'system'
+   prog_mesa_clc = find_program('mesa_clc', native : true)
+-  prog_vtn_bindgen2 = find_program('vtn_bindgen2', native : true)
++  prog_vtn_bindgen2 = find_program('vtn_bindgen2', native : true, required : false)
+   # Even with mesa-clc already built, rusticl still needs clc.
+   with_clc = with_gallium_rusticl
+ else
+@@ -1064,6 +1064,7 @@ with_gfx_compute = [
+   with_clc,
+   with_gallium_va and with_video_encode,
+   with_gallium_mediafoundation and with_video_encode,
++  host_machine.system() == 'darwin' and with_gallium_panfrost,
+ ].contains(true)
+ if with_gfx_compute
+   pre_args += '-DHAVE_GFX_COMPUTE'
+--- a/src/compiler/spirv/meson.build
++++ b/src/compiler/spirv/meson.build
+@@ -80,8 +80,8 @@ spirv2nir = executable(
+   install : with_tools.contains('nir'),
+ )
+ 
+-if get_option('mesa-clc') != 'system' and (with_driver_using_cl or \
+-                                           get_option('install-mesa-clc'))
++if (get_option('mesa-clc') != 'system' or not prog_vtn_bindgen2.found()) and \
++   (with_driver_using_cl or get_option('install-mesa-clc'))
+    prog_vtn_bindgen2 = executable(
+      'vtn_bindgen2',
+      ['vtn_bindgen2.c'],
+--- a/src/panfrost/lib/kmod/meson.build
++++ b/src/panfrost/lib/kmod/meson.build
+@@ -6,9 +6,12 @@ libpankmod_lib_link_with = []
+ libpankmod_lib_inc = []
+ libpankmod_lib_code = [
+   'pan_kmod.c',
+-  'panfrost_kmod.c',
+   'panthor_kmod.c',
+ ]
++# Legacy pre-CSF panfrost_kmod.c uses Linux eventfd; RK3588 Mali-G610 uses Panthor CSF.
++if host_machine.system() != 'darwin'
++  libpankmod_lib_code += 'panfrost_kmod.c'
++endif
+ 
+ if with_panfrost_vdrm
+   libpankmod_lib_inc += [inc_virtio_gpu, inc_virtio_vdrm, include_directories('virtio')]
+--- a/src/panfrost/lib/kmod/pan_kmod.c
++++ b/src/panfrost/lib/kmod/pan_kmod.c
+@@ -12,6 +12,16 @@
+ #include "pan_kmod.h"
+ #include "pan_kmod_backend.h"
+ 
++#ifdef __APPLE__
++#include <errno.h>
++#include "panfrost_kmod.h"
++int
++panfrost_kmod_submit(UNUSED struct pan_kmod_dev *dev, UNUSED struct drm_panfrost_submit *args)
++{
++   errno = ENOSYS;
++   return -1;
++}
++#endif
+ extern const struct pan_kmod_ops panfrost_kmod_ops;
+ extern const struct pan_kmod_ops panthor_kmod_ops;
+ #ifdef HAVE_PANFROST_VDRM
+@@ -23,10 +33,12 @@ static const struct backend {
+    const char *name;
+    const struct pan_kmod_ops *ops;
+ } backends[] = {
++#ifndef __APPLE__
+    {
+       "panfrost",
+       &panfrost_kmod_ops,
+    },
++#endif
+    {
+       "panthor",
+       &panthor_kmod_ops,
+--- a/src/util/cache_ops_aarch64.c
++++ b/src/util/cache_ops_aarch64.c
+@@ -29,9 +29,16 @@
+ static uint32_t
+ get_ctr_el0(void)
+ {
++#ifdef __APPLE__
++   /* Reading CTR_EL0 traps in macOS userspace. RK3588 Cortex-A55/A76 has
++    * 64-byte CWG and DminLine (4 words << 2^4 = 64 B).
++    */
++   return (4u << 24) | (4u << 16);
++#else
+    uint32_t ctr_el0;
+    __asm("mrs\t%x0, ctr_el0" : "=r"(ctr_el0));
+    return ctr_el0;
++#endif
+ }
+ 
+ static uint32_t
+--- a/src/util/os_file.c
++++ b/src/util/os_file.c
+@@ -60,6 +60,15 @@ int
+ os_dupfd_cloexec(int fd)
+ {
+    int minfd = 3;
++#ifdef __APPLE__
++   /* Sandboxed macOS processes (including Safari GPU) deny F_DUPFD_CLOEXEC. */
++   int copy = dup(fd);
++   if (copy >= 0 && fcntl(copy, F_SETFD, FD_CLOEXEC) == -1) {
++      close(copy);
++      return -1;
++   }
++   return copy;
++#endif
+    int newfd = fcntl(fd, F_DUPFD_CLOEXEC, minfd);
+ 
+    if (newfd >= 0)
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -51,7 +51,23 @@ extern "C" {
+ #endif
+ 
+ 
+-#if DETECT_OS_ANDROID && !defined(__LP64__)
++#if DETECT_OS_APPLE && defined(HAVE_LIBDRM)
++/* Route DRM BO mappings through malum_drm_mali; other fds fall back to mmap(). */
++#ifdef __cplusplus
++extern "C" {
++#endif
++void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
++int malum_drm_munmap(void *addr, size_t length);
++#ifdef __cplusplus
++}
++#endif
++#  define os_mmap(addr, length, prot, flags, fd, offset) \
++             malum_drm_mmap(addr, length, prot, flags, fd, offset)
++
++#  define os_munmap(addr, length) \
++             malum_drm_munmap(addr, length)
++
++#elif DETECT_OS_ANDROID && !defined(__LP64__)
+ /* 32-bit needs mmap64 for 64-bit offsets */
+ #  define os_mmap(addr, length, prot, flags, fd, offset) \
+              mmap64(addr, length, prot, flags, fd, offset)
+--- a/src/util/streaming-load-memcpy.c
++++ b/src/util/streaming-load-memcpy.c
+@@ -104,7 +104,7 @@ util_streaming_load_memcpy(void *restrict dst, void *restrict src, size_t len)
+ 
+          /* Based on ARM optimized routines, using non-temporal loads:
+           * https://github.com/ARM-software/optimized-routines/blob/master/string/aarch64/memcpy-sve.S */
+-         "loop64:\n"
++         "1:\n"
+          "  ldnp q0, q1, [%[s]]\n"
+          "  stp q0, q1, [%[d]]\n"
+          "  ldnp q0, q1, [%[s], #32]\n"
+@@ -112,7 +112,7 @@ util_streaming_load_memcpy(void *restrict dst, void *restrict src, size_t len)
+          "  add %[s], %[s], #64\n"
+          "  add %[d], %[d], #64\n"
+          "  subs %[len], %[len], #64\n"
+-         "  b.pl loop64\n"
++         "  b.pl 1b\n"
+ 
+          /* Restore <len>. */
+          "  add %[len], %[len], #64\n"
+--- a/src/util/u_debug.h
++++ b/src/util/u_debug.h
+@@ -420,9 +420,14 @@ __normal_user(void)
+ {
+ #if defined(_WIN32)
+    return true;
++#else
++#ifdef __APPLE__
++   /* Sandboxed macOS processes deny getegid(); issetugid() checks privilege safely. */
++   return !issetugid();
+ #else
+    return geteuid() == getuid() && getegid() == getgid();
+ #endif
++#endif
+ }
+ 
+ #define DEBUG_GET_ONCE_BOOL_OPTION(sufix, name, dfault) \

@@ -10,7 +10,7 @@ calls. Each connection has its own page tables, buffers and tiler heap. Mesa, Me
 from the GPU to the screen are not here.
 
 `metal/drm/` is the part of libdrm that Mesa's Panfrost needs, on top of that service: Mesa's Panthor requests
-become calls from `rk3588_mali_uapi.h`. No kernel or bundle links it yet.
+become calls from `rk3588_mali_uapi.h`. No bundle links it yet.
 An Orange Pi 5 has run it with Mesa on top. What to know about it:
 
 - The kernel takes one call at a time per connection, so an allocation waits while a stream runs.
@@ -23,6 +23,17 @@ Its host test needs Mesa's headers, which the Metal builds unpack under `build/g
 ```sh
 python3 -m unittest tests.test_rk3588_mali
 ```
+
+`metal/build_mesa_panfrost.sh` builds Mesa 26.3.2's Gallium driver for this GPU as static libraries, on an Apple
+silicon Mac. It needs what [the Pi's plug-in](../../v3d71/metal/README.md#building-the-plug-in) needs, and the same
+Mesa archive in `build/downloads/`. LLVM needs its SPIR-V target, as Homebrew's has:
+
+```sh
+MALUM_LLVM_BIN="$(brew --prefix llvm)/bin" drivers/experimental/mali-g610/metal/build_mesa_panfrost.sh
+```
+
+Everything goes to `build/graphics/out-mali/`, about 850 MB. `metal/mesa-patches/` has what is changed in Mesa; each
+patch says why at its top.
 
 ## Where it comes from
 
@@ -47,6 +58,8 @@ for the shader cores doesn't count against a job's time limit. Both are gone.
 | `rk3588_mali_uapi.h` | Project Malum v3 IOKit ABI, retaining parts of 0x6e3078 (`5322ce30`, MIT) |
 | `g610_device.hpp`, `g610_interrupts.cpp`, `g610_boot.cpp`, `g610_queue.hpp`, `g610_selftest.hpp`, `g610_bind.hpp`, `g610_client.hpp`, `g610_vm.{hpp,cpp}`, `rk3588_mali_heap.cpp`, `rk3588_mali_sync.{hpp,cpp}`, `g610_firmware.py` | Project Malum kernel/IOKit integration (MIT) |
 | `metal/drm/` without `malum_drm_chain.*` | `darwin-drm/drm_darwin.c` and `xf86drm.h` of [Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal/tree/ed4d549635fe993e3a24c85a63727399521c3ef6) (`ed4d549`) and `malum-metal/drm-mali/` of [MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e) (`bfaf2db`), BSD-2-Clause-Patent: [`bsd-2-clause-patent.txt`](metal/drm/bsd-2-clause-patent.txt) |
+| `metal/mesa-patches/` | Mesa 26.3.2 (MIT). 0001 to 0003 adapt patches of [MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches) (MIT), named in each |
+| `metal/mesa_clc_llvm.py` | Options and extensions from Mesa 26.3.2 `src/compiler/clc/clc_helpers.cpp` (MIT) |
 | `metal/drm/malum_drm_chain.{h,c}` | Instructions from Mesa 26.3.2 `v10.xml` (MIT); the rest is Project Malum (MIT) |
 | `../rk3588/rk3588_gpu_power.hpp` | Rockchip RK3588 TRM Part 1 V1.0 (page numbers in code). Written by Codex, memory repair step by Gemini, without Linux's clock or power code |
 | `../rk3588/rk3588_gpu.cpp`, `../rk3588/rk3588_graphics_kpi.hpp` | Project Malum RK3588 glue (MIT) |

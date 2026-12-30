@@ -1,0 +1,93 @@
+panfrost: keep the NIR of graphics shaders serialized
+
+It is kept for further variants. NIR allocates by size class, 32 KB each, and pan_preprocess_nir leaves blocks of unrolled loops
+behind, so a shader of a few lines held 0.3 MB and the 171 pipelines of WindowServer 400 MB.
+
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -440,6 +440,12 @@
+     * as we don't need any compute variants.
+     */
+    const nir_shader *nir;
++
++   /* For graphics, what further variants are compiled from. nir then has only
++    * its info: an unpacked shader takes 0.3 MB or more, however small it is.
++    */
++   const void *nir_data;
++   size_t nir_size;
+ 
+    /* A BLAKE3 of the serialized NIR for the disk cache. */
+    unsigned char nir_blake3[BLAKE3_KEY_LEN];
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -45,6 +45,31 @@
+    blob_finish(&blob);
+ 
+    return so;
++}
++
++/* Keep the NIR serialized until another variant needs it */
++static void
++panfrost_pack_nir(struct panfrost_uncompiled_shader *so)
++{
++   const nir_shader *nir = so->nir;
++   struct blob blob;
++   blob_init(&blob);
++   nir_serialize(&blob, nir, true);
++
++   if (!blob.out_of_memory) {
++      nir_shader *info = nir_shader_create(so, nir->info.stage, nir->options);
++      info->info = nir->info;
++      info->info.name = NULL;
++      info->info.label = NULL;
++      info->info.spec = NULL;
++
++      so->nir_data = ralloc_memdup(so, blob.data, blob.size);
++      so->nir_size = blob.size;
++      so->nir = info;
++      ralloc_free((void *)nir);
++   }
++
++   blob_finish(&blob);
+ }
+ 
+ static struct panfrost_compiled_shader *
+@@ -261,8 +286,16 @@
+                         state->key.fs.vs_varying_layout.known != 0;
+       const struct pan_varying_layout *varying_layout =
+          use_layout ? &uncompiled->vs_varying_layout : NULL;
+-      panfrost_shader_compile(screen, uncompiled->nir, dbg, varying_layout,
+-                              &state->key, req_local_mem, &res);
++      nir_shader *unpacked = NULL;
++      if (uncompiled->nir_data) {
++         struct blob_reader reader;
++         blob_reader_init(&reader, uncompiled->nir_data, uncompiled->nir_size);
++         unpacked = nir_deserialize(NULL, uncompiled->nir->options, &reader);
++      }
++      panfrost_shader_compile(screen, unpacked ? unpacked : uncompiled->nir,
++                              dbg, varying_layout, &state->key, req_local_mem,
++                              &res);
++      ralloc_free(unpacked);
+ 
+       panfrost_disk_cache_store(screen->disk_cache, uncompiled, &state->key,
+                                 &res);
+@@ -627,8 +660,10 @@
+     * with the VS directly, so we need to delay the default variant compilation
+     * until link time
+     */
+-   if (nir->info.stage == MESA_SHADER_FRAGMENT && !nir->info.separate_shader)
++   if (nir->info.stage == MESA_SHADER_FRAGMENT && !nir->info.separate_shader) {
++      panfrost_pack_nir(so);
+       return so;
++   }
+ 
+    /* Compile the program. We don't use vertex shader keys, so there will
+     * be no further vertex shader variants. We do have fragment shader
+@@ -642,6 +677,7 @@
+     * default variant acts as a precompile.
+     */
+    panfrost_new_variant_locked(ctx, so, &key);
++   panfrost_pack_nir(so);
+ 
+    return so;
+ }

@@ -1,0 +1,210 @@
+Patch to Mesa 26.3.2 (MIT) with fixes for Mali-G610 (Valhall v10) on macOS.
+Adapted from four of MordorMinion's (MIT), in the order of the points below:
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0002-valhall-null-textures.patch
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0009-sampler-for-fetches.patch
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0013-attachments-that-are-not-stored.patch
+https://github.com/MordorMinion/ProjectMalum/blob/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches/0003-bifrost-compile-time.patch
+
+1. pan_cmdstream.c: emit all-zero null texture descriptor on PAN_ARCH >= 9 (prevents VA 0 page
+   fault on unbound QuartzCore textures).
+2. pan_cmdstream.{c,h}, pan_nir_lower_res_indices.c: reserve sampler 0 with maximum_lod = 31.0f
+   for Valhall txf so non-mipmapped Metal samplers do not clamp texture.read(coord, level) to 0.
+3. pan_desc.c: keep the attachment's real internal tile-buffer format when discard=true (fixes
+   SwiftUI RG16Float unstored render target accumulation).
+4. bi_ra.c, bifrost_compile.c: stop loop-block fixpoint iteration early and skip zero 8-byte
+   liveness chunks.
+
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -1916,22 +1916,28 @@
+ static void
+ panfrost_emit_null_texture(struct mali_texture_packed *out)
+ 
+ {
++#if PAN_ARCH >= 9
++   /* On Valhall, a CONSTANT format descriptor still dereferences plane pointers;
++    * an all-zero descriptor is the hardware null descriptor returning 0. */
++   memset(out, 0, sizeof(*out));
++#else
+    /* Annoyingly, an all zero texture descriptor is not valid and will raise
+     * a DATA_INVALID_FAULT if you try to texture it, instead of returning
+     * 0000s! Fill in with sometthing that will behave robustly.
+     */
+    pan_pack(out, TEXTURE, cfg) {
+       cfg.dimension = MALI_TEXTURE_DIMENSION_2D;
+       cfg.width = 1;
+       cfg.height = 1;
+       cfg.depth = 1;
+       cfg.array_size = 1;
+       cfg.format = MALI_PACK_FMT(CONSTANT, 0000, L);
+ #if PAN_ARCH <= 7
+       cfg.texel_ordering = MALI_TEXTURE_LAYOUT_LINEAR;
+ #endif
+    }
++#endif
+ }
+ #endif
+ 
+@@ -2014,8 +2020,11 @@
+ panfrost_upload_wa_sampler(struct panfrost_batch *batch)
+ {
+    struct pan_ptr T = pan_pool_alloc_desc(&batch->pool.base, SAMPLER);
+-   pan_cast_and_pack(T.cpu, SAMPLER, cfg)
+-      ;
++   pan_cast_and_pack(T.cpu, SAMPLER, cfg) {
++#if PAN_ARCH >= 9
++      cfg.maximum_lod = 31.0f;
++#endif
++   }
+    return T.gpu;
+ }
+ 
+@@ -2030,18 +2039,25 @@
+    if (!ctx->sampler_count[stage])
+       return panfrost_upload_wa_sampler(batch);
+ 
++   /* On Valhall, reserve sampler 0 for txf so app samplers cannot clamp LOD. */
++   const unsigned first = PAN_ARCH >= 9 ? 1 : 0;
+    struct pan_ptr T = pan_pool_alloc_desc_array(
+-      &batch->pool.base, ctx->sampler_count[stage], SAMPLER);
++      &batch->pool.base, first + ctx->sampler_count[stage], SAMPLER);
+ 
+    if (!T.cpu)
+       return 0;
+ 
+    struct mali_sampler_packed *out = (struct mali_sampler_packed *)T.cpu;
+ 
++#if PAN_ARCH >= 9
++   pan_pack(out, SAMPLER, cfg)
++      cfg.maximum_lod = 31.0f;
++#endif
++
+    for (unsigned i = 0; i < ctx->sampler_count[stage]; ++i) {
+       struct panfrost_sampler_state *st = ctx->samplers[stage][i];
+ 
+-      out[i] = st ? st->hw : (struct mali_sampler_packed){0};
++      out[first + i] = st ? st->hw : (struct mali_sampler_packed){0};
+    }
+ 
+    return T.gpu;
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.h
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.h
+@@ -276,9 +276,9 @@
+    pan_make_resource_table(T, PAN_TABLE_TEXTURE, batch->textures[stage],
+                            ctx->sampler_view_count[stage]);
+ 
+-   /* We always need at least 1 sampler for txf to work */
++   /* Sampler 0 is reserved for txf; program samplers follow at 1..N. */
+    pan_make_resource_table(T, PAN_TABLE_SAMPLER, batch->samplers[stage],
+-                           MAX2(ctx->sampler_count[stage], 1));
++                           ctx->sampler_count[stage] + 1);
+ 
+    pan_make_resource_table(T, PAN_TABLE_IMAGE, batch->images[stage],
+                            util_last_bit(ctx->image_mask[stage]));
+--- a/src/gallium/drivers/panfrost/pan_nir_lower_res_indices.c
++++ b/src/gallium/drivers/panfrost/pan_nir_lower_res_indices.c
+@@ -134,15 +134,15 @@
+    nir_tex_instr_add_src(tex, nir_tex_src_texture_handle, tex_handle);
+    tex->texture_index = 0;
+ 
+-   /* By ABI with the compiler, we assume there is a valid sampler bound at
+-    * index 0 for txf.
++   /* Sampler 0 is the driver's own sampler for txf (maximum_lod = 31.0);
++    * bound program samplers follow at index + 1.
+     */
+    nir_def *samp_handle;
+    if (!nir_tex_instr_need_sampler(tex)) {
+       samp_handle = pan_nir_res_handle(b, PAN_TABLE_SAMPLER, 0, NULL);
+    } else {
+       samp_handle = pan_nir_res_handle(b, PAN_TABLE_SAMPLER,
+-                                       tex->sampler_index, samp_offset);
++                                       tex->sampler_index + 1, samp_offset);
+    }
+    nir_tex_instr_add_src(tex, nir_tex_src_sampler_handle, samp_handle);
+    tex->sampler_index = 0;
+--- a/src/panfrost/lib/pan_desc.c
++++ b/src/panfrost/lib/pan_desc.c
+@@ -1098,6 +1098,13 @@
+          cfg.clear = rt_clear(&fb->rts[idx]);
+          cfg.dithering_enable = true;
+          cfg.internal_format = MALI_COLOR_BUFFER_INTERNAL_FORMAT_R8G8B8A8;
++         /* An unstored color attachment is still drawn into and read within
++          * the pass; keep its tile-buffer format (e.g. RG16Float). */
++         if (rt && !pan_format_is_yuv(rt->format)) {
++            uint32_t writeback, swizzle;
++            get_rt_formats(rt->format, &writeback, &cfg.internal_format,
++                           &swizzle);
++         }
+ #if PAN_ARCH >= 7
+          cfg.writeback_block_format = MALI_BLOCK_FORMAT_TILED_U_INTERLEAVED;
+ #endif
+--- a/src/panfrost/compiler/bifrost/bi_ra.c
++++ b/src/panfrost/compiler/bifrost/bi_ra.c
+@@ -215,12 +215,13 @@
+ static bool
+ liveness_block_update(bi_block *blk, unsigned temp_count)
+ {
+-   bool progress = false;
+-
+    /* live_out[s] = sum { p in succ[s] } ( live_in[p] ) */
+    bi_foreach_successor(blk, succ) {
++      uint8_t *restrict live_out = blk->live_out;
++      const uint8_t *restrict live_in = succ->live_in;
++
+       for (unsigned i = 0; i < temp_count; ++i)
+-         blk->live_out[i] |= succ->live_in[i];
++         live_out[i] |= live_in[i];
+    }
+ 
+    uint8_t *live = ralloc_array(blk, uint8_t, temp_count);
+@@ -231,8 +232,7 @@
+ 
+    /* To figure out progress, diff live_in */
+ 
+-   for (unsigned i = 0; (i < temp_count) && !progress; ++i)
+-      progress |= (blk->live_in[i] != live[i]);
++   bool progress = memcmp(blk->live_in, live, temp_count) != 0;
+ 
+    ralloc_free(blk->live_in);
+    blk->live_in = live;
+@@ -349,6 +349,15 @@
+          l->affinity[node] &= affinity;
+ 
+          for (unsigned i = 0; i < node_count; ++i) {
++            uint64_t next_nodes;
++            if (i % 8 == 0 && node_count - i >= 8) {
++               memcpy(&next_nodes, live + i, 8);
++               if (next_nodes == 0) {
++                  i += 7;
++                  continue;
++               }
++            }
++
+             uint8_t r = live[i];
+ 
+             /* Nodes only interfere if they occupy
+--- a/src/panfrost/compiler/bifrost/bifrost_compile.c
++++ b/src/panfrost/compiler/bifrost/bifrost_compile.c
+@@ -4666,12 +4666,18 @@
+    /* If the CFG was one long chain, we would require |blocks|-1 iters to
+     * propagate the in_loop info all the way through.
+     */
+-   for (uint32_t iter = 0; iter < ctx->num_blocks - 1; ++iter) {
+-      bi_foreach_block(ctx, block) {
++   bool progress = true;
++   for (uint32_t iter = 0; progress && iter < ctx->num_blocks - 1; ++iter) {
++      progress = false;
++      bi_foreach_block_rev(ctx, block) {
++         if (BITSET_TEST(out, block->index) ||
++             !BITSET_TEST(dominators, block->index))
++            continue;
++
+          bi_foreach_successor(block, succ) {
+-            if ((succ == b || BITSET_TEST(out, succ->index)) &&
+-                BITSET_TEST(dominators, block->index)) {
++            if (succ == b || BITSET_TEST(out, succ->index)) {
+                BITSET_SET(out, block->index);
++               progress = true;
+                break;
+             }
+          }

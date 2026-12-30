@@ -1,0 +1,134 @@
+panfrost: let any thread create a shader state
+
+Compiling takes 30 ms to 4 s on an RK3588, and only the upload of its result used pools of the context. Give shaders their
+own descriptor pool and a lock, so that a pipeline can be compiled where it is created and not in the frame that draws it.
+The two pools of shaders don't own their buffers, so they allocate nothing under the context, and get none as parent.
+
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -623,7 +623,9 @@
+       u_upload_destroy(pipe->stream_uploader);
+ 
+    panfrost_pool_cleanup(&panfrost->descs);
++   panfrost_pool_cleanup(&panfrost->shader_descs);
+    panfrost_pool_cleanup(&panfrost->shaders);
++   simple_mtx_destroy(&panfrost->shader_lock);
+    panfrost_afbc_context_destroy(panfrost);
+ 
+    util_dynarray_foreach(&panfrost->global_buffers, struct pipe_resource *, res) {
+@@ -1165,8 +1167,13 @@
+    gallium->stream_uploader = u_upload_create_default(gallium);
+    gallium->const_uploader = gallium->stream_uploader;
+ 
++   simple_mtx_init(&ctx->shader_lock, mtx_plain);
++
+    if (panfrost_pool_init(&ctx->descs, ctx, dev, 0, 4096, "Descriptors", true,
+                           false) ||
++
++       panfrost_pool_init(&ctx->shader_descs, NULL, dev, 0, 4096,
++                          "Shader descriptors", true, false) ||
+ 
+-       panfrost_pool_init(&ctx->shaders, ctx, dev, PAN_BO_EXECUTE, 4096,
++       panfrost_pool_init(&ctx->shaders, NULL, dev, PAN_BO_EXECUTE, 4096,
+                           "Shaders", true, false)) {
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -136,6 +136,12 @@
+    /* Unowned pools, so manage yourself. */
+    struct panfrost_pool descs, shaders;
+ 
++   /* A shader state may be created on any thread: shader_lock guards shaders
++    * and shader_descs. descs belongs to the thread of the context.
++    */
++   struct panfrost_pool shader_descs;
++   simple_mtx_t shader_lock;
++
+    /* Sync obj used to keep track of in-flight jobs. */
+    uint32_t syncobj;
+ 
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -701,6 +701,7 @@
+    caps->framebuffer_no_attachment = true;
+    caps->quads_follow_provoking_vertex_convention = true;
+    caps->shader_pack_half_float = true;
++   caps->shareable_shaders = true;
+    caps->has_const_bw = true;
+ 
+    /* Removed in v9 (Valhall) */
+--- a/src/gallium/drivers/panfrost/pan_shader.c
++++ b/src/gallium/drivers/panfrost/pan_shader.c
+@@ -262,16 +262,14 @@
+ }
+ 
+ static void
+-panfrost_shader_get(struct pipe_screen *pscreen,
+-                    struct panfrost_pool *shader_pool,
+-                    struct panfrost_pool *desc_pool,
++panfrost_shader_get(struct panfrost_context *ctx,
+                     struct panfrost_uncompiled_shader *uncompiled,
+                     struct util_debug_callback *dbg,
+                     struct panfrost_compiled_shader *state,
+                     unsigned req_local_mem)
+ {
+-   struct panfrost_screen *screen = pan_screen(pscreen);
+-   struct panfrost_device *dev = pan_device(pscreen);
++   struct panfrost_screen *screen = pan_screen(ctx->base.screen);
++   struct panfrost_device *dev = pan_device(ctx->base.screen);
+ 
+    struct panfrost_shader_binary res = {0};
+ 
+@@ -304,10 +302,12 @@
+    state->info = res.info;
+    state->sysvals = res.sysvals;
+ 
++   simple_mtx_lock(&ctx->shader_lock);
++
+    if (res.binary.size) {
+       state->bin = panfrost_pool_take_ref(
+-         shader_pool,
+-         pan_pool_upload_aligned(&shader_pool->base, res.binary.data,
++         &ctx->shaders,
++         pan_pool_upload_aligned(&ctx->shaders.base, res.binary.data,
+                                  res.binary.size, 128));
+    }
+ 
+@@ -319,8 +319,10 @@
+     * for fragment shaders. */
+    bool upload =
+       !(uncompiled->nir->info.stage == MESA_SHADER_FRAGMENT && dev->arch <= 7);
+-   screen->vtbl.prepare_shader(state, desc_pool, upload);
++   screen->vtbl.prepare_shader(state, &ctx->shader_descs, upload);
+ 
++   simple_mtx_unlock(&ctx->shader_lock);
++
+    panfrost_analyze_sysvals(state);
+ }
+ 
+@@ -414,7 +416,7 @@
+       .stream_output = uncompiled->stream_output,
+    };
+ 
+-   panfrost_shader_get(ctx->base.screen, &ctx->shaders, &ctx->descs, uncompiled,
++   panfrost_shader_get(ctx, uncompiled,
+                        &ctx->base.debug, prog, 0);
+ 
+    prog->earlyzs = pan_earlyzs_analyze(&prog->info, dev->arch);
+@@ -646,7 +648,7 @@
+       so->xfb = calloc(1, sizeof(struct panfrost_compiled_shader));
+       so->xfb->key.vs.is_xfb = true;
+ 
+-      panfrost_shader_get(ctx->base.screen, &ctx->shaders, &ctx->descs, so,
++      panfrost_shader_get(ctx, so,
+                           &ctx->base.debug, so->xfb, 0);
+ 
+       /* Since transform feedback is handled via the transform
+@@ -754,7 +756,7 @@
+ 
+    assert(cso->ir_type == PIPE_SHADER_IR_NIR && "TGSI kernels unsupported");
+ 
+-   panfrost_shader_get(pctx->screen, &ctx->shaders, &ctx->descs, so,
++   panfrost_shader_get(ctx, so,
+                        &ctx->base.debug, v, cso->static_shared_mem);
+ 
+    /* The NIR becomes invalid after this. For compute kernels, we never

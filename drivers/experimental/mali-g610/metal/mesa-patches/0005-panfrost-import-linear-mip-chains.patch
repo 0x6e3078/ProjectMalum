@@ -1,0 +1,61 @@
+Patch to Mesa 26.3.2 (MIT): panfrost_resource_from_handle() takes a linear image with mipmap levels.
+
+QuartzCore's variable blur draws into the levels of one texture and samples all of them. An import had
+one level, so such a texture was copied by the CPU for each pass that sampled it. The given offset and
+stride are those of level 0. The other levels follow it as Panfrost lays out its own linear images: rows
+on 64 bytes, each level right after the one before. Who imports has to know that its levels are there.
+
+Any other layout with mipmap levels is refused, on purpose. Before this patch such an import succeeded with
+level 0 only, and the texture still said that it has the others.
+
+--- a/src/panfrost/lib/pan_layout.c
++++ b/src/panfrost/lib/pan_layout.c
+@@ -84,14 +84,16 @@
+ 
+    const bool use_explicit_layout = layout_constraints.wsi_row_pitch_B != 0;
+ 
+-   /* Explicit stride only works with non-mipmap, single-sample 2D image
+-    * without CRC. Array images are allowed when an explicit array pitch
+-    * is provided.
++   /* Explicit stride only works with single-sample 2D image without CRC.
++    * Array images are allowed when an explicit array pitch is provided.
++    * In a linear mipmap, the stride and the offset are those of level 0, and
++    * the other levels follow it as in a native image.
+     */
+    if (use_explicit_layout &&
+        (props->extent_px.depth > 1 || props->nr_samples > 1 ||
+         props->dim != MALI_TEXTURE_DIMENSION_2D ||
+-        props->nr_slices > 1 || props->crc))
++        (props->nr_slices > 1 && props->modifier != DRM_FORMAT_MOD_LINEAR) ||
++        props->crc))
+       return false;
+ 
+    if (plane_idx >= util_format_get_num_planes(props->format))
+@@ -127,6 +129,7 @@
+          return false;
+ 
+       layout_constraints.offset_B += slayout->size_B;
++      layout_constraints.wsi_row_pitch_B = 0; /* the stride of level 0 only */
+ 
+       /* Add a CRC buffer at level 0 if necessary */
+       if (l == 0 && props->crc) {
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -358,7 +358,7 @@
+       },
+       .array_size = prsc->array_size,
+       .nr_samples = MAX2(prsc->nr_samples, 1),
+-      .nr_slices = 1,
++      .nr_slices = prsc->last_level + 1,
+    };
+ 
+    if (drm_is_mtk_tiled(mod) &&
+@@ -387,7 +387,7 @@
+    rsc->plane.base = rsc->bo->ptr.gpu;
+    rsc->modifier_constant = true;
+ 
+-   BITSET_SET(rsc->valid.data, 0);
++   BITSET_SET_RANGE(rsc->valid.data, 0, prsc->last_level);
+    panfrost_resource_set_damage_region(pscreen, &rsc->base, 0, NULL);
+ 
+    if (dev->ro) {

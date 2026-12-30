@@ -1,0 +1,48 @@
+Patch to Mesa 26.3.2 (MIT): a render batch requests the compute iterator only when it runs compute.
+
+pan_csf.c asked for the tiler, IDVS, fragment and compute resources at the start of every render
+batch, because transform feedback runs there as a compute job. On RK3588 a render batch then held
+the other three while it waited for compute, and a compute job of another process that had compute
+got no shader core: both stood still until a time limit ended one. Nothing else in a v10 render
+batch runs compute, so only a batch with transform feedback still requests all four.
+
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -492,13 +492,14 @@
+       .ls_sb_slot = 0,
+    };
+ 
+-   /* Setup the queue builder. Render batches need compute enabled for XFB. */
++   /* Setup the queue builder. The GPU has a single compute iterator, and a
++    * request holds what it was granted while it waits for the rest. So a render
++    * batch asks for compute only if it runs XFB: see csf_emit_batch_end(). */
+    batch->csf.cs.builder = malloc(sizeof(struct cs_builder));
+    batch->csf.cs.current_ep_sb = ~0u;
+    cs_builder_init(batch->csf.cs.builder, &conf, queue);
+    cs_req_res(batch->csf.cs.builder, batch->type == PANFROST_BATCH_RENDER ?
+-              CS_TILER_RES | CS_IDVS_RES | CS_FRAG_RES | CS_COMPUTE_RES :
+-              CS_COMPUTE_RES);
++              CS_TILER_RES | CS_IDVS_RES | CS_FRAG_RES : CS_COMPUTE_RES);
+ 
+    /* Set up entries */
+    csf_select_endpoint_sb(batch, PANFROST_SB_RENDER);
+@@ -611,6 +612,19 @@
+    trace_panfrost_end_cache_flush(&batch->trace, &_tcs);
+    trace_panfrost_end_batch(&batch->trace, &_tcs);
+ #endif
++
++   if (batch->type == PANFROST_BATCH_RENDER && cs_is_valid(b) &&
++       (b->req_resource_mask & CS_COMPUTE_RES)) {
++      /* XFB ran compute. Widen the request that opens the root chunk instead of
++       * adding one here: a second request would wait for compute in the middle
++       * of tiling, with the tiler already held. */
++      pan_cast_and_pack(b->root_chunk.buffer.cpu, CS_REQ_RESOURCE, I) {
++         I.compute = true;
++         I.tiler = true;
++         I.idvs = true;
++         I.fragment = true;
++      }
++   }
+ 
+    /* Finish the command stream */
+    if (cs_is_valid(batch->csf.cs.builder))
