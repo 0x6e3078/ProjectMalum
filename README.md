@@ -115,6 +115,8 @@ Not yet, anyway:
 - **Sleep** and the **camera**
 - **Hardware video decoding.** Video plays, but the processor does the work.
 - **App Store and Apple ID.** Untested, and sign-in probably won't work.
+- **Time Machine, Messages, FaceTime, Find My and Handoff.** We switched them off for now.
+  [What else is off, and how to turn it on](docs/STATUS.md#switched-off-on-purpose).
 - **Short pauses.** The desktop can stop for up to about two and a half seconds, mostly the first time something opens.
 
 Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
