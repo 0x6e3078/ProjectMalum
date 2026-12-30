@@ -292,7 +292,7 @@ patch's context lines do not change the result. Summary:
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `drivers/v3d71/metal/mesa/patches/*.patch`, `drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
-| `drivers/experimental/mali-g610/metal/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `drivers/experimental/mali-g610/metal/mesa-patches/*.patch` (Mesa, applied at build time), `drivers/experimental/mali-g610/metal/air.patch` | `MIT` |
 | `drivers/experimental/mali-g610/metal/drm/` without `malum_drm_chain.c` and `.h` | `BSD-2-Clause-Patent` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |

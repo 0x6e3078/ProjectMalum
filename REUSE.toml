@@ -152,3 +152,9 @@ path = "drivers/experimental/mali-g610/metal/mesa-patches/*.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["Mesa contributors", "2026 MordorMinion (ProjectMalum rk3588)", "2026 Project Malum contributors"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "drivers/experimental/mali-g610/metal/air.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 cam396", "2026 Project Malum contributors"]
+SPDX-License-Identifier = "MIT"

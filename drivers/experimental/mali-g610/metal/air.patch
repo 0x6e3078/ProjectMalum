@@ -1,0 +1,427 @@
+--- a/drivers/v3d71/air2v3d/runtime/air2nir.c
++++ b/drivers/v3d71/air2v3d/runtime/air2nir.c
+@@ -329,6 +329,12 @@ static bool def_is_64(nir_def *d, void *found) {
+ /* V3D has 32-bit registers and its compiler takes the low half of a 64-bit value without a word:
+  * split them all here. False if one is left. */
+ static bool lower_int64(nir_shader *s) {
++    /* V3D sets lower_int64_options = ~0, while Valhall leaves iadd64 native. Temporarily
++     * request full 64-bit lowering so this check behaves consistently on both backends. */
++    const nir_shader_compiler_options *const own = s->options;
++    nir_shader_compiler_options full_i64 = *own;
++    full_i64.lower_int64_options = (nir_lower_int64_options)~0u;
++    s->options = &full_i64;
+     NIR_PASS(_, s, nir_lower_vars_to_ssa);
+     NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL);
+     /* undefined: any value will do, and a constant folds */
+@@ -350,6 +356,7 @@ static bool lower_int64(nir_shader *s) {
+         NIR_PASS(progress, s, nir_opt_copy_prop);
+         NIR_PASS(progress, s, nir_opt_dce);
+     }
++    s->options = own;
+     bool left = false;
+     nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr(instr, block)
+         nir_foreach_def(instr, def_is_64, &left);
+@@ -989,6 +996,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
+                 const bool is_ssbo =
+                     (space == 1 && b->shader->info.stage == MESA_SHADER_COMPUTE) || vs_output;
+                 if (vs_output) c->info->vs_output_mask |= 1u << loc;
++                if (space == 2) c->info->constant_mask |= 1u << loc;
+                 struct aval *a = new_val(c, arg, is_ssbo ? AV_PTR_SSBO : AV_PTR_UBO);
+                 a->res = loc;
+                 a->offset = nir_imm_int(b, 0);
+@@ -2410,6 +2418,7 @@ static nir_def *sample_tex(struct ctx *c, LLVMValueRef call, const char *name, i
+     t->sampler_dim = di.glsl_dim;
+     t->is_array = di.is_array;
+     t->is_shadow = is_compare;
++    t->is_new_style_shadow = is_compare;
+     t->op = use_txl ? nir_texop_txl : (use_txb ? nir_texop_txb : nir_texop_tex);
+     if (!zero_mlc) {
+         nir_def *m = getd(c, min_lod_v);
+@@ -3483,6 +3492,7 @@ static bool emit_simd32_call(struct ctx *c, LLVMValueRef inst, const char *name,
+     if (dot) simd_type_flags(dot, &is_float, &is_signed);
+     LLVMValueRef lv = nargs ? LLVMGetOperand(inst, 0) : NULL;
+     nir_def *v = lv ? getd(c, lv) : NULL;
++    if (!lv) fail(c, "%s in a tile function", name);
+     if (c->failed || !v) return true;
+     const unsigned bits = v->bit_size, ncomp = v->num_components;
+     uint32_t off = 0;
+@@ -3644,15 +3654,41 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
+         if (!c->failed) set_def(c, inst, nir_vote_all(b, 1, x));
+         return true;
+     }
++    if (!strcmp(name, "air.quad_any") || !strcmp(name, "air.quad_all")) {
++        nir_def *x = getd(c, LLVMGetOperand(inst, 0));
++        if (!c->failed) {
++            const nir_op rop = !strcmp(name, "air.quad_all") ? nir_op_iand : nir_op_ior;
++            nir_def *r = nir_reduce(b, nir_b2i32(b, x), .reduction_op = rop, .cluster_size = 4);
++            set_def(c, inst, nir_ine_imm(b, r, 0));
++        }
++        return true;
++    }
+     if (starts(name, "air.simd_ballot.")) {
+         nir_def *x = getd(c, LLVMGetOperand(inst, 0));
+         if (!c->failed) {
+-            /* V3D subgroup width is 16; fits in 32-bit ballot (type_shape narrows i64 -> i32). */
++            /* V3D and Valhall subgroup width is 16; fits in 32-bit ballot. */
+             nir_def *bal = nir_ballot(b, 1, 32, x);
+             set_def(c, inst, nir_u2uN(b, bal, result_bits(LLVMTypeOf(inst))));
+         }
+         return true;
+     }
++    if (!strcmp(name, "air.simd_active_threads_mask") || starts(name, "air.simd_active_threads_mask.")) {
++        nir_def *bal = nir_ballot(b, 1, 32, nir_imm_true(b));
++        set_def(c, inst, nir_u2uN(b, bal, result_bits(LLVMTypeOf(inst))));
++        return true;
++    }
++    if (!strcmp(name, "air.quad_active_threads_mask") || starts(name, "air.quad_active_threads_mask.") ||
++        !strcmp(name, "air.quad_ballot") || starts(name, "air.quad_ballot.")) {
++        const bool is_mask = starts(name, "air.quad_active_threads_mask");
++        nir_def *pred = is_mask ? nir_imm_true(b) : getd(c, LLVMGetOperand(inst, 0));
++        if (!c->failed) {
++            nir_def *bal = nir_ballot(b, 1, 32, pred);
++            nir_def *qbase = nir_iand_imm(b, nir_load_subgroup_invocation(b), ~3u);
++            nir_def *qmask = nir_iand_imm(b, nir_ushr(b, bal, qbase), 0xf);
++            set_def(c, inst, nir_u2uN(b, qmask, result_bits(LLVMTypeOf(inst))));
++        }
++        return true;
++    }
+ 
+     /* Reductions and prefix scans: sum, product, min, max, and, or, xor */
+     const char *opname = name + 4; /* after "air." */
+@@ -3738,7 +3774,8 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
+         return true;
+     }
+     if ((starts(base, "broadcast.") || starts(base, "shuffle.") || starts(base, "shuffle_down.") ||
+-         starts(base, "shuffle_up.") || starts(base, "shuffle_xor.")) &&
++         starts(base, "shuffle_up.") || starts(base, "shuffle_xor.") ||
++         starts(base, "shuffle_rotate_down.") || starts(base, "shuffle_rotate_up.")) &&
+         nargs == 2) {
+         nir_def *val = getd(c, LLVMGetOperand(inst, 0));
+         nir_def *arg = getd(c, LLVMGetOperand(inst, 1));
+@@ -3747,6 +3784,14 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
+         simd_type_flags(strchr(base, '.'), &is_float, &is_signed);
+         nir_def *arg32 = nir_u2u32(b, arg);
+         if (!is_quad) {
++            if (starts(base, "shuffle_rotate_down.") || starts(base, "shuffle_rotate_up.")) {
++                nir_def *lane = nir_load_subgroup_invocation(b);
++                nir_def *mask = nir_iadd_imm(b, nir_load_subgroup_size(b), -1);
++                nir_def *idx = starts(base, "shuffle_rotate_down.") ? nir_iadd(b, lane, arg32)
++                                                                    : nir_isub(b, lane, arg32);
++                set_def(c, inst, emit_simd_shuffle(b, val, nir_iand(b, idx, mask), is_float));
++                return true;
++            }
+             // Let V3D perform relative indexing and scalarize vector shuffles.
+             nir_def *w = subgroup_widen(b, val, is_float, false);
+             nir_def *result;
+@@ -3767,9 +3812,9 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
+         nir_def *qidx = arg32;
+         if (starts(base, "shuffle_xor."))
+             qidx = nir_ixor(b, lane, arg32);
+-        else if (starts(base, "shuffle_down."))
++        else if (starts(base, "shuffle_down.") || starts(base, "shuffle_rotate_down."))
+             qidx = nir_iadd(b, lane, arg32);
+-        else if (starts(base, "shuffle_up."))
++        else if (starts(base, "shuffle_up.") || starts(base, "shuffle_rotate_up."))
+             qidx = nir_isub(b, lane, arg32);
+         nir_def *target = nir_ior(b, qbase, nir_iand_imm(b, qidx, 3u));
+         set_def(c, inst, emit_simd_shuffle(b, val, target, is_float));
+@@ -3826,6 +3871,31 @@ static nir_def *deriv(nir_builder *b, nir_def *v, bool y) {
+ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
+     if (!starts(name, "air.atomic.")) return false;
+     const char *p = name + 11;
++    if (!strcmp(p, "fence")) {
++        /* air.atomic.fence(mem_flags, memory_order, thread_scope): MSL §6.15 atomic_thread_fence.
++         * mem_flags: 0=none, 1=device, 2=threadgroup, 4=texture, 8=threadgroup_imageblock.
++         * thread_scope: 0=thread, 1=threadgroup, 2=device, 4=simdgroup. */
++        const int64_t flags = nargs >= 1 ? md_int(LLVMGetOperand(inst, 0), -1) : -1;
++        const int64_t scope = nargs >= 3 ? md_int(LLVMGetOperand(inst, 2), -1) : 2;
++        if (flags == 0 || scope == 0) return true;
++        nir_variable_mode modes = 0;
++        if (flags < 0) {
++            modes = nir_var_mem_ssbo | nir_var_mem_shared | nir_var_image;
++        } else {
++            if (flags & 1) modes |= nir_var_mem_ssbo;
++            if (flags & (2 | 8)) modes |= nir_var_mem_shared;
++            if (flags & 4) modes |= nir_var_image;
++        }
++        if (!modes) return true;
++        mesa_scope mscope = SCOPE_DEVICE;
++        if (scope == 1)
++            mscope = SCOPE_WORKGROUP;
++        else if (scope == 4)
++            mscope = SCOPE_SUBGROUP;
++        nir_barrier(&c->b, .execution_scope = SCOPE_NONE, .memory_scope = mscope,
++                    .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = modes);
++        return true;
++    }
+     bool is_local = false;
+     if (starts(p, "global.")) {
+         is_local = false;
+@@ -4038,10 +4108,10 @@ static nir_def *copy_sign(nir_builder *b, nir_def *mag, nir_def *sgn) {
+     return nir_ior(b, nir_iand_imm(b, mag, 0x7fffffff), nir_iand_imm(b, sgn, 0x80000000ll));
+ }
+ 
+-/* NIR takes shift counts of 32 bits whatever the size of the value; LLVM's have the value's type.
+- * With a 64-bit count, lowering a 64-bit shift compared the count's halves and shifted by count & 31. */
++/* NIR requires 32-bit shift counts for ishl/ishr/ushr regardless of value bit size;
++ * LLVM/AIR passes shift counts matching the value type (8, 16, 32, or 64 bits). */
+ static nir_def *shift_count(nir_builder *b, nir_def *n) {
+-    return n->bit_size == 64 ? nir_u2u32(b, n) : n; /* V3D's compiler widens 8 and 16 bits itself */
++    return n->bit_size == 32 ? n : nir_u2u32(b, n);
+ }
+ 
+ /* sinh, cosh, tanh from exp2. Near 0, where the difference of the two exponentials would cancel,
+@@ -4301,6 +4371,79 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+                     .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
+         return;
+     }
++    if (b->shader->info.stage == MESA_SHADER_COMPUTE &&
++        (starts(name, "air.get_local_size.") || starts(name, "air.get_group_id.") ||
++         starts(name, "air.get_local_id.") || starts(name, "air.get_global_id.") ||
++         starts(name, "air.get_num_groups.") || starts(name, "air.get_global_size."))) {
++        const unsigned rbits = result_bits(LLVMTypeOf(inst));
++        const int64_t dim = nargs >= 1 ? md_int(LLVMGetOperand(inst, 0), -1) : -1;
++        if (dim < 0) {
++            fail(c, "AIR intrinsic %s with non-constant dimension", name);
++            return;
++        }
++        const bool is_size = starts(name, "air.get_local_size.") || starts(name, "air.get_num_groups.") ||
++                             starts(name, "air.get_global_size.");
++        if (dim >= 3) {
++            set_def(c, inst, nir_imm_intN_t(b, is_size ? 1 : 0, rbits));
++            return;
++        }
++        nir_def *v = NULL;
++        if (starts(name, "air.get_local_size.")) {
++            v = load_dispatch_param(b, MF_AIR_GROUP_PARAM_OFF);
++        } else if (starts(name, "air.get_group_id.")) {
++            v = nir_load_workgroup_id(b);
++        } else if (starts(name, "air.get_num_groups.")) {
++            v = nir_load_num_workgroups(b);
++        } else if (starts(name, "air.get_global_size.")) {
++            v = load_dispatch_param(b, MF_AIR_GRID_PARAM_OFF);
++        } else if (starts(name, "air.get_local_id.")) {
++            if (c->simd32) {
++                nir_def *pos, *ti;
++                tile_thread(c, &pos, &ti);
++                v = pos;
++            } else {
++                v = nir_load_local_invocation_id(b);
++            }
++        } else {
++            if (c->simd32) {
++                nir_def *pos, *ti;
++                tile_thread(c, &pos, &ti);
++                v = nir_iadd(b, nir_imul(b, nir_load_workgroup_id(b), nir_load_workgroup_size(b)), pos);
++            } else {
++                v = nir_load_global_invocation_id(b, 32);
++            }
++        }
++        set_def(c, inst, nir_u2uN(b, nir_channel(b, v, (unsigned)dim), rbits));
++        return;
++    }
++    if (b->shader->info.stage == MESA_SHADER_COMPUTE &&
++        (starts(name, "air.get_thread_index_in_simdgroup.") ||
++         starts(name, "air.get_simdgroup_index_in_threadgroup.") ||
++         starts(name, "air.get_num_simdgroups."))) {
++        const unsigned rbits = result_bits(LLVMTypeOf(inst));
++        nir_def *v = NULL;
++        if (c->simd32) {
++            nir_def *li = nir_load_local_invocation_index(b);
++            if (starts(name, "air.get_thread_index_in_simdgroup.")) {
++                v = nir_iand_imm(b, li, 31);
++            } else if (starts(name, "air.get_simdgroup_index_in_threadgroup.")) {
++                v = nir_ushr_imm(b, li, 5);
++            } else {
++                nir_def *wg = nir_load_workgroup_size(b);
++                nir_def *nt = nir_imul(b, nir_imul(b, nir_channel(b, wg, 0), nir_channel(b, wg, 1)),
++                                       nir_channel(b, wg, 2));
++                v = nir_ushr_imm(b, nir_iadd_imm(b, nt, 31), 5);
++            }
++        } else if (starts(name, "air.get_thread_index_in_simdgroup.")) {
++            v = nir_load_subgroup_invocation(b);
++        } else if (starts(name, "air.get_simdgroup_index_in_threadgroup.")) {
++            v = nir_load_subgroup_id(b);
++        } else {
++            v = nir_load_num_subgroups(b);
++        }
++        set_def(c, inst, nir_u2uN(b, v, rbits));
++        return;
++    }
+     /* texture.fence(): the thread's own writes are visible to its later reads. They already are: the
+      * back end reads a texture that the function writes with memory loads, in program order. The need
+      * for it was found by Jeff Geerling (Windfall PR 25). */
+@@ -4385,6 +4528,13 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+         set_def(c, inst, d);
+         return;
+     }
++    if (starts(name, "air.unpack.unorm2x16.") || starts(name, "air.unpack.snorm2x16.")) {
++        nir_def *u = nir_u2u32(b, a[0]);
++        d = starts(name, "air.unpack.unorm2x16.") ? nir_unpack_unorm_2x16(b, u) : nir_unpack_snorm_2x16(b, u);
++        if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
++        set_def(c, inst, d);
++        return;
++    }
+     if (emit_simd_call(c, inst, name, nargs)) return;
+     if (starts(name, "air.fwidth."))
+         d = nir_fadd(b, nir_fabs(b, deriv(b, a[0], false)), nir_fabs(b, deriv(b, a[0], true)));
+@@ -4416,6 +4566,38 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+         d = nir_imin(b, nir_imax(b, a[0], a[1]), a[2]);
+     else if (starts(name, "air.clamp.u."))
+         d = nir_umin(b, nir_umax(b, a[0], a[1]), a[2]);
++    else if (starts(name, "air.max3.s."))
++        d = nir_imax(b, nir_imax(b, a[0], a[1]), a[2]);
++    else if (starts(name, "air.max3.u."))
++        d = nir_umax(b, nir_umax(b, a[0], a[1]), a[2]);
++    else if (starts(name, "air.min3.s."))
++        d = nir_imin(b, nir_imin(b, a[0], a[1]), a[2]);
++    else if (starts(name, "air.min3.u."))
++        d = nir_umin(b, nir_umin(b, a[0], a[1]), a[2]);
++    else if (starts(name, "air.median3.s.")) {
++        nir_def *lo = nir_imin(b, a[0], a[1]);
++        nir_def *hi = nir_imax(b, a[0], a[1]);
++        d = nir_imax(b, lo, nir_imin(b, hi, a[2]));
++    } else if (starts(name, "air.median3.u.")) {
++        nir_def *lo = nir_umin(b, a[0], a[1]);
++        nir_def *hi = nir_umax(b, a[0], a[1]);
++        d = nir_umax(b, lo, nir_umin(b, hi, a[2]));
++    } else if (starts(name, "air.abs_diff.u."))
++        d = nir_isub(b, nir_umax(b, a[0], a[1]), nir_umin(b, a[0], a[1]));
++    else if (starts(name, "air.abs_diff.s."))
++        d = nir_isub(b, nir_imax(b, a[0], a[1]), nir_imin(b, a[0], a[1]));
++    else if (starts(name, "air.hadd.u."))
++        d = nir_iadd(b, nir_iand(b, a[0], a[1]), nir_ushr_imm(b, nir_ixor(b, a[0], a[1]), 1));
++    else if (starts(name, "air.hadd.s."))
++        d = nir_iadd(b, nir_iand(b, a[0], a[1]), nir_ishr_imm(b, nir_ixor(b, a[0], a[1]), 1));
++    else if (starts(name, "air.rhadd.u."))
++        d = nir_isub(b, nir_ior(b, a[0], a[1]), nir_ushr_imm(b, nir_ixor(b, a[0], a[1]), 1));
++    else if (starts(name, "air.rhadd.s."))
++        d = nir_isub(b, nir_ior(b, a[0], a[1]), nir_ishr_imm(b, nir_ixor(b, a[0], a[1]), 1));
++    else if (starts(name, "air.pack.unorm2x16."))
++        d = nir_pack_unorm_2x16(b, a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0]);
++    else if (starts(name, "air.pack.snorm2x16."))
++        d = nir_pack_snorm_2x16(b, a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0]);
+     else if (starts(name, "air.pack.unorm4x8.")) {
+         d = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+         if (starts(name, "air.pack.unorm4x8.srgb.")) /* alpha is linear */
+@@ -4434,8 +4616,63 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+     else if (starts(name, "air.unpack.snorm4x8.")) {
+         d = nir_unpack_snorm_4x8(b, nir_u2u32(b, a[0]));
+         if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
+-    } else if (!strcmp(name, "air.extract_bits.u.i32")) {
+-        d = nir_ubitfield_extract(b, a[0], a[1], a[2]);
++    } else if ((starts(name, "air.extract_bits.u.") || starts(name, "air.extract_bits.s.")) &&
++               nargs == 3 && a[0]->bit_size <= 32) {
++        /* Metal extract_bits(x, offset, bits): clamp bits to width-offset; offset>=width or bits==0 -> 0. */
++        const unsigned w = a[0]->bit_size;
++        const bool is_signed = starts(name, "air.extract_bits.s.");
++        nir_def *x32 = nir_u2u32(b, a[0]);
++        nir_def *off = nir_u2u32(b, a[1]);
++        nir_def *cnt = nir_u2u32(b, a[2]);
++        nir_def *in_range = nir_iand(b, nir_ult_imm(b, off, w), nir_ine_imm(b, cnt, 0));
++        nir_def *clamped = nir_umin(b, cnt, nir_isub(b, nir_imm_int(b, (int)w), off));
++        nir_def *lsh = nir_isub(b, nir_imm_int(b, 32), nir_iadd(b, off, clamped));
++        nir_def *rsh = nir_isub(b, nir_imm_int(b, 32), clamped);
++        nir_def *shifted = nir_ishl(b, x32, lsh);
++        nir_def *ext = is_signed ? nir_ishr(b, shifted, rsh) : nir_ushr(b, shifted, rsh);
++        d = nir_u2uN(b, nir_bcsel(b, in_range, ext, nir_imm_int(b, 0)), w);
++    } else if ((starts(name, "air.insert_bits.u.") || starts(name, "air.insert_bits.s.")) &&
++               nargs == 4 && a[0]->bit_size <= 32) {
++        /* Metal insert_bits(base, insert, offset, bits): clamp bits to width-offset; out-of-range -> base. */
++        const unsigned w = a[0]->bit_size;
++        nir_def *base32 = nir_u2u32(b, a[0]);
++        nir_def *ins32 = nir_u2u32(b, a[1]);
++        nir_def *off = nir_u2u32(b, a[2]);
++        nir_def *cnt = nir_u2u32(b, a[3]);
++        nir_def *in_range = nir_iand(b, nir_ult_imm(b, off, w), nir_ine_imm(b, cnt, 0));
++        nir_def *clamped = nir_umin(b, cnt, nir_isub(b, nir_imm_int(b, (int)w), off));
++        nir_def *mask = nir_bcsel(b, nir_uge_imm(b, clamped, 32), nir_imm_int(b, -1),
++                                  nir_iadd_imm(b, nir_ishl(b, nir_imm_int(b, 1), clamped), -1));
++        nir_def *smask = nir_ishl(b, mask, off);
++        nir_def *merged = nir_ior(b, nir_iand(b, base32, nir_inot(b, smask)),
++                                  nir_iand(b, nir_ishl(b, ins32, off), smask));
++        d = nir_u2uN(b, nir_bcsel(b, in_range, merged, base32), w);
++    } else if (starts(name, "llvm.bswap.")) {
++        nir_def *x = a[0];
++        if (x->bit_size == 16) {
++            d = nir_ior(b, nir_ishl_imm(b, x, 8), nir_ushr_imm(b, x, 8));
++        } else if (x->bit_size == 32) {
++            nir_def *b0 = nir_ishl_imm(b, nir_iand_imm(b, x, 0x000000ff), 24);
++            nir_def *b1 = nir_ishl_imm(b, nir_iand_imm(b, x, 0x0000ff00), 8);
++            nir_def *b2 = nir_iand_imm(b, nir_ushr_imm(b, x, 8), 0x0000ff00);
++            nir_def *b3 = nir_ushr_imm(b, x, 24);
++            d = nir_ior(b, nir_ior(b, b0, b1), nir_ior(b, b2, b3));
++        } else if (x->bit_size == 64) {
++            nir_def *lo = nir_unpack_64_2x32_split_x(b, x);
++            nir_def *hi = nir_unpack_64_2x32_split_y(b, x);
++            nir_def *slo = nir_ior(b, nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, lo, 0xff), 24),
++                                              nir_ishl_imm(b, nir_iand_imm(b, lo, 0xff00), 8)),
++                                   nir_ior(b, nir_iand_imm(b, nir_ushr_imm(b, lo, 8), 0xff00),
++                                           nir_ushr_imm(b, lo, 24)));
++            nir_def *shi = nir_ior(b, nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, hi, 0xff), 24),
++                                              nir_ishl_imm(b, nir_iand_imm(b, hi, 0xff00), 8)),
++                                   nir_ior(b, nir_iand_imm(b, nir_ushr_imm(b, hi, 8), 0xff00),
++                                           nir_ushr_imm(b, hi, 24)));
++            d = nir_pack_64_2x32_split(b, shi, slo);
++        } else {
++            fail(c, "llvm.bswap unsupported bit size %u", x->bit_size);
++            return;
++        }
+     } else if (starts(name, "air.reverse_bits.")) {
+         if (a[0]->bit_size == 32) {
+             d = nir_bitfield_reverse(b, a[0]);
+@@ -4448,9 +4685,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+             return;
+         }
+     } else if (starts(name, "air.rotate.")) {
+-        /* Metal rotate(v, i): bitwise rotate left by (i mod bit_size) */
++        /* Metal rotate(v, i): bitwise rotate left by (i mod bit_size); NIR shifts require 32-bit counts. */
+         const unsigned bits = a[0]->bit_size;
+-        nir_def *sh = nir_iand_imm(b, a[1], (int64_t)(bits - 1));
++        nir_def *cnt = shift_count(b, a[1]);
++        nir_def *sh = nir_iand_imm(b, cnt, (int64_t)(bits - 1));
+         nir_def *rsh = nir_iand_imm(b, nir_ineg(b, sh), (int64_t)(bits - 1));
+         d = nir_ior(b, nir_ishl(b, a[0], sh), nir_ushr(b, a[0], rsh));
+     } else if (starts(name, "air.ctz."))
+@@ -4623,7 +4861,18 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
+         d = nir_fmax(b, nir_fmax(b, a[0], a[1]), a[2]);
+     else if (starts(name, "air.fmin3."))
+         d = nir_fmin(b, nir_fmin(b, a[0], a[1]), a[2]);
+-    else if (starts(name, "llvm.umax."))
++    else if (starts(name, "air.fmedian3.")) {
++        /* MSL §6.2 Table 6.3 median3(x, y, z): nir_fmin/nir_fmax are IEEE-754 minNum/maxNum,
++         * so 1 NaN yields one of the two non-NaN inputs, 2 NaNs yield the single non-NaN input,
++         * and 3 NaNs yield NaN (matches Apple M3 Pro precise::median3). Preserve Inf/NaN so
++         * nir_opt_algebraic does not treat +-inf or NaN inputs as poison under default fp_math_ctrl. */
++        const uint32_t ctrl = b->fp_math_ctrl;
++        b->fp_math_ctrl |= nir_fp_preserve_inf | nir_fp_preserve_nan;
++        nir_def *lo = nir_fmin(b, a[0], a[1]);
++        nir_def *hi = nir_fmax(b, a[0], a[1]);
++        d = nir_fmax(b, lo, nir_fmin(b, hi, a[2]));
++        b->fp_math_ctrl = ctrl;
++    } else if (starts(name, "llvm.umax."))
+         d = nir_umax(b, a[0], a[1]);
+     else if (starts(name, "llvm.umin."))
+         d = nir_umin(b, a[0], a[1]);
+--- a/drivers/v3d71/air2v3d/runtime/air2nir.h
++++ b/drivers/v3d71/air2v3d/runtime/air2nir.h
+@@ -117,6 +117,7 @@ struct mf_air_info {
+     uint8_t vertex_input_components[16];
+     uint32_t buffer_mask; /* constant buffers, by [[buffer(n)]] */
+     uint32_t buffer_size[31];
++    uint32_t constant_mask; /* those in the constant address space: the function can't write them */
+     uint32_t texture_mask;
+     uint32_t sampler_mask;
+     uint32_t render_target_mask;
+--- a/drivers/v3d71/air2v3d/runtime/mfcs.h
++++ b/drivers/v3d71/air2v3d/runtime/mfcs.h
+@@ -190,6 +190,9 @@ uint32_t mfcs_pipeline_imageblock_pixel_bytes(const struct mfcs_pipeline *p);
+ uint32_t mfcs_pipeline_tile_rt_mask(const struct mfcs_pipeline *p);
+ #define MFCS_TILE_RT_SLOT(n) (15u - (n)) /* = air2nir.h MF_AIR_TILE_RT_SLOT */
+ uint32_t mfcs_pipeline_tex_write_mask(const struct mfcs_pipeline *p);
++/* The kernel reads at most this many bytes of buffer(slot), from the binding's offset on, and writes none.
++ * 0: it doesn't use the buffer. UINT64_MAX: it may read all of it, or write it. */
++uint64_t mfcs_pipeline_buffer_reads(const struct mfcs_pipeline *p, unsigned slot);
+ /* Texture slots (bit t = texture(t)) this pipeline must read at full precision: a sampled
+  * format whose TMU result is not exact - RGB10A2 and the 16-bit float formats come back as fp16
+  * values, filtered in fp16 - is read and filtered in the shader in fp32 instead (the path

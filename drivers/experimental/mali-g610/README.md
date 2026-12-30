@@ -18,11 +18,6 @@ An Orange Pi 5 has run it with Mesa on top. What to know about it:
 - When a stream fails, everything queued behind it is lost too. The program replaces its Panthor group and then
   calls `malum_drm_clear_loss()`.
 
-Its host test needs Mesa's headers, which the Metal builds unpack under `build/graphics/`:
-
-```sh
-python3 -m unittest tests.test_rk3588_mali
-```
 
 `metal/build_mesa_panfrost.sh` builds Mesa 26.3.2's Gallium driver for this GPU as static libraries, on an Apple
 silicon Mac. It needs what [the Pi's plug-in](../../v3d71/metal/README.md#building-the-plug-in) needs, and the same
@@ -34,6 +29,22 @@ MALUM_LLVM_BIN="$(brew --prefix llvm)/bin" drivers/experimental/mali-g610/metal/
 
 Everything goes to `build/graphics/out-mali/`, about 850 MB. `metal/mesa-patches/` has what is changed in Mesa; each
 patch says why at its top.
+
+Metal shaders come as AIR. The Pi's `air2nir.c` makes NIR of them, and `metal/mali_air_nir.c` turns what is meant for
+V3D into what Panfrost takes. `metal/air.patch` has the changes that `air2nir.c` needs for this GPU. It's applied to a
+copy, so the Pi's shaders stay as they are. There is no Metal plug-in for this GPU yet: only the tests build these files.
+
+What is known to be wrong or missing:
+
+- `[[position]]` in fragment functions lacks the half pixel, so it names a pixel's corner.
+- `[[base_vertex]]` isn't the first vertex in draws without an index buffer.
+- The second color of dual-source blending is taken for a render target of its own.
+
+The host tests run the libdrm layer against a model of the kernel, and check the NIR. They skip what isn't built:
+
+```sh
+LLVM_CONFIG="$(brew --prefix llvm)/bin/llvm-config" python3 -m unittest tests.test_rk3588_mali
+```
 
 ## Where it comes from
 
@@ -59,6 +70,8 @@ for the shader cores doesn't count against a job's time limit. Both are gone.
 | `g610_device.hpp`, `g610_interrupts.cpp`, `g610_boot.cpp`, `g610_queue.hpp`, `g610_selftest.hpp`, `g610_bind.hpp`, `g610_client.hpp`, `g610_vm.{hpp,cpp}`, `rk3588_mali_heap.cpp`, `rk3588_mali_sync.{hpp,cpp}`, `g610_firmware.py` | Project Malum kernel/IOKit integration (MIT) |
 | `metal/drm/` without `malum_drm_chain.*` | `darwin-drm/drm_darwin.c` and `xf86drm.h` of [Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal/tree/ed4d549635fe993e3a24c85a63727399521c3ef6) (`ed4d549`) and `malum-metal/drm-mali/` of [MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e) (`bfaf2db`), BSD-2-Clause-Patent: [`bsd-2-clause-patent.txt`](metal/drm/bsd-2-clause-patent.txt) |
 | `metal/mesa-patches/` | Mesa 26.3.2 (MIT). 0001 to 0003 adapt patches of [MordorMinion/ProjectMalum](https://github.com/MordorMinion/ProjectMalum/tree/bfaf2dbff9d551a08de1004c9204b92cadab9e2e/malum-metal/drm-mali/mesa-patches) (MIT), named in each |
+| `metal/air.patch`, `metal/imageblock_flush.h` | Changes to, and functions from, `drivers/v3d71/air2v3d/runtime/` (Project Malum, MIT) |
+| `metal/mali_*.{h,c}` | Project Malum (MIT) |
 | `metal/mesa_clc_llvm.py` | Options and extensions from Mesa 26.3.2 `src/compiler/clc/clc_helpers.cpp` (MIT) |
 | `metal/drm/malum_drm_chain.{h,c}` | Instructions from Mesa 26.3.2 `v10.xml` (MIT); the rest is Project Malum (MIT) |
 | `../rk3588/rk3588_gpu_power.hpp` | Rockchip RK3588 TRM Part 1 V1.0 (page numbers in code). Written by Codex, memory repair step by Gemini, without Linux's clock or power code |

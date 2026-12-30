@@ -4,3 +4,4 @@ boards/raspberry-pi-5/installer/COMMIT export-subst
 drivers/v3d71/metal/drm-xnu/mesa-patches/*.patch -whitespace
 drivers/v3d71/metal/mesa/patches/*.patch -whitespace
 drivers/experimental/mali-g610/metal/mesa-patches/*.patch -whitespace
+drivers/experimental/mali-g610/metal/air.patch -whitespace
