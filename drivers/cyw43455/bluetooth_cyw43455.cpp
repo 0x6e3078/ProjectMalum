@@ -8,6 +8,7 @@
 #include "bt_h4.hpp"
 #include "bt_hci.hpp"
 #include "bt_uart.hpp"
+#include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
 #include "radio_boot_data.hpp"
@@ -1726,6 +1727,7 @@ bool register_bluetooth() noexcept {
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
  * Returns 0 only for:
  *  - corebrightnessd (HDR brightness control),
+ *  - WindowServer with malum_hdr on: in a VM it keeps only the HDR modes, so macOS can't turn HDR off,
  *  - /usr/sbin/bluetoothd while a controller is present (H4BC UART transport).
  * Safari and WebKit processes receive the truthful /defaults vmm-present value: hiding the VM
  * from browsers corrupts ordinary 2D page rendering, and WebGL/WebGPU are not claimed (true
@@ -1739,6 +1741,7 @@ extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void 
     malum::mem_zero(pname, sizeof(pname));
     kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
     const bool hide = malum::bt::str_eq(pname, "corebrightnessd") ||
+                      (malum::display::hdr_wanted() && malum::bt::str_eq(pname, "WindowServer")) ||
                       (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd"));
     if (!hide) {
         uint32_t def_val = 0u;

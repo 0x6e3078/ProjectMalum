@@ -221,9 +221,9 @@ RetiredScans retire_small_scans_locked(DisplayState &d, size_t frame_bytes) noex
 /* The displays that surfaces were swapped to. Never held while something waits. */
 IOLock *g_swaps_lock = nullptr;
 bool g_two_direct = false; /* malum_dual_direct: draw directly with two displays too */
-/* malum_hdr=1. Where a resolution lists SDR and HDR10, macOS takes HDR10 by itself, and none of its settings
- * turn it off again (issue #69). The picture goes out with 8 bits per color, although CTA-861-G (table 14, note 5)
- * allows the colors of BT.2020 only with 10 or 12. */
+/* malum_hdr=1. Where a resolution lists SDR and HDR10, macOS takes HDR10 by itself. Its switch goes back to SDR only
+ * where WindowServer sees no VM (malum_hv_vmm_present_hook). The picture goes out with 8 bits per color, although
+ * CTA-861-G (table 14, note 5) allows the colors of BT.2020 only with 10 or 12. */
 bool g_hdr = false;
 bool g_hdr_ten_bits = false; /* malum_hdr=3: with 10. Right rate on an M28U, colors washed out */
 SurfaceDisplays g_surface_displays{};
@@ -2693,6 +2693,10 @@ bool boot_hdmi_scanout(uint32_t port, BootHdmiScanout &out) noexcept {
         klog("[malum:hdmi-probe] HVS C0 ch%u first plane: addr=0x%llx %ux%u pitch=%u ctl0=0x%08x\n", channel,
              static_cast<unsigned long long>(plane.address), plane.width, plane.height, plane.pitch, ctl0);
     }
+}
+
+bool hdr_wanted() noexcept {
+    return g_hdr;
 }
 
 bool register_display() noexcept {

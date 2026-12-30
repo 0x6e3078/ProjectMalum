@@ -38,6 +38,7 @@ bool owns_dual_presentation(void *task, uintptr_t owner) noexcept;
 void release_dual_presentation(uintptr_t owner) noexcept;
 
 bool register_display() noexcept;
+bool hdr_wanted() noexcept; /* malum_hdr, whether or not a display shows it. Set before macOS's processes start */
 /* Consistent copy of the scanout framebuffer; returns its generation, which changes whenever an
  * HDMI hot-plug moves the framebuffer or changes its size (the V3D client then maps it again). */
 uint32_t fb_snapshot(FramebufferDesc &out, uint32_t display = 0u) noexcept;

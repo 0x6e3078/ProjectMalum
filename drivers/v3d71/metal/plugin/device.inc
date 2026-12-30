@@ -106,6 +106,35 @@ static void rv_hdr_videos_on_gpu(void) {
     setValue(which, gpu);
     setOption(forced, 1);
 }
+/* With malum_hdr, WindowServer is told that this is no VM (malum_hv_vmm_present_hook). It then draws an SDR desktop in
+ * Apple's 10-bit formats (550, 552), which nothing here handles, and gives a video a display layer of its own, which
+ * the display driver refuses. With these settings it does both as in a VM. Without malum_hdr they stay off: virtual
+ * displays (AirPlay, Sidecar) would get RGBA16Float too. */
+static void rv_composite_as_in_vm(void) {
+    int vm = 1;
+    size_t size = sizeof vm;
+    if (sysctlbyname("kern.hv_vmm_present", &vm, &size, NULL, 0) || vm) return;
+    static const struct {
+        unsigned number;
+        const char *name;
+    } settings[] = {{22, "CA_DISABLE_DETACHED"}, {127, "CA_FORCE_FP16_FRAMEBUFFER"}};
+    const char *(*option)(unsigned) =
+        (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugOptionEnvVariableName");
+    void (*setOption)(unsigned, unsigned) =
+        (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugOption");
+    if (!option || !setOption) return;
+    for (size_t i = 0; i < sizeof settings / sizeof *settings; i++) {
+        const char *name = option(settings[i].number);
+        if (name && !strcmp(name, settings[i].name)) {
+            setOption(settings[i].number, 1);
+            continue;
+        }
+        char message[96];
+        snprintf(message, sizeof message, "QuartzCore's setting %u isn't %s", settings[i].number,
+                 settings[i].name);
+        malum_public_log(message);
+    }
+}
 
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port { return [self initWithAcceleratorPort:port options:0]; }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts {
@@ -120,6 +149,7 @@ static void rv_hdr_videos_on_gpu(void) {
         if (addon) return addon;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
+        rv_composite_as_in_vm();
         /* one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */

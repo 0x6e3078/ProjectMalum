@@ -166,6 +166,10 @@ namespace bt {{
 inline bool g_vmm_hide_for_bluetoothd = true;
 inline bool str_eq(const char *a, const char *b) noexcept {{ return std::strcmp(a, b) == 0; }}
 }} // namespace bt
+namespace display {{
+inline bool g_hdr = false;
+inline bool hdr_wanted() noexcept {{ return g_hdr; }}
+}} // namespace display
 }} // namespace malum
 
 static void kpi_proc_selfname(char *buf, int size) {{
@@ -206,6 +210,13 @@ int main() {{
     assert(query_as("com.apple.WebKit.Networking") == 1);
     assert(query_as("WindowServer") == 1);
     assert(query_as("sysctl") == 1);
+
+    // With malum_hdr on, WindowServer gets 0 too: in a VM it drops every SDR mode. The browsers still get 1.
+    malum::display::g_hdr = true;
+    assert(query_as("WindowServer") == 0);
+    assert(query_as("Safari") == 1);
+    assert(query_as("com.apple.WebKit.GPU") == 1);
+    malum::display::g_hdr = false;
 
     // When bluetooth controller is absent (g_vmm_hide_for_bluetoothd == false), bluetoothd gets 1;
     // corebrightnessd still gets 0.
