@@ -1121,7 +1121,8 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
         } else if (!strcmp(kind, "air.base_instance")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_instance(b), ty);
         } else if (!strcmp(kind, "air.base_vertex")) {
-            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_vertex(b), ty);
+            /* Metal's is the first vertex in a draw without indices. NIR's base_vertex is OpenGL's, 0 there. */
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_first_vertex(b), ty);
         } else if (!c->simd32 && !strcmp(kind, "air.thread_position_in_grid")) {
             /* (a tile function's thread positions and indices: tile_thread, below - these generic
           * branches used to come first and shadowed it, so tile functions ran row-major threads

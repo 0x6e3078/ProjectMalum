@@ -21,10 +21,12 @@ _Static_assert(RP_PARAM_BYTES <= RP_MIP_TABLE, "render mip table overlaps the pa
 #define RP_PARAM_BASE_VERTEX PARAM_GRID       /* render stages have no grid: int baseVertex of the draw */
 #define RP_PARAM_STENCIL_BIT (PARAM_GRID + 4) /* the stencil bit this draw writes (rp_lower_stencil) */
 
-/* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block */
+/* V3D has no base-vertex system value: read the draw's baseVertex from the parameter block. Under both names: air2nir
+ * gives [[base_vertex]] as first_vertex. */
 static bool rp_lower_base_vertex(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     (void)data;
-    if (in->intrinsic != nir_intrinsic_load_base_vertex) return false;
+    if (in->intrinsic != nir_intrinsic_load_base_vertex && in->intrinsic != nir_intrinsic_load_first_vertex)
+        return false;
     b->cursor = nir_before_instr(&in->instr);
     nir_def_replace(&in->def, param(b, RP_PARAM_BASE_VERTEX, 1));
     return true;

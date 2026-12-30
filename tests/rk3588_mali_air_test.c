@@ -116,6 +116,10 @@ int main(int argc, char **argv) {
     struct nir_shader *ids_nir =
         mf_air_to_nir(NULL, vs_ids_air, vs_ids_sz, "vs_ids", NULL, &vary, &info, err, sizeof(err));
     CHECK(ids_nir != NULL && mixed_sizes(ids_nir) == 0u);
+    /* [[base_vertex]] is the first vertex in draws without indices too, where NIR's base_vertex is 0. */
+    nir_shader_gather_info(ids_nir, nir_shader_get_entrypoint(ids_nir));
+    CHECK(BITSET_TEST(ids_nir->info.system_values_read, SYSTEM_VALUE_FIRST_VERTEX));
+    CHECK(!BITSET_TEST(ids_nir->info.system_values_read, SYSTEM_VALUE_BASE_VERTEX));
     ralloc_free(ids_nir);
 
     /* Every mip level that a kernel writes has its own image: 0 and 1 by name, any of 15 at run time. */

@@ -877,6 +877,7 @@ static void set_draw_ids(nir_shader *s, const struct draw_ids *d) {
             value = d->instance;
             break;
         case nir_intrinsic_load_base_vertex:
+        case nir_intrinsic_load_first_vertex:
             value = d->base_vertex;
             break;
         case nir_intrinsic_load_base_instance:
