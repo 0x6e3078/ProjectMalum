@@ -7,6 +7,7 @@ boot = "u-boot"
 sources = [
     "kext_runtime.cpp",
     "osmetaclass_lock.cpp",
+    "rk3588_dwmmc.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",
     "rk3588_entry.cpp",
@@ -14,5 +15,6 @@ sources = [
 ]
 
 fast = [
+    "rk3588_dwmmc.cpp",
     "rk3588_usb2_ohci.cpp",
 ]

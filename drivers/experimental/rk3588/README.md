@@ -21,6 +21,7 @@ the Orange Pi 5 Plus.
 | `rk3588_gpu.cpp`, `rk3588_gpu_power.hpp` | Optional Orange Pi 5 Mali-G610 power, clocks, reset, ID and IRQ probe (off unless `malum_mali=1`) |
 | `rk3588_display.cpp`, `rk3588_hdmi_*`, `hdptx_rk3588.hpp` | TX0, DDC and VP0 on the Orange Pi 5. [Board test](../../../boards/experimental/orange-pi-5/README.md#hdmi) |
 | `rk3588_usb2*.?pp` | USB 2.0: companion OHCI (`0xfc840000`/`0xfc8c0000`) + native `IOHIDDevice` bridge for keyboards, mice, and 1-level hubs |
+| `rk3588_dwmmc*.?pp` | Storage: Synopsys DesignWare `dw_mmc` microSD (`0xfe2c0000`) `IOBlockStorageDevice` using FIFO PIO |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -69,6 +70,7 @@ The load sequence assumes the current single CPU. Run `python3 -m unittest tests
 | The HDMI PHY, `hdptx_rk3588.hpp` | The TRM. Written by Gemini without other sources: [docs/clean-room/rk3588-hdptx.md](../../../docs/clean-room/rk3588-hdptx.md) |
 | IOMobileFramebuffer, frame notices and the pointer | 0x6e3078's ROCK 5B display code from pull request #57, Malum's Raspberry Pi 5 display code, and measurements on 26B131. The timing is CTA-861's VIC 16 |
 | USB 2.0 EHCI/OHCI bases, CRU clocks/resets, `USB2PHY2/3_GRF`, `PMU1CRU`, and `GPIO4_B0` VBUS | Rockchip's RK3588 TRM (Part 1 pp. 144, 187, 188, 200, 354, 946, 1186, 1264), Linux's `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT), and OpenHCI 1.0a / EHCI 1.0 / USB 2.0 / USB HID 1.11 specifications |
+| DesignWare `dw_mmc` microSD registers, FIFO PIO, and SD 2.0/3.0 commands (`0xfe2c0000`) | Rockchip's RK3588 TRM (Part 1 PMU p. 1264, Part 2 SDMMC), Synopsys DesignWare Mobile Storage Host Databook, SD v3.01 spec, and `rk3588-base.dtsi` ("GPL-2.0+ or MIT", used under MIT); see [docs/clean-room/rk3588-dwmmc.md](../../../docs/clean-room/rk3588-dwmmc.md) |
 
 No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's, HDMI's, `rk3588_ram.c` and the GPU driver for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,

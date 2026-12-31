@@ -1,6 +1,6 @@
 # Radxa ROCK 5B
 
-Experimental: macOS's kernel starts, prints to the serial console and brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs. What this board shares with others
+Experimental: macOS's kernel starts, prints to the serial console, brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs, and registers the RK3588 `dw_mmc` microSD slot (`0xfe2c0000`) as a read-only `IOBlockStorageDevice` (pass `malum_sdhci_rw=1` in boot-args to opt into writes). What this board shares with others
 that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -32,4 +32,4 @@ load mmc 1:1 0x28000000 rock-5b.img
 booti 0x28000000 - ${fdtcontroladdr}
 ```
 
-The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[RK3588-USB2]` OHCI0/OHCI1 bring-up and `IOHIDDevice` publication for attached USB 2.0 HID peripherals.
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[RK3588-DWMMC]` microSD initialization, `[RK3588-USB2]` OHCI0/OHCI1 bring-up, and `IOHIDDevice` publication for attached USB 2.0 HID peripherals.
