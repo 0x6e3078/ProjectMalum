@@ -188,6 +188,22 @@ class TestTools(unittest.TestCase):
             install_linux.check_host()
 
     @unittest.skipIf(os.name == "nt", "POSIX shell fake clang")
+    def test_the_probe_uses_the_flags_of_the_build(self) -> None:
+        commands = []
+
+        def run(command, **_):
+            commands.append(command)
+            if "-o" in command:
+                Path(command[-1]).write_bytes(b"")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(subprocess, "run", run):
+            self.assertIsNone(install_linux.probe_clang())
+            source = install_linux.malum_paths.find("fcma_fp.S")
+            install_linux.clang_tools.compile_objects(Path(tmp), [source], install_linux.inject_el1_shim.SHIM_CFLAGS)
+        probe, build = (command[:command.index("-o")] for command in commands)
+        self.assertEqual(probe, build)
+
     def test_doctor_fails_when_clang_probe_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_bin = Path(tmp) / "bin"

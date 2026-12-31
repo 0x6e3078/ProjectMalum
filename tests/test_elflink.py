@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -134,6 +135,24 @@ class AgainstLld(unittest.TestCase):
         b = self.compile("b.S", ".globl f\nf: ret\n", "-c")
         with self.assertRaisesRegex(elflink.LinkError, "f is defined twice"):
             elflink.link([(str(o), o.read_bytes()) for o in (a, b)], "SECTIONS { .text : { *(.text*) } }")
+
+
+class OldClang(unittest.TestCase):
+    """Clang 14 is what Debian 12 has, and the newest from Apple for macOS 12. Newer ones take both of these."""
+
+    def test_assembly_may_use_vectors(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(clang_tools.subprocess, "run") as run:
+            run.side_effect = lambda command, **_: (commands.append(command), Path(command[-1]).write_bytes(b""))
+            clang_tools.compile_objects(Path(tmp), [Path("a.c"), Path("b.S")], ["-O2", "-mgeneral-regs-only"])
+        self.assertIn("-mgeneral-regs-only", commands[0])
+        self.assertNotIn("-mgeneral-regs-only", commands[1])
+        self.assertIn("-O2", commands[1])
+
+    def test_no_type_builtins_it_lacks(self):
+        for folder in ("core", "drivers", "boards"):
+            for path in (ROOT / folder).rglob("*.[ch]pp"):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"\b__(remove_\w+|decay|add_\w+)(_t)?\(", path)
 
 
 if __name__ == "__main__":

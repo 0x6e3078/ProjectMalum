@@ -22,12 +22,18 @@ def enabled() -> bool:
     return choice == "clang"
 
 
+def flags_for(src: Path, flags: list[str] | tuple[str, ...]) -> list[str]:
+    """The flags one source is built with. -mgeneral-regs-only is for code made from C: clang 14 (Debian 12, and the
+    newest on macOS 12) also refuses vector instructions in assembly with it, whatever the file's .arch says."""
+    return [flag for flag in flags if src.suffix != ".S" or flag != "-mgeneral-regs-only"]
+
+
 def compile_objects(work: Path, sources: list[Path], flags: list[str]) -> list[tuple[str, bytes]]:
     """Compile or assemble each source into work and return the objects for elflink.link()."""
     objects = []
     for src in sources:
         obj = work / f"{src.name}.o"
-        subprocess.run(["clang", TARGET, *flags, "-c", str(src), "-o", str(obj)], check=True)
+        subprocess.run(["clang", TARGET, *flags_for(src, flags), "-c", str(src), "-o", str(obj)], check=True)
         objects.append((str(obj), obj.read_bytes()))
     return objects
 

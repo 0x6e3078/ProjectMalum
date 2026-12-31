@@ -63,7 +63,7 @@ def install_hint(missing: list) -> str:
 def probe_clang(compiler: str = "clang") -> str | None:
     """Assemble core/kernel/fcma_fp.S with the shim flags; return a plain error message on failure, or None."""
     src = malum_paths.find("fcma_fp.S")
-    flags = [flag for flag in inject_el1_shim.SHIM_CFLAGS if flag != "-mgeneral-regs-only"]
+    flags = clang_tools.flags_for(src, inject_el1_shim.SHIM_CFLAGS)
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "fcma_fp.S.o"
         try:
@@ -83,8 +83,7 @@ def probe_clang(compiler: str = "clang") -> str | None:
                   f"exit {made.returncode}")
     who = f"{compiler} ({ver})" if ver else compiler
     return (f"{who} cannot assemble {src.name} for {clang_tools.TARGET} ({detail}). "
-            "A newer clang is needed (see docs/INSTALL.md: Debian 13 / Raspberry Pi OS based on Debian 13, "
-            "Ubuntu 24.04+, Fedora 43+, or Arch; Debian 12's default clang is older)")
+            "Another clang is needed: 14, the one in Debian 12, is the oldest known to work (see docs/INSTALL.md)")
 
 
 def check_host() -> None:

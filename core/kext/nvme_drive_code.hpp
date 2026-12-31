@@ -1812,8 +1812,7 @@ IOReturn start_rw(NvmeDriver &d, int i, IOMemoryDescriptor *md, uint64_t md_offs
             CacheOp seg_pre_op = pre_op;
             bool pre_ivac = false;
             if (!is_write) {
-                [&](auto &drv, auto &op_var) noexcept {
-                    using OpT = __remove_reference_t(decltype(op_var));
+                [&]<typename OpT>(auto &drv, OpT &op_var) noexcept {
                     if constexpr (requires {
                                       drv.can_pre_ivac(pa, seg_used);
                                       OpT::Invalidate;
@@ -2191,8 +2190,7 @@ IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, ui
                 if (win_pa[k] != 0ULL) {
                     CacheOp post_op = CacheOp::CleanInvalidate;
                     bool use_ivac = false;
-                    [&](auto &drv, auto &op_var) noexcept {
-                        using OpT = __remove_reference_t(decltype(op_var));
+                    [&]<typename OpT>(auto &drv, OpT &op_var) noexcept {
                         if constexpr (requires {
                                           drv.can_post_ivac(win_pa[k], bytes);
                                           OpT::Invalidate;
