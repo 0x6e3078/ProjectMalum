@@ -20,6 +20,7 @@ the Orange Pi 5 Plus.
 | `rtc_*.?pp`, `i2c_rk3588.hpp` | Orange Pi 5 only. Read the HYM8563 on I2C6 at boot and save calendar corrections |
 | `rk3588_gpu.cpp`, `rk3588_gpu_power.hpp` | Optional Orange Pi 5 Mali-G610 power, clocks, reset, ID and IRQ probe (off unless `malum_mali=1`) |
 | `rk3588_display.cpp`, `rk3588_hdmi_*`, `hdptx_rk3588.hpp` | TX0, DDC and VP0 on the Orange Pi 5. [Board test](../../../boards/experimental/orange-pi-5/README.md#hdmi) |
+| `rk3588_usb2*.?pp` | USB 2.0: companion OHCI (`0xfc840000`/`0xfc8c0000`) + native `IOHIDDevice` bridge for keyboards, mice, and 1-level hubs |
 | `rk3588_power_proto.hpp` | Tells whether a part of the chip has power, before a driver touches it |
 
 **Interrupts.** The chip has a GICv3 (a GIC-600), and Apple's own driver for one is in the kernel, so there is no driver for it here. Two things are
@@ -67,6 +68,7 @@ The load sequence assumes the current single CPU. Run `python3 -m unittest tests
 | HDMI TX0 and VOP2 | The TRM, Parts 1 and 2, with page numbers in the code. DDC, packets, VP0's dividers and the pre-scan delay are adapted from Rockchip's edk2-rk3588 sources under [BSD-2-Clause-Patent](../../../THIRD_PARTY_NOTICES.md#rk3588-display). Codex wrote it from these. The first version gave no picture on the board. A new Claude session fixed that with only these sources and the board's measurements, see [its task](../../../docs/clean-room/rk3588-hdmi-task.md). A comparison by script with Linux v6.14 and with an earlier version, which had its registers from Linux and is not here, found nothing copied |
 | The HDMI PHY, `hdptx_rk3588.hpp` | The TRM. Written by Gemini without other sources: [docs/clean-room/rk3588-hdptx.md](../../../docs/clean-room/rk3588-hdptx.md) |
 | IOMobileFramebuffer, frame notices and the pointer | 0x6e3078's ROCK 5B display code from pull request #57, Malum's Raspberry Pi 5 display code, and measurements on 26B131. The timing is CTA-861's VIC 16 |
+| USB 2.0 EHCI/OHCI bases, CRU clocks/resets, `USB2PHY2/3_GRF`, `PMU1CRU`, and `GPIO4_B0` VBUS | Rockchip's RK3588 TRM (Part 1 pp. 144, 187, 188, 200, 354, 946, 1186, 1264), Linux's `rk3588-rock-5b.dts` ("GPL-2.0+ or MIT", used under MIT), and OpenHCI 1.0a / EHCI 1.0 / USB 2.0 / USB HID 1.11 specifications |
 
 No code, table or order of steps is from a GPL driver. Gemini, Claude and Codex are AI models. Claude wrote the files other than Ethernet's, the clock's, HDMI's, `rk3588_ram.c` and the GPU driver for the board's owner. It has read GPL drivers for
 other parts of this chip, but for none of the parts that these files cover. One of those is Linux's `pcie-dw-rockchip.c`, read for the interrupts of another driver; nothing from it is in `nvme_rk3588.cpp`,

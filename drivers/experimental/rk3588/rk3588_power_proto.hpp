@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
-/* RK3588 PMU power-domain reachability checks for PHP, GMAC and PCIe. */
+/* RK3588 PMU power-domain reachability checks for PHP, GMAC, PCIe, and USB. */
 
 #include <stdint.h>
 
@@ -14,7 +14,9 @@ inline constexpr uint32_t kPmuRepairStatus = 0x8290u; /* PMU_BISR_STS4: 1 = powe
 inline constexpr uint32_t kRepairPhp = 1u << 20;
 inline constexpr uint32_t kRepairGmac = 1u << 21;
 inline constexpr uint32_t kRepairPcie = 1u << 22;
+inline constexpr uint32_t kRepairUsb = 1u << 25; /* PMU_BISR_STS4 p.1264: PD_USB */
 inline constexpr uint32_t kIdlePhp = 1u << 21;
+inline constexpr uint32_t kIdleUsb = 1u << 20; /* PMU_BIU_IDLE_STS0 p.1186: BIU_USB */
 
 struct Domain {
     uint32_t repair_mask;
@@ -27,6 +29,8 @@ inline constexpr Domain kPhp{kRepairPhp, kIdlePhp};
 inline constexpr Domain kGmac{kRepairPhp | kRepairGmac, kIdlePhp};
 /* The same for PD_PCIE, which has the controllers with four and two lanes (Table 7-1 p.1096, Table 7-2 p.1268). */
 inline constexpr Domain kPcie{kRepairPhp | kRepairPcie, kIdlePhp};
+/* PD_USB (USB 2.0 EHCI/OHCI and USB 3.0 controllers) sits behind BIU_USB (pp.1186, 1264). */
+inline constexpr Domain kUsb{kRepairUsb, kIdleUsb};
 
 constexpr bool reachable(Domain domain, uint32_t repair_status, uint32_t idle_status) noexcept {
     return (repair_status & domain.repair_mask) == domain.repair_mask &&

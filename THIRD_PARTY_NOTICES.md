@@ -120,9 +120,10 @@ and both projects' MIT notices.
 
 ## RK3588 device addresses
 
-The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp` and
-`drivers/experimental/rk3588/boot/rk3588_boot_data.py` (and the UART's in `rk3588_uart.h`) are those of Linux's
-`rk3588-base.dtsi` and `rk3588-extra.dtsi`, Copyright (c) 2021 Rockchip Electronics Co., Ltd., which are
+The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp`,
+`drivers/experimental/rk3588/boot/rk3588_boot_data.py`, and `drivers/experimental/rk3588/rk3588_usb2_ohci_proto.hpp`
+(and the UART's in `rk3588_uart.h`) are those of Linux's `rk3588-base.dtsi`, `rk3588-extra.dtsi`, and
+`rk3588-rock-5b.dts`, Copyright (c) 2021-2022 Rockchip Electronics Co., Ltd. / Collabora Ltd., which are
 "GPL-2.0+ OR MIT" and used here under the [MIT license](drivers/experimental/rk3588/rockchip.txt).
 
 ## Experimental Mali-G610 driver (Panthor)

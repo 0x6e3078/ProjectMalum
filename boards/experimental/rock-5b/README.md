@@ -1,6 +1,6 @@
 # Radxa ROCK 5B
 
-Experimental: macOS's kernel starts, prints to the serial console and waits for a disk. There are no drivers yet. What this board shares with others
+Experimental: macOS's kernel starts, prints to the serial console and brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs. What this board shares with others
 that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -32,12 +32,4 @@ load mmc 1:1 0x28000000 rock-5b.img
 booti 0x28000000 - ${fdtcontroladdr}
 ```
 
-The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log. After about a minute, in which the kernel looks for a clock chip, these lines are there:
-
-```
-[MALUM-RK3588] interrupt controller: GICv3
-[MALUM-RK3588] Radxa ROCK 5B: no drivers yet
-Waiting on <dict ID="0"><key>IOProviderClass</key><string ID="1">IOMedia</string>...
-```
-
-The board has to be switched off after that.
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[RK3588-USB2]` OHCI0/OHCI1 bring-up and `IOHIDDevice` publication for attached USB 2.0 HID peripherals.
