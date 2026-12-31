@@ -10,7 +10,7 @@
  *   - malum::nvme::chip: kControllerClass, kDriveClass, kProduct, kInfo (names in IOKit's registry), kHmbBootArg,
  *     busy(), called for every request, for a light on the board; kMaxDramPhys, where the RAM ends at most; and
  *     kReadOnly: true when nothing on the drive may change. Then macOS sees a write-protected drive, and only the
- *     commands of nvme_read_only.hpp get to it
+ *     commands of nvme_read_only.hpp get to it, unless may_write() says yes to the drive's serial number
  *   - malum::nvme::DriveConfig, made from the driver's `rc`: read() and write() for the drive's configuration space
  * and after it the three functions that are declared here and are the chip's: find_drive(), stop_controller_dma() and
  * setup_interrupt(). */
@@ -253,6 +253,7 @@ struct NvmeDriver {
 };
 
 NvmeDriver *g_nvme = nullptr;
+bool g_may_write = false; /* only looked at with chip::kReadOnly; what chip::may_write() said */
 DeviceInterrupt g_irq{}; /* the drive's completion interrupt; until enable_interrupt() every wait polls */
 CustomMetaClass g_prov_meta{};
 CustomMetaClass g_blk_meta{};
@@ -479,7 +480,7 @@ void before_panic() noexcept {
 bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_us,
                      uint32_t *dw0_out = nullptr) noexcept {
     if constexpr (chip::kReadOnly) {
-        if (!read_only::may_run(q.qid == 0u, cmd.opc, cmd.cdw10)) return false;
+        if (!g_may_write && !read_only::may_run(q.qid == 0u, cmd.opc, cmd.cdw10)) return false;
     }
     auto *sq = q.sq_dma.as<volatile NvmeSqe>();
     auto *cq = q.cq_dma.as<volatile NvmeCqe>();
@@ -1281,7 +1282,7 @@ inline uint64_t slot_page_dma(const NvmeDriver &d, int i) noexcept {
 
 bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) noexcept {
     if constexpr (chip::kReadOnly) {
-        if (!read_only::may_run(false, cmd.opc, cmd.cdw10)) return false;
+        if (!g_may_write && !read_only::may_run(false, cmd.opc, cmd.cdw10)) return false;
     }
     platform::ScopedIoLock guard(d.lock);
     /* The drive can have gone offline since the caller got its slot, with needs_reset still set. Another reset
@@ -1525,6 +1526,9 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     smart::snapshot(d.controller_id, d.scratch_dma.as<const volatile uint8_t>());
     const auto *ctrl = d.controller_id;
     trim_ascii(d.info.serial, ctrl + 4u, 20u);
+    if constexpr (chip::kReadOnly) {
+        g_may_write = chip::may_write(d.info.serial);
+    }
     trim_ascii(d.info.model, ctrl + 24u, 40u);
     trim_ascii(d.info.firmware, ctrl + 64u, 8u);
     const uint8_t mdts = ctrl[77u];
@@ -1536,7 +1540,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     d.info.hmmaxd = read_le16(ctrl + 336u);
     const uint16_t oncs = read_le16(ctrl + 520u);
     const uint8_t vwc = ctrl[525u];
-    d.info.supports_trim = !chip::kReadOnly && (oncs & (1u << 2)) != 0u;
+    d.info.supports_trim = (!chip::kReadOnly || g_may_write) && (oncs & (1u << 2)) != 0u;
     d.info.supports_vwc = (vwc & 1u) != 0u;
 
     NvmeSqe id_ns{};
@@ -2005,7 +2009,7 @@ IOReturn blk_reportRemovability(void *, bool *rm) noexcept {
     return kIOReturnSuccess;
 }
 IOReturn blk_reportWriteProtection(void *, bool *wp) noexcept {
-    if (wp) *wp = chip::kReadOnly;
+    if (wp) *wp = chip::kReadOnly && !g_may_write;
     return kIOReturnSuccess;
 }
 IOReturn blk_getWriteCache(void *, bool *en) noexcept {
@@ -2033,7 +2037,7 @@ IOReturn blk_getWriteCache(void *, bool *en) noexcept {
 }
 IOReturn blk_setWriteCache(void *, bool enable) noexcept {
     if constexpr (chip::kReadOnly) {
-        return kIOReturnNotWritable;
+        if (!g_may_write) return kIOReturnNotWritable;
     }
     if (!g_nvme || !driver_online(*g_nvme)) return kIOReturnNotReady;
     if (!g_nvme->info.supports_vwc) return kIOReturnUnsupported;
@@ -2374,7 +2378,7 @@ inline bool has_segments_cached(NvmeDriver &d, const IOMemoryDescriptor *md) noe
 bool issue_io_rw_fast(NvmeDriver &d, int i, bool is_write, uint64_t prp1_dma, uint64_t block,
                       uint32_t nblocks_minus_1, bool fua) noexcept {
     if constexpr (chip::kReadOnly) {
-        if (is_write) return false;
+        if (is_write && !g_may_write) return false;
     }
     platform::ScopedIoLock guard(d.lock);
     if (!driver_online(d) ||
@@ -2472,7 +2476,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     NvmeDriver &d = *g_nvme;
     const bool is_write = kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut;
     if constexpr (chip::kReadOnly) {
-        if (is_write) return kIOReturnNotWritable;
+        if (is_write && !g_may_write) return kIOReturnNotWritable;
     }
     const bool fua = attributes && ((attributes->options & kIOStorageOptionForceUnitAccess) != 0u);
     if (d.info.max_transfer_bytes < d.info.sector_bytes) return kIOReturnIOError;

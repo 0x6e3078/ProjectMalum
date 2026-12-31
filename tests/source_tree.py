@@ -54,7 +54,12 @@ def nvme_driver() -> str:
     busy = re.search(r"void busy\(\) noexcept \{\s*(.*);\s*\}", chip)[1]
     assert names["kReadOnly"] == "false"  # so the compiler leaves these out
     core, guards = re.subn(r"    if constexpr \(chip::kReadOnly\) \{\n(?: {8}.*\n)+    \}\n", "", core)
-    assert guards == 5
+    assert guards == 6
+    for left, right in (("(!chip::kReadOnly || g_may_write)", "!chip::kReadOnly"), ("chip::kReadOnly && !g_may_write", "chip::kReadOnly")):
+        assert core.count(left) == 1, left
+        core = core.replace(left, right)
+    core, declared = re.subn(r"bool g_may_write = false;.*\n", "", core)
+    assert declared == 1 and "g_may_write" not in core
     core = re.sub(r'MALUM_NVME_LOG\s*"', f'"{log}', re.sub(r"chip::(k\w+)", lambda m: names[m[1]], core))
     core = core.replace("chip::busy()", busy).replace("phys_to_dma(", "phys_to_bcm2712_dma(")
     for declared in ("DeviceDone stop_controller_dma(", "const char *setup_interrupt(", "static bool find_drive("):

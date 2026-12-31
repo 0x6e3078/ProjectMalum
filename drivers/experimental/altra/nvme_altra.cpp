@@ -22,6 +22,9 @@ inline constexpr const char *kInfo = "Altra PCIe NVMe, read-only";
 inline constexpr const char *kHmbBootArg = "malum_nvme_hmb_mb";
 inline constexpr uint64_t kMaxDramPhys = platform::kPhysicalEnd;
 inline constexpr bool kReadOnly = true;
+inline bool may_write(const char *) noexcept {
+    return false;
+}
 inline void busy() noexcept {}
 } // namespace chip
 

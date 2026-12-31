@@ -27,6 +27,16 @@ MASK = (1 << 64) - 1
 STOP = ('        quarantine_exposed_driver(drv, "IOService provider init failed");\n', "")
 # QEMU's GICv2m takes messages at this address for interrupts from 80 on; the Pi's MIP1 has another.
 MESSAGE = [("messageAddress = 0xff'ffff'f000", "messageAddress = 0x0802'0040"), ("nvmeVector = 8,", "nvmeVector = 80,")]
+# A chip that is read-only but for one drive. The Pi isn't, so it only is in this test.
+ONE_DRIVE = ("""inline constexpr bool kReadOnly = false;
+inline bool may_write(const char *) noexcept {
+    return true;
+}
+""", """inline constexpr bool kReadOnly = true;
+inline bool may_write(const char *serial) noexcept {
+    return serial[0] == 't' && serial[1] == 'e' && serial[2] == 's' && serial[3] == 't' && serial[4] == 0;
+}
+""")
 FLAGS = """--target=aarch64-none-elf -std=c++20 -O2 -ffreestanding -nostdinc++ -nostdlib -ffixed-x18 -mcpu=cortex-a76
 -mgeneral-regs-only -mstrict-align -fno-pic -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics
 -fno-use-cxa-atexit -fno-builtin -Wall -Wextra -Werror""".split()
@@ -79,7 +89,7 @@ class TestNvmeQemu(unittest.TestCase):
         return path
 
     def boot(self, scenario, disk, *, program=None, rounds=60, seed=1, pollers=0, irq=0, start=0, nvme="", drive="",
-             blockdev=None, timeout=600):
+             serial="test", blockdev=None, timeout=600):
         words = [scenario, rounds, seed, pollers, irq, start]
         done = subprocess.run(
             ["qemu-system-aarch64", "-M", "virt,gic-version=2,virtualization=on,highmem-ecam=off", "-cpu",
@@ -87,7 +97,7 @@ class TestNvmeQemu(unittest.TestCase):
              "-machine", "memory-backend=ram", "-accel", "tcg,thread=multi", "-display", "none", "-monitor", "none",
              "-serial", "stdio", "-semihosting", "-nodefaults", "-no-reboot", "-kernel", program or self.program,
              "-drive", blockdev or f"file={disk},format=raw,if=none,id=disk,discard=unmap{drive}",
-             "-device", f"nvme,serial=test,drive=disk,addr=1,mdts=5{nvme}",
+             "-device", f"nvme,serial={serial},drive=disk,addr=1,mdts=5{nvme}",
              *(x for i, w in enumerate(words)
                for x in ("-device", f"loader,addr={0x4f000000 + 4 * i:#x},data={w},data-len=4"))],
             capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -142,6 +152,18 @@ class TestNvmeQemu(unittest.TestCase):
                 n, disk = self.mixed(seed=seed, rounds=400 if FULL else 60, pollers=(0, 0, 4, 63, 1, 0)[seed])
                 self.assertEqual(n["msix"], 0)
                 self.passes(AGAIN, disk)
+
+    def test_only_the_named_drive_is_written_to(self):
+        program = self.build("one_drive", ONE_DRIVE)
+        _, disk = self.mixed(program=program, seed=6)
+        self.passes(AGAIN, disk, program=program)
+        for serial in ("tes", "test1", "other"):
+            with self.subTest(serial=serial):
+                disk = self.disk()
+                done, _ = self.boot(MIXED, disk, program=program, seed=6, rounds=5, serial=serial)
+                self.assertRegex(done.stdout, "Online!.* TRIM=0 ")
+                self.assertIn("FAILED", done.stdout)  # the test's own writes were refused
+                self.assertEqual(disk.stat().st_blocks, 0, "something was written")
 
     def test_interrupts(self):
         n, _ = self.mixed(irq=1, seed=11, rounds=400 if FULL else 60)

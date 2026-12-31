@@ -45,9 +45,15 @@ class ReadOnlyDrive(unittest.TestCase):
             self.assertIn("return false;", body[check:queue], start)
             self.assertEqual(body.count("ring_sq_doorbell(d, q);"), 1, start)
 
+    def test_only_the_serial_number_allows_writing(self) -> None:
+        self.assertIn("bool g_may_write = false;", self.source)
+        self.assertEqual(re.findall(r"g_may_write = (?!false)(.*);", self.source), ["chip::may_write(d.info.serial)"])
+        for uses in re.findall(r"if \((.*g_may_write.*)\) return", self.source):
+            self.assertIn("!g_may_write", uses)
+
     def test_macos_hears_of_it(self) -> None:
-        self.assertIn("*wp = chip::kReadOnly;", self.body("IOReturn blk_reportWriteProtection("))
-        self.assertIn("supports_trim = !chip::kReadOnly &&", self.source)
+        self.assertIn("*wp = chip::kReadOnly && !g_may_write;", self.body("IOReturn blk_reportWriteProtection("))
+        self.assertIn("supports_trim = (!chip::kReadOnly || g_may_write) &&", self.source)
         for start in ("IOReturn blk_setWriteCache(", "IOReturn blk_doAsyncReadWrite("):
             self.assertIn("return kIOReturnNotWritable;", self.body(start), start)
 

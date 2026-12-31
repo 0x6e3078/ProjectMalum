@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The commands an NVMe drive may get while nothing on it is to change (chip::kReadOnly in nvme_drive_code.hpp): what is on this
- * list, and nothing else. Without I/O, so that tests/nvme_read_only_driver.cpp can run it.
+/* The commands an NVMe drive may get while nothing on it is to change (chip::kReadOnly in nvme_drive_code.hpp, without a yes
+ * from chip::may_write()): what is on this list, and nothing else. Without I/O, so that tests/nvme_read_only_driver.cpp can run it.
  * The opcodes are those that the driver itself uses, and bit 31 of Set Features is "Save" in the NVMe specification. */
 
 #include <stdint.h>

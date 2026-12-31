@@ -30,6 +30,9 @@ inline constexpr const char *kInfo = "BCM2712 PCIe1 NVMe";
 inline constexpr const char *kHmbBootArg = "pi5_nvme_hmb_mb";
 inline constexpr uint64_t kMaxDramPhys = 0x400000000ULL; /* 16 GiB: above every Pi 5's RAM */
 inline constexpr bool kReadOnly = false;
+inline bool may_write(const char *) noexcept {
+    return true;
+}
 inline void busy() noexcept {
     led::activity();
 }
