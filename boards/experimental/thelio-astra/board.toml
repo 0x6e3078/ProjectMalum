@@ -1,0 +1,15 @@
+# The parts of Malum that make the System76 Thelio Astra's kernel. docs/BOARDS.md explains the fields.
+name = "System76 Thelio Astra"
+owner = "geerlingguy"
+drivers = ["experimental/altra"]
+boot = "uefi"
+
+sources = [
+    "boot_device_altra.cpp",
+    "nvme_altra.cpp",
+    "nvme_smart_uc.cpp",
+    "osmetaclass_lock.cpp",
+    "kext_runtime.cpp",
+    "altra_entry.cpp",
+    "thelio_astra_entry.cpp",
+]

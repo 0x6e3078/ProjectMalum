@@ -118,6 +118,7 @@ People keep putting it on boards we don't even own.
 | Raspberry Pi 5 | Desktop, apps, GPU | This repo |
 | Compute Module 5 | Desktop | SirBryan |
 | Orange Pi 5 Plus | The kernel starts and mounts macOS from NVMe | [its page](boards/experimental/orange-pi-5-plus/README.md) |
+| System76 Thelio Astra (Ampere Altra) | A shell on the serial console, from NVMe | [its page](boards/experimental/thelio-astra/README.md) |
 | Radxa ROCK 5B | A shell, with a USB keyboard and mouse | 0x6e3078 |
 | Orange Pi 5 | The kernel starts, with Ethernet | [its page](boards/experimental/orange-pi-5/README.md) |
 | Raspberry Pi 3, with 1 GB | A root shell | msfbeast |

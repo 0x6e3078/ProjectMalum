@@ -1,0 +1,316 @@
+# SPDX-License-Identifier: MIT
+"""drivers/experimental/altra/ and boards/experimental/thelio-astra/: the machine's description, the payload, and the UEFI loader and EL2
+stub in QEMU with altra_el1_check.c in the kernel's place. The test of the whole device tree needs Apple's file and skips without it."""
+from __future__ import annotations
+
+import dataclasses
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CHIP = ROOT / "drivers/experimental/altra"
+BOARD = ROOT / "boards/experimental/thelio-astra"
+sys.path.insert(0, str(CHIP / "boot"))
+import altra_boot_data as data  # noqa: E402
+import altra_kernel  # noqa: E402
+import altra_machine as machine  # noqa: E402
+import altra_pack as pack  # noqa: E402
+from appledt import DeviceTree  # noqa: E402
+
+GCC, QEMU = shutil.which("aarch64-linux-gnu-gcc"), shutil.which("qemu-system-aarch64")
+UEFI = next((p for p in map(Path, ("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/edk2/aarch64/QEMU_EFI.fd")) if p.is_file()), None)
+DRIVE = data.Nvme(ecam=0x3FFF_F000_0000, smmu=0x3FFF_E000_0000, root_port="0000:00:01.0", drive="0000:01:00.0", root_port_id=0xE101_1DEF)
+# The Thelio Astra with 128 cores, as altra_machine.py describes it
+ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
+                     boot_frame=36, frames=tuple(range(128)), timer_hz=25_000_000, ram=0x801_0000_0000, ram_bytes=508 << 30, nvme=DRIVE)
+VIRT = data.Machine(uart=0x0900_0000, gicd=0x0800_0000, gicr=0x080A_0000, gicr_bytes=0xF6_0000, boot_mpidr=0, boot_frame=0,
+                    frames=(0, 1, 2, 3), timer_hz=62_500_000, ram=0x6000_0000, ram_bytes=1 << 30)
+
+
+def table(size: int, *fields: tuple[int, str, tuple[int, ...]]) -> bytes:
+    out = bytearray(size)
+    for at, form, values in fields:
+        struct.pack_into("<" + form, out, at, *values)
+    return bytes(out)
+
+
+class Description(unittest.TestCase):
+    def test_file(self) -> None:
+        for one in (ASTRA, VIRT):
+            self.assertEqual(data.Machine.from_json(one.to_json()), one)
+        for wrong in ("", "[]", "{}", ASTRA.to_json().replace('"uart"', '"wart"'), ASTRA.to_json().replace('"ecam"', '"x"')):
+            with self.subTest(wrong[:20]), self.assertRaisesRegex(data.LayoutError, "altra_machine.py"):
+                data.Machine.from_json(wrong)
+
+    def test_what_a_machine_cannot_have(self) -> None:
+        for change, why in (({"frames": ()}, "damaged"), ({"frames": (0, 1)}, "damaged"), ({"frames": (36, 36)}, "damaged"),
+                            ({"frames": (36, 128)}, "first 128"), ({"gicr_bytes": 36 * 0x2_0000}, "first 128"),
+                            ({"ram": 0x801_0010_0000}, "32 MiB"), ({"uart": 0x900_0000}, "one window")):
+            with self.subTest(change), self.assertRaisesRegex(data.LayoutError, why):
+                dataclasses.replace(ASTRA, **change)
+
+    def test_cpus(self) -> None:
+        self.assertEqual(ASTRA.cpus(1), (36,))
+        self.assertEqual(ASTRA.cpus(32), tuple(range(36, 68)))
+        gaps = dataclasses.replace(ASTRA, frames=(2, 3, 36, 40))
+        self.assertEqual(gaps.cpus(4), (36, 40, 2, 3))
+        for one, count in ((ASTRA, 0), (ASTRA, 33), (gaps, 5)):
+            with self.assertRaisesRegex(data.LayoutError, "possible"):
+                one.cpus(count)
+
+    def test_acpi(self) -> None:
+        def cpu(mpidr: int, flags: int) -> bytes:
+            return table(80, (0, "BB", (0x0B, 80)), (12, "I", (flags,)), (68, "Q", (mpidr,)))
+
+        gicd = table(24, (0, "BB", (0x0C, 24)), (8, "Q", (0x1000,)))
+        gicr = table(16, (0, "BB", (0x0E, 16)), (4, "QI", (0x2000, 0x4_0000)))
+        self.assertEqual(machine.interrupt_controller(bytes(44) + cpu(0x100, 1) + cpu(0x200, 0) + gicd + gicr), (0x1000, 0x2000, 0x4_0000, {0x100}))
+        with self.assertRaisesRegex(machine.MachineError, "one processor"):  # two sockets
+            machine.interrupt_controller(bytes(44) + cpu(0x100, 1) + gicd + gicr + gicr)
+        self.assertEqual(machine.config_spaces(bytes(44) + struct.pack("<QHBB4x", 0x5000, 3, 0, 255)), {3: 0x5000})
+        self.assertEqual(machine.uart(table(80, (44, "Q", (0x9000,)))), 0x9000)
+        with self.assertRaisesRegex(machine.MachineError, "not in memory"):
+            machine.uart(table(80, (40, "B", (1,))))
+        smmu = table(68, (0, "BH", (4, 68)), (16, "Q", (0x7000,)))
+        root = table(56, (0, "BH", (2, 56)), (8, "II", (1, 36)), (28, "I", (5,)), (36 + 12, "I", (48,)))
+        self.assertEqual(machine.smmus(table(48, (36, "II", (2, 48))) + smmu + root), {5: 0x7000})
+
+    def test_kernel_log(self) -> None:
+        line = "GICv3: CPU{}: found redistributor {:x} region 0:0x{:016x}\n".format
+        log = line(0, 0x12_0000, 36 * 0x2_0000) + line(1, 0x100, 0) + "arch_timer: cp15 timer(s) running at 25.00MHz (phys).\n"
+        self.assertEqual(machine.redistributors(log, 0, 0x100_0000, {0x12_0000, 0x100}), ({0x12_0000: 36, 0x100: 0}, 0x12_0000))
+        for cpus, bytes_, why in (({0x12_0000}, 0x100_0000, "all CPUs"), ({0x12_0000, 0x100}, 0x2_0000, "not in the MADT")):
+            with self.assertRaisesRegex(machine.MachineError, why):
+                machine.redistributors(log, 0, bytes_, cpus)
+        self.assertEqual(machine.timer_hz(log.replace("timer(s)", "timers")), 25_000_000)
+        self.assertEqual(machine.timer_hz(log.replace("timer(s)", "timer")), 25_000_000)
+        with self.assertRaisesRegex(machine.MachineError, "how fast"):
+            machine.timer_hz("")
+
+    def test_ram(self) -> None:
+        text = "88300000-8fffffff : System RAM\n  89000000-89ffffff : System RAM\n80100000000-87fffffffff : System RAM\n"
+        self.assertEqual(machine.largest_ram(text), (0x801_0000_0000, 508 << 30))
+        with self.assertRaisesRegex(machine.MachineError, "root"):
+            machine.largest_ram("00000000-00000000 : System RAM\n")
+
+    def test_drive(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            devices, port = Path(folder) / "devices", Path(folder) / "pci0000:00" / DRIVE.root_port
+            drive = port / DRIVE.drive
+            drive.mkdir(parents=True)
+            devices.mkdir()
+            for at, values in ((port, {"vendor": "0x1def", "device": "0xe101", "class": "0x060400"}), (drive, {"class": "0x010802"})):
+                (devices / at.name).symlink_to(at)
+                for name, value in values.items():
+                    (at / name).write_text(value + "\n")
+            spaces, through = {0: DRIVE.ecam}, {0: DRIVE.smmu}
+            self.assertEqual(machine.nvme_drive(DRIVE.drive, spaces, through, devices), DRIVE)
+            for bdf, known, why in ((DRIVE.root_port, spaces, "not an NVMe"), ("0000:09:00.0", spaces, "no PCI device"), (DRIVE.drive, {}, "ACPI")):
+                with self.assertRaisesRegex(machine.MachineError, why):
+                    machine.nvme_drive(bdf, known, through, devices)
+
+
+class Payload(unittest.TestCase):
+    def test_layout(self) -> None:
+        at = data.Layout.of(ASTRA, 256, 358 << 20)
+        self.assertEqual((at.phys_base - data.VIRT_BASE) % (32 << 20), 0, "XNU maps itself with blocks of 32 MiB")
+        self.assertEqual(at.kernel - at.phys_base, data.KERNEL_BASE_VA - data.VIRT_BASE)
+        self.assertTrue(at.rtc < at.el2 < at.trustcache < at.kernel < at.device_tree < at.boot_args < at.ramdisk < at.free < at.end)
+        self.assertLessEqual(at.kernel + pack.KERNEL_BYTES, at.device_tree)
+        whole = data.Layout.of(ASTRA, 508)
+        self.assertLessEqual(whole.end, ASTRA.ram + ASTRA.ram_bytes)
+        self.assertEqual(whole.end % 0x4000, 0)
+        for gib in (7, 509):
+            with self.assertRaisesRegex(data.LayoutError, "possible"):
+                data.Layout.of(ASTRA, gib)
+
+    def test_boot_args(self) -> None:
+        at = data.Layout.of(ASTRA, 64)
+        args = data.boot_args(at, 1234, 32, "malum=1")
+        self.assertEqual(struct.unpack_from("<QQQQ", args, 8), (data.VIRT_BASE, at.phys_base, 64 << 30, at.free))
+        self.assertEqual(struct.unpack_from("<QI", args, 0x60), (data.VIRT_BASE + at.device_tree - at.phys_base, 1234))
+        line = args[0x6C:args.index(b"\0", 0x6C)].decode()
+        self.assertTrue(line.endswith(" cpus=32 malum=1"), line)
+        self.assertIn(" malum_nvme_dc_ivac=0 ", line)
+        self.assertIn(b" rd=disk1s1 -s\0", data.boot_args(data.Layout.of(ASTRA, 64, 1), 0, 1))
+        self.assertIn(b" cpus=1 -s\0", data.boot_args(at, 0, 1, from_drive=True))
+        with self.assertRaisesRegex(data.LayoutError, "room for 1023"):
+            data.boot_args(at, 0, 1, "x" * 1024)
+
+    def test_volume(self) -> None:
+        self.assertIn(b"<key>Role</key><array><string>System</string></array>", data.start_from())
+        self.assertIn(b"<key>UUID</key><string>0A1B2C3D-0000-4000-8000-000000000001</string>",
+                      data.start_from("0a1b2c3d-0000-4000-8000-000000000001"))
+        with self.assertRaisesRegex(data.LayoutError, "not the UUID"):
+            data.start_from("disk4s1")
+
+    def test_trustcache(self) -> None:
+        first = struct.pack("<I16sI", 1, b"u" * 16, 2) + b"b" * 20 + b"\2\0" + b"c" * 20 + b"\2\0"
+        second = struct.pack("<I16sI", 2, b"v" * 16, 2) + b"a" * 20 + b"\2\0\7\0" + b"b" * 20 + b"\2\0\7\0"
+        self.assertEqual(pack.trustcache([]), struct.pack("<III16xI", 1, 8, 2, 0))
+        self.assertEqual(pack.trustcache([second]), struct.pack("<II", 1, 8) + second)
+        self.assertEqual(pack.trustcache([first, second]), struct.pack("<III16sI", 1, 8, 2, b"u" * 16, 3)
+                         + b"".join(letter * 20 + b"\2\0\0\0" for letter in (b"a", b"b", b"c")))
+        for wrong in (b"", first[:-1], b"\3" + first[1:]):
+            with self.assertRaisesRegex(pack.PackError, "not a trust cache"):
+                pack.trustcache([wrong])
+
+    def test_header(self) -> None:
+        text = (CHIP / "boot/altra_payload.h").read_text()
+        self.assertEqual(int(re.search(r"PAYLOAD_MAGIC (0x\w+)ULL", text)[1], 0), pack.MAGIC)
+        self.assertEqual(int(re.search(r"PAYLOAD_VERSION (\d+)u", text)[1]), pack.VERSION)
+        self.assertEqual(int(re.search(r"PAYLOAD_MOST_PIECES (\d+)u", text)[1]), pack.MOST_PIECES)
+        self.assertIn(f"sizeof(struct payload) == {pack.HEADER.size + pack.MOST_PIECES * pack.PIECE.size}u", text)
+        at = data.Layout.of(ASTRA, 8)
+        payload = pack.pack(ASTRA, at, [pack.Piece("a", at.el2, b"stub"), pack.Piece("b", at.kernel, b"kernel")])
+        fields = pack.HEADER.unpack_from(payload)
+        self.assertEqual(fields, (pack.MAGIC, 1, 2, at.start, at.end - at.start, at.free + 0x40_0000 - at.start, at.el2, ASTRA.uart, ASTRA.gicd,
+                                  ASTRA.gicr, ASTRA.gicr_bytes, 36, 0x12_0000, 25_000_000))
+        start, to, size = pack.PIECE.unpack_from(payload, pack.HEADER.size + pack.PIECE.size)
+        self.assertEqual((to, payload[start:start + size]), (at.kernel, b"kernel"))
+
+    def test_pieces_that_do_not_fit(self) -> None:
+        at = data.Layout.of(ASTRA, 8)
+        for pieces in ([], [pack.Piece("a", at.el2, b"xx"), pack.Piece("b", at.el2 + 1, b"x")], [pack.Piece("a", at.start - 1, b"x")],
+                       [pack.Piece("a", at.free, b"x")], [pack.Piece("a", at.el2 + i, b"x") for i in range(9)]):
+            with self.subTest(len(pieces)), self.assertRaises(pack.PackError):
+                pack.pack(ASTRA, at, pieces)
+
+    def test_kernel_patches(self) -> None:
+        kernel = bytearray(max(va for va, *_ in altra_kernel.PATCHES) - data.KERNEL_BASE_VA + 8)
+        for va, form, old, _ in altra_kernel.PATCHES:
+            struct.pack_into(form, kernel, va - data.KERNEL_BASE_VA, old)
+        out = altra_kernel.patch(bytes(kernel))
+        for va, form, _, new in altra_kernel.PATCHES:
+            self.assertEqual(struct.unpack_from(form, out, va - data.KERNEL_BASE_VA)[0], new)
+        for wrong, why in ((out, "patched already"), (bytes(len(kernel)), "another kernel"), (b"", "cut off")):
+            with self.assertRaisesRegex(altra_kernel.PatchError, why):
+                altra_kernel.patch(wrong)
+        for _, form, old, new in altra_kernel.ADDRESSES:  # only TCR_EL1.IPS, bits 34 to 32: 40 bits become 48
+            shift = 32 if form == "<Q" else 5
+            self.assertEqual((old >> shift & 7, new >> shift & 7, old ^ new), (0b010, 0b101, 0b111 << shift))
+
+    def test_a_kernel_that_is_cut_off(self) -> None:
+        with self.assertRaisesRegex(pack.PackError, "cut off"):
+            pack.make_payload("A machine", ASTRA, bytes(100), b"", Path("nowhere"), cpus=1, ram_gib=8)
+
+    def test_cpu_nodes(self) -> None:
+        def node(props: dict[str, bytes], *children: bytes) -> bytes:
+            out = struct.pack("<2I", len(props), len(children))
+            for name, value in props.items():
+                out += name.encode().ljust(32, b"\0") + struct.pack("<I", len(value)) + value + bytes(-len(value) & 3)
+            return out + b"".join(children)
+
+        cpus = [node({"name": f"cpu{i}\0".encode(), "cpu-id": struct.pack("<I", i), "AAPL,phandle": struct.pack("<I", 7 + i)}) for i in range(2)]
+        for count in (1, 2, 5):
+            tree = DeviceTree(node({"name": b"device-tree\0", "AAPL,phandle": struct.pack("<I", 9)}, node({"name": b"cpus\0"}, *cpus)))
+            data._cpus(tree, ASTRA.cpus(count), 25_000_000)
+            tree = DeviceTree(tree.serialize())
+            paths = tree.children["/device-tree/cpus"]
+            self.assertEqual(paths, [f"/device-tree/cpus/cpu{i}" for i in range(count)])
+            numbers = [[struct.unpack("<I", tree.get(path, name))[0] for name in ("cpu-id", "reg", "AAPL,phandle")] for path in paths]
+            self.assertEqual([n[:2] for n in numbers], [[i, 36 + i] for i in range(count)])
+            self.assertEqual(len({n[2] for n in numbers} | {9}), count + 1)
+
+    @unittest.skipUnless(pack.DEVICE_TREE.is_file(), f"needs {pack.DEVICE_TREE}")
+    def test_device_tree(self) -> None:
+        at = data.Layout.of(ASTRA, 64)
+        tree = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", ASTRA, at, 32, 32, from_drive=True))
+        self.assertEqual(len(tree.children["/device-tree/cpus"]), 32)
+        self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.start_from())
+        self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-nvme"), DRIVE.place())
+        self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/arm-io/uart0", "reg")), (ASTRA.uart - ASTRA.io, 0x1000))
+        self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})
+
+
+class Driver(unittest.TestCase):
+    def test_place(self) -> None:
+        text = (CHIP / "nvme_altra.cpp").read_text()
+        self.assertEqual(DRIVE.place(), struct.pack("<5Q", DRIVE.ecam, DRIVE.smmu, 1 << 15, 1 << 20, DRIVE.root_port_id))
+        order = re.findall(r"uint64_t\s+(\w+);", text[text.index("struct Place {"):text.index("static_assert")])
+        self.assertEqual(order, ["ecam", "smmu", "root_port", "drive", "root_port_id"])
+        self.assertIn('"malum-altra-nvme"', text)
+        self.assertIn('"malum-altra-nvme"', (CHIP / "boot/altra_boot_data.py").read_text())
+
+    def test_the_drive_is_read_only(self) -> None:
+        self.assertIn("inline constexpr bool kReadOnly = true;", (CHIP / "nvme_altra.cpp").read_text())
+
+    def test_configuration_space(self) -> None:
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        with tempfile.TemporaryDirectory() as folder:
+            driver = Path(folder) / "driver"
+            subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / "tests/pci_altra_driver.cpp", "-o", driver], check=True)
+            self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
+
+
+@unittest.skipUnless(GCC and shutil.which("clang") and shutil.which("lld-link"), "needs aarch64-linux-gnu-gcc, clang and lld-link")
+class Boot(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.work = Path(folder.name)
+        cls.at = data.Layout(VIRT.ram, 0x3000_0000)
+        elf, program = cls.work / "el1.elf", cls.work / "el1.bin"
+        subprocess.run([GCC, *pack.CFLAGS, f"-DUART_BASE={VIRT.uart:#x}ULL", f"-DGICR_BASE={VIRT.gicr:#x}ULL", f"-Wl,--defsym=el2_pa={cls.at.entry:#x}",
+                        "-Wl,-T", CHIP / "boot/altra_el2.ld", ROOT / "tests/altra_el1_check.c", "-o", elf], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", elf, program], check=True)
+        cls.program = program.read_bytes() + bytes(0x1_0000)  # its .bss
+        subprocess.run([BOARD / "boot/build_loader.sh", cls.work / "loader.efi"], check=True)
+
+    def payload(self, described: data.Machine) -> bytes:
+        args = data.boot_args(self.at, 0, 4)
+        return pack.pack(described, self.at, [pack.Piece("stub", self.at.el2, pack.build_el2(VIRT, self.at, self.work)),
+                                              pack.Piece("program", self.at.entry, self.program), pack.Piece("boot_args", self.at.boot_args, args)])
+
+    def start(self, payload: bytes, until: str) -> str:
+        """What the serial port shows until a line has this text, or for 60 seconds"""
+        with tempfile.TemporaryDirectory() as disk:
+            for name, content in (("EFI/BOOT/BOOTAA64.EFI", (self.work / "loader.efi").read_bytes()), ("EFI/malum/payload.bin", payload)):
+                (Path(disk) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(disk) / name).write_bytes(content)
+            command = ["timeout", "60", QEMU, "-M", "virt,virtualization=on,gic-version=3", "-cpu", "neoverse-n1", "-smp", "4", "-m", "3072",
+                       "-bios", UEFI, "-drive", f"file=fat:rw:{disk},format=raw,if=virtio", "-net", "none", "-display", "none", "-serial", "stdio",
+                       "-monitor", "none", "-no-reboot"]
+            shown = ""
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as qemu:
+                for line in qemu.stdout:
+                    shown += line
+                    if until in line:
+                        break
+                qemu.terminate()
+        return shown
+
+    @unittest.skipUnless(QEMU and UEFI, "needs qemu-system-aarch64 and qemu-efi-aarch64")
+    def test_from_uefi_to_the_kernel(self) -> None:
+        shown = self.start(self.payload(VIRT), "EL1 PASSED")
+        for text in ("leaving UEFI", "[ALTRA-EL2] caches on", f"EL1 boot_args.physBase {self.at.phys_base:016x}", "EL1 PASSED"):
+            self.assertIn(text, shown, shown[-4000:])
+
+    @unittest.skipUnless(QEMU and UEFI, "needs qemu-system-aarch64 and qemu-efi-aarch64")
+    def test_a_payload_for_another_machine(self) -> None:
+        shown = self.start(self.payload(dataclasses.replace(VIRT, timer_hz=25_000_000)), "Back to UEFI")
+        self.assertIn("payload.bin was made for another machine", shown, shown[-4000:])
+        self.assertNotIn("leaving UEFI", shown)
+
+    @unittest.skipUnless(QEMU and UEFI, "needs qemu-system-aarch64 and qemu-efi-aarch64")
+    def test_a_damaged_payload(self) -> None:
+        shown = self.start(self.payload(VIRT)[:200], "Back to UEFI")
+        self.assertIn("payload.bin is damaged", shown, shown[-4000:])
+
+    def test_the_astras_stub(self) -> None:
+        stub = pack.build_el2(ASTRA, data.Layout.of(ASTRA, 256), self.work)
+        self.assertLess(len(stub), 0x4000)
+        self.assertNotIn("RWE", subprocess.run(["aarch64-linux-gnu-readelf", "-lW", self.work / "altra_el2.elf"], capture_output=True, text=True, check=True).stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,56 @@
+# Ampere Altra
+
+What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 32 cores, and
+for reading an NVMe drive.
+
+| File | What it does |
+|---|---|
+| `malum_platform.hpp` | How devices reach memory. There are no addresses in it: they come from ACPI |
+| `altra_entry.cpp`, `altra_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
+| `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
+| `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
+| `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
+| `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
+| `boot/altra_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
+| `boot/altra_kernel.py` | The 11 places that are different in the kernel |
+| `boot/altra_el2.S`, `altra_el2.c` | The EL2 stub: passes interrupts on, gives the cores numbers that Apple's kernel can use, starts cores, and answers what the kernel asks of a hypervisor |
+| `boot/altra_payload.h` | The first bytes of `payload.bin`, which the loader reads |
+
+**Interrupts.** The kernel wants to use the GIC's Group 0, and its timer as an FIQ. On the Altra Group 0 belongs to the firmware at EL3. So every interrupt goes to
+the EL2 stub as Group 1, and from there to the kernel through the GIC's virtual CPU interface, in the group that the kernel expects.
+
+**Core numbers.** Apple's kernel tells cores apart by the lowest 16 bits of `MPIDR_EL1`. Those repeat on the Altra. The stub shows each core the number of its
+GIC redistributor there. The device tree has the same numbers, and three instructions in the kernel find a redistributor by its number instead of its
+affinity. The kernel's SGIs name their target by that number, so they stop at the stub, which sends them to the real one.
+
+**Memory.** The RAM and the devices are above what 40 bits can address, so the kernel gets 48. It gets one block: the start of the largest one, 256 GiB of it or what
+`--ram` says. The loader checks that UEFI leaves all of it free.
+
+**DMA.** The PCI Express root ports snoop the processor's caches, but not for requests with the No Snoop bit, so the driver turns that off in the drive. The SMMU is off
+when UEFI ends. If one isn't, the driver leaves the drive alone.
+
+## Where the details come from
+
+| What | From |
+|---|---|
+| Addresses of the UART, the GIC, PCI Express configuration space and the SMMU; which cores there are | The machine's own ACPI tables (SPCR, MADT, MCFG, IORT), read by `altra_machine.py`. None is in the code |
+| The timer's frequency, and which redistributor belongs to which core | The log of the machine's own Linux |
+| Layout of the ACPI tables | ACPI 6.5, Microsoft's SPCR specification, Arm DEN0049 (IORT) |
+| UEFI's structures and calls | UEFI Specification 2.10 |
+| EL2, the GIC's and the SMMU's registers, PSCI, the SBSA UART | Arm DDI 0487, IHI 0069, IHI 0070, DEN0022 and the Base System Architecture |
+| PCI Express capabilities | PCI Express Base Specification |
+| That memory has the same address for a device as for the processor, and what No Snoop does | Measured on a Thelio Astra, for [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere) |
+| Memory layout, what the kernel asks of the stub, which memory a new core reads with its caches off | Malum, for the Raspberry Pi 5 |
+| The places in the kernel | Found in the kernel of 26B131, for macos-on-ampere |
+
+No code, table or order of steps is from Linux or another GPL driver. Most of this was first written by Claude, an AI model, for macos-on-ampere, whose
+owner is the owner of this port, and was sorted and partly written again by Claude for Malum.
+
+## Not there yet
+
+- Writing to the drive, and its interrupt. Until then only a shell: the rest of macOS needs to write
+- More than 32 cores: the kernel's arrays have to be moved
+- A clock: the kernel reads 1970
+- USB, network, and everything with a picture
+- Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
+- Machines with two processors

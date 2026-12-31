@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Writes down what the packer has to know about an Ampere Altra machine. Run it on that machine, in Linux, as root:
+
+    altra_machine.py --nvme 0000:01:00.0 > machine.json
+
+It only reads: the ACPI tables MADT (GIC, CPUs), SPCR (UART), MCFG (configuration space) and IORT (SMMU), /proc/iomem, sysfs, and the
+kernel's log for the timer's frequency and each CPU's redistributor, which no table has. ACPI 6.5; Arm DEN0049 (IORT).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from altra_boot_data import GICR_FRAME, LayoutError, Machine, Nvme  # noqa: E402
+
+TABLES = Path("/sys/firmware/acpi/tables")
+DEVICES = Path("/sys/bus/pci/devices")
+BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
+
+
+class MachineError(ValueError):
+    pass
+
+
+def interrupt_controller(madt: bytes) -> tuple[int, int, int, set[int]]:
+    """The distributor, the redistributors and their size, and the MPIDR of each CPU that is on"""
+    gicd, ranges, cpus, at = [], [], set(), 44
+    while at + 2 <= len(madt) and madt[at + 1] >= 2:
+        if madt[at] == 0x0B and struct.unpack_from("<I", madt, at + 12)[0] & 1:
+            cpus.add(struct.unpack_from("<Q", madt, at + 68)[0])
+        elif madt[at] == 0x0C:
+            gicd.append(struct.unpack_from("<Q", madt, at + 8)[0])
+        elif madt[at] == 0x0E:
+            ranges.append(struct.unpack_from("<QI", madt, at + 4))
+        at += madt[at + 1]
+    if len(gicd) != 1 or len(ranges) != 1 or not cpus:
+        raise MachineError(f"the MADT has {len(gicd)} distributors, {len(ranges)} ranges of redistributors and {len(cpus)} CPUs; "
+                           "only a machine with one processor is supported")
+    return gicd[0], *ranges[0], cpus
+
+
+def uart(spcr: bytes) -> int:
+    if spcr[40] != 0:
+        raise MachineError("the SPCR's UART is not in memory")
+    return struct.unpack_from("<Q", spcr, 44)[0]
+
+
+def config_spaces(mcfg: bytes) -> dict[int, int]:
+    """By PCI segment"""
+    entries = (struct.unpack_from("<QHB", mcfg, at) for at in range(44, len(mcfg) - 15, 16))
+    return {segment: base for base, segment, first_bus in entries if first_bus == 0}
+
+
+def smmus(iort: bytes) -> dict[int, int]:
+    """The SMMUv3 that each PCI segment goes through"""
+    count, at = struct.unpack_from("<II", iort, 36)
+    nodes = {}
+    for _ in range(count):
+        nodes[at] = iort[at]
+        at += struct.unpack_from("<H", iort, at + 1)[0]
+    found = {}
+    for at in (at for at, kind in nodes.items() if kind == 2):  # a root complex
+        mappings, first = struct.unpack_from("<II", iort, at + 8)
+        segment = struct.unpack_from("<I", iort, at + 28)[0]
+        for i in range(mappings):
+            to = struct.unpack_from("<I", iort, at + first + 20 * i + 12)[0]
+            if nodes.get(to) == 4:  # an SMMUv3
+                found[segment] = struct.unpack_from("<Q", iort, to + 16)[0]
+    return found
+
+
+def largest_ram(iomem: str) -> tuple[int, int]:
+    blocks = [(int(last, 16) + 1 - int(first, 16), int(first, 16))
+              for first, last in re.findall(r"(?m)^([0-9a-f]+)-([0-9a-f]+) : System RAM$", iomem)]
+    size, start = max(blocks, default=(0, 0))
+    if size <= 1:
+        raise MachineError("/proc/iomem shows no RAM: run this as root")
+    return start, size
+
+
+def redistributors(log: str, gicr: int, gicr_bytes: int, cpus: set[int]) -> tuple[dict[int, int], int]:
+    """The number of each CPU's redistributor by MPIDR, and the boot CPU's MPIDR. A processor with fewer cores has gaps."""
+    frames, boot = {}, None
+    for number, mpidr, address in re.findall(r"CPU(\d+): found redistributor ([0-9a-f]+) region \d+:0x([0-9a-f]+)", log):
+        frame, rest = divmod(int(address, 16) - gicr, GICR_FRAME)
+        if rest or not 0 <= frame < gicr_bytes // GICR_FRAME:
+            raise MachineError(f"the redistributor of CPU {number} is not in the MADT's range")
+        frames[int(mpidr, 16)] = frame
+        if number == "0":
+            boot = int(mpidr, 16)
+    if boot is None or set(frames) != cpus:
+        raise MachineError(f"the kernel's log has the redistributors of {len(frames)} CPUs, and the MADT {len(cpus)} CPUs: restart Linux "
+                           "with all CPUs and run this again")
+    return frames, boot
+
+
+def timer_hz(log: str) -> int:
+    found = re.search(r"arch_timer: cp15 timers? running at ([0-9.]+)MHz", log)
+    if not found:
+        raise MachineError("the kernel's log doesn't say how fast the timer runs: restart Linux and run this again")
+    return round(float(found[1]) * 1e6)
+
+
+def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES) -> Nvme:
+    device = devices / bdf
+    if not BDF.fullmatch(bdf) or not device.is_dir():
+        raise MachineError(f"there is no PCI device {bdf}; `lspci -D` lists them")
+    if (device / "class").read_text().strip() != "0x010802":
+        raise MachineError(f"{bdf} is not an NVMe drive")
+    above = [part for part in device.resolve().parts[:-1] if BDF.fullmatch(part)]
+    if len(above) != 1:
+        raise MachineError(f"{bdf} has {len(above)} PCI bridges above it; the driver only knows a drive directly at a root port")
+    segment, port = int(bdf[:4], 16), devices / above[0]
+    if segment not in spaces or segment not in through:
+        raise MachineError(f"ACPI has no configuration space or no SMMUv3 for PCI segment {segment}")
+    port_id = int((port / "device").read_text(), 16) << 16 | int((port / "vendor").read_text(), 16)
+    return Nvme(spaces[segment], through[segment], above[0], bdf, port_id)
+
+
+def kernel_log() -> str:
+    return subprocess.run(["journalctl", "-k", "-b", "0", "--no-pager"], capture_output=True, text=True, check=True).stdout
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Describe this Ampere Altra machine for the packer.")
+    ap.add_argument("--nvme", metavar="ADDRESS", help="the PCI address of the drive with macOS, as `lspci -D` shows it")
+    args = ap.parse_args()
+    try:
+        gicd, gicr, gicr_bytes, cpus = interrupt_controller((TABLES / "APIC").read_bytes())
+        log = kernel_log()
+        frames, boot = redistributors(log, gicr, gicr_bytes, cpus)
+        ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
+        nvme = None
+        if args.nvme:
+            nvme = nvme_drive(args.nvme, config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes()))
+        machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
+                          boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
+                          ram_bytes=ram_bytes, nvme=nvme)
+    except (OSError, subprocess.CalledProcessError, MachineError, LayoutError) as error:
+        sys.exit(f"altra_machine.py: {error}")
+    sys.stdout.write(machine.to_json())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
