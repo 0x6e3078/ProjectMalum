@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef MALUM_PI3_LAYOUT_H
+#define MALUM_PI3_LAYOUT_H
+
+/* BCM2837 / Raspberry Pi 3 (1 GiB RAM: 0x00000000 .. 0x3EFFFFFF) memory layout.
+ * VMA2_VIRT_BASE (0xfffffe0007004000) & 0x1ffffff == 0x01004000, so PI3_KC_PA must
+ * share the same low 25-bit offset inside a 32 MiB bootstrap L2 block.
+ */
+#define PI3_EL2_BASE 0x00080000ULL
+#define PI3_EL2_STACK_TOP 0x0007F000ULL  /* 4x 16 KiB stacks down to 0x0006F000 */
+#define PI3_EL2_ARENA_BASE 0x00400000ULL /* 42 MiB private EL2 arena (Stage-2 + Shadow MMU) */
+#define PI3_EL2_ARENA_END 0x02E00000ULL
+
+#define PI3_PHYS_BASE 0x02F04000ULL
+#define PI3_VIRT_BASE 0xFFFFFE0006F04000ULL
+#define PI3_TC_PA 0x02F04000ULL
+#define PI3_KC_PA 0x03004000ULL
+#define PI3_KC_ENTRY_PA (PI3_KC_PA + (0x09ED0480ULL - 0x07004000ULL))
+#define PI3_DT_PA 0x07E00000ULL
+#define PI3_BA_PA 0x07E80000ULL
+#define PI3_BOOT_CMDLINE_PA (PI3_BA_PA + 0x6CULL)
+#define PI3_RD_PA 0x08000000ULL
+
+/* Reserve top 16 MiB (0x3E000000..0x3EFFFFFF) for VideoCore IV gpu_mem=16 on hardware,
+ * and carve 1 MiB panic log + 4 MiB framebuffer just below 0x3E000000.
+ */
+#define PI3_MEM_TOP 0x3E000000ULL
+#define PI3_FB_SIZE 0x00400000ULL
+#define PI3_PANIC_SIZE 0x00100000ULL
+#define PI3_FB_PA (PI3_MEM_TOP - PI3_FB_SIZE)
+#define PI3_PANIC_PA (PI3_FB_PA - PI3_PANIC_SIZE)
+
+/* BCM2837 MMIO & virtual GICv2 window */
+#define PI3_ARM_IO_BASE 0x3F000000ULL
+#define PI3_ARM_IO_SIZE 0x02000000ULL /* covers 0x3F000000 .. 0x40FFFFFF */
+#define PI3_SYS_TIMER_PA 0x3F003000ULL
+#define PI3_ARMCTRL_IC_PA 0x3F00B200ULL
+#define PI3_VC_MBOX_PA 0x3F00B880ULL
+#define PI3_UART0_PA 0x3F201000ULL
+#define PI3_VGICD_IPA 0x3FF00000ULL
+#define PI3_VGICC_IPA 0x3FF01000ULL
+#define PI3_ARM_LOCAL_PA 0x40000000ULL
+
+#define PI3_MAX_CPUS 4u
+
+#endif

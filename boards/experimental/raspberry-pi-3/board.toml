@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+name = "Raspberry Pi 3 Model B"
+owner = "msfbeast"
+boot = "pi-firmware"
+drivers = ["experimental/bcm2837"]
+sources = ["pi3_entry.cpp"]
