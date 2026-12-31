@@ -8,27 +8,18 @@ No virtual machine. No remote desktop. No Linux underneath.</p>
 
 <p align="center"><picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/pi-live-still.webp">
-  <img src="docs/assets/pi-live.webp" alt="Three moments on the Pi: Xcode starts an app and the iPhone Simulator draws the Malum mascot, the Terminal prints it, and the mouse pointer pokes holes into one made of cubes" width="100%">
+  <img src="docs/assets/pi-live.webp" alt="Recorded on the Pi: the Terminal shows macOS 27.2.1 on a Broadcom BCM2712 and says hello from a Raspberry Pi 5 while its window is dragged around, Xcode starts an app in the iPhone Simulator, and in Minecraft the Malum mascot, built from blocks, rises behind a mountain of cherry trees and waves" width="100%">
 </picture></p>
 
 <p align="center">Recorded on the Pi. <a href="https://youtu.be/lDtjLkdpAQc"><strong>Watch the film</strong></a> (45 seconds). Its computers are 3D, its screens are real.</p>
 
-**Put it on an SD card**, from a Mac or a Linux computer:
+**Put it on an SD card:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
 ```
 
-It asks before it erases anything. [What you need](#install)
-
-<p align="center">
-  <a href="#install"><strong>Install</strong></a> ·
-  <a href="#what-works">What works</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#security">Security</a> ·
-  <a href="docs/README.md">Docs</a> ·
-  <a href="https://github.com/sponsors/Cam396"><strong>♡ Sponsor</strong></a>
-</p>
+**No Mac needed.** Works on a Mac, a Linux computer or the Pi itself. It asks before it erases anything. [Read the script](install.sh)
 
 ## It shouldn't work
 
@@ -53,25 +44,19 @@ macOS expects Apple's chips at every level. The Pi has none of them.
 
 ## See it
 
-Every screen here was recorded on the Pi.
+![Minecraft in a window on the Pi's desktop: the Malum mascot, built from blocks, waves from a mountain with pink cherry trees](docs/assets/minecraft.webp)
 
-![A walnut desk at night: a monitor with Xcode and the iPhone Simulator, a keyboard, a mouse, a steaming mug, and in the lamp light the small Raspberry Pi 5 the monitor is plugged into](docs/assets/whole-computer.webp)
+Minecraft, on a graphics driver Apple never wrote.
 
-That little board is the whole computer.
+![GIMP open on the Pi's desktop with the Malum mascot in it. The Terminal next to it says: GIMP.app/Contents/MacOS/gimp: Mach-O 64-bit executable x86_64](docs/assets/intel-gimp.webp)
+
+An Intel Mac app, painting on a Raspberry Pi. The Terminal on the right says what it is: `x86_64`.
 
 ![Xcode, an iPhone home screen in the Simulator, and About This Mac saying Raspberry Pi 5 in front](docs/assets/xcode-iphone-about.webp)
 
 Xcode, an iPhone app, and About This Mac saying *Raspberry Pi 5*.
 
-![Two Terminal windows on the Pi. Left: fastfetch says macOS 27.2.1, a Broadcom BCM2712 processor and a VideoCore VII GPU. Right: the Malum mascot, and "hello from a Raspberry Pi 5"](docs/assets/pi-fastfetch.webp)
-
-Hello from the Terminal.
-
-![The Malum logo built from small cubes, with the mouse pointer pushing a hole into its corner](docs/assets/pi-metal-cubes.webp)
-
-7,680 cubes, live on the Pi's own GPU. You can poke holes in it.
-
-Malum lives on its own SD card, so the system you have on your Pi now stays as it is. [Security](#security) says what to keep off it.
+Every screen here was recorded on the Pi. Malum lives on its own SD card, so the system you have on your Pi now stays as it is. [Security](#security) says what to keep off it.
 
 ## What works
 
@@ -97,7 +82,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Turn it on with `malum_hdmi_audio=1`, then tell us about your TV. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. |
 | Bluetooth | It starts and shows up in macOS. Paired a mouse or a headset? [Tell us which](https://github.com/Cam396/ProjectMalum/issues/new). |
-| Storage | macOS starts from an SD card and runs from an NVMe drive. Three people start straight from NVMe, with no SD card at all: two on a Pi 5, one on a Compute Module 5. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
+| Storage | macOS starts from an SD card and runs from an NVMe drive. Three people start straight from NVMe, with no SD card at all: two on a Pi 5, one on a Compute Module 5. Our Samsung PM991 reads at up to 893 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
 | Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Turn it on with `malum_header=1`. |
@@ -154,13 +139,11 @@ It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB downl
 **No Mac? No problem.** [One person](https://github.com/Cam396/ProjectMalum/issues/109) did it on the Pi itself, from Raspberry Pi OS to macOS in about an hour.
 [Another](https://github.com/Cam396/ProjectMalum/issues/54) made a drive on a Linux PC in 30 minutes.
 
-Made a card on a Mac? You'd be the first to tell us. [Post a photo](https://github.com/Cam396/ProjectMalum/issues/new) and we'll put it here.
-
 No Xcode, no Homebrew. macOS comes straight from Apple: there are no macOS files and no Apple binaries in this repo.
 
 You need a Mac with about 100 GB free or a Linux computer with Debian 13, Raspberry Pi OS from October 2025, or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too. [Three people start from one.](docs/STATUS.md#nvme)
 
-Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
+Rather start it yourself? [Clone the repo](docs/INSTALL.md).
 
 **[The full install guide →](docs/INSTALL.md)**
 
@@ -193,13 +176,13 @@ that name. Here it runs directly on the Pi, with nothing underneath but the boot
 
 ## Numbers
 
-![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s reading from an NVMe drive](docs/assets/best-numbers.webp)
+![2,097 multi-core and 936 single-core in Geekbench 7, overclocked to 3.4 GHz; a stock Pi gets 1,777 and 728. 893 MB/s reading from an NVMe drive, 941 Mbit/s over Ethernet, 135 Mbit/s over Wi-Fi, 87 MB/s from an SD card](docs/assets/best-numbers.webp)
 
-Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
-Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card (read directly; files with the desktop running: 55 to 59 MiB/s). That's an overclocked Pi with a big cooler: 3.4 GHz for
-Geekbench, 3.1 GHz for the rest. The 120 fps is the best case, seen on a 120 Hz monitor. Our own test screen stops at 60.
+Geekbench 7: [overclocked](https://browser.geekbench.com/v7/cpu/1140590) with a big cooler, and [stock](https://browser.geekbench.com/v7/cpu/1140693). The rest was
+measured at 3.1 GHz. The SD card and NVMe numbers read the drive directly; files on the SD card with the desktop running get 55 to 59 MiB/s.
+On a 120 Hz monitor the desktop has reached 120 fps. Our own test screen stops at 60.
 
-A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693). **[All numbers, and how we measured them →](docs/PERFORMANCE.md)**
+**[All numbers, and how we measured them →](docs/PERFORMANCE.md)**
 
 ## Security
 
@@ -271,19 +254,19 @@ The board is Raspberry Pi's own CAD model. The macOS screens are real, recorded 
 ## Help out
 
 <p align="center">
-  <a href="https://github.com/Cam396/ProjectMalum"><img src="docs/assets/help-star.webp" alt="Star the repo" width="49%"></a>
   <a href="https://github.com/Cam396/ProjectMalum/issues/new?title=HDMI%20sound%20on%3A%20&body=TV%20or%20monitor%20model%3A%20%0AMalum%20commit%3A%20%0AHow%20did%20it%20sound%20%28clean%2C%20choppy%20or%20missing%29%3A%20%0A"><img src="docs/assets/help-sound.webp" alt="Test HDMI sound and tell us how it went" width="49%"></a>
   <a href="CONTRIBUTING.md"><img src="docs/assets/help-code.webp" alt="Write code: how to contribute" width="49%"></a>
   <a href="https://github.com/sponsors/Cam396"><img src="docs/assets/help-sponsor.webp" alt="Sponsor the hardware" width="49%"></a>
+  <a href="ROADMAP.md"><img src="docs/assets/help-next.webp" alt="See what is next: the roadmap" width="49%"></a>
 </p>
 
 - **HDMI sound** is the most useful report right now. Turn it on, listen, and the card opens an issue that's already
   filled in. Add your TV or monitor, the Malum commit, and whether it was clean, choppy or missing.
-- **Looking for something to build?** The [roadmap](ROADMAP.md) has the list.
+- **Looking for something to build?** Pick anything from the [roadmap](ROADMAP.md).
 - **Sponsoring buys hardware** to reproduce bugs and test fixes. If your Pi boots with one NVMe adapter and hangs with
   another, I want both on my desk.
 
-[![You read the whole thing. Star it so you find it again.](docs/assets/end.webp)](https://github.com/Cam396/ProjectMalum)
+Also on the Pi 5: [darwin-pi5](https://github.com/elkir0/darwin-pi5).
 
 ## Legal and license
 

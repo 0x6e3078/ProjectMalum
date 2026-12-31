@@ -12,7 +12,7 @@ power supply, which makes them low.
 | GPU blit (TFU) | 3.2 to 3.4 GB/s |
 | SkyLight shaders | 33 of 33 compile through `malum-air2v3d` |
 | SD card | 55 to 59 MiB/s reading files with the desktop running. The driver's own raw read test at startup gave 82 to 83 MiB/s. |
-| NVMe, large files | 880 MB/s reading, 826 MB/s writing. [How we measured it](#nvme) |
+| NVMe, large files | Up to 893 MB/s reading, 826 MB/s writing. [How we measured it](#nvme) |
 | NVMe, 4 KB random reads | 12,700 a second one at a time, 85,100 with 8 at once, 162,900 with 32 |
 | Ethernet | 941 Mbit/s one way, about 910 Mbit/s each way at once |
 | Wi-Fi | 113 to 135 Mbit/s, WPA2 |
@@ -73,6 +73,7 @@ write test ends with a full flush to the drive (`F_FULLFSYNC`). The Pi ran at 3.
 | 64 | 162,100 | 0.19 ms | 0.76 ms | 8.13 ms |
 
 - **Large files:** 880 MB/s reading, 826 MB/s writing, 1 MB at a time, four at once (one at a time: 824 and 777 MB/s).
+  Reading one long stream reached 893 MB/s in a later run.
 - **4 KB random writes:** 5,800 a second one at a time, 17,100 with 8 at once. With a flush after every single write: 545.
 - **Under load:** while another program writes 660 MB/s, half of the 4 KB reads take less than 0.22 ms and 99.9% less than 3.6 ms.
   The slowest took 7.3 ms.
