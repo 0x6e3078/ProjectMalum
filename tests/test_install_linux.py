@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -70,6 +71,7 @@ class TestDirect(cli.Contract):
                   mock.patch.object(media, "fetch_plugin", lambda folder: self.dir / "Test.bundle"),
                   mock.patch.object(install_linux.platform, "system", lambda: "Linux"),
                   mock.patch.object(install_linux, "missing_tools", lambda drive=True: []),
+                  mock.patch.object(install_linux, "probe_clang", lambda compiler="clang": None),
                   mock.patch.object(install_linux, "SPACE_IMAGE", 1), mock.patch.object(install_linux, "SPACE_CACHE", 1)):
             p.start()
             self.addCleanup(p.stop)
@@ -184,6 +186,44 @@ class TestTools(unittest.TestCase):
         with mock.patch.object(install_linux.platform, "system", lambda: "Linux"), \
                 mock.patch.object(install_linux.os, "geteuid", lambda: 0), self.assertRaises(events.InstallError):
             install_linux.check_host()
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell fake clang")
+    def test_doctor_fails_when_clang_probe_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "bin"
+            fake_bin.mkdir()
+            clang = fake_bin / "clang"
+            clang.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "--version" ]; then\n'
+                '  echo "Debian clang version 14.0.6"\n'
+                "  exit 0\n"
+                "fi\n"
+                'echo "fcma_fp.S:58:5: error: instruction requires: fullfp16 neon" >&2\n'
+                "exit 1\n"
+            )
+            clang.chmod(0o755)
+            cache = Path(tmp) / "cache"
+            env_path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            with mock.patch.dict(os.environ, {"PATH": env_path}), \
+                    mock.patch.object(install_linux, "missing_tools", lambda drive=True: []), \
+                    mock.patch.object(install_linux.platform, "system", lambda: "Linux"), \
+                    mock.patch.object(install_linux.os, "geteuid", lambda: 1000, create=True), \
+                    mock.patch.object(drv, "host", lambda: "linux"), \
+                    mock.patch.object(drv, "drives", lambda protect: ([], [])):
+                status, msg = install_linux.tools_check()
+                self.assertEqual(status, "fail")
+                self.assertIn("Debian clang version 14.0.6", msg)
+                self.assertIn("fcma_fp.S", msg)
+                self.assertIn("instruction requires: fullfp16 neon", msg)
+                with self.assertRaises(events.InstallError) as caught:
+                    install_linux.check_host()
+                self.assertEqual(caught.exception.code, events.PREFLIGHT)
+                code, ev, _ = cli.run_cli(["doctor", "--json", "--offline", "--cache", str(cache)])
+                self.assertEqual(code, events.PREFLIGHT)
+                checks = {c["name"]: c for c in ev[-1]["data"]["checks"]}
+                self.assertEqual(checks["tools"]["status"], "fail")
+                self.assertIn("fcma_fp.S", checks["tools"]["message"])
 
 
 class TestRelay(unittest.TestCase):

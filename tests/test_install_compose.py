@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import installer_fixtures as fx  # noqa: E402
+import apfs_write as aw  # noqa: E402
 import apfs_xart  # noqa: E402
 import fat32  # noqa: E402
 import gpt  # noqa: E402
@@ -92,6 +93,37 @@ class TestBase(Base):
         m["receipt"]["system_data_grouped"] = False
         with self.assertRaisesRegex(compose.ComposeError, "volume-grouped"):
             compose.check_base(self.base, dict(self.manifest, receipt=m["receipt"]))
+
+    def _make_apfs_base(self, name: str, grouped: bool) -> Path:
+        path = self.dir / name
+        info = fx.make_base(path)
+        apfs = info["parts"][1]
+        start = apfs["first_lba"] * 512
+        blocks = (apfs["last_lba"] - apfs["first_lba"] + 1) * 512 // aw.BLOCK
+        small = ((1024, 8, 52), *aw.AREAS)
+        group = gpt.uuid.uuid4() if grouped else None
+        with path.open("r+b") as f, mock.patch.object(aw, "MIN_BLOCKS", 1024), \
+                mock.patch.object(aw, "AREAS", small):
+            writer = aw.ContainerWriter(f, start, blocks)
+            writer.volume("Macintosh HD", aw.SYSTEM, group=group)
+            writer.volume("Data", aw.DATA, group=group)
+            writer.finish()
+        return path
+
+    def test_check_base_missing_grouped_field_inspects_image(self) -> None:
+        grouped_img = self._make_apfs_base("grouped.img", grouped=True)
+        missing_receipt = {k: v for k, v in RECEIPT.items() if k != "system_data_grouped"}
+        m_grouped = compose.write_manifest(grouped_img, dict(missing_receipt), {})
+        compose.check_base(grouped_img, m_grouped)
+
+        false_receipt = {**missing_receipt, "system_data_grouped": False}
+        with self.assertRaisesRegex(compose.ComposeError, "volume-grouped"):
+            compose.check_base(grouped_img, dict(m_grouped, receipt=false_receipt))
+
+        ungrouped_img = self._make_apfs_base("ungrouped.img", grouped=False)
+        m_ungrouped = compose.write_manifest(ungrouped_img, dict(missing_receipt), {})
+        with self.assertRaisesRegex(compose.ComposeError, "volume-grouped"):
+            compose.check_base(ungrouped_img, m_ungrouped)
 
     def test_manifest_format_is_checked(self) -> None:
         bad = self.dir / "bad.json"

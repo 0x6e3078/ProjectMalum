@@ -23,6 +23,8 @@ ID_MASK, LENGTH_MASK, COUNT_MASK = (1 << 60) - 1, (1 << 56) - 1, (1 << 60) - 1
 INODE, XATTR, SIBLING, STREAM_ID, FILE_EXTENT, DIR_ENTRY, SIBLING_MAP, FILE_INFO = 3, 4, 5, 6, 8, 9, 12, 13
 NO_HEADER = 0x8  # omap value flag of a sealed volume's nodes: no object header, so no checksum either
 CASE_INSENSITIVE, NORMALIZATION_INSENSITIVE, SEALED = 0x1, 0x8, 0x20  # apfs_incompatible_features
+SYSTEM_ROLE, DATA_ROLE = 0x1, 0x40  # apfs_role: System, Data
+ZERO_UUID = bytes(16)
 
 # Fields behind the object header, in order.
 CONTAINER_SB = [
@@ -321,3 +323,11 @@ class Volume:
             (stream, offset), (length, block) = struct.unpack("<QQ", key), struct.unpack("<QQ", value)
             found.setdefault(stream, []).append((offset, length & LENGTH_MASK, block))
         return found
+
+
+def system_data_grouped(file, offset: int) -> bool:
+    """True when the container at offset has System (role 1) and Data (role 64) in the same nonzero volume group."""
+    volumes = Container(file, offset).volumes
+    system = [v.sb["volume_group"] for v in volumes if v.sb["role"] == SYSTEM_ROLE]
+    data = [v.sb["volume_group"] for v in volumes if v.sb["role"] == DATA_ROLE]
+    return len(system) == 1 and len(data) == 1 and system[0] != ZERO_UUID and system[0] == data[0]

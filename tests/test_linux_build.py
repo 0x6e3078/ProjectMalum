@@ -24,6 +24,7 @@ import apfs_write as aw  # noqa: E402
 import build_nvme_image as builder  # noqa: E402
 import fat32  # noqa: E402
 import gpt  # noqa: E402
+import install_compose as compose  # noqa: E402
 import install_drive  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
@@ -136,9 +137,14 @@ class LinuxBuildTest(unittest.TestCase):
             self.assertEqual([p["guid"] for p in parts], [p["guid"] for p in receipt["layout"]["partitions"]])
             files = fat32.read_files(file, parts[0]["first_lba"] * gpt.SECTOR)
             self.assertEqual(files["kernel_2712.img"], b"kernel" * 1000)
-            self.assertEqual(json.loads(files[builder.RECEIPT_NAME])["layout"], receipt["layout"])
+            boot_receipt = json.loads(files[builder.RECEIPT_NAME])
+            self.assertEqual(boot_receipt["layout"], receipt["layout"])
+            self.assertIs(receipt["system_data_grouped"], True)
+            self.assertIs(receipt["xart_role_set"], True)
+            self.assertIs(boot_receipt["system_data_grouped"], True)
+            self.assertIs(boot_receipt["xart_role_set"], True)
             # every computer can read BOOT, and it goes along with an image: no names or addresses there
-            self.assertEqual(json.loads(files[builder.RECEIPT_NAME])["options"], {"auto_login": False})
+            self.assertEqual(boot_receipt["options"], {"auto_login": False})
             self.assertIn(parts[1]["guid"], files["cmdline.txt"].decode())
             system, data, preboot, vm = recount(self, file, parts[1]["first_lba"] * gpt.SECTOR).volumes
             self.assertEqual([v.name for v in (data, preboot, vm)], ["Data", "Preboot", "VM"])
@@ -158,8 +164,19 @@ class LinuxBuildTest(unittest.TestCase):
             self.assertEqual([v.name for v in isc.volumes], ["iSCPreboot", "xART", "Hardware"])
 
     def test_whole_disk(self):
-        self.check(lb.run(self.spec))
+        receipt = lb.run(self.spec)
+        self.check(receipt)
         self.assertFalse((self.dir / "resume").exists())
+        manifest = compose.write_manifest(self.out, receipt, {"mode": "direct"})
+        lay = compose.check_base(self.out, manifest)
+        self.assertEqual(lay["apfs"]["guid"], receipt["layout"]["root_partuuid"])
+
+    def test_ungrouped_readback_fails_without_setting_field(self):
+        spec = json.loads(json.dumps(self.spec))
+        with mock.patch.object(lb, "system_data_grouped", return_value=False), \
+                self.assertRaisesRegex(media.MediaError, "volume-grouped"):
+            lb.run(spec)
+        self.assertNotIn("system_data_grouped", spec["receipt"])
 
     def test_goes_on_after_an_interruption_at_any_stage(self):
         class Gone(Exception):

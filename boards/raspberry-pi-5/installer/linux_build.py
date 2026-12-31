@@ -42,7 +42,7 @@ import install_media as media  # noqa: E402
 import ipsw_stream  # noqa: E402
 import macos_account  # noqa: E402
 from apfs_files import IFDIR, IFREG, File, TreePath, load  # noqa: E402
-from apfs_read import BLOCK, ApfsError, Container  # noqa: E402
+from apfs_read import BLOCK, ApfsError, Container, system_data_grouped  # noqa: E402
 
 EFI_FIRST, APFS_FIRST = 40, 409640  # LBAs, where macOS puts them
 ORDER = ("OS", "Cryptex1,SystemOS", "Cryptex1,AppOS")
@@ -119,7 +119,7 @@ def write_images(ipsw, file, start: int, resume) -> dict:
     return places
 
 
-def write_volumes(file, apfs: dict, places: dict, options: dict, resume) -> None:
+def write_volumes(file, apfs: dict, places: dict, options: dict, resume) -> bool:
     """Everything macOS needs around the images. Changes one block of them, the OS image's first."""
     start, blocks = span(apfs)
     source = Container(file, start)
@@ -148,17 +148,25 @@ def write_volumes(file, apfs: dict, places: dict, options: dict, resume) -> None
     free = writer.finish()
     ipsw_stream.drop_cache(file.fileno())
     checked = writer.read_back()
+    if not system_data_grouped(file, start):
+        raise media.MediaError("System and Data volumes aren't volume-grouped after read-back", events.WRITE)
     events.CURRENT.info("volumes", f"Volumes written and read back ({checked * BLOCK / 1e9:.1f} GB); "
                                    f"{free * BLOCK / 1e9:.1f} GB free")
+    return True
 
 
-def write_isc(file, isc: dict) -> None:
-    writer = aw.ContainerWriter(file, *span(isc))
+def write_isc(file, isc: dict) -> bool:
+    start, blocks = span(isc)
+    writer = aw.ContainerWriter(file, start, blocks)
     for name, role in (("iSCPreboot", aw.PREBOOT), ("xART", aw.XART), ("Hardware", aw.HARDWARE)):
         writer.volume(name, role)
     writer.finish()
     ipsw_stream.drop_cache(file.fileno())
     writer.read_back()
+    roles = [v.sb["role"] for v in Container(file, start).volumes if v.name == "xART"]
+    if roles != [aw.XART]:
+        raise media.MediaError(f"iSC xART volume has roles {roles}, not xART after read-back", events.WRITE)
+    return True
 
 
 def mark_of(file) -> str | None:
@@ -217,8 +225,10 @@ def build(file, size: int, ipsw, boot_files: dict, options: dict, receipt: dict,
     rep.done("macos", "macOS is written, and it is what Apple published")
     media.STEP = "volumes"
     rep.start("volumes", "Making the volumes")
-    write_volumes(file, apfs, places, options, resume)
-    write_isc(file, isc)
+    grouped = write_volumes(file, apfs, places, options, resume)
+    xart_set = write_isc(file, isc)
+    receipt["system_data_grouped"] = grouped
+    receipt["xart_role_set"] = xart_set
     media.STEP = "write"
     guid = uuid.uuid4()
     receipt["layout"] = {"disk_guid": str(guid).upper(), "partitions": parts, "root_partuuid": apfs["guid"]}

@@ -1472,8 +1472,9 @@ def doctor(args, rep) -> int:
         clt = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode == 0
         if not clt:
             missing.append("Xcode command line tools (xcode-select --install)")
-        check("tools", "ok" if not missing else ("fail" if mode == "build" else "warn"),
-              "all present" if not missing else f"missing {', '.join(missing)}")
+        bad = None if missing or mode != "build" else install_linux.probe_clang("/usr/bin/clang")
+        check("tools", "fail" if bad else ("ok" if not missing else ("fail" if mode == "build" else "warn")),
+              bad or ("all present" if not missing else f"missing {', '.join(missing)}"))
     elif mode == "direct":
         check("tools", *install_linux.tools_check())
     elif hostname == "linux":

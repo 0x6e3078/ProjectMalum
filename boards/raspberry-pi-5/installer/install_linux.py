@@ -10,7 +10,9 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,6 +21,8 @@ import malum_paths  # noqa: E402,F401 - install.sh runs this file by itself
 import aea
 import build_armstub
 import build_kernel
+import clang_tools
+import inject_el1_shim
 import install_drive
 import install_events as events
 import install_media as media
@@ -56,6 +60,33 @@ def install_hint(missing: list) -> str:
     return f"install these with your package manager (Debian's names: {names})"
 
 
+def probe_clang(compiler: str = "clang") -> str | None:
+    """Assemble core/kernel/fcma_fp.S with the shim flags; return a plain error message on failure, or None."""
+    src = malum_paths.find("fcma_fp.S")
+    flags = [flag for flag in inject_el1_shim.SHIM_CFLAGS if flag != "-mgeneral-regs-only"]
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp) / "fcma_fp.S.o"
+        try:
+            made = subprocess.run([compiler, clang_tools.TARGET, *flags, "-c", str(src), "-o", str(obj)],
+                                  capture_output=True, text=True, errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"{compiler} could not be run to assemble {src.name}: {error}"
+    if made.returncode == 0:
+        return None
+    ver = ""
+    try:
+        out = subprocess.run([compiler, "--version"], capture_output=True, text=True, errors="replace", timeout=10)
+        ver = (out.stdout.splitlines() or [""])[0].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    detail = next((line.strip() for line in (made.stderr or made.stdout).splitlines() if line.strip()),
+                  f"exit {made.returncode}")
+    who = f"{compiler} ({ver})" if ver else compiler
+    return (f"{who} cannot assemble {src.name} for {clang_tools.TARGET} ({detail}). "
+            "A newer clang is needed (see docs/INSTALL.md: Debian 13 / Raspberry Pi OS based on Debian 13, "
+            "Ubuntu 24.04+, Fedora 43+, or Arch; Debian 12's default clang is older)")
+
+
 def check_host() -> None:
     if platform.system() != "Linux":
         raise InstallError(f"{platform.system()} isn't supported; use Linux or macOS", events.PREFLIGHT)
@@ -64,6 +95,9 @@ def check_host() -> None:
     missing = missing_tools()
     if missing:
         raise InstallError(f"missing: {', '.join(missing)}", events.PREFLIGHT, install_hint(missing))
+    bad = probe_clang()
+    if bad:
+        raise InstallError(bad, events.PREFLIGHT, "install a newer clang")
 
 
 def describe(args, p) -> list:
@@ -134,6 +168,9 @@ def tools_check() -> tuple:
     missing = missing_tools(install_drive.host() == "linux")
     if missing:
         return "fail", f"missing {', '.join(missing)}: {install_hint(missing)}"
+    bad = probe_clang()
+    if bad:
+        return "fail", bad
     return "ok", "clang, openssl, liblzfse and lsblk present"
 
 
