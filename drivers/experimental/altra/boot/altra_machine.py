@@ -107,7 +107,7 @@ def timer_hz(log: str) -> int:
     return round(float(found[1]) * 1e6)
 
 
-def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES) -> Nvme:
+def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES, writes: str = "") -> Nvme:
     device = devices / bdf
     if not BDF.fullmatch(bdf) or not device.is_dir():
         raise MachineError(f"there is no PCI device {bdf}; `lspci -D` lists them")
@@ -120,7 +120,11 @@ def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], device
     if segment not in spaces or segment not in through:
         raise MachineError(f"ACPI has no configuration space or no SMMUv3 for PCI segment {segment}")
     port_id = int((port / "device").read_text(), 16) << 16 | int((port / "vendor").read_text(), 16)
-    return Nvme(spaces[segment], through[segment], above[0], bdf, port_id)
+    if writes:
+        serials = [f.read_text().strip() for f in device.glob("nvme/nvme*/serial")]
+        if serials != [writes]:
+            raise MachineError(f"{bdf} doesn't have the serial number {writes}; `lsblk -d -o NAME,SERIAL,MODEL` lists them")
+    return Nvme(spaces[segment], through[segment], above[0], bdf, port_id, writes)
 
 
 def kernel_log() -> str:
@@ -130,7 +134,11 @@ def kernel_log() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Describe this Ampere Altra machine for the packer.")
     ap.add_argument("--nvme", metavar="ADDRESS", help="the PCI address of the drive with macOS, as `lspci -D` shows it")
+    ap.add_argument("--allow-writes", metavar="SERIAL", default="",
+                    help="let macOS change what is on that drive, which must have this serial number (default: write-protected)")
     args = ap.parse_args()
+    if args.allow_writes and not args.nvme:
+        ap.error("--allow-writes needs --nvme")
     try:
         gicd, gicr, gicr_bytes, cpus = interrupt_controller((TABLES / "APIC").read_bytes())
         log = kernel_log()
@@ -138,7 +146,8 @@ def main() -> int:
         ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
         nvme = None
         if args.nvme:
-            nvme = nvme_drive(args.nvme, config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes()))
+            nvme = nvme_drive(args.nvme, config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes()),
+                              writes=args.allow_writes)
         machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
                           boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
                           ram_bytes=ram_bytes, nvme=nvme)

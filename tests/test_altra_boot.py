@@ -26,6 +26,7 @@ from appledt import DeviceTree  # noqa: E402
 GCC, QEMU = shutil.which("aarch64-linux-gnu-gcc"), shutil.which("qemu-system-aarch64")
 UEFI = next((p for p in map(Path, ("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/edk2/aarch64/QEMU_EFI.fd")) if p.is_file()), None)
 DRIVE = data.Nvme(ecam=0x3FFF_F000_0000, smmu=0x3FFF_E000_0000, root_port="0000:00:01.0", drive="0000:01:00.0", root_port_id=0xE101_1DEF)
+WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
                      boot_frame=36, frames=tuple(range(128)), timer_hz=25_000_000, ram=0x801_0000_0000, ram_bytes=508 << 30, nvme=DRIVE)
@@ -42,7 +43,7 @@ def table(size: int, *fields: tuple[int, str, tuple[int, ...]]) -> bytes:
 
 class Description(unittest.TestCase):
     def test_file(self) -> None:
-        for one in (ASTRA, VIRT):
+        for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE)):
             self.assertEqual(data.Machine.from_json(one.to_json()), one)
         for wrong in ("", "[]", "{}", ASTRA.to_json().replace('"uart"', '"wart"'), ASTRA.to_json().replace('"ecam"', '"x"')):
             with self.subTest(wrong[:20]), self.assertRaisesRegex(data.LayoutError, "altra_machine.py"):
@@ -114,6 +115,21 @@ class Description(unittest.TestCase):
             for bdf, known, why in ((DRIVE.root_port, spaces, "not an NVMe"), ("0000:09:00.0", spaces, "no PCI device"), (DRIVE.drive, {}, "ACPI")):
                 with self.assertRaisesRegex(machine.MachineError, why):
                     machine.nvme_drive(bdf, known, through, devices)
+            with self.assertRaisesRegex(machine.MachineError, "serial number"):  # Linux has no driver on it
+                machine.nvme_drive(DRIVE.drive, spaces, through, devices, "AB12")
+            (drive / "nvme/nvme3").mkdir(parents=True)
+            (drive / "nvme/nvme3/serial").write_text("AB12                \n")
+            self.assertEqual(machine.nvme_drive(DRIVE.drive, spaces, through, devices, "AB12"), WRITABLE)
+            self.assertEqual(machine.nvme_drive(DRIVE.drive, spaces, through, devices), DRIVE)
+            with self.assertRaisesRegex(machine.MachineError, "serial number"):
+                machine.nvme_drive(DRIVE.drive, spaces, through, devices, "AB1")
+
+    def test_serial_number(self) -> None:
+        for wrong in (" AB", "AB ", "A" * 21, "A\0B", "\u00e4"):
+            with self.subTest(wrong), self.assertRaisesRegex(data.LayoutError, "serial number"):
+                dataclasses.replace(DRIVE, writes=wrong)
+        for right in ("A", "A" * 20, "AB 12"):
+            self.assertEqual(dataclasses.replace(DRIVE, writes=right).writes, right)
 
 
 class Payload(unittest.TestCase):
@@ -139,7 +155,7 @@ class Payload(unittest.TestCase):
         self.assertTrue(line.endswith(" cpus=32 malum=1"), line)
         self.assertIn(" malum_nvme_dc_ivac=0 ", line)
         self.assertIn(b" rd=disk1s1 -s\0", data.boot_args(data.Layout.of(ASTRA, 64, 1), 0, 1))
-        self.assertIn(b" cpus=1 -s\0", data.boot_args(at, 0, 1, from_drive=True))
+        self.assertIn(b" cpus=1 -s\0", data.boot_args(at, 0, 1, shell=True))
         with self.assertRaisesRegex(data.LayoutError, "room for 1023"):
             data.boot_args(at, 0, 1, "x" * 1024)
 
@@ -226,6 +242,9 @@ class Payload(unittest.TestCase):
         self.assertEqual(tree.get("/device-tree/chosen", "root-matching"), data.start_from())
         self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-nvme"), DRIVE.place())
         self.assertEqual(struct.unpack("<QQ", tree.get("/device-tree/arm-io/uart0", "reg")), (ASTRA.uart - ASTRA.io, 0x1000))
+        self.assertIsNone(tree.nodes["/device-tree/defaults"].get("malum-altra-nvme-writes"))
+        writable = data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", dataclasses.replace(ASTRA, nvme=WRITABLE), at, 32, 32, from_drive=True)
+        self.assertEqual(DeviceTree(writable).get("/device-tree/defaults", "malum-altra-nvme-writes"), b"AB12".ljust(21, b"\0"))
         self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})
 
 
@@ -238,8 +257,12 @@ class Driver(unittest.TestCase):
         self.assertIn('"malum-altra-nvme"', text)
         self.assertIn('"malum-altra-nvme"', (CHIP / "boot/altra_boot_data.py").read_text())
 
-    def test_the_drive_is_read_only(self) -> None:
-        self.assertIn("inline constexpr bool kReadOnly = true;", (CHIP / "nvme_altra.cpp").read_text())
+    def test_the_drive_is_read_only_unless_it_is_named(self) -> None:
+        text = (CHIP / "nvme_altra.cpp").read_text()
+        self.assertIn("inline constexpr bool kReadOnly = true;", text)
+        self.assertIn('if (!kpi_PE_get_default("malum-altra-nvme-writes", named, sizeof(named))) return false;', text)
+        self.assertIn('"malum-altra-nvme-writes"', (CHIP / "boot/altra_boot_data.py").read_text())
+        self.assertIn(f"kSerialBytes = {data.SERIAL_BYTES}u;", (CHIP / "pci_altra.hpp").read_text())
 
     def test_configuration_space(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")

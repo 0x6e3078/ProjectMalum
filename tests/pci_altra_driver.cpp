@@ -34,6 +34,12 @@ static_assert(without_no_snoop(0x000F2810u) == 0x2010u);
 static_assert(smmu_passes(0u, 0u) && smmu_passes(0u, 0x1000u));
 static_assert(!smmu_passes(1u, 0u) && !smmu_passes(0u, 1u << 20) && !smmu_passes(0xFFFFFFFFu, 0xFFFFFFFFu));
 
+constexpr char kNamed[kSerialBytes] = "AB12", kNone[kSerialBytes] = "",
+               kLongest[kSerialBytes] = "ABCDEFGHIJKLMNOPQRST";
+static_assert(same_serial(kNamed, "AB12") && same_serial(kLongest, "ABCDEFGHIJKLMNOPQRST"));
+static_assert(!same_serial(kNamed, "AB1") && !same_serial(kNamed, "AB123") && !same_serial(kNamed, "ab12"));
+static_assert(!same_serial(kNamed, "") && !same_serial(kNone, "") && !same_serial(kNone, "AB12"));
+
 } // namespace
 
 int main() {

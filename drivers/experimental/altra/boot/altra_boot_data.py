@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import sys
 import uuid
@@ -28,6 +29,7 @@ MOST_FRAMES = 128  # MAX_CPUS in altra_el2.c
 WINDOW = 1 << 36  # of the device tree's arm-io, for the UART and the GIC together
 RTC_BYTES = 0x4000
 GIB = 1 << 30
+SERIAL_BYTES = 21  # kSerialBytes in pci_altra.hpp
 # Nodes of the virtual machine that an Altra has nothing for
 NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic", "iosurface-mapper")
 # fips_mode=64: corecrypto's self-test skips the hash of its own code, which the EL1 shim rewrites.
@@ -64,6 +66,11 @@ class Nvme:
     root_port: str  # 0000:00:01.0
     drive: str
     root_port_id: int  # vendor, and device in the upper half
+    writes: str = ""  # the drive's serial number if macOS may change what is on it
+
+    def __post_init__(self) -> None:
+        if self.writes and not re.fullmatch(r"[!-~]([ -~]{0,18}[!-~])?", self.writes):
+            raise LayoutError(f"{self.writes!r} is not the serial number of an NVMe drive")
 
     def place(self) -> bytes:
         """struct Place of nvme_altra.cpp"""
@@ -212,6 +219,8 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
         dt.put(chosen, "root-matching", start_from(volume))
     if machine.nvme:
         dt.put("/device-tree/defaults", "malum-altra-nvme", machine.nvme.place())
+        if machine.nvme.writes:
+            dt.put("/device-tree/defaults", "malum-altra-nvme-writes", machine.nvme.writes.encode().ljust(SERIAL_BYTES, b"\0"))
 
     product = "/device-tree/product"
     dt.set(product, "product-name", name.encode() + b"\0")
@@ -235,10 +244,10 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
     return blob
 
 
-def boot_args(at: Layout, device_tree_bytes: int, cpus: int, extra: str = "", from_drive: bool = False) -> bytes:
+def boot_args(at: Layout, device_tree_bytes: int, cpus: int, extra: str = "", shell: bool = False) -> bytes:
     """struct boot_args, revision 2, version 2 (xnu, pexpert/pexpert/arm64/boot.h), without a picture on the screen."""
     # -s: launchd starts a shell. Without it, it stops when it can't write to the drive.
-    parts = (BOOT_ARGS, f"cpus={cpus}", extra.strip(), "rd=disk1s1 -s" if at.ramdisk_bytes else "-s" if from_drive else "")
+    parts = (BOOT_ARGS, f"cpus={cpus}", extra.strip(), "rd=disk1s1 -s" if at.ramdisk_bytes else "-s" if shell else "")
     line = " ".join(p for p in parts if p).encode()
     if len(line) > 1023:
         raise LayoutError(f"{len(line)} bytes of boot-args; there is room for 1023")

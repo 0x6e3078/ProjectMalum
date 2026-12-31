@@ -115,7 +115,7 @@ def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: by
     pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work)),
               Piece("the trust cache", at.trustcache, trust), Piece("the kernel", at.kernel, altra_kernel.patch(kernel)),
               Piece("the device tree", at.device_tree, tree),
-              Piece("boot_args", at.boot_args, data.boot_args(at, len(tree), cpus, extra_args, from_drive))]
+              Piece("boot_args", at.boot_args, data.boot_args(at, len(tree), cpus, extra_args, from_drive and not machine.nvme.writes))]
     if ramdisk:
         pieces.append(Piece("the RAM disk", at.ramdisk, ramdisk))
     return pack(machine, at, pieces)

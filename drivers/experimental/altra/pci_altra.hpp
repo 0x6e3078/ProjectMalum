@@ -37,4 +37,16 @@ constexpr bool smmu_passes(uint32_t cr0, uint32_t gbpa) noexcept {
     return cr0 != 0xFFFFFFFFu && (cr0 & 1u) == 0u && (gbpa & (1u << 20)) == 0u;
 }
 
+/* The serial number of an NVMe drive, up to 20 characters and a zero (NVMe Base Specification, Identify Controller). An empty one
+ * is the same as none. */
+inline constexpr uint32_t kSerialBytes = 21u;
+constexpr bool same_serial(const char (&named)[kSerialBytes], const char *drive) noexcept {
+    if (named[0] == '\0') return false;
+    for (uint32_t i = 0u; i < kSerialBytes; ++i) {
+        if (named[i] != drive[i]) return false;
+        if (named[i] == '\0') return true;
+    }
+    return false;
+}
+
 } // namespace malum::pci_altra

@@ -1,7 +1,8 @@
 # System76 Thelio Astra
 
 Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with 32 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-There is no picture, USB or network yet. This was one start, on 2026-12-31; two before it, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. There is no picture, USB or network yet. Each was one start, on 2026-12-31;
+two before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
 that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers/experimental/altra/README.md).
@@ -13,7 +14,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 | Needs | Linux on another drive, for the steps below and as the way back |
 
 **Nothing on the macOS drive is changed.** macOS sees a write-protected drive, and besides that the driver only sends commands on a short list to it
-([`nvme_read_only.hpp`](../../../core/kext/nvme_read_only.hpp)). Other drives are left alone.
+([`nvme_read_only.hpp`](../../../core/kext/nvme_read_only.hpp)). Other drives are left alone. [Writing](#writing-to-the-drive) can be allowed for one drive.
 
 ## Build
 
@@ -83,6 +84,33 @@ hw.activecpu: 32
 hw.memsize: 274877906944
 -sh-3.2# reboot
 [MALUM-NVME] shutdown notification complete in 9 ms (CSTS=0x00000009 RTD3E=500000 us limit=1000 ms)
+[ALTRA-EL2] restart
+```
+
+## Writing to the drive
+
+An installed macOS needs it. **It has worked in one start of about five minutes.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
+
+`lsblk -d -o NAME,SERIAL,MODEL` shows the serial numbers. Describe the machine again with the drive's own, and make the payload again:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --allow-writes SERIAL > machine.json
+```
+
+The kernel asks the drive for its serial number, too, and only writes if it's the same. The number is then in `machine.json` and `payload.bin`. The packer leaves
+`-s` out, so `launchd` starts all of macOS.
+
+In that start a program on the installed macOS wrote 1 GiB and 2,000 small files, emptied the file cache and read them back. All checksums were right, and again
+later under another kernel. A read-only check of all volumes found no errors before or after. From the serial console (shortened):
+
+```text
+[MALUM-NVME] writing is on: this is the drive that may change
+[MALUM-NVME] Online! PCIe1 Gen3 x1 1179:011a 'KXG60ZNV1T02 TOSHIBA' fw=AGGA4104 2000409264 blks x 512B (976762 MiB) TRIM=1 HMB=0/0 SMART=1 temp=36C
+[WRITE-TEST] ProductVersion:		27.2.1
+[WRITE-TEST] hw.ncpu: 32
+[WRITE-TEST] PASS: 1 GiB and 2000 small files, all 2001 checksums right after sync and purge
+[WRITE-TEST] 305 s after the start: shutdown -r now
+[MALUM-NVME] shutdown notification complete in 13 ms (CSTS=0x00000009 RTD3E=500000 us limit=1000 ms)
 [ALTRA-EL2] restart
 ```
 

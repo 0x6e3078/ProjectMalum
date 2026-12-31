@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* The drivers of the System76 Thelio Astra: so far the one for an NVMe drive, read-only.
+/* The drivers of the System76 Thelio Astra: so far the one for an NVMe drive.
  * drivers/experimental/altra/altra_entry.cpp calls this. */
 
 #include "altra_board.hpp"

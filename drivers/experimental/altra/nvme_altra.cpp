@@ -3,7 +3,8 @@
  * UEFI has started the link and given the drive its addresses, and that is used as it is. Nothing here writes to the root port
  * or the SMMU.
  *
- * Read-only for now: macOS sees a write-protected drive, and no command that changes anything on it gets there. */
+ * Read-only, unless the device tree has the drive's serial number: macOS sees a write-protected drive, and no command that
+ * changes anything on it gets there. */
 
 #include "device_memory.hpp"
 #include "malum_platform.hpp"
@@ -18,12 +19,17 @@ namespace chip {
 inline constexpr const char *kControllerClass = "MalumNVMeController";
 inline constexpr const char *kDriveClass = "MalumNVMe";
 inline constexpr const char *kProduct = "NVMe drive"; /* for a drive without a name */
-inline constexpr const char *kInfo = "Altra PCIe NVMe, read-only";
+inline constexpr const char *kInfo = "Altra PCIe NVMe";
 inline constexpr const char *kHmbBootArg = "malum_nvme_hmb_mb";
 inline constexpr uint64_t kMaxDramPhys = platform::kPhysicalEnd;
 inline constexpr bool kReadOnly = true;
-inline bool may_write(const char *) noexcept {
-    return false;
+inline bool may_write(const char *serial) noexcept {
+    char named[pci_altra::kSerialBytes]{};
+    if (!kpi_PE_get_default("malum-altra-nvme-writes", named, sizeof(named))) return false;
+    const bool same = pci_altra::same_serial(named, serial);
+    klog(MALUM_NVME_LOG " writing is %s\n",
+         same ? "on: this is the drive that may change" : "off: another serial number than expected");
+    return same;
 }
 inline void busy() noexcept {}
 } // namespace chip
