@@ -23,6 +23,7 @@ import altra_boot_data as data  # noqa: E402
 import altra_cpus  # noqa: E402
 import altra_kernel  # noqa: E402
 import altra_psets  # noqa: E402
+import altra_tickets  # noqa: E402
 from extract_ipsw import unwrap_im4p  # noqa: E402  (core/kernel, which altra_boot_data adds to the path)
 
 DEVICE_TREE = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
@@ -121,7 +122,9 @@ def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: by
     msi_frame = msi_frame_va and at.phys_base + msi_frame_va - data.VIRT_BASE
     kernel, room = altra_kernel.patch(kernel), altra_cpus.STOCK_CPUS
     if cpus > altra_cpus.CPUS:
-        kernel, room = altra_psets.make_room(kernel), altra_psets.ENTRIES
+        kernel, room = altra_psets.make_room(kernel), altra_psets.CPUS
+        if cpus > altra_psets.TICKET_CPUS:
+            kernel = altra_tickets.count_by_one(kernel)
     elif cpus > room:
         kernel, room = altra_cpus.make_room(kernel), altra_cpus.CPUS
     tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume, msi_frame)

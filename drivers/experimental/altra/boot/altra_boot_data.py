@@ -23,7 +23,7 @@ from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 KERNEL_BASE_VA = 0xFFFF_FE00_0700_4000  # of the image that core/kernel makes
 KERNEL_ENTRY_VA = 0xFFFF_FE00_09ED_0480
 VIRT_BASE = 0xFFFF_FE00_06F0_4000
-MOST_CPUS = 126  # above 32 with altra_cpus.py, above 64 with altra_psets.py
+MOST_CPUS = 128  # above 32 with altra_cpus.py, above 64 with altra_psets.py, above 126 with altra_tickets.py
 GICR_FRAME = 0x2_0000
 MOST_FRAMES = 128  # MAX_CPUS in altra_el2.c
 WINDOW = 1 << 36  # of the device tree's arm-io, for the UART and the GIC together

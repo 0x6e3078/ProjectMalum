@@ -1,6 +1,6 @@
 # Ampere Altra
 
-What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 126 cores, and
+What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 128 cores, and
 for an NVMe drive.
 
 | File | What it does |
@@ -15,7 +15,8 @@ for an NVMe drive.
 | `boot/altra_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
 | `boot/altra_kernel.py` | The 11 places that are different in the kernel |
 | `boot/altra_cpus.py` | Makes room for 64 cores in the kernel, which is built for 32. Used for more than 32 cores |
-| `boot/altra_psets.py` | Makes room for 126, with a second processor set for the cores from 64 on. Used for more than 64 cores |
+| `boot/altra_psets.py` | Makes room for 128, with a second processor set for the cores from 64 on. Used for more than 64 cores |
+| `boot/altra_tickets.py` | Lets the kernel's ticket locks count to 256 instead of 128. Used for more than 126 cores. The places are from YeetTeamYT |
 | `boot/altra_el2.S`, `altra_el2.c` | The EL2 stub: passes interrupts on, gives the cores numbers that Apple's kernel can use, starts cores, and answers what the kernel asks of a hypervisor |
 | `boot/altra_payload.h` | The first bytes of `payload.bin`, which the loader reads |
 
@@ -59,7 +60,6 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 ## Not there yet
 
 - The drive's interrupt
-- More than 126 cores: the kernel's ticket locks count those who wait in 7 bits
 - Turning cores off, when there are more than 64
 - Setting the clock from macOS: it's lost at the next start
 - The USB controller's own interrupt, and more than one controller

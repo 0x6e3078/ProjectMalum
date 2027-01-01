@@ -26,6 +26,7 @@ import altra_kernel  # noqa: E402
 import altra_machine as machine  # noqa: E402
 import altra_pack as pack  # noqa: E402
 import altra_psets  # noqa: E402
+import altra_tickets  # noqa: E402
 from appledt import DeviceTree  # noqa: E402
 
 GCC, QEMU = shutil.which("aarch64-linux-gnu-gcc"), shutil.which("qemu-system-aarch64")
@@ -69,8 +70,8 @@ class Description(unittest.TestCase):
         gaps = dataclasses.replace(ASTRA, frames=(2, 3, 36, 40))
         self.assertEqual(gaps.cpus(4), (36, 40, 2, 3))
         self.assertEqual(ASTRA.cpus(64), tuple(range(36, 100)))
-        self.assertEqual(ASTRA.cpus(126), (*range(36, 128), *range(34)))
-        for one, count in ((ASTRA, 0), (ASTRA, 127), (gaps, 5)):
+        self.assertEqual(ASTRA.cpus(128), (*range(36, 128), *range(36)))
+        for one, count in ((ASTRA, 0), (ASTRA, 129), (gaps, 5)):
             with self.assertRaisesRegex(data.LayoutError, "possible"):
                 one.cpus(count)
 
@@ -385,14 +386,14 @@ class SecondSet(MoreCpus):
         for sites, old, _ in self.SETS:
             for va in sites:
                 struct.pack_into("<2I", out, va - self.BASE, adrp(va, old), 0x91000129 | (old & 0xFFF) << 10)
-        for va, old, *_ in altra_psets.PATCHES + self.DETOURS:
+        for va, old, *_ in altra_psets.PATCHES + self.DETOURS + altra_tickets.PLACES:
             struct.pack_into("<I", out, va - self.BASE, old)
         struct.pack_into("<2I", out, altra_psets.MSGBUF - self.BASE, *altra_psets.MSGBUF_HEAD)
         out[altra_psets.NUM_PSETS - self.BASE] = 0xFF
         return out
 
     def test_places(self) -> None:
-        sizes = {name: size * altra_psets.ENTRIES for name, (_, size, _) in altra_cpus.ARRAYS.items()}
+        sizes = {name: size * altra_psets.CPUS for name, (_, size, _) in altra_cpus.ARRAYS.items()}
         sizes |= {"psets": 2 * altra_psets.PSET_SIZE, "pset_array": 16}
         spans = sorted((at, at + sizes[name]) for name, at in altra_psets.places().items())
         for before, after in zip(spans, spans[1:]):
@@ -442,6 +443,22 @@ class SecondSet(MoreCpus):
                 altra_psets.make_room(bytes(wrong))
         with self.assertRaisesRegex(altra_kernel.PatchError, "cut off"):
             altra_psets.make_room(bytes(good[:-1]))
+
+
+    def test_ticket_locks(self) -> None:
+        self.assertEqual(len({va for va, *_ in altra_tickets.PLACES}), 54)
+        kernel = altra_psets.make_room(bytes(self.kernel()))
+        out = altra_tickets.count_by_one(kernel)
+        changed = {va - self.BASE for va, *_ in altra_tickets.PLACES}
+        for va, _, now in altra_tickets.PLACES:
+            self.assertEqual(struct.unpack_from("<I", out, va - self.BASE)[0], now, hex(va))
+        for at in changed:
+            out = out[:at] + kernel[at:at + 4] + out[at + 4:]
+        self.assertEqual(out, kernel, "something else has changed")
+        with self.assertRaisesRegex(altra_kernel.PatchError, "flag"):
+            altra_tickets.count_by_one(bytes(self.kernel()))
+        with self.assertRaisesRegex(altra_kernel.PatchError, "patched already"):
+            altra_tickets.count_by_one(altra_tickets.count_by_one(kernel))
 
 
 class Driver(unittest.TestCase):

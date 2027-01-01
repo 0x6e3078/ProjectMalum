@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Room for 126 CPUs in the kernel of macOS 27.2.1 (26B131), with a second processor set for those from 64 on.
+"""Room for 128 CPUs in the kernel of macOS 27.2.1 (26B131), with a second processor set for those from 64 on.
 
 The scheduler keeps CPUs in 64-bit words and makes a CPU's bit with a shift by its number, so CPU n + 64 gets the bit of CPU n. The words
 belong to a processor set, and the kernel is built with one. It gets a second one here, so that two CPUs with the same bit are never in
-the same word, and the code that turns a set's bit back into a CPU's number adds 64 for it. 127 is the end of this: the kernel's ticket
-locks count those who wait in 7 bits.
+the same word, and the code that turns a set's bit back into a CPU's number adds 64 for it. Above 126
+CPUs the kernel also needs altra_tickets.py.
 
 CPUs must stay on: the words for the CPUs that are online and recommended are for both sets, so there CPUs n and n + 64 share a bit.
 """
@@ -18,8 +18,8 @@ from altra_cpus import (ARRAYS, CDE, KIND, LIMITS, MCS, NUMBERS, POOL, POOL_BYTE
                         replace, word)
 from altra_kernel import PatchError
 
-CPUS = 126
-ENTRIES = 128  # of each array
+CPUS = 128  # entries in each array
+TICKET_CPUS = 126  # above that with altra_tickets.py; the kernel's own ticket locks end at 127
 SET_CPUS = 64
 
 # The kernel's message buffer (smsg_bufc, 128 KiB, zero in the image). Its size field is halved; the rest is ours.
@@ -195,7 +195,7 @@ class Code:
 def places() -> dict[str, int]:
     """The new address of each array and of the two sets"""
     out: dict[str, int] = {}
-    sizes = {name: (size * ENTRIES, alignment) for name, (_, size, alignment) in ARRAYS.items()}
+    sizes = {name: (size * CPUS, alignment) for name, (_, size, alignment) in ARRAYS.items()}
     sizes |= {"pset_array": (16, 16), "psets": (2 * PSET_SIZE, 0x100)}
     for at, end, names in ((POOL + POOL_BYTES // 2, POOL + POOL_BYTES, (MCS, ZBG, CDE, PROC, KIND, "pset_array")),
                            (MSG_FREE, MSG_END, ("psets", TOPO))):
@@ -248,7 +248,7 @@ def second_pset(code: Code, new: dict[str, int]) -> int:
 
 
 def make_room(kernel: bytes) -> bytes:
-    """The kernel with room for 126 CPUs, those from 64 on in the second set"""
+    """The kernel with room for 128 CPUs, those from 64 on in the second set"""
     if len(kernel) < POOL + POOL_BYTES - KERNEL_BASE_VA:
         raise PatchError("the kernel is cut off")
     out, new = bytearray(kernel), places()
@@ -262,7 +262,7 @@ def make_room(kernel: bytes) -> bytes:
     if zlib.crc32(out[CODE - KERNEL_BASE_VA:CODE - KERNEL_BASE_VA + CODE_SIZE]) != CODE_CRC:
         raise PatchError("the page for our code is not as expected")
 
-    move_arrays(out, new, ENTRIES)
+    move_arrays(out, new, CPUS)
     for sites, old, moved in ((PSETS_SITES, PSETS_OLD, new["psets"]), (PSET_ARRAY_SITES, PSET_ARRAY_OLD, new["pset_array"])):
         for va in sites:
             adrp(out, va, old, moved)
