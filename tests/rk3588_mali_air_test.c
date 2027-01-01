@@ -3,7 +3,7 @@
  * compiled for the GPU here.
  *
  * Usage: rk3588_mali_air_test <fs_builtins.air> <vs_ids.air> <cs_levels.air> <cs_block.air>
- *        <fs_fbfetch.air> <cs_tile.air>
+ *        <fs_fbfetch.air> <cs_tile.air> <fs_two_sources.air>
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -80,15 +80,40 @@ static int output_reads(struct nir_shader *nir) {
     return reads;
 }
 
+/* Every load of the pixel's coordinate is only used with something added to it. */
+static bool centered(struct nir_shader *nir) {
+    unsigned loads = 0u;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_frag_coord) continue;
+                loads++;
+                nir_foreach_use(use, &in->def) {
+                    nir_instr *user = nir_src_use_instr(use);
+                    if (user->type != nir_instr_type_alu) return false;
+                    nir_alu_instr *alu = nir_instr_as_alu(user);
+                    if (alu->op != nir_op_fadd || !nir_src_is_const(alu->src[1].src)) return false;
+                    if (nir_src_comp_as_float(alu->src[1].src, alu->src[1].swizzle[0]) != 0.5) return false;
+                }
+            }
+        }
+    }
+    return loads > 0u;
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc == 7);
-    size_t fs_bi_sz = 0u, vs_ids_sz = 0u, cs_levels_sz = 0u, cs_block_sz = 0u, fetch_sz = 0u, tile_sz = 0u;
+    CHECK(argc == 8);
+    size_t fs_bi_sz = 0u, vs_ids_sz = 0u, cs_levels_sz = 0u, cs_block_sz = 0u, fetch_sz = 0u, tile_sz = 0u,
+           two_sz = 0u;
     uint8_t *fs_bi_air = read_file_all(argv[1], &fs_bi_sz);
     uint8_t *vs_ids_air = read_file_all(argv[2], &vs_ids_sz);
     uint8_t *cs_levels_air = read_file_all(argv[3], &cs_levels_sz);
     uint8_t *cs_block_air = read_file_all(argv[4], &cs_block_sz);
     uint8_t *fetch_air = read_file_all(argv[5], &fetch_sz), *tile_air = read_file_all(argv[6], &tile_sz);
-    CHECK(fs_bi_air && vs_ids_air && cs_levels_air && cs_block_air && fetch_air && tile_air);
+    uint8_t *two_air = read_file_all(argv[7], &two_sz);
+    CHECK(fs_bi_air && vs_ids_air && cs_levels_air && cs_block_air && fetch_air && tile_air && two_air);
     char err[256] = "";
     glsl_type_singleton_init_or_ref();
 
@@ -102,7 +127,20 @@ int main(int argc, char **argv) {
     CHECK(bi_nir->info.inputs_read == VARYING_BIT_VAR(0));
     CHECK(BITSET_TEST(bi_nir->info.system_values_read, SYSTEM_VALUE_FRAG_COORD));
     CHECK(BITSET_TEST(bi_nir->info.system_values_read, SYSTEM_VALUE_POINT_COORD));
+    CHECK(centered(bi_nir));
     ralloc_free(bi_nir);
+
+    /* Both sources of dual-source blending belong to render target 0. */
+    struct nir_shader *two_nir =
+        mf_air_to_nir(NULL, two_air, two_sz, "fs_two_sources", NULL, &vary, &info, err, sizeof(err));
+    CHECK(two_nir != NULL && info.render_target_mask == 1u);
+    unsigned sources = 0u;
+    nir_foreach_shader_out_variable(var, two_nir) {
+        CHECK(var->data.location == FRAG_RESULT_DATA0);
+        sources |= 1u << var->data.index;
+    }
+    CHECK(sources == 3u);
+    ralloc_free(two_nir);
 
     /* Reading the render target is a load of the output, which Panfrost turns into a tile buffer read. */
     struct nir_shader *fetch_nir =
@@ -174,6 +212,7 @@ int main(int argc, char **argv) {
     free(cs_block_air);
     free(fetch_air);
     free(tile_air);
+    free(two_air);
     puts("ALL PASS: air");
     return 0;
 }

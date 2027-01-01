@@ -21,6 +21,8 @@ fragment float4 fs_fbfetch(VOut in [[stage_in]], float4 dst [[color(0)]]) {
 fragment float4 fs_builtins(VOut in [[stage_in]], float2 pc [[point_coord]], bool front [[front_facing]]) {
     return float4(in.pos.xy * in.pos.w + in.uv, front ? pc : float2(in.pos.z));
 }
+struct TwoSources { float4 color [[color(0), index(0)]]; float4 factor [[color(0), index(1)]]; };
+fragment TwoSources fs_two_sources(VOut in [[stage_in]]) { return {in.uv.xyxy, in.uv.yxyx}; }
 vertex VOut vs_ids(ushort vid [[vertex_id]], ushort inst [[instance_id]], ushort bv [[base_vertex]],
                    ushort bi [[base_instance]]) {
     VOut o; float x;

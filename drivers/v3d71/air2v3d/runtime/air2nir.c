@@ -1330,6 +1330,9 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
             const unsigned rt = (unsigned)rti;
             var->data.location = FRAG_RESULT_DATA0 + rt;
             c->info->render_target_mask |= 1u << rt;
+            /* [[color(n), index(1)]]: the second source of dual-source blending, for the same target */
+            int64_t source = 0;
+            if (nops > 2 && md_int_expr(ops[2], &source) && source == 1) var->data.index = 1;
         } else if (!strcmp(kind, "air.depth") && b->shader->info.stage == MESA_SHADER_FRAGMENT) {
             const int idx = md_find(ops, nops, "air.depth_qualifier");
             const char *qualifier = idx >= 0 && idx + 1 < nops ? md_str(ops[idx + 1]) : NULL;

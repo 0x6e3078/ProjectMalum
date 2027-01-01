@@ -81,7 +81,7 @@ class TestMaliMetal(unittest.TestCase):
     LONG = ("_the_shaders_of_cxx_templates_have_mangled_names_that_are_longer_than_any_fixed_buffer_would_be"
             "_so_the_whole_name_is_needed_to_find_the_function")
     SHADERS = ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins", "vs_ids", "cs_levels", "cs_block",
-               "cs_tile", "vs" + LONG, "fs" + LONG)
+               "cs_tile", "fs_two_sources", "vs" + LONG, "fs" + LONG)
 
     @classmethod
     def setUpClass(cls):
@@ -163,7 +163,8 @@ class TestMaliMetal(unittest.TestCase):
     def test_shader_lowering(self):
         self.run_tests([*sorted((METAL / "drm").glob("*.c")),
                         *(METAL / name for name in ("mali_air_nir.c", "mali_imageblock.c", "mali_shader_cache.c"))],
-                       {"air": ("fs_builtins", "vs_ids", "cs_levels", "cs_block", "fs_fbfetch", "cs_tile"),
+                       {"air": ("fs_builtins", "vs_ids", "cs_levels", "cs_block", "fs_fbfetch", "cs_tile",
+                                "fs_two_sources"),
                         "shader_cache": ("vs_main", "fs_tex")})
 
     def test_backend(self):

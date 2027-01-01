@@ -292,6 +292,16 @@ static void guard_compute_grid(nir_shader *nir, int param_ubo_idx) {
     nir_progress(true, impl, nir_metadata_none);
 }
 
+static bool center_frag_coord_cb(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)data;
+    if (in->intrinsic != nir_intrinsic_load_frag_coord) return false;
+    b->cursor = nir_after_instr(&in->instr);
+    nir_def *half = nir_imm_vec4(b, 0.5f, 0.5f, 0.0f, 0.0f);
+    nir_def *pos = nir_fadd(b, &in->def, nir_channels(b, half, nir_component_mask(in->def.num_components)));
+    nir_def_rewrite_uses_after(&in->def, pos);
+    return true;
+}
+
 /* air2nir emits [[position]] and [[point_coord]] as FS inputs, the form V3D reads. Valhall has them as
  * system values (caps fs_position_is_sysval, fs_point_is_sysval): left as inputs, Panfrost would link
  * them with the VS outputs and read the varying buffer instead. */
@@ -310,6 +320,9 @@ static void lower_fs_builtin_inputs(nir_shader *nir) {
     if (!changed) return;
     nir_fixup_deref_modes(nir);
     NIR_PASS(_, nir, nir_lower_system_values);
+    /* Panfrost counts pixels. Their middle, which Metal's [[position]] is, is up to the API above it: Mesa's
+     * state tracker for OpenGL, nir_lower_wpos_center for Vulkan. V3D's coordinate has the half already. */
+    NIR_PASS(_, nir, nir_shader_intrinsics_pass, center_frag_coord_cb, nir_metadata_control_flow, NULL);
 }
 
 bool mali_air_prepare_nir(struct nir_shader *nir, const struct mali_air_cs_config *cs_cfg,
