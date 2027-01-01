@@ -30,10 +30,15 @@ python3 tests/test_pi3_shell.py
 python3 core/kext/build_malum_kext.py --board raspberry-pi-3 --experimental --compile-only --synthetic-kpi --build-dir build/pi3/kext
 ```
 
-With clang and qemu-system-aarch64 installed, the test suite also boots a small EL1
-payload without Apple inputs. It checks guest register readback, a live block-to-table
-remap, the atomic HVC and both synchronous exception vectors. Only this synthetic
-guest uses semihosting to report its exit status. QEMU cannot verify A53 cache timing.
+With clang and qemu-system-aarch64 installed, the test suite also boots small synthetic
+payloads without Apple inputs: `pi3_traps.S` checks guest register readback, a live
+block-to-table remap, recycled shadow tables, page fault forwarding and retry for kernel atomics,
+PAR_EL1 preservation on rejection and success, writable atomic tracking under EL2, the atomic HVC (including full-width IPA checks)
+and both synchronous exception vectors; `pi3_vgic_qemu.c` exercises `vgic_bcm2837.c`
+with the virtual timer alone, unexpected local sources alone and both together.
+Host C tests model D-cache clean/barrier ordering for fresh and recycled shadow pages
+and interrupt masking, including a mailbox arriving during the handler. Only these synthetic tests use
+semihosting to report exit status. QEMU and host models cannot prove physical A53 cache ordering.
 
 The driver entry is compile-tested separately. The RAM disk needs no injected driver.
 Its EL1 trap handler and erratum veneers occupy 16 KiB at 0xfffffe0008d68000 in RX2.

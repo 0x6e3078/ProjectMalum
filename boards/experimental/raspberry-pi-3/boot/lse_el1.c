@@ -29,16 +29,24 @@ static inline void lse_write_reg(LseFrame *f, uint32_t r, uint64_t v) {
     if (r < 31u) f->x[r] = v;
 }
 
-static uint64_t el1_va_to_ipa(uint64_t va) {
+/* Translate for a write. The emulator runs on SP1, where XNU panics on a data abort instead of paging in, so it
+ * must not take one itself. On a fault, set ESR_EL1 and FAR_EL1 as if the atomic had aborted from EL1 (Arm DDI
+ * 0487, ESR_EL1 and PAR_EL1); forwarding the original frame then lets XNU resolve the page and retry. */
+static int el1_translate_write(uint64_t va, uint64_t *ipa) {
     uint64_t par = 1;
-    __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(va) : "memory");
-    if (par & 1ULL) return ~0ULL;
-    return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
+    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(va) : "memory");
+    if (par & 1ULL) {
+        /* EC, IL, WnR, DFSC */
+        uint64_t esr = (0x25ULL << 26) | (1ULL << 25) | (1ULL << 6) | ((par >> 1) & 63ULL);
+        __asm__ volatile("msr far_el1, %0\nmsr esr_el1, %1" ::"r"(va), "r"(esr) : "memory");
+        return 0;
+    }
+    *ipa = (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
+    return 1;
 }
 
-static int hvc_lse_el2(uint64_t va, uint64_t meta, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+static int hvc_lse_el2(uint64_t ipa, uint64_t meta, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                        uint64_t *r0, uint64_t *r1) {
-    uint64_t ipa = el1_va_to_ipa(va);
     register uint64_t x0 __asm__("x0") = 0x77770010ULL;
     register uint64_t x1 __asm__("x1") = ipa;
     register uint64_t x2 __asm__("x2") = meta;
@@ -82,6 +90,8 @@ int malum_el1_lse_emulate(LseFrame *f) {
 
     if ((w & 0xbfa07c00u) == 0x08207c00u) {
         if ((rs & 1u) || (rt & 1u)) return 0;
+        uint64_t ipa;
+        if (!el1_translate_write(addr, &ipa)) return 0;
         uint32_t reg_bytes = sz ? 8u : 4u;
         uint64_t c0 = lse_read_reg(f, rs), c1 = lse_read_reg(f, rs + 1u);
         uint64_t n0 = lse_read_reg(f, rt), n1 = lse_read_reg(f, rt + 1u);
@@ -89,7 +99,7 @@ int malum_el1_lse_emulate(LseFrame *f) {
         if ((addr & (uint64_t)(reg_bytes * 2u - 1u)) != 0ULL ||
             !pi3_lse_casp_aligned_try((volatile void *)addr, reg_bytes, c0, c1, n0, n1, &old0, &old1, 4u)) {
             uint64_t meta = (uint64_t)reg_bytes | (2ULL << 8);
-            if (!hvc_lse_el2(addr, meta, c0, c1, n0, n1, &old0, &old1)) return 0;
+            if (!hvc_lse_el2(ipa, meta, c0, c1, n0, n1, &old0, &old1)) return 0;
         }
         lse_write_reg(f, rs, old0);
         lse_write_reg(f, rs + 1u, old1);
@@ -98,13 +108,15 @@ int malum_el1_lse_emulate(LseFrame *f) {
     }
 
     if ((w & 0x3fa07c00u) == 0x08a07c00u) {
+        uint64_t ipa;
+        if (!el1_translate_write(addr, &ipa)) return 0;
         uint64_t cmp_v = lse_read_reg(f, rs);
         uint64_t new_v = lse_read_reg(f, rt);
         uint64_t old_v = 0;
         if ((addr & (uint64_t)(bytes - 1u)) != 0ULL ||
             !pi3_lse_cas_aligned_try((volatile void *)addr, bytes, cmp_v, new_v, &old_v, 4u)) {
             uint64_t meta = (uint64_t)bytes;
-            if (!hvc_lse_el2(addr, meta, cmp_v, new_v, 0ULL, 0ULL, &old_v, 0)) return 0;
+            if (!hvc_lse_el2(ipa, meta, cmp_v, new_v, 0ULL, 0ULL, &old_v, 0)) return 0;
         }
         lse_write_reg(f, rs, old_v);
         f->elr += 4ULL;
@@ -112,13 +124,15 @@ int malum_el1_lse_emulate(LseFrame *f) {
     }
 
     if ((w & 0x3f20fc00u) == 0x38208000u || (w & 0x3f208c00u) == 0x38200000u) {
+        uint64_t ipa;
+        if (!el1_translate_write(addr, &ipa)) return 0;
         uint32_t opc = ((w & 0x3f20fc00u) == 0x38208000u) ? 8u : ((w >> 12) & 7u);
         uint64_t op_v = lse_read_reg(f, rs);
         uint64_t old_v = 0;
         if ((addr & (uint64_t)(bytes - 1u)) != 0ULL ||
             !pi3_lse_rmw_aligned_try((volatile void *)addr, bytes, opc, op_v, &old_v, 4u)) {
             uint64_t meta = (uint64_t)bytes | (1ULL << 8) | ((uint64_t)opc << 16);
-            if (!hvc_lse_el2(addr, meta, op_v, 0ULL, 0ULL, 0ULL, &old_v, 0)) return 0;
+            if (!hvc_lse_el2(ipa, meta, op_v, 0ULL, 0ULL, 0ULL, &old_v, 0)) return 0;
         }
         lse_write_reg(f, rt, old_v);
         f->elr += 4ULL;

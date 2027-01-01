@@ -10,9 +10,31 @@
 #define VIRTUAL_GICC_IIDR 0x0102143bu
 #define HCR_VI (1ULL << 7)
 
-#define ARM_LOCAL_TIMER_CTRL(cpu) (*(volatile uint32_t *)(PI3_ARM_LOCAL_PA + 0x40ULL + 4ULL * (cpu)))
-#define ARM_LOCAL_IRQ_SRC(cpu) (*(volatile uint32_t *)(PI3_ARM_LOCAL_PA + 0x60ULL + 4ULL * (cpu)))
+#define ARM_LOCAL_REG(off) (*(volatile uint32_t *)(PI3_ARM_LOCAL_PA + (off)))
+#define ARM_LOCAL_PM_ROUTING_CLR ARM_LOCAL_REG(0x14ULL)
+#define ARM_LOCAL_AXI_IRQ ARM_LOCAL_REG(0x30ULL)
+#define ARM_LOCAL_LOCAL_TIMER_CTRL ARM_LOCAL_REG(0x34ULL)
+#define ARM_LOCAL_LOCAL_TIMER_CLR ARM_LOCAL_REG(0x38ULL)
+#define ARM_LOCAL_TIMER_CTRL(cpu) ARM_LOCAL_REG(0x40ULL + 4ULL * (cpu))
+#define ARM_LOCAL_MBOX_CTRL(cpu) ARM_LOCAL_REG(0x50ULL + 4ULL * (cpu))
+#define ARM_LOCAL_IRQ_SRC(cpu) ARM_LOCAL_REG(0x60ULL + 4ULL * (cpu))
+
+#define ARMCTRL_IC_DIS1 (*(volatile uint32_t *)(PI3_ARMCTRL_IC_PA + 0x1cULL))
+#define ARMCTRL_IC_DIS2 (*(volatile uint32_t *)(PI3_ARMCTRL_IC_PA + 0x20ULL))
+#define ARMCTRL_IC_DIS_BASIC (*(volatile uint32_t *)(PI3_ARMCTRL_IC_PA + 0x24ULL))
+
+/* QA7 Rev 3.4 §4.10 Core0 IRQ Source (0x40000060) & BCM2835 §7.5 ARMCTRL_IC (0x3F00B200). */
+#define BCM_LOCAL_TIMER_MASK 0x0fu
 #define BCM_TIMER_CNTVIRQ_BIT (1u << 3)
+#define BCM_LOCAL_MBOX_SHIFT 4u
+#define BCM_LOCAL_MBOX_MASK (0x0fu << BCM_LOCAL_MBOX_SHIFT)
+#define BCM_LOCAL_GPU_BIT (1u << 8)
+#define BCM_LOCAL_PMU_BIT (1u << 9)
+#define BCM_LOCAL_AXI_BIT (1u << 10)
+#define BCM_LOCAL_LTIMER_BIT (1u << 11)
+#define BCM_LOCAL_AXI_IRQ_EN (1u << 20)
+#define BCM_LOCAL_LTIMER_IRQ_EN (1u << 29)
+#define BCM_LOCAL_LTIMER_IRQ_CLR (1u << 31)
 #define PPI_VTIMER_ID 27u
 
 static struct {
@@ -27,6 +49,9 @@ static struct {
     uint32_t gicc_ctlr;
     uint32_t gicc_pmr;
     uint32_t gicc_bpr;
+    uint32_t last_phys_src;
+    uint32_t unknown_irq_count;
+    uint32_t unknown_irq_mask;
 } g_vgic;
 
 static uint32_t highest_pending_irq(void) {
@@ -79,19 +104,68 @@ void vgic_init(void) {
     g_vgic.gicc_ctlr = 0u;
     g_vgic.gicc_pmr = 0xffu;
     g_vgic.gicc_bpr = 3u;
+    g_vgic.last_phys_src = 0u;
+    g_vgic.unknown_irq_count = 0u;
+    g_vgic.unknown_irq_mask = 0u;
     ARM_LOCAL_TIMER_CTRL(0) = 0u;
+    ARM_LOCAL_MBOX_CTRL(0) = 0u;
     __asm__ volatile("dsb sy\nisb" ::: "memory");
 }
 
-void vgic_handle_phys_irq(void) {
+static void vgic_mask_unexpected(uint32_t unexpected) {
+    if (unexpected & BCM_LOCAL_TIMER_MASK) {
+        ARM_LOCAL_TIMER_CTRL(0) &= ~(unexpected & BCM_LOCAL_TIMER_MASK);
+    }
+    if (unexpected & BCM_LOCAL_MBOX_MASK) {
+        ARM_LOCAL_MBOX_CTRL(0) &= ~((unexpected & BCM_LOCAL_MBOX_MASK) >> BCM_LOCAL_MBOX_SHIFT);
+    }
+    if (unexpected & BCM_LOCAL_GPU_BIT) {
+        /* GPU routing (0x4000000C) has no disable code; mask all sources at ARMCTRL_IC. */
+        ARMCTRL_IC_DIS1 = 0xffffffffu;
+        ARMCTRL_IC_DIS2 = 0xffffffffu;
+        ARMCTRL_IC_DIS_BASIC = 0xffu;
+    }
+    if (unexpected & BCM_LOCAL_PMU_BIT) {
+        ARM_LOCAL_PM_ROUTING_CLR = 1u; /* Core 0 nPMUIRQ IRQ write-1-to-clear */
+    }
+    if (unexpected & BCM_LOCAL_AXI_BIT) {
+        ARM_LOCAL_AXI_IRQ &= ~BCM_LOCAL_AXI_IRQ_EN;
+    }
+    if (unexpected & BCM_LOCAL_LTIMER_BIT) {
+        ARM_LOCAL_LOCAL_TIMER_CTRL &= ~BCM_LOCAL_LTIMER_IRQ_EN;
+        ARM_LOCAL_LOCAL_TIMER_CLR = BCM_LOCAL_LTIMER_IRQ_CLR;
+    }
+}
+
+uint32_t vgic_handle_phys_irq(void) {
     uint32_t src = ARM_LOCAL_IRQ_SRC(0);
+    uint32_t unexpected = src & ~BCM_TIMER_CNTVIRQ_BIT;
+    uint32_t remaining = 0u;
+
+    g_vgic.last_phys_src = src;
     if (src & BCM_TIMER_CNTVIRQ_BIT) {
         /* Mask physical CNTVIRQ until XNU EOIs PPI 27 to prevent EL2 IRQ storm on level-high CNTV. */
         ARM_LOCAL_TIMER_CTRL(0) &= ~BCM_TIMER_CNTVIRQ_BIT;
         __asm__ volatile("dsb sy\nisb" ::: "memory");
         g_vgic.ispendr[0] |= (1u << PPI_VTIMER_ID);
     }
+    if (unexpected != 0u) {
+        g_vgic.unknown_irq_count++;
+        g_vgic.unknown_irq_mask |= unexpected;
+        vgic_mask_unexpected(unexpected);
+        __asm__ volatile("dsb sy\nisb" ::: "memory");
+        // A different source may have arrived since the snapshot. Leave it
+        // pending for the next IRQ instead of declaring it stuck.
+        remaining = ARM_LOCAL_IRQ_SRC(0) & unexpected;
+    }
     vgic_sync_hcr_vi();
+    return remaining;
+}
+
+void vgic_phys_irq_stats(uint32_t *last_src, uint32_t *unknown_count, uint32_t *unknown_mask) {
+    if (last_src) *last_src = g_vgic.last_phys_src;
+    if (unknown_count) *unknown_count = g_vgic.unknown_irq_count;
+    if (unknown_mask) *unknown_mask = g_vgic.unknown_irq_mask;
 }
 
 static uint32_t vgic_read_word(uint64_t ipa) {

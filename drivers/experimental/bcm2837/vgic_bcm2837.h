@@ -7,7 +7,9 @@
 
 void vgic_init(void);
 int vgic_handle_mmio(TrapFrame *tf, uint64_t ipa, uint64_t esr);
-void vgic_handle_phys_irq(void);
+// Return only unexpected sources still asserted after an attempt to mask them.
+uint32_t vgic_handle_phys_irq(void);
+void vgic_phys_irq_stats(uint32_t *last_src, uint32_t *unknown_count, uint32_t *unknown_mask);
 void vgic_sync_hcr_vi(void);
 
 #endif

@@ -72,14 +72,37 @@ void el2_secondary_main(uint64_t cpu_id) {
 
 static uint32_t g_el0_logs = 0;
 static uint32_t g_irq_logged = 0;
+static uint32_t g_unknown_irq_logged = 0;
 
 void el2_handle_irq(TrapFrame *tf) {
-    (void)tf;
-    if (!g_irq_logged) {
+    uint32_t remaining = vgic_handle_phys_irq();
+    uint32_t last_src = 0, unknown_count = 0, unknown_mask = 0;
+    vgic_phys_irq_stats(&last_src, &unknown_count, &unknown_mask);
+    if (!g_irq_logged && (last_src & (1u << 3))) {
         g_irq_logged = 1;
         uart_puts_raw("[PI3-IRQ] first virtual timer IRQ delivered via vGICv2\n");
     }
-    vgic_handle_phys_irq();
+    uint32_t newly_seen = unknown_mask & ~g_unknown_irq_logged;
+    if (newly_seen) {
+        g_unknown_irq_logged |= newly_seen;
+        uart_puts_raw("[PI3-IRQ] masked unexpected local IRQ src=");
+        uart_hex_raw(last_src);
+        uart_puts_raw(" mask=");
+        uart_hex_raw(unknown_mask);
+        uart_puts_raw(" count=");
+        uart_hex_raw(unknown_count);
+        uart_puts_raw("\n");
+    }
+    if (remaining) {
+        bcm_screen_alert();
+        uart_puts_raw("[PI3-IRQ] unmasked local IRQ stuck src=");
+        uart_hex_raw(remaining);
+        uart_puts_raw(" ELR=");
+        uart_hex_raw(tf->elr);
+        uart_puts_raw("\n");
+        for (;;)
+            __asm__ volatile("wfe");
+    }
 }
 
 void el2_handle_unhandled(TrapFrame *tf) {

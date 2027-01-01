@@ -84,6 +84,11 @@ static inline void dcache_clean_line(const void *p) {
     __asm__ volatile("dc cvac, %0" ::"r"(p) : "memory");
 }
 
+static void dcache_clean_4k(uint64_t pa) {
+    for (uint64_t off = 0; off < 0x1000ULL; off += 64ULL)
+        dcache_clean_line((const void *)(pa + off));
+}
+
 static void zero_4k(uint64_t pa) {
     volatile uint64_t *p = (volatile uint64_t *)pa;
     for (uint32_t i = 0; i < 512u; ++i)
@@ -172,8 +177,12 @@ static uint64_t *shadow_get_or_alloc_table(uint64_t *parent, uint32_t idx) {
         return (uint64_t *)(e & 0x0000fffffffff000ULL);
     }
     uint64_t child = alloc_shadow_4k();
+    /* Clean all zeroed child lines to PoC and complete the barrier before publishing parent[idx]. */
+    dcache_clean_4k(child);
+    __asm__ volatile("dsb ish" ::: "memory");
     parent[idx] = child | 3ULL;
     dcache_clean_line(&parent[idx]);
+    __asm__ volatile("dsb ish" ::: "memory");
     return (uint64_t *)child;
 }
 
@@ -444,6 +453,7 @@ static uint64_t shadow_root_for_guest(uint64_t guest_ttbr, uint8_t is_ttbr1) {
     if (free_slot == g_root_count) ++g_root_count;
     uint8_t slot = (uint8_t)free_slot;
     uint64_t l0 = alloc_shadow_4k();
+    dcache_clean_4k(l0);
     g_roots[slot].guest_pa = root_pa;
     g_roots[slot].shadow_l0 = l0;
     g_roots[slot].is_ttbr1 = is_ttbr1;
