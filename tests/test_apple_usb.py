@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -170,6 +171,23 @@ class TestAppleUsbPatches(unittest.TestCase):
             self.assertEqual(patches.b_target(pc, patches.enc_b(pc, target)), target)
         with self.assertRaises(ValueError):
             patches.enc_b(0, 1 << 28)
+
+    def test_coherent_controller_gets_only_the_bridge(self) -> None:
+        sites = {p.target: patches.VIRT_BASE + 0x100 + 4 * i for i, p in enumerate(patches.BRANCH_PATCHES)}
+        syms = sites | {patches.RESOLVE_LEGACY: 0, patches.SET_DEVICE_INTERRUPTS: 0}
+        ref = bytearray(0x1000)
+        for p in patches.BRANCH_PATCHES:
+            struct.pack_into("<I", ref, sites[p.target] - patches.VIRT_BASE, p.expected[0])
+        hooks = {name: patches.VIRT_BASE + 0x800 + 4 * i for i, name in enumerate(sorted(patches.BRIDGE_HOOKS))}
+        kc = bytearray(ref)
+        with mock.patch.multiple(patches, check_iodmacommand_layout=mock.DEFAULT, check_pcidevice_layout=mock.DEFAULT,
+                                 check_perfop_noop=mock.DEFAULT):
+            patches.apply(kc, bytes(ref), syms, sites[patches.SET_SPECIFICATION], hooks, 0, 1 << 64, coherent=True)
+            with self.assertRaises(KeyError):  # without the option it wants all hooks
+                patches.apply(bytearray(ref), bytes(ref), syms, sites[patches.SET_SPECIFICATION], hooks, 0, 1 << 64)
+        for p in patches.BRANCH_PATCHES:
+            site = sites[p.target]
+            self.assertEqual(patches.b_target(site, patches.u32(kc, site)), hooks.get(p.hook), p.hook)
 
     def test_got_slots(self) -> None:
         kc = bytearray(0x4000)

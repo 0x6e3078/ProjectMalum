@@ -488,6 +488,8 @@ def main() -> None:
     ap.add_argument("--apple-usb", action="store_true",
                     help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
                          "the boot image also needs apple_usb_dt.py")
+    ap.add_argument("--apple-usb-coherent", action="store_true",
+                    help="The same for a board whose USB controller has coherent DMA at physical addresses")
     ap.add_argument("--brk-test-ro", action="store_true",
                     help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
                          "to prove the RO slot is dead on hardware")
@@ -497,6 +499,8 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="compilers to run at once")
     args = ap.parse_args()
 
+    if args.apple_usb and args.apple_usb_coherent:
+        ap.error("--apple-usb and --apple-usb-coherent are for different boards")
     if args.synthetic_kpi and not args.compile_only:
         raise SystemExit(
             "ERROR: --synthetic-kpi is restricted to --compile-only verification "
@@ -663,11 +667,11 @@ def main() -> None:
     halt_va = hook_halt(kc, syms["malum_halt_hook"])
     print(f"[PI5-KEXT] halt hook: {f'{halt_va:#x}' if halt_va else 'none, halt_all_cpus is not the shim version'}")
 
-    if args.apple_usb:
+    if args.apple_usb or args.apple_usb_coherent:
         import apple_usb_patches
         set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
-                                            KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
+                                            KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX, args.apple_usb_coherent):
             print(f"[PI5-KEXT] apple-usb {line}")
         layout = {"msi_frame_va": hex(syms["malum_apple_usb_msi_frame"])}
         (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")

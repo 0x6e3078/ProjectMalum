@@ -85,6 +85,10 @@ BRANCH_PATCHES = (
                 "malum_apple_usb_dmabuf_segment_hook"),
 )
 
+# All that a controller needs whose DMA is coherent and uses physical addresses: the PCI bridge that leads Apple's driver to it
+BRIDGE_HOOKS = frozenset(f"malum_apple_usb_{name}" for name in (
+    "cfg_read32", "cfg_write32", "cfg_read16", "cfg_write16", "cfg_read8", "cfg_write8", "resolve_irq", "xhcipci_start_hook"))
+
 GOT_PATCHES = (
     GotPatch(XHCI, OUTPUT_HOST64, "malum_apple_usb_output_host64"),
     GotPatch(XHCI, GET_PHYSICAL_ADDRESS, "malum_apple_usb_get_physical_address"),
@@ -211,14 +215,18 @@ def check_perfop_noop(kc: bytes, perform_operation: int) -> None:
 
 
 def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_syms: dict[str, int],
-          rx_lo: int, rx_hi: int) -> list[str]:
-    """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check."""
+          rx_lo: int, rx_hi: int, coherent: bool = False) -> list[str]:
+    """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check.
+
+    coherent: leave out the patches for DMA addresses, cache maintenance and barriers."""
     check_iodmacommand_layout(ref, set_spec, syms["__ZN12IODMACommand7prepareEyybb"])
     check_pcidevice_layout(ref, syms[RESOLVE_LEGACY], syms[SET_DEVICE_INTERRUPTS])
     check_perfop_noop(ref, syms[PERFORM_OPERATION])
     log: list[str] = []
 
     for p in BRANCH_PATCHES:
+        if coherent and p.hook not in BRIDGE_HOOKS:
+            continue
         site = set_spec if p.target == SET_SPECIFICATION else syms[p.target]
         hook = kext_syms[p.hook]
         cur = u32(kc, site)
@@ -227,6 +235,8 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
             raise RuntimeError(f"unexpected instruction {cur:#010x} at {p.target} ({site:#x})")
         struct.pack_into("<I", kc, site - VIRT_BASE, enc_b(site, hook))
         log.append(f"b  {site:#x} -> {p.hook}")
+    if coherent:
+        return log
 
     for p in GOT_PATCHES:
         want, wrapper = syms[p.imported], kext_syms[p.wrapper]

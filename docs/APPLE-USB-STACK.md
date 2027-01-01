@@ -45,6 +45,9 @@ malum_pack.py ... --apple-usb-layout B/apple_usb.json [--extra-args "... malum_u
 `apple_usb_dt.py in.raw out.raw` on a finished image only works for older images without a radio firmware slot. It
 also doesn't move the offset Stage-1 uses to fill `/chosen/firmware-fdt`.)
 
+`--apple-usb-coherent` is for a board whose USB controller has coherent DMA at physical addresses. It only applies the patches
+for the PCI bridge, so the board's driver needs no hooks for DMA, caches or barriers.
+
 | `malum_usb` | Controllers driven by | Interrupts |
 |---|---|---|
 | unset (default) | Malum's `xhci_rp1` | its own 1-4 ms worker |
