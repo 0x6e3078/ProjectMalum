@@ -59,6 +59,8 @@
 #define INVALID_PARAMETERS (~1ULL)
 #define ALREADY_ON (~3ULL)
 
+/* KERNEL_CPUS, from altra_pack.py: how many entries CpuDataEntries has */
+
 /* The EL1 shim's calls */
 #define SHIM_UNHANDLED 0x77770001u /* pc, instruction, physical address: a program gets SIGILL */
 #define SHIM_REWROTE 0x77770002u   /* pc, instruction, words replaced on its page */
@@ -67,7 +69,6 @@
 #define SHIM_RELAY_SET 0x77770008u
 
 #define MAX_CPUS 128u   /* as many as el2_cpu_stacks has room for */
-#define KERNEL_CPUS 32u /* the kernel's MAX_CPUS */
 #define GICR_FRAME 0x20000ULL
 #define NO_CPU (~0ULL)
 

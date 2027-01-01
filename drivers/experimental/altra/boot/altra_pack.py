@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import altra_boot_data as data  # noqa: E402
+import altra_cpus  # noqa: E402
 import altra_kernel  # noqa: E402
 from extract_ipsw import unwrap_im4p  # noqa: E402  (core/kernel, which altra_boot_data adds to the path)
 
@@ -52,10 +53,10 @@ def _run(*command: object) -> str:
     return done.stdout
 
 
-def build_el2(machine: data.Machine, at: data.Layout, work: Path, entry: int | None = None) -> bytes:
+def build_el2(machine: data.Machine, at: data.Layout, work: Path, entry: int | None = None, kernel_cpus: int = altra_cpus.STOCK_CPUS) -> bytes:
     elf, binary = work / "altra_el2.elf", work / "altra_el2.bin"
     values = {"UART_BASE": machine.uart, "GICD_BASE": machine.gicd, "GICR_BASE": machine.gicr, "GICR_BYTES": machine.gicr_bytes,
-              "KERNEL_ENTRY_PA": at.entry if entry is None else entry, "BOOT_ARGS_PA": at.boot_args}
+              "KERNEL_ENTRY_PA": at.entry if entry is None else entry, "BOOT_ARGS_PA": at.boot_args, "KERNEL_CPUS": kernel_cpus}
     _run("aarch64-linux-gnu-gcc", *CFLAGS, *(f"-D{name}={value:#x}ULL" for name, value in values.items()),
          f"-Wl,--defsym=el2_pa={at.el2:#x}", "-Wl,-T", HERE / "altra_el2.ld", HERE / "altra_el2.S", HERE / "altra_el2.c", "-o", elf)
     _run("aarch64-linux-gnu-objcopy", "-O", "binary", elf, binary)
@@ -111,9 +112,12 @@ def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: by
     from_drive = machine.nvme is not None and not ramdisk
     if volume and not from_drive:
         raise PackError("--volume is for a start from the NVMe drive")
+    kernel, room = altra_kernel.patch(kernel), altra_cpus.STOCK_CPUS
+    if cpus > room:
+        kernel, room = altra_cpus.make_room(kernel), altra_cpus.CPUS
     tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume)
-    pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work)),
-              Piece("the trust cache", at.trustcache, trust), Piece("the kernel", at.kernel, altra_kernel.patch(kernel)),
+    pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work, kernel_cpus=room)),
+              Piece("the trust cache", at.trustcache, trust), Piece("the kernel", at.kernel, kernel),
               Piece("the device tree", at.device_tree, tree),
               Piece("boot_args", at.boot_args, data.boot_args(at, len(tree), cpus, extra_args, from_drive and not machine.nvme.writes))]
     if ramdisk:

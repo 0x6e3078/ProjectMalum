@@ -1,6 +1,6 @@
 # Ampere Altra
 
-What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 32 cores, and
+What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 64 cores, and
 for an NVMe drive.
 
 | File | What it does |
@@ -13,6 +13,7 @@ for an NVMe drive.
 | `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
 | `boot/altra_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
 | `boot/altra_kernel.py` | The 11 places that are different in the kernel |
+| `boot/altra_cpus.py` | Makes room for 64 cores in the kernel, which is built for 32. Only used with `--cpus` above 32, or without it on a machine that has more |
 | `boot/altra_el2.S`, `altra_el2.c` | The EL2 stub: passes interrupts on, gives the cores numbers that Apple's kernel can use, starts cores, and answers what the kernel asks of a hypervisor |
 | `boot/altra_payload.h` | The first bytes of `payload.bin`, which the loader reads |
 
@@ -42,6 +43,7 @@ when UEFI ends. If one isn't, the driver leaves the drive alone.
 | That memory has the same address for a device as for the processor, and what No Snoop does | Measured on a Thelio Astra, for [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere) |
 | Memory layout, what the kernel asks of the stub, which memory a new core reads with its caches off | Malum, for the Raspberry Pi 5 |
 | The places in the kernel | Found in the kernel of 26B131, for macos-on-ampere |
+| Which of the kernel's arrays have one entry for each core, and their sizes | The symbols and DWARF of Apple's Kernel Debug Kit for 26B131, for macos-on-ampere. Nothing of it is here but addresses and sizes |
 
 No code, table or order of steps is from Linux or another GPL driver. Most of this was first written by Claude, an AI model, for macos-on-ampere, whose
 owner is the owner of this port, and was sorted and partly written again by Claude for Malum.
@@ -49,7 +51,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 ## Not there yet
 
 - The drive's interrupt
-- More than 32 cores: the kernel's arrays have to be moved
+- More than 64 cores: the scheduler keeps a set of cores in one 64-bit word
 - A clock: the kernel reads 1970
 - USB, network, and everything with a picture
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on

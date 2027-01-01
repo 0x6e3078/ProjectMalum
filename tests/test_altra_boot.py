@@ -18,6 +18,7 @@ CHIP = ROOT / "drivers/experimental/altra"
 BOARD = ROOT / "boards/experimental/thelio-astra"
 sys.path.insert(0, str(CHIP / "boot"))
 import altra_boot_data as data  # noqa: E402
+import altra_cpus  # noqa: E402
 import altra_kernel  # noqa: E402
 import altra_machine as machine  # noqa: E402
 import altra_pack as pack  # noqa: E402
@@ -61,7 +62,8 @@ class Description(unittest.TestCase):
         self.assertEqual(ASTRA.cpus(32), tuple(range(36, 68)))
         gaps = dataclasses.replace(ASTRA, frames=(2, 3, 36, 40))
         self.assertEqual(gaps.cpus(4), (36, 40, 2, 3))
-        for one, count in ((ASTRA, 0), (ASTRA, 33), (gaps, 5)):
+        self.assertEqual(ASTRA.cpus(64), tuple(range(36, 100)))
+        for one, count in ((ASTRA, 0), (ASTRA, 65), (gaps, 5)):
             with self.assertRaisesRegex(data.LayoutError, "possible"):
                 one.cpus(count)
 
@@ -246,6 +248,68 @@ class Payload(unittest.TestCase):
         writable = data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", dataclasses.replace(ASTRA, nvme=WRITABLE), at, 32, 32, from_drive=True)
         self.assertEqual(DeviceTree(writable).get("/device-tree/defaults", "malum-altra-nvme-writes"), b"AB12".ljust(21, b"\0"))
         self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})
+
+
+def adrp(at: int, target: int) -> int:
+    """adrp x9, target"""
+    pages = (target >> 12) - (at >> 12)
+    return 0x90000009 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5
+
+
+class MoreCpus(unittest.TestCase):
+    """altra_cpus.py on an image that is empty but for the places that it changes"""
+    BASE = data.KERNEL_BASE_VA
+
+    def kernel(self) -> bytearray:
+        out = bytearray(altra_cpus.POOL + altra_cpus.POOL_BYTES - self.BASE)
+        for at, distance, name, offset in altra_cpus.SITES:
+            old = altra_cpus.ARRAYS[name][0] + offset
+            struct.pack_into("<I", out, at, adrp(self.BASE + at, old))
+            if distance:
+                struct.pack_into("<I", out, at + distance, 0x91000129 | (old & 0xFFF) << 10)  # add x9, x9, #low
+        for va, old, _ in altra_cpus.LIMITS + altra_cpus.WINDOWS + altra_cpus.NUMBERS:
+            struct.pack_into("<I", out, va - self.BASE, old)
+        struct.pack_into("<Q", out, altra_cpus.TOPOLOGY_CPUS - self.BASE, 1 << 52 | altra_cpus.ARRAYS["topology_cpu_array"][0] - self.BASE)
+        return out
+
+    def test_places(self) -> None:
+        spans = sorted((at, at + altra_cpus.ARRAYS[name][1] * altra_cpus.CPUS) for name, at in altra_cpus.places().items())
+        self.assertGreaterEqual(spans[0][0], altra_cpus.POOL + altra_cpus.POOL_BYTES // 2)
+        self.assertLessEqual(spans[-1][1], altra_cpus.POOL + altra_cpus.POOL_BYTES)
+        for before, after in zip(spans, spans[1:]):
+            self.assertLessEqual(before[1], after[0])
+        self.assertEqual(data.MOST_CPUS, altra_cpus.CPUS)
+
+    def test_every_place_names_the_new_array(self) -> None:
+        kernel = self.kernel()
+        out, new, changed = altra_cpus.make_room(bytes(kernel)), altra_cpus.places(), set()
+        for at, distance, name, offset in altra_cpus.SITES:
+            target = new[name] + offset
+            self.assertEqual(struct.unpack_from("<I", out, at)[0], adrp(self.BASE + at, target))
+            if distance:
+                self.assertEqual(struct.unpack_from("<I", out, at + distance)[0], 0x91000129 | (target & 0xFFF) << 10)
+            changed |= {at, at + distance}
+        for va, _, now in altra_cpus.LIMITS + altra_cpus.WINDOWS + altra_cpus.NUMBERS:
+            self.assertEqual(struct.unpack_from("<I", out, va - self.BASE)[0], now)
+            changed.add(va - self.BASE)
+        pointer = altra_cpus.TOPOLOGY_CPUS - self.BASE
+        self.assertEqual(struct.unpack_from("<Q", out, pointer)[0], 1 << 52 | new["topology_cpu_array"] - self.BASE)
+        for at in changed | {pointer, pointer + 4}:
+            out = out[:at] + kernel[at:at + 4] + out[at + 4:]
+        self.assertEqual(out, kernel, "something else has changed")
+
+    def test_another_kernel(self) -> None:
+        good = self.kernel()
+        used = altra_cpus.ARRAYS["processor_array"][0] - self.BASE
+        for at, why in ((altra_cpus.LIMITS[0][0] - self.BASE, "another kernel"), (altra_cpus.SITES[0][0], "adrp"),
+                        (altra_cpus.SITES[0][0] + altra_cpus.SITES[0][1], "instruction|no add"), (used, "not empty"),
+                        (altra_cpus.places()["zone_bool_gen"] - self.BASE, "not empty"), (altra_cpus.TOPOLOGY_CPUS - self.BASE, "topology")):
+            wrong = bytearray(good)
+            wrong[at:at + 4] = b"\1\2\3\4"
+            with self.subTest(hex(at)), self.assertRaisesRegex(altra_kernel.PatchError, why):
+                altra_cpus.make_room(bytes(wrong))
+        with self.assertRaisesRegex(altra_kernel.PatchError, "cut off"):
+            altra_cpus.make_room(bytes(good[:-1]))
 
 
 class Driver(unittest.TestCase):
