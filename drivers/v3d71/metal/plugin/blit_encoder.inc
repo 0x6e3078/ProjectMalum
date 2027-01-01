@@ -149,8 +149,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         snprintf(why, sizeof(why), "destination range %lu+%lu is outside the %lu-byte buffer",
                  (unsigned long)dstOff, (unsigned long)size, (unsigned long)dst->_length);
     } else {
-        mfws_flush();
-        if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
+        if (MALUM_GPU_HAS_TFU && src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
             const uint32_t from = src->_gpuVa + (uint32_t)srcOff, to = dst->_gpuVa + (uint32_t)dstOff;
             const uint32_t pixels = (uint32_t)(size >> 2);
             const uint32_t w = (pixels >= 1024 && (pixels % 1024) == 0) ? 1024u
@@ -191,7 +191,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 }
             }
         }
-        rv_cb_wait_tfu(_cb);
+        if (MALUM_GPU_HAS_TFU) rv_cb_wait_tfu(_cb);
         (void)rv_blit_copy_rows(_cb, dst, dstOff, 0, src, srcOff, 0, size, 1, why, sizeof(why));
     }
     if (why[0]) rv_blit_fail(_cb, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", why);
@@ -244,7 +244,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     } else if (src->_rvKind == RV_TEX_2D_MS) {
         /* 4x to 4x: a pixel's samples are a 2x2 block of the stored rows (_rvKind), so the
          * region's samples are the rows of the region scaled by 2 */
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         (void)rv_blit_tex_rows(_cb, src, 0, 2 * so.x, 2 * so.y, dst, 0, 2 * do_.x, 2 * do_.y, 2 * sz.width,
                                2 * sz.height, why, sizeof(why));
     } else if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) &&
@@ -265,12 +265,13 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         const NSUInteger w = malum_blocks(sz.width, side), h = malum_blocks(sz.height, side);
         const NSUInteger bpp = malum_bpp(dst->_pixelFormat);
         BOOL done = NO;
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         MalumTfuImage tsrc, tdst;
         MalumTfuCopy plan;
-        if (sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) && rv_img0(dst, ds, do_, sz) && so.x == 0 &&
-            so.y == 0 && do_.x == 0 && do_.y == 0 && bpp == 4 && rv_tex_tfu_image(src, &tsrc) &&
-            rv_tex_tfu_image(dst, &tdst) && malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
+        if (MALUM_GPU_HAS_TFU && sl == 0 && dl == 0 && rv_img0(src, ss, so, sz) &&
+            rv_img0(dst, ds, do_, sz) && so.x == 0 && so.y == 0 && do_.x == 0 && do_.y == 0 && bpp == 4 &&
+            rv_tex_tfu_image(src, &tsrc) && rv_tex_tfu_image(dst, &tdst) &&
+            malum_tfu_copy_plan(tsrc, tdst, w, h, &plan)) {
             uint64_t sh1 = src->_boHandle, sh2 = dst->_boHandle;
             MalumV3DTexture *srcRoot = rv_tex_root(src);
             MalumV3DTexture *dstRoot = rv_tex_root(dst);
@@ -315,7 +316,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 return;
             }
         }
-        rv_cb_wait_tfu(_cb);
+        if (MALUM_GPU_HAS_TFU) rv_cb_wait_tfu(_cb);
         /* image by image (array slice / cube face, or depth planes of 3D textures): the rows of
          * image k of a level are rows k * height.. of that level */
         done = YES;
@@ -622,6 +623,6 @@ static NSUInteger rv_lvl_w(MalumV3DTexture *t, NSUInteger level) {
     }
 }
 - (void)endEncoding {
-    mfws_submit_async();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_submit_async();
 }
 @end

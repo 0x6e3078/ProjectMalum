@@ -332,9 +332,10 @@ static void rv_dump_attachment(MalumV3DTexture *t, NSUInteger level, NSUInteger 
 /* passmerge (malum_off: off, a job per pass as before): passes that continue an earlier one on the
  * same target share its job (mfrp_pass_resume). */
 static void rv_merge_set(void) {
-    mfrp_set_merge(gIsWindowServer || rv_off_word("passmerge") ? 0
-                   : rv_off_word("mergestore")                 ? MFRP_MERGE_PASSES
-                                                               : MFRP_MERGE_PASSES | MFRP_MERGE_STORES);
+    if (MALUM_GPU_HAS_PASS_MERGE)
+        mfrp_set_merge(gIsWindowServer || rv_off_word("passmerge") ? 0
+                       : rv_off_word("mergestore")                 ? MFRP_MERGE_PASSES
+                                                                   : MFRP_MERGE_PASSES | MFRP_MERGE_STORES);
 }
 
 @implementation MalumV3DAppRenderEncoder
@@ -498,9 +499,11 @@ MALUM_COMMAND_ERRORS("render command encoder")
         rv_set_cleaning();
         /* the pass before on the same target may go on (passmerge) */
         err[0] = 0;
-        _pass = cb && !gIsWindowServer ? mfrp_pass_resume(&pd, &cb->_renderTicket) : NULL;
+        _pass = MALUM_GPU_HAS_PASS_MERGE && cb && !gIsWindowServer ? mfrp_pass_resume(&pd, &cb->_renderTicket)
+                                                                   : NULL;
         if (!_pass) _pass = mfrp_pass_begin(&pd, err, sizeof(err));
-        if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
+        if (MALUM_GPU_HAS_PASS_SPLIT && _pass)
+            mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
         if (!_pass) {
             char m[400];
             snprintf(m, sizeof(m), "render pass: %s", err);
@@ -1496,7 +1499,8 @@ RV_TILE_SETTERS
         if (pd.color[i].pixel_format) pd.color[i].load = 1; /* MTLLoadActionLoad */
     char err[360];
     _pass = mfrp_pass_begin(&pd, err, sizeof(err));
-    if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
+    if (MALUM_GPU_HAS_PASS_SPLIT && _pass)
+        mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
     if (_pass && _visMode && _nvis) (void)mfrp_pass_count(_pass, _visEntry);
     if (!_pass) {
         char m[420];

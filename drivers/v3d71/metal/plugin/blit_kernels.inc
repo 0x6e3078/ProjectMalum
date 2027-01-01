@@ -57,7 +57,7 @@ static MalumV3DComputePipelineState *rv_builtin_pipeline(int k, MalumV3DMTLDevic
         else
             mp = mfcs_pipeline_create(kRvBuiltin[k].air, kRvBuiltin[k].size, kRvBuiltin[k].name, NULL, emsg,
                                       sizeof(emsg));
-        if (mp && k == RV_BUILTIN_MIP)
+        if (MALUM_GPU_NEEDS_EXACT_SAMPLING && mp && k == RV_BUILTIN_MIP)
             /* each level is made from the one above, so the source is read at full precision
              * (RGB10A2 / 16-bit float: in the shader, not through the TMU's fp16 result) */
             mfcs_pipeline_set_exact_sampling(mp, 1u << 0);
@@ -165,7 +165,7 @@ static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, int plane, NSUInteger leve
             return nil;
         }
         if (!writes) {
-            mfws_flush();
+            if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
             rv_tex_sync_for_cpu(t);
             rv_tex_plane_move(t, plane, level, x, y, rowBytes, rows, b->_contents, *pitch, YES);
             [b didModifyRange:(NSRange){0, b->_length}];
@@ -218,7 +218,7 @@ static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level
     if (plane != RV_PLANE_STENCIL) return;
     void *linear = rv_buf_cpu(b);
     if (!linear) return;
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     rv_tex_sync_for_cpu(t);
     rv_tex_plane_move(t, plane, level, x, y, rowBytes, rows, linear, pitch, NO);
     MalumV3DTexture *root = rv_tex_root(t);

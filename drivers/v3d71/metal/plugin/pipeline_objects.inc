@@ -235,8 +235,10 @@ static int rv_cs_selftest(const char *fn) {
  * requiredThreadsPerThreadgroup leaves it alone - measured) */
 - (NSUInteger)maxTotalThreadsPerThreadgroup {
     /* an app that names its limit gets it whenever such a group can run at all (MPSGraph: 512) */
-    const NSUInteger own = _mfcs ? mfcs_pipeline_max_threads((struct mfcs_pipeline *)_mfcs) : 1024;
-    const NSUInteger most = _mfcs ? mfcs_pipeline_most_threads((struct mfcs_pipeline *)_mfcs) : 1024;
+    const NSUInteger own =
+        _mfcs ? mfcs_pipeline_max_threads((struct mfcs_pipeline *)_mfcs) : rv_max_compute_threads();
+    const NSUInteger most =
+        _mfcs ? mfcs_pipeline_most_threads((struct mfcs_pipeline *)_mfcs) : rv_max_compute_threads();
     return !_rvMaxThreads ? own : _rvMaxThreads < most ? _rvMaxThreads : most;
 }
 - (NSUInteger)threadExecutionWidth {

@@ -233,7 +233,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         ++gRvStatLegacy;
         if (pso && !pso->_rvLogged) malum_rv_log_pso(pso);
         rv_tex_damage_all(_colorTex);
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         return NO;
     }
     malum_rv_log_pso(pso);
@@ -271,7 +271,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         if (pso->_rvVs == RV_VS_UNKNOWN) {
             ++gRvStatLegacy;
             rv_tex_damage_all(_colorTex);
-            mfws_flush();
+            if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
             return NO;
         }
     }
@@ -1284,7 +1284,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             }
         }
         if (vbOk) {
-            mfws_flush();
+            if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
             // Even the GPU draw uses a table built by the CPU. Synchronize its
             // source here, before the first read, including for texture views.
             if (sRvDbgAll || traceBlur) {
@@ -1676,9 +1676,9 @@ RV_TILE_SETTERS
     } else {
         rv_ws_air_pass_end(self); /* the AIR draws so far */
         mfrp_desktop_barrier();
-        mfws_flush(); /* and the hand paths' queued draws */
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush(); /* and the hand paths' queued draws */
         if ((_hwPassActive || _wsHwPassActive) && gDev.hwCtx.pass.active) {
-            mfws_flush();
+            if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
             uint64_t hwUs = 0;
             if (malum_end_pass(&gDev.hwCtx, &hwUs)) _cb->_gpuDurationSec += (double)hwUs / 1e6;
             _hwPassActive = NO;
@@ -2404,11 +2404,11 @@ static int gMalumPresentSeq = 0;
     /* Only kick async early for offscreen passes; leave display-surface passes open so consecutive
      * load=1 encoders targeting the 1920x1080 display surface merge into ONE V3D tile pass! */
     int isDisplay = (_colorTex && malum_present_rank_size(_colorTex) > 0);
-    int mfwsPending = isDisplay ? 1 : mfws_submit_async();
+    int mfwsPending = MALUM_GPU_HAS_COMPOSITOR ? (isDisplay ? 1 : mfws_submit_async()) : 0;
     MALUM_TRACE("endEnc tex=%p bo=%u hw=%d wsHw=%d", _colorTex, _colorTex ? _colorTex->_boHandle : 0u,
                 (int)_hwPassActive, (int)_wsHwPassActive);
     if ((_hwPassActive || _wsHwPassActive) && gDev.hwCtx.pass.active) {
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         uint64_t hwUs = 0;
         if (malum_end_pass(&gDev.hwCtx, &hwUs) && _cb) {
             _cb->_gpuDurationSec += (double)hwUs / 1e6;

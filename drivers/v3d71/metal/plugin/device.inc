@@ -155,9 +155,11 @@ static void rv_composite_as_in_vm(void) {
          * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. */
         mfrp_set_compile_threads(1);
         /* render passes and the compositor share the kernel queue (rv_ws_ordered) */
-        mfrp_set_foreign_wait(mfws_wait_queued);
-        mfws_set_pre_flush(rv_ws_pre_flush);
-        if (MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
+        if (MALUM_GPU_HAS_COMPOSITOR) {
+            mfrp_set_foreign_wait(mfws_wait_queued);
+            mfws_set_pre_flush(rv_ws_pre_flush);
+        }
+        if (MALUM_GPU_HAS_IOKIT_DIAG && MALUM_GRAPHICS_DIAGNOSTICS) mf_waitstat_set_extra(rv_ws_gpu_report);
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
@@ -346,7 +348,16 @@ static void rv_composite_as_in_vm(void) {
                                                                                 : 512UL * 1024UL * 1024UL;
 }
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)gDev.allocatedBytes; }
-- (MTLSize)maxThreadsPerThreadgroup { MTLSize s = {1024, 1024, 1024}; return s; }
+- (MTLSize)maxThreadsPerThreadgroup {
+    if (MALUM_GPU_MAX_COMPUTE_THREADS) {
+        MTLSize s = {MALUM_GPU_MAX_COMPUTE_THREADS, MALUM_GPU_MAX_COMPUTE_THREADS,
+                     MALUM_GPU_MAX_COMPUTE_THREADS};
+        return s;
+    }
+    const NSUInteger n = rv_max_compute_threads();
+    MTLSize s = {n, n, n};
+    return s;
+}
 /* Memory the GPU works in: system RAM (no VRAM), bounded by V3D's 32-bit MMU address space;
  * 3/4 of RAM is left to the GPU like on other unified-memory Macs. */
 - (uint64_t)sharedMemorySize {
@@ -416,7 +427,7 @@ static void rv_composite_as_in_vm(void) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
-    return count == 1 || count == 4;
+    return count == 1 || (MALUM_GPU_MAX_SAMPLE_COUNT > 1u && count == MALUM_GPU_MAX_SAMPLE_COUNT);
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -603,12 +614,16 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
         [desc respondsToSelector:@selector(mipmapLevelCount)] ? [desc mipmapLevelCount] : 1u;
     if (tt == 8u)
         snprintf(buf, n, "texture type 8: multisample arrays are not supported");
+    else if (!MALUM_GPU_HAS_COMBINED_DS_TEXTURE && (pf == 260u || pf == 261u))
+        snprintf(buf, n, "combined depth/stencil planes are not supported");
+    else if (MALUM_GPU_MAX_SAMPLE_COUNT == 1u && (tt == 4u || sc > 1u))
+        snprintf(buf, n, "multisample texture storage is not supported");
     else if ((tt == 4u || sc > 1u) && gDev.isWindowServer)
         snprintf(buf, n,
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
-    else if (tt == 4u && sc != 4u)
+    else if (tt == 4u && sc != MALUM_GPU_MAX_SAMPLE_COUNT)
         snprintf(
             buf, n,
             "sample count %lu: V3D's tile buffer holds 1 or 4 samples per pixel (supportsTextureSampleCount)",
@@ -1824,7 +1839,7 @@ static void malum_warn_stub_library(void) {
     return 128;
 }
 - (NSUInteger)maxTotalComputeThreadsPerThreadgroup {
-    return 1024;
+    return rv_max_compute_threads();
 }
 - (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes {
     return 16;

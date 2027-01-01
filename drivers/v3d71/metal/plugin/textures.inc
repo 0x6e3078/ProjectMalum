@@ -37,7 +37,7 @@
     }
     if (_boHandle) {
         mfrp_wait_resource(_boHandle);
-        mfws_flush();
+        if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     }
     /* A new texture may get this memory: it must not inherit the mark that keeps WindowServer from drawing
      * the output of a kernel that did not run. A surface or buffer may still have other textures. */
@@ -369,7 +369,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
     }
 
     if (gIsWindowServer) mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     uint8_t *pixels = (uint8_t *)root->_contents + plan.offset;
     if (output) {
         /* the reader takes what a queued pass draws (asyncpass also queues IOSurface targets) */

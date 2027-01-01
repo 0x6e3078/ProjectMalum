@@ -56,10 +56,11 @@ static int rv_on_word(const char *word) {
 /* "cleanrange", "cleanread" in malum_off: cache maintenance of whole buffers, and after a job also of the buffers
  * it only reads (mfcs_set_cleaning). "cleanonce": see -copyFromBuffer:. */
 static void rv_set_cleaning(void) {
-    mfcs_set_cleaning(!rv_off_word("cleanrange"), !rv_off_word("cleanread"));
+    if (MALUM_GPU_HAS_IOKIT_DIAG) mfcs_set_cleaning(!rv_off_word("cleanrange"), !rv_off_word("cleanread"));
 }
 /* "mergestat" in malum_on: at a commit, at most once a second, what passmerge did so far. */
 static void rv_merge_log(void) {
+    if (!MALUM_GPU_HAS_PASS_MERGE) return;
     static double last;
     const double now = rv_host_seconds();
     if (now - last < 1.0 || !rv_on_word("mergestat")) return;
@@ -146,8 +147,10 @@ static inline int rv_ws_commit_queue(void) {
  * before (mfws.c checks the word itself). */
 static void rv_ws_queue_depth(void) {
     mfrp_set_depth(rv_off_word("deepqueue") ? 3 : 9);
-    mf_iokit_seq_cache = !rv_off_word("seqcache");
-    mf_iokit_wait_room = !rv_off_word("queueroom");
+    if (MALUM_GPU_HAS_IOKIT_DIAG) {
+        mf_iokit_seq_cache = !rv_off_word("seqcache");
+        mf_iokit_wait_room = !rv_off_word("queueroom");
+    }
 }
 /* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
  * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff
@@ -157,7 +160,8 @@ static void rv_ws_pre_flush(void) {
 }
 static void rv_ws_wait_frame(void) {
     rv_ws_queue_depth();
-    mf_waitstat_frame(MALUM_GRAPHICS_DIAGNOSTICS ? "/private/tmp/malum_waits" : NULL);
+    if (MALUM_GPU_HAS_IOKIT_DIAG)
+        mf_waitstat_frame(MALUM_GRAPHICS_DIAGNOSTICS ? "/private/tmp/malum_waits" : NULL);
 }
 extern void mf_waitstat_set_extra(int (*fn)(char *buf, size_t cap, double seconds, uint64_t frames));
 /* The wait table's last lines (diagnostic builds): where the GPU's time goes, as the kernel measures

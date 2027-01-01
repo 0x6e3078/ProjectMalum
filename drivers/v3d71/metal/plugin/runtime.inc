@@ -100,6 +100,7 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "rv_overlap.h"
 #include "v3d/iokit_probe.h"
 #include "v3d/iokit_bo.h"
+#include "v3d/gpu_caps.h"
 #include "desktop_gpu.h"
 #include "renderer/compute.h"
 #include "renderer/texture.h"
@@ -131,6 +132,13 @@ extern void *method_setImplementation(void *m, void *imp);
 extern SEL sel_registerName(const char *name);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
+
+/* A multisampled texture's pixel is a 2x2 block of the stored rows (_rvKind). */
+_Static_assert(MALUM_GPU_MAX_SAMPLE_COUNT == 1u || MALUM_GPU_MAX_SAMPLE_COUNT == 4u,
+               "1 or 4 samples per pixel");
+static inline NSUInteger rv_max_compute_threads(void) {
+    return MALUM_GPU_MAX_COMPUTE_THREADS ? MALUM_GPU_MAX_COMPUTE_THREADS : mfcs_pipeline_max_threads(NULL);
+}
 extern void *_os_log_default_sym __asm__("__os_log_default");
 extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
 extern char __dso_handle[];

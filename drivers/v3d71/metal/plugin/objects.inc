@@ -353,7 +353,7 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     r->_contentGen = ++gMalumTexGen;
     rv_tex_damage_all(r);
     /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
-    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
+    if (MALUM_GPU_HAS_UIF_SHADOWS && !gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
 }
 /* a draw whose rectangles the caller reports to rv_sd_draw(). Without 'bump' the GPU is still
  * drawing (a queued pass): the caller moves the seed once it is done (rv_tex_seed_done). */
@@ -386,7 +386,7 @@ static inline void rv_tex_mark_gpu_drew(MalumV3DTexture *t, int skippedPostSync)
 static inline void rv_tex_mark_gpu_wrote(MalumV3DTexture *t, int skippedPostSync) {
     rv_tex_mark_gpu_drew(t, skippedPostSync);
     rv_tex_damage_all(t);
-    if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(t));
+    if (MALUM_GPU_HAS_UIF_SHADOWS && !gIsWindowServer) mfcs_surface_written(rv_surface_alias(t));
 }
 /* "asyncpass" in malum_off: an application's passes wait as before - for their mirrors'
  * writeback, and on IOSurface targets - and texture copies and dependent passes run after a
@@ -746,7 +746,7 @@ struct rv_drawable {
 - (NSError *)error;
 @end
 static inline void rv_cb_wait_tfu(MalumV3DCommandBuffer *cb) {
-    if (!cb || !cb->_lastTfuSeqno || !cb->_conn) return;
+    if (!MALUM_GPU_HAS_TFU || !cb || !cb->_lastTfuSeqno || !cb->_conn) return;
     uint64_t in[2] = {cb->_lastTfuSeqno, 5000000ULL};
     uint64_t out[6];
     uint32_t no = 6;

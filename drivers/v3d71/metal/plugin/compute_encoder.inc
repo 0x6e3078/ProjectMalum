@@ -304,6 +304,10 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                                     !rv_tex_is_gpu_clean(r));
         }
     }
+    if (!MALUM_GPU_HAS_COMPOSITOR) {
+        if (!queue && gIsWindowServer) mfrp_desktop_barrier();
+        return queue;
+    }
     struct mfws_use h[47];
     unsigned n = 0;
     BOOL known = !_usesIndirect;
@@ -785,6 +789,6 @@ fail:
     [self dispatchThreadgroups:grid threadsPerThreadgroup:tg];
 }
 - (void)endEncoding {
-    mfws_submit_async();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_submit_async();
 }
 @end

@@ -98,7 +98,7 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
     int host = 0;
     /* what drew into either so far lands first */
     mfrp_desktop_barrier();
-    mfws_flush();
+    if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
     (void)malum_tex_ensure_gpu_va(t);
     MalumV3DComputePipelineState *pso = rv_builtin_pipeline(kernel, t->_device, why, sizeof(why));
     MalumV3DBuffer *rgb = pso ? rv_tex_mem(picture, rv_tex_plane(picture, 0), 0, 0, 0, t->_width * 8,
@@ -207,7 +207,7 @@ static void rv_ycc_end(MalumV3DRenderCommandEncoder *e) {
 /* A Y'CbCr surface that a draw into a recording reads (SkyLight copies between such surfaces): its colours, each
  * pixel with its own chroma sample, in a picture that lives as long as the encoder. */
 static MalumV3DTexture *rv_ycc_source(MalumV3DRenderCommandEncoder *e, MalumV3DTexture *t) {
-    if (!e->_planes || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
+    if ((!e->_planes && MALUM_GPU_HAS_COMPOSITOR) || !e->_cb || !rv_ycc_on() || !rv_ycc_format(t)) return t;
     if (e->_yccSourceOf == t) return e->_yccSource;
     if (e->_yccSource) return t; /* one is all SkyLight needs */
     MalumV3DTexture *p = rv_ycc_picture(t->_device, t->_width, t->_height);

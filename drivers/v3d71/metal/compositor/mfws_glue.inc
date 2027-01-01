@@ -342,7 +342,11 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
     memset(&d, 0, sizeof(d));
     int texUse[2] = { 0, 0 };
 
-    if (!mfws_enabled() || !gDev.conn) { reason = RVG_OFF; goto cpu; }
+    if (!MALUM_GPU_HAS_COMPOSITOR) return NO;
+    if (!mfws_enabled() || !gDev.conn) {
+        reason = RVG_OFF;
+        goto cpu;
+    }
     if (R->blendFn != RV_BF_NONE && R->blendFn != RV_BF_VCM && R->blendFn != RV_BF_CDG && R->blendFn != RV_BF_DRK && R->blendFn != RV_BF_ADC &&
         !(R->sdfPath && R->floatOut && R->blendFn == RV_BF_SDFU)) {
         reason = RVG_CPUONLY_BLENDFN; detail = (uint32_t)R->blendFn; goto cpu;
@@ -645,7 +649,8 @@ _Static_assert(sizeof(RvVert) == sizeof(struct mfws_vertex), "RvVert layout chan
 
 __attribute__((unused))
 static BOOL rv_gpu_clear(MalumV3DTexture *dstTex, float r, float g, float b, float a) {
-    if (!mfws_enabled() || !gDev.conn || !dstTex || dstTex->_ioLockOpts == 1u) return NO;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !dstTex || dstTex->_ioLockOpts == 1u)
+        return NO;
     struct mfws_surface dst;
     if (!rv_gpu_surface(&dst, dstTex, 1, NULL)) return NO;
     float rgba[4] = { r, g, b, a };
@@ -660,8 +665,9 @@ static int rv_gpu_copy_quad_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
                                int dx, int dy, int w, int h,
                                float u0, float v0, float u1, float v1,
                                const float copy_rc[4], int copy_edge, int blend) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || src == dst ||
-        src->_contents == dst->_contents || dst->_ioLockOpts == 1u) return 0;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst || src == dst ||
+        src->_contents == dst->_contents || dst->_ioLockOpts == 1u)
+        return 0;
     if (w <= 0 || h <= 0) return 1;
     struct mfws_draw d;
     memset(&d, 0, sizeof(d));
@@ -700,8 +706,10 @@ static int rv_gpu_copy_quad_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
 /* stagedamage: copy 'n' rectangles {x0, y0, x1, y1} of 'src' to the same place in 'dst' (equal sizes) with
  * the full-surface copy's shader, one texel per pixel. The rest of 'dst' is kept. */
 static int rv_gpu_copy_rects(MalumV3DTexture *src, MalumV3DTexture *dst, int rects[][4], int n) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || src->_contents == dst->_contents ||
-        src->_width != dst->_width || src->_height != dst->_height || n > RV_SD_MAX_RECTS) return 0;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst ||
+        src->_contents == dst->_contents || src->_width != dst->_width || src->_height != dst->_height ||
+        n > RV_SD_MAX_RECTS)
+        return 0;
     if (n <= 0) return 1;
     struct mfws_draw d;
     memset(&d, 0, sizeof(d));
@@ -736,11 +744,13 @@ static int rv_gpu_copy_rects(MalumV3DTexture *src, MalumV3DTexture *dst, int rec
 
 /* onepass: 'dst' is the BGRA copy of the display surface 'src' */
 static void rv_gpu_onepass_pair(MalumV3DTexture *src, MalumV3DTexture *dst) {
+    if (!MALUM_GPU_HAS_COMPOSITOR) return;
     struct mfws_surface s, t;
     if (rv_gpu_surface(&s, src, 1, NULL) && rv_gpu_surface(&t, dst, 1, NULL)) mfws_onepass_pair(&s, &t);
 }
 /* Convert in the open job. rects, n as from rv_sd_take (n < 0: everything). 0: not done. */
 static int rv_gpu_onepass(MalumV3DTexture *src, MalumV3DTexture *dst, int rects[][4], int n) {
+    if (!MALUM_GPU_HAS_COMPOSITOR) return 0;
     struct mfws_surface s;
     if (!rv_gpu_surface(&s, src, 1, NULL)) return 0;
     int all[1][4] = { { 0, 0, (int)src->_width, (int)src->_height } };
@@ -759,8 +769,9 @@ static int rv_gpu_copy_quad(MalumV3DTexture *src, MalumV3DTexture *dst,
 __attribute__((unused))
 static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, NSUInteger w, NSUInteger h,
                             MalumV3DTexture *dst, NSUInteger dx, NSUInteger dy) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || src == dst ||
-        src->_contents == dst->_contents || dst->_ioLockOpts == 1u) return NO;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst || src == dst ||
+        src->_contents == dst->_contents || dst->_ioLockOpts == 1u)
+        return NO;
     NSUInteger spf = src->_pixelFormat, dpf = dst->_pixelFormat;
     int same = ((spf == 80u || spf == 81u) && (dpf == 80u || dpf == 81u)) ||
                ((spf == 70u || spf == 71u) && (dpf == 70u || dpf == 71u)) ||
@@ -780,8 +791,9 @@ static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, 
 __attribute__((unused))
 static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
                                 const uint8_t *u, NSUInteger ul, int blendOver) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents || !dst->_contents ||
-        !u || ul < 64 || src->_contents == dst->_contents) return 0;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents ||
+        !dst->_contents || !u || ul < 64 || src->_contents == dst->_contents)
+        return 0;
     NSUInteger spf = src->_pixelFormat, dpf = dst->_pixelFormat;
     if (!((spf == 80u || spf == 81u || spf == 115u) && (dpf == 80u || dpf == 81u || dpf == 115u))) return 0;
     int32_t dstOff[2], lim[4];
@@ -819,8 +831,8 @@ static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst,
 static int rv_gpu_hdr_backdrop_quarter(MalumV3DTexture *src, MalumV3DTexture *dst,
                                      const uint8_t *u, NSUInteger ul, const uint8_t *u9, NSUInteger ul9,
                                      MTLSize grid, MTLSize group) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents || !dst->_contents ||
-        src->_contents == dst->_contents || dst->_ioLockOpts == 1u ||
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents ||
+        !dst->_contents || src->_contents == dst->_contents || dst->_ioLockOpts == 1u ||
         src->_pixelFormat != 115u || dst->_pixelFormat != 115u)
         return 0;
     struct rv_hdr_backdrop capture;
@@ -871,8 +883,10 @@ static int rv_gpu_hdr_backdrop_quarter(MalumV3DTexture *src, MalumV3DTexture *ds
 __attribute__((unused))
 static int rv_gpu_cs_capture_ds(MalumV3DTexture *src, MalumV3DTexture *dst,
                                 const uint8_t *u, NSUInteger ul, const uint8_t *u9, NSUInteger ul9) {
-    if (!mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents || !dst->_contents ||
-        !u || ul < 64 || src == dst || src->_contents == dst->_contents || dst->_ioLockOpts == 1u) return 0;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !src || !dst || !src->_contents ||
+        !dst->_contents || !u || ul < 64 || src == dst || src->_contents == dst->_contents ||
+        dst->_ioLockOpts == 1u)
+        return 0;
     NSUInteger spf = src->_pixelFormat, dpf = dst->_pixelFormat;
     if (!((spf == 80u || spf == 81u || spf == 115u) && (dpf == 80u || dpf == 81u || dpf == 115u))) return 0;
     int32_t dstOff[2], lim[4];
@@ -941,8 +955,10 @@ static int rv_gpu_cs_capture_ds(MalumV3DTexture *src, MalumV3DTexture *dst,
 __attribute__((unused))
 static int rv_gpu_cs_run_blur(const char *fn, MalumV3DTexture *src, MalumV3DTexture *dst,
                               const uint8_t *u, NSUInteger ul) {
-    if (!mfws_enabled() || !gDev.conn || !fn || !src || !dst || !src->_contents || !dst->_contents ||
-        !u || ul < 184 || src == dst || src->_contents == dst->_contents || dst->_ioLockOpts == 1u) return 0;
+    if (!MALUM_GPU_HAS_COMPOSITOR || !mfws_enabled() || !gDev.conn || !fn || !src || !dst ||
+        !src->_contents || !dst->_contents || !u || ul < 184 || src == dst ||
+        src->_contents == dst->_contents || dst->_ioLockOpts == 1u)
+        return 0;
     int isBlur = 0, isCopy = 0, isFinal = 0, n = 0;
     const char *num = NULL;
     if (!strcmp(fn, "blur_copy_compute")) { isCopy = 1; n = 1; }
