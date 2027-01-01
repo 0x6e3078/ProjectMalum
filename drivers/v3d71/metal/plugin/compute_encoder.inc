@@ -38,13 +38,9 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
         if (!rv_create_bo(gDev.conn, len, out3)) return NO;
         mach_vm_address_t addr = 0;
         mach_vm_size_t sz = 0;
-        if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
-                                 kIOMapAnywhere | 0x300u) != KERN_SUCCESS ||
-            !addr || sz < len) {
-            if (addr) IOConnectUnmapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), addr);
-            uint64_t fh = out3[0];
-            IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
-                                      NULL);
+        if (malum_bo_map(gDev.conn, (uint32_t)out3[0], &addr, &sz) != KERN_SUCCESS || !addr || sz < len) {
+            if (addr) malum_bo_unmap(gDev.conn, (uint32_t)out3[0], addr);
+            malum_bo_free(gDev.conn, out3[0]);
             return NO;
         }
         t->_csMirH = (uint32_t)out3[0];
@@ -66,8 +62,7 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
     }
     mfrp_wait_resource(t->_csMirH);
     memcpy(t->_csMirMap, t->_contents, len);
-    uint64_t sh = t->_csMirH;
-    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+    malum_bo_sync(gDev.conn, t->_csMirH);
     mt->handle = t->_csMirH;
     mt->va = t->_csMirVa;
     mt->offset = 0;

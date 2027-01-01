@@ -1684,10 +1684,7 @@ RV_TILE_SETTERS
             _hwPassActive = NO;
             _wsHwPassActive = NO;
         }
-        if (_cpuWrote && _colorTex->_boHandle) {
-            uint64_t sh = _colorTex->_boHandle;
-            IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-        }
+        if (_cpuWrote && _colorTex->_boHandle) malum_bo_sync(_cb->_conn, _colorTex->_boHandle);
         MalumV3DTexture *rt0[1] = {_colorTex};
         rv_tex_damage_all(_colorTex);
         if (rv_tile_dispatch([self rvTileCE], _tilePso, rt0, NULL, NULL, 1, (uint32_t)_colorTex -> _width,
@@ -2420,9 +2417,7 @@ static int gMalumPresentSeq = 0;
         _wsHwPassActive = NO;
         return;
     }
-    if (!mfwsPending && _cpuWrote && _colorTex && _cb && _colorTex->_boHandle) {
-        uint64_t sh = _colorTex->_boHandle;
-        IOConnectCallScalarMethod(_cb->_conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-    }
+    if (!mfwsPending && _cpuWrote && _colorTex && _cb && _colorTex->_boHandle)
+        malum_bo_sync(_cb->_conn, _colorTex->_boHandle);
 }
 @end

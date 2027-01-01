@@ -406,8 +406,7 @@ static inline void rv_tex_sync_for_cpu(MalumV3DTexture *t) {
     mfrp_wait_cpu(rv_tex_memory(r), 0);
     if (r->_gpuNeedsCpuSync && r->_boHandle && r->_conn) {
         uint64_t t0 = rv_uptime_ns();
-        uint64_t sh = r->_boHandle;
-        IOConnectCallScalarMethod(r->_conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+        malum_bo_sync(r->_conn, r->_boHandle);
         mfcs_perf_add_sync(rv_uptime_ns() - t0, (uint64_t)r->_bytesLen, 0, 1, 0);
         r->_gpuNeedsCpuSync = 0;
     }

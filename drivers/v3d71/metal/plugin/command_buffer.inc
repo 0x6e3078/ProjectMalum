@@ -620,19 +620,12 @@ static MalumV3DTexture *malum_create_present_stage(MalumV3DMTLDevice *dev, uint3
     if (!gDev.conn || !w || !h) return nil;
     NSUInteger pitch = (((NSUInteger)w * 4u) + 63u) & ~63UL;
     NSUInteger bytes = pitch * (NSUInteger)h;
-    uint64_t in1 = bytes, out3[3] = {0, 0, 0};
-    uint32_t oc = 3;
-    if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) != KERN_SUCCESS ||
-        !out3[0] || !out3[1])
-        return nil;
+    uint64_t out3[3] = {0, 0, 0};
+    if (malum_bo_create(gDev.conn, bytes, out3) != KERN_SUCCESS || !out3[0] || !out3[1]) return nil;
     mach_vm_address_t addr = 0;
     mach_vm_size_t sz = 0;
-    if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
-                             kIOMapAnywhere | 0x300u) != KERN_SUCCESS ||
-        !addr) {
-        uint64_t fh = out3[0];
-        IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
-                                  NULL);
+    if (malum_bo_map(gDev.conn, (uint32_t)out3[0], &addr, &sz) != KERN_SUCCESS || !addr) {
+        malum_bo_free(gDev.conn, out3[0]);
         return nil;
     }
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];
@@ -1335,10 +1328,7 @@ static int malum_present_timing_fd(void) {
     if (gDev.displayDirectedSwaps && _cpuWrotePresent && _presentTex) {
         mfws_flush();
         (void)malum_tex_ensure_gpu_va(_presentTex);
-        if (_presentTex->_boHandle) {
-            uint64_t handle = _presentTex->_boHandle;
-            IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &handle, 1u, NULL, NULL);
-        }
+        if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
     }
     if (gDev.isWindowServer && !gDev.displayDirectedSwaps)
         malum_fb_follow(_presentTex && (_presentTex->_width != gDisplay.mode.width ||
@@ -1399,10 +1389,7 @@ static int malum_present_timing_fd(void) {
             if (_cpuWrotePresent) {
                 mfws_flush();
                 (void)malum_tex_ensure_gpu_va(_presentTex);
-                if (_presentTex->_boHandle) {
-                    uint64_t sh = _presentTex->_boHandle;
-                    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-                }
+                if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
             }
             MalumV3DTexture *directTex =
                 (scanIdx >= 0 && !rv_off("directscanout"))
@@ -1529,10 +1516,8 @@ static int malum_present_timing_fd(void) {
                 uint32_t srcVa = malum_tex_ensure_gpu_va(tfuSrc);
                 if (srcVa) {
                     /* Skip 8.3 MB CPU DCache clean+invalidate when 100% of draws ran on V3D GPU (mfws_flush already synced). */
-                    if (tfuSrc == _presentTex && _cpuWrotePresent && tfuSrc->_boHandle) {
-                        uint64_t sh = tfuSrc->_boHandle;
-                        IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-                    }
+                    if (tfuSrc == _presentTex && _cpuWrotePresent && tfuSrc->_boHandle)
+                        malum_bo_sync(gDev.conn, tfuSrc->_boHandle);
                     MalumTfuJob tfu;
                     memset(&tfu, 0, sizeof(tfu));
                     tfu.iia = srcVa;

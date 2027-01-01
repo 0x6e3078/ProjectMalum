@@ -251,10 +251,7 @@ static void rv_tex_stencil_store(MalumV3DTexture *t, int plane, NSUInteger level
                 usedRange = YES;
             }
         }
-        if (!usedRange) {
-            const uint64_t handle = root->_boHandle;
-            IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
-        }
+        if (!usedRange) malum_bo_sync(root->_conn, root->_boHandle);
     }
 }
 /* after pectin_copy_bytes wrote texture 't' (done) or failed to (WindowServer: its contents are stale) */

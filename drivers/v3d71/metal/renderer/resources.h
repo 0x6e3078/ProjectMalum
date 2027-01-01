@@ -1,12 +1,7 @@
 #pragma once
 #include "context.h"
 #include "programs.h"
-
-// Scalar methods of the V3D user client. Import and allocation return the
-// same handle, GPU virtual address and actual buffer size.
-enum {
-    MALUM_MAP_COPYBACK = 3 << 8,
-};
+#include "../v3d/iokit_bo.h"
 
 static inline bool malum_buffer(mach_port_t connection, unsigned method, uint64_t value,
                                 MalumGpuBuffer *buffer) {
@@ -23,11 +18,11 @@ static inline void malum_buffer_action(mach_port_t connection, unsigned method, 
 
 static inline bool malum_import(mach_port_t connection, uint32_t surface, uint32_t *handle,
                                 uint32_t *address) {
-    MalumGpuBuffer buffer;
-    if (!connection || !surface || !malum_buffer(connection, MALUM_IMPORT_SURFACE, surface, &buffer))
+    uint64_t info[3] = {0};
+    if (!connection || !surface || malum_bo_import_surface(connection, surface, info) != KERN_SUCCESS)
         return false;
-    *handle = buffer.handle;
-    *address = buffer.gpuVa;
+    *handle = (uint32_t)info[0];
+    *address = (uint32_t)info[1];
     return true;
 }
 

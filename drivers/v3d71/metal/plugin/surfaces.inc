@@ -71,7 +71,7 @@ static void malum_refresh_display_size(int force) {
     if (!gMalumMfbSvc) {
         if (gMalumMfbTried >= 8) return;
         ++gMalumMfbTried;
-        void *m = IOServiceMatching("MalumPi5MobileFramebuffer");
+        void *m = IOServiceMatching(MALUM_MFB_SERVICE_NAME);
         if (m) gMalumMfbSvc = IOServiceGetMatchingService(0u, m);
         if (!gMalumMfbSvc) {
             m = IOServiceMatching("IOMobileFramebuffer");
@@ -505,10 +505,8 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
         uint32_t w = (uint32_t)tex->_width, h = (uint32_t)tex->_height;
         const uint32_t maxLevel = getenv("MALUM_NO_MIPS") ? 0 : malum_mip_count(w, h);
         const MalumSurface surface = malum_surface(malum_texture(w, h, maxLevel));
-        uint64_t ubytes = surface.bytes;
-        uint64_t out3[3] = {0, 0, 0}; uint32_t oc = 3;
-        if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &ubytes, 1, out3, &oc) != KERN_SUCCESS)
-            return 0u;
+        uint64_t out3[3] = {0, 0, 0};
+        if (malum_bo_create(gDev.conn, surface.bytes, out3) != KERN_SUCCESS) return 0u;
         tex->_uifBoHandle = (uint32_t)out3[0];
         tex->_uifGpuVa = (uint32_t)out3[1];
         tex->_uifLevel0Off = surface.base;
@@ -516,10 +514,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
         tex->_uifDirty = 1;
     }
     if (tex->_uifDirty) {
-        if (tex->_boHandle) {
-            uint64_t sh = tex->_boHandle;
-            IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
-        }
+        if (tex->_boHandle) malum_bo_sync(gDev.conn, tex->_boHandle);
         const MalumTexture image =
             malum_texture((uint32_t)tex->_width, (uint32_t)tex->_height, tex->_uifMaxLevel);
         if (malum_upload_texture(gDev.conn, image, linVa, tex->_uifGpuVa + tex->_uifLevel0Off,
@@ -541,7 +536,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
     return (uint64_t)(uintptr_t)self;
 }
 - (NSString *)name {
-    return [NSString stringWithUTF8String:"broadcom_v3d71"];
+    return [NSString stringWithUTF8String:MALUM_GPU_ARCH_NAME];
 }
 @end
 

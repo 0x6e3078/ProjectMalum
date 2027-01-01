@@ -170,7 +170,7 @@ static void rv_composite_as_in_vm(void) {
     if (!self) return nil;
     mach_port_t conn = gDev.conn;
     const BOOL opening = !conn;
-    if (opening && IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) {
+    if (opening && malum_open_gpu(port, &conn) != KERN_SUCCESS) {
         [self release];
         return nil;
     }
@@ -249,13 +249,16 @@ static void rv_composite_as_in_vm(void) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
-- (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
+- (NSString *)vendorName {
+    return [NSString stringWithUTF8String:MALUM_GPU_VENDOR_NAME];
+}
+- (NSString *)familyName {
+    return [NSString stringWithUTF8String:MALUM_GPU_FAMILY_NAME];
+}
 - (NSString *)productName {
-    if (!gDev.ver) return [NSString stringWithUTF8String:"Broadcom VideoCore VII"];
+    if (!gDev.ver) return [NSString stringWithUTF8String:MALUM_GPU_PRODUCT_NAME];
     char name[80];
-    snprintf(name, sizeof(name), "Broadcom VideoCore VII (V3D %u.%u.%u)", gDev.ver / 10, gDev.ver % 10,
-             gDev.iprev);
+    snprintf(name, sizeof(name), MALUM_GPU_PRODUCT_FMT, gDev.ver / 10, gDev.ver % 10, gDev.iprev);
     return [NSString stringWithUTF8String:name];
 }
 /* Such an attachment can be cleared and tested but not loaded or stored here (rp_zs_attachment), and an
@@ -780,17 +783,13 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
             tex->_gpuVa = (uint32_t)out3[1];
             mach_vm_address_t addr = 0;
             mach_vm_size_t sz = 0;
-            if (IOConnectMapMemory64(gDev.conn, tex->_boHandle, mach_task_self(), &addr, &sz,
-                                     kIOMapAnywhere | 0x300u) == KERN_SUCCESS &&
-                addr) {
+            if (malum_bo_map(gDev.conn, tex->_boHandle, &addr, &sz) == KERN_SUCCESS && addr) {
                 tex->_ownedBoMap = addr;
                 tex->_contents = (void *)(uintptr_t)addr;
                 texture_resource_id(tex);
                 return rv_tex_swizzled(tex, desc);
             }
-            uint64_t fh = tex->_boHandle;
-            IOConnectCallScalarMethod(gDev.conn, malum_request(gDev.conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL,
-                                      NULL);
+            malum_bo_free(gDev.conn, tex->_boHandle);
             tex->_boHandle = 0;
             tex->_gpuVa = 0;
         }

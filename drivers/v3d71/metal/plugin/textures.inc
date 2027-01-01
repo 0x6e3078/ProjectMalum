@@ -26,12 +26,9 @@
         /* a view owns only its registration, label and kernel mirror; the storage is the root's */
         retire_texture(self);
         if (_csMirH && _conn) {
-            if (_csMirMap)
-                IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(),
-                                       (mach_vm_address_t)(uintptr_t)_csMirMap);
+            if (_csMirMap) malum_bo_unmap(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
             mfcs_invalidate_bo(_csMirH); /* its jobs, and the tiled copies kept under its handle */
-            uint64_t fh = _csMirH;
-            IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+            malum_bo_free(_conn, _csMirH);
         }
         [_viewOf release];
         if (_label) [_label release];
@@ -49,18 +46,15 @@
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
     int hadBo = (_boHandle != 0);
     if (_uifBoHandle && _conn) {
-        uint64_t fh = _uifBoHandle;
-        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+        malum_bo_free(_conn, _uifBoHandle);
         _uifBoHandle = 0;
         _uifGpuVa = 0;
     }
     if (_csMirH && _conn) {
         mfrp_wait_resource(_csMirH);
         mfcs_invalidate_bo(_csMirH);
-        if (_csMirMap)
-            IOConnectUnmapMemory64(_conn, _csMirH, mach_task_self(), (mach_vm_address_t)(uintptr_t)_csMirMap);
-        uint64_t fh = _csMirH;
-        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+        if (_csMirMap) malum_bo_unmap(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
+        malum_bo_free(_conn, _csMirH);
         _csMirH = 0;
         _csMirVa = 0;
         _csMirMap = NULL;
@@ -69,8 +63,7 @@
         mfcs_invalidate_bo(_boHandle);
         /* mfws_flush above has retired draws using this texture. */
         if (_ownedBoMap) rv_unmap_owned_bo(_conn, _boHandle, _ownedBoMap);
-        uint64_t fh = _boHandle;
-        IOConnectCallScalarMethod(_conn, malum_request(_conn, MALUM_RELEASE_BUFFER), &fh, 1, NULL, NULL);
+        malum_bo_free(_conn, _boHandle);
         _boHandle = 0;
         _gpuVa = 0;
     }
@@ -419,8 +412,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
             syncedBytes = syncLen;
             usedRange = YES;
         } else {
-            const uint64_t handle = root->_boHandle;
-            IOConnectCallScalarMethod(root->_conn, MALUM_SYNC_BUFFER, &handle, 1, NULL, NULL);
+            malum_bo_sync(root->_conn, root->_boHandle);
         }
         mfcs_perf_add_sync(rv_uptime_ns() - start, syncedBytes, 0, 1, 0);
         root->_gpuNeedsCpuSync = 0;
