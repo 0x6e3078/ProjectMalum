@@ -1730,7 +1730,7 @@ RV_TILE_SETTERS
 - (void)setVertexBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     if (idx < 16) {
         malum_assign_retained((id *)&_vbufs[idx], buf, "MalumV3DBuffer");
-        if (_vbufs[idx]) rv_buf_cpu(_vbufs[idx]); /* this encoder reads vertices on the CPU */
+        if (_vbufs[idx]) rv_buf_client(_vbufs[idx]); /* this encoder reads vertices on the CPU */
         _voffs[idx] = off;
         if (idx < 8) _vertexData[idx].length = 0;
     }
@@ -1747,7 +1747,7 @@ RV_TILE_SETTERS
 - (void)setFragmentBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     if (idx < 16) {
         malum_assign_retained((id *)&_fbufs[idx], buf, "MalumV3DBuffer");
-        if (_fbufs[idx]) rv_buf_cpu(_fbufs[idx]);
+        if (_fbufs[idx]) rv_buf_client(_fbufs[idx]);
         _foffs[idx] = off;
         if (idx < 12) _fragmentData[idx].length = 0;
     }

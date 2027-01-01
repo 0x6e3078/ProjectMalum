@@ -136,6 +136,9 @@ extern SEL sel_registerName(const char *name);
 /* A multisampled texture's pixel is a 2x2 block of the stored rows (_rvKind). */
 _Static_assert(MALUM_GPU_MAX_SAMPLE_COUNT == 1u || MALUM_GPU_MAX_SAMPLE_COUNT == 4u,
                "1 or 4 samples per pixel");
+/* -rvFlushForDispatch then returns before it flushes the compositor. */
+_Static_assert(!MALUM_GPU_BACKEND_ORDERS_CS_SYNC || !MALUM_GPU_HAS_COMPOSITOR,
+               "the compositor needs its flush before a dispatch");
 static inline NSUInteger rv_max_compute_threads(void) {
     return MALUM_GPU_MAX_COMPUTE_THREADS ? MALUM_GPU_MAX_COMPUTE_THREADS : mfcs_pipeline_max_threads(NULL);
 }

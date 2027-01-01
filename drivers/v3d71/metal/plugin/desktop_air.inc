@@ -719,7 +719,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         gRvAirStat.mirCopied += copied;
         gRvAirStat.mirSkipped += b->_length - copied;
         if (!wrote[i]) continue;
-        malum_bo_sync(gDev.conn, b->_mirHandle);
+        malum_bo_publish_mirror(gDev.conn, b->_mirHandle);
     }
     if (ordered) {
         memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
@@ -730,7 +730,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
     free(done);
 }
 static void rv_ws_air_upload(struct rv_mirror_set *ms, int ranged) {
-    rv_mirror_upload_ranged(ms, ranged, 0);
+    rv_mirror_upload_ranged(ms, ranged, MALUM_GPU_ORDERED_MIRRORS);
 }
 /* Records what one recorded AIR draw can read of each mirrored buffer it uses (mir) in the
  * pass's set. Reads follow mfrp_buffer_reads: a pointer argument the translation bounds reads up
@@ -1208,6 +1208,7 @@ static BOOL rv_ws_air_pass_open(MalumV3DRenderCommandEncoder *e, const struct mf
     if (MALUM_GPU_HAS_TILE_OPT) mfrp_set_bin_window(gIsWindowServer && !e->_planes && !rv_off_word("airwin"));
     e->_airPass = mfrp_pass_begin(&pd, err, errSize);
     if (!e->_airPass) return NO;
+    if (gIsWindowServer && !e->_planes) malum_gpu_batch_prepare(e->_airPass);
     memset(e->_loads, 1, sizeof(e->_loads));
     e->_airDst = [dst retain];
     return YES;
@@ -1250,6 +1251,10 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
             if (!rv_ws_mirror_queue()) mfrp_wait_draw(b->_mirHandle);
         }
         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
+        if (MALUM_GPU_ORDERED_MIRRORS)
+            for (NSUInteger i = e->_airMir->exactFrom; e->_airMir->exact && i < e->_airMir->n; ++i)
+                mfrp_pass_note_range(pass, e->_airMir->b[i]->_mirHandle, e->_airMir->rng[i].lo,
+                                     e->_airMir->rng[i].hi);
     }
     if (MALUM_GPU_HAS_TILE_OPT && gIsWindowServer && dst && dst->_width >= 1280 && dst->_height >= 720 &&
         !rv_off_word("airbbox"))
@@ -1261,8 +1266,12 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
     const BOOL trackedSurface = gIsWindowServer && !e->_planes && root && root == dst && root->_iosurface &&
                                 root->_boHandle && IOSurfaceGetID(root->_iosurface);
     if (root && e->_cb && !e->_planes && !root->_parentBuf &&
-        (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n))))
-        mfrp_enqueue(pass, &e->_cb->_renderTicket);
+        (trackedSurface || (!root->_iosurface && (gIsWindowServer || !e->_airMir || !e->_airMir->n)))) {
+        if (gIsWindowServer)
+            malum_gpu_batch_enqueue(pass, &e->_cb->_renderTicket);
+        else
+            mfrp_enqueue(pass, &e->_cb->_renderTicket);
+    }
     if (gIsWindowServer)
         mfrp_set_async(rv_ws_pass_order()); /* the copies made at its end (rp_copy_shadows) */
     const int ok = rv_end_color_pass(pass, root, &stored, &us, err, sizeof(err));

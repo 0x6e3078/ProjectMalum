@@ -286,6 +286,22 @@ MALUM_COMMAND_ERRORS("compute command encoder")
  * memory already (no host mirror to fill now) and no buffer is the application's own memory. */
 - (BOOL)rvFlushForDispatch {
     BOOL queue = rv_ws_cs_queue() && !_usesIndirect;
+    if (MALUM_GPU_BACKEND_ORDERS_CS_SYNC) {
+        /* the CPU copies a surface that has no BO, and a queued pass may draw it through another import */
+        for (int i = 0; i < 16 && queue; ++i) {
+            MalumV3DTexture *t = _boundTexs[i];
+            if (!t) continue;
+            MalumV3DBuffer *b = t->_parentBuf;
+            if (!b) (void)malum_tex_ensure_gpu_va(t);
+            if (b ? b->_iosurface && !b->_boHandle : t->_iosurface && !t->_boHandle) queue = NO;
+        }
+        for (int i = 0; i < 31 && queue; ++i) {
+            MalumV3DBuffer *b = _csBytesLen[i] ? nil : _boundBufs[i];
+            if (b && b->_iosurface && !b->_boHandle) queue = NO;
+        }
+        if (!queue && gIsWindowServer) mfrp_desktop_barrier();
+        return queue;
+    }
     for (int i = 0; i < 16 && queue; ++i) {
         MalumV3DTexture *r = rv_tex_root(_boundTexs[i]);
         if (r && (r->_parentBuf || !r->_boHandle || !r->_gpuVa)) queue = NO;
@@ -483,6 +499,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             gthreads[1] = (uint32_t)threads->height;
             gthreads[2] = (uint32_t)threads->depth;
         }
+        if (MALUM_GPU_BACKEND_ORDERS_CS_SYNC && texMir) b->ticket = NULL;
+        if (MALUM_GPU_CS_QUEUE_GPU_BUFFERS && b->ticket && !mir.n)
+            b->queue_behind = MALUM_GPU_CS_QUEUE_GPU_BUFFERS;
         rv_mirror_upload(&mir);
         const double t0 = rv_host_seconds();
         int ok = mfcs_dispatch((struct mfcs_pipeline *)_pso->_mfcs, b, tgs, tpg, threads ? gthreads : NULL,

@@ -1316,6 +1316,7 @@ static int malum_present_timing_fd(void) {
      * job, so the passes folded into that job are finished after it is queued. */
     const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
+    malum_gpu_batch_commit(&_renderTicket);
     const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
                           !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
                           (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||

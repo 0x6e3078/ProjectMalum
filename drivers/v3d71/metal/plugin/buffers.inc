@@ -93,13 +93,18 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
     rv_heap_unlock(&gRvRebackLock);
     return t->_gpuVa;
 }
+static void *rv_buf_map(MalumV3DBuffer *b);
 /* The CPU's view of a buffer, mapped when first asked for; NULL if there is none. */
 static void *rv_buf_cpu(MalumV3DBuffer *b) {
     if (b && b->_iosurface && (gIsWindowServer || rv_async_passes())) mfrp_desktop_barrier();
     if (b) mfrp_wait_cpu(b->_boHandle, 1);
+    return rv_buf_map(b);
+}
+static void *rv_buf_map(MalumV3DBuffer *b) {
     if (!b || b->_contents || (!b->_rvNoMap && !b->_rvHeap)) return b ? b->_contents : NULL;
     if (b->_rvHeap) {
-        uint8_t *base = (uint8_t *)rv_buf_cpu(b->_rvHeap->_back);
+        uint8_t *base = (uint8_t *)(MALUM_GPU_CLIENT_WAIT_WRITES_ONLY ? rv_buf_map(b->_rvHeap->_back)
+                                                                      : rv_buf_cpu(b->_rvHeap->_back));
         if (base) b->_contents = base + b->_rvHeapOff;
         return b->_contents;
     }
@@ -118,6 +123,16 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
     }
     rv_heap_unlock(&gRvMapLock);
     return b->_contents;
+}
+/* The same for the client, which by Metal's rules does not change what an unfinished command buffer reads:
+ * where supported, only queued GPU writes are waited for. */
+#define rv_buf_client(b) (MALUM_GPU_CLIENT_WAIT_WRITES_ONLY ? rv_buf_client_read(b) : rv_buf_cpu(b))
+static void *rv_buf_client_read(MalumV3DBuffer *b) {
+    if (b && b->_boHandle && !b->_iosurface) {
+        mfrp_wait_queued_access(b->_boHandle, 0, 0);
+        return rv_buf_map(b);
+    }
+    return rv_buf_cpu(b);
 }
 extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
 @interface NSObject (MalumResolve)
@@ -171,7 +186,8 @@ static int rv_set_owner(uint32_t identity) {
     self = [super init];
     if (!self) return nil;
     _device = dev; _conn = conn; _length = len ? len : 4096;
-    if (gDev.useHwBo && _conn) {
+    const BOOL inBo = gDev.useHwBo || (MALUM_GPU_WS_BUFFERS_IN_BO && gDev.isWindowServer);
+    if (inBo && _conn) {
         uint64_t out3[3] = {0, 0, 0};
         if (rv_create_bo(_conn, _length, out3)) {
             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];
@@ -222,6 +238,7 @@ static int rv_set_owner(uint32_t identity) {
     if (!_isNoCopy && !_iosurface && (_boHandle || _contents)) rv_note_alloc(-(int64_t)_length);
     if (_mirHandle) {
         mfrp_wait_resource(_mirHandle);
+        if (MALUM_GPU_CACHES_BUFFER_BOS) mfcs_invalidate_bo(_mirHandle);
         if (_mirMap) malum_bo_unmap(gDev.conn, _mirHandle, (mach_vm_address_t)(uintptr_t)_mirMap);
         malum_bo_free(gDev.conn, _mirHandle);
         _mirHandle = 0;
@@ -231,6 +248,7 @@ static int rv_set_owner(uint32_t identity) {
     if (_iosurface) {
         /* the surface's memory: drop the V3D import, unlock, release; nothing to free */
         if (_boHandle && _conn) {
+            if (MALUM_GPU_CACHES_BUFFER_BOS) mfrp_wait_resource(_boHandle);
             mfcs_invalidate_bo(_boHandle);
             malum_bo_free(_conn, _boHandle);
         }
@@ -255,6 +273,7 @@ static int rv_set_owner(uint32_t identity) {
         _contents = NULL;
     } else if (_boHandle && _conn) {
         mfrp_wait_resource(_boHandle);
+        if (MALUM_GPU_CACHES_BUFFER_BOS) mfcs_invalidate_bo(_boHandle);
         if (_ownedBoMap) rv_unmap_owned_bo(_conn, _boHandle, _ownedBoMap);
         malum_bo_free(_conn, _boHandle);
     } else if (_contents) {
@@ -264,7 +283,7 @@ static int rv_set_owner(uint32_t identity) {
     [super dealloc];
 }
 - (void *)contents {
-    return rv_buf_cpu(self);
+    return rv_buf_client(self);
 }
 - (NSUInteger)length { return _length; }
 - (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
@@ -458,7 +477,7 @@ static void rv_buf_upload(MalumV3DBuffer *b) {
     rv_mir_lock();
     memcpy(b->_mirMap, b->_contents, b->_length);
     rv_mir_unlock();
-    malum_bo_sync(gDev.conn, b->_mirHandle);
+    malum_bo_publish_mirror(gDev.conn, b->_mirHandle);
 }
 /* The same for a pass that may queue behind earlier ones (asyncpass). A mirror a queued pass
  * still reads (only passes that do not write their mirrors queue) keeps its bytes when host
@@ -594,7 +613,7 @@ static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
 }
 static void rv_mirror_upload(struct rv_mirror_set *ms) {
     /* a queued render pass may still read one of the mirrors (asyncpass) */
-    const int ordered = rv_async_passes() && !rv_ws_mirror_queue();
+    const int ordered = MALUM_GPU_ORDERED_MIRRORS || (rv_async_passes() && !rv_ws_mirror_queue());
     for (NSUInteger i = 0; i < ms->n; ++i) {
         if (ordered)
             rv_buf_upload_ordered(ms->b[i]);
@@ -608,7 +627,7 @@ static void rv_mirror_upload(struct rv_mirror_set *ms) {
  * lock and the kernel cache-sync selector, never the Metal backend. */
 static void rv_mirror_prepare_render(void *ctx) {
     struct rv_mirror_set *ms = ctx;
-    const int ordered = rv_async_passes();
+    const int ordered = MALUM_GPU_ORDERED_MIRRORS || rv_async_passes();
     for (; ms->uploaded < ms->n; ++ms->uploaded) {
         if (ordered)
             rv_buf_upload_ordered(ms->b[ms->uploaded]);

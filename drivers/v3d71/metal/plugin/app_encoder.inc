@@ -1535,7 +1535,7 @@ RV_TILE_SETTERS
      * host memory, so they must hold all of it. */
     const BOOL ranged = _mir.ranged && wb == MALUM_WB_NONE;
     if (ranged)
-        rv_mirror_upload_ranged(&_mir, 1, async);
+        rv_mirror_upload_ranged(&_mir, 1, MALUM_GPU_ORDERED_MIRRORS || async);
     else
         rv_mirror_prepare_render(&_mir);
     _mir.uploaded = 0;

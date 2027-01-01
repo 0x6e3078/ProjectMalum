@@ -26,6 +26,7 @@
         /* a view owns only its registration, label and kernel mirror; the storage is the root's */
         retire_texture(self);
         if (_csMirH && _conn) {
+            if (MALUM_GPU_CACHES_BUFFER_BOS) mfrp_wait_resource(_csMirH);
             if (_csMirMap) malum_bo_unmap(_conn, _csMirH, (mach_vm_address_t)(uintptr_t)_csMirMap);
             mfcs_invalidate_bo(_csMirH); /* its jobs, and the tiled copies kept under its handle */
             malum_bo_free(_conn, _csMirH);
