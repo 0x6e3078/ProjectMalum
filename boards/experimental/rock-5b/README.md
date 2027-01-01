@@ -1,6 +1,6 @@
 # Radxa ROCK 5B
 
-Experimental: macOS's kernel starts with dynamic RAM sized from U-Boot's device tree (using RAM above 4 GiB when present), prints to the serial console, registers the RK3588 `dw_mmc` microSD slot (`0xfe2c0000`) as a read-only `IOBlockStorageDevice` (pass `malum_sdhci_rw=1` in boot-args to opt into writes), reads an M.2 NVMe drive on the 4-lane PCIe3 slot (read-only), and brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs. What this board shares with others
+Experimental: macOS's kernel starts with dynamic RAM sized from U-Boot's device tree (using RAM above 4 GiB when present), prints to the serial console, registers the RK3588 `dw_mmc` microSD slot (`0xfe2c0000`) as a read-only `IOBlockStorageDevice` (pass `malum_sdhci_rw=1` in boot-args to opt into writes), reads an M.2 NVMe drive on the 4-lane PCIe3 slot (read-only), brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs, and exposes both USB 3.0 DWC3 xHCI controllers (`0xfc400000` and `0xfcd00000`) through Apple's `AppleUSBXHCIPCI` stack. What this board shares with others
 that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -15,9 +15,13 @@ shim, and `DeviceTree.vma2macosap.bin`. Then, in the top folder:
 
 ```bash
 mkdir -p build/work/rock-5b
-python3 core/kext/build_malum_kext.py --board rock-5b --experimental \
-    --kc-out build/work/rock-5b/kernel.img
-python3 boards/experimental/rock-5b/boot/pack_rock_5b.py --nvme-bar 0x900100000
+python3 core/kext/build_malum_kext.py --board rock-5b --experimental --apple-usb \
+    --build-dir build/work/rock-5b/kext --kc-out build/work/rock-5b/kernel_usb.img
+python3 drivers/experimental/rk3588/boot/rk3588_usb3_patches.py \
+    --kc-ref build/work/kernelcache.release.vma2.macho \
+    --kc-in build/work/rock-5b/kernel_usb.img --kc-out build/work/rock-5b/kernel.img
+python3 boards/experimental/rock-5b/boot/pack_rock_5b.py \
+    --nvme-bar 0x900100000 --apple-usb-layout build/work/rock-5b/kext/apple_usb.json
 ```
 
 Pass the CPU physical BAR0 address of the NVMe drive to `--nvme-bar` (either in `pcie@fe150000`'s 32-bit window `0xf0200000..0xf0ffffff` or its 64-bit window `0x900000000..0x93fffffff`; on U-Boot v2025.10, `pci enum; pci bar <bus>.00.0` places a 64-bit BAR0 at PCI bus `0x40100000`, which maps through `ranges` to CPU `0x900100000`); omit `--nvme-bar` to boot without NVMe. The image, `build/work/rock-5b/rock-5b.img`, has 78 MiB. Apple's kernel is in it, so don't
@@ -25,12 +29,17 @@ give it to others. With `--ramdisk` and `--trustcache` Apple's RAM disk goes int
 
 ## Start
 
-Put the image on a FAT partition that U-Boot can read, for example the first one of a microSD card, and type at its prompt (`pci enum` **must** run before booting an image packed with `--nvme-bar`, because without it the first read of the uninitialized PCIe controller can hang the board):
+Put the image on a FAT partition that U-Boot can read, for example the first one of a microSD card, and type at its prompt (`pci enum` **must** run before booting an image packed with `--nvme-bar`, and leaving EHCI/OHCI unbound while running `usb start` initializes DWC3 clocks/PHYs):
 
 ```
 pci enum
+unbind /usb@fc800000
+unbind /usb@fc840000
+unbind /usb@fc880000
+unbind /usb@fc8c0000
+usb start
 load mmc 1:1 0x28000000 rock-5b.img
 booti 0x28000000 - ${fdtcontroladdr}
 ```
 
-The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[MALUM-NVME]`, `[RK3588-SDMMC]` microSD initialization, `[RK3588-USB2]` OHCI0/OHCI1 bring-up, and `IOHIDDevice` publication for attached USB 2.0 HID peripherals.
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[MALUM-NVME]`, `[RK3588-SDMMC]`, `[RK3588-USB2]` OHCI0/OHCI1 bring-up, `IOHIDDevice` publication, and `[RK3588-USB]` bring-up for `usb_host1_xhci` (`INTID 253`) and `usb_host2_xhci` (`INTID 254`).

@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define RK3588_RAM_PLAN_MAGIC 0x324D5252u /* "RRM2" */
+#define RK3588_RAM_PLAN_MAGIC 0x334D5252u /* "RRM3" */
 #define RK3588_GPU_RESERVE 0xa00000ULL    /* firmware, MCU sections and AS0 tables */
 #define RK3588_FW_BYTES 0x45000ULL        /* pinned arch10.8 blob, last bytes of image */
 #define RK3588_FDT_MAX 0x100000u          /* 1 MiB upper bound on firmware FDT */
@@ -59,8 +59,11 @@ struct rk3588_ram_plan {
     uint64_t dt_trustcache;    /* Apple DT offset of /device-tree/chosen/memory-map/TrustCache (16 B) */
     uint64_t dt_ramdisk;       /* Apple DT offset of /device-tree/chosen/boot-ramdmg-extents (16 B) */
     uint64_t
-        drivers_lo; /* [drivers_lo, low_phys_base): U-Boot's device tree and DMA memory for the drivers */
+        drivers_lo;  /* [drivers_lo, low_phys_base): U-Boot's device tree and DMA memory for the drivers */
     uint64_t dt_gpu; /* optional DT firmware-region pair, zero when absent */
+    uint64_t dt_usb_pcie;  /* optional DT /arm-io/pcie/reg addr (8 B), zero when absent */
+    uint64_t dt_usb_gic;   /* optional DT /arm-io/gic/reg[2] addr (8 B), zero when absent */
+    uint64_t usb_msi_base; /* USB_RAM_ALIAS + (apple_usb_frame_va - VIRT_BASE), zero when absent */
 };
 
 struct rk3588_ram_choice {

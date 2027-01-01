@@ -311,6 +311,11 @@ static int plan_valid(const struct rk3588_ram_plan *p) {
     if (p->dt_gpu && (p->min_mem_size > ~0ULL - RK3588_GPU_RESERVE || p->dt_bytes < 16 ||
                       p->dt_gpu > p->dt_bytes - 16 || (p->dt_gpu & 3u)))
         return 0;
+    const int has_usb = (p->dt_usb_pcie != 0u) || (p->dt_usb_gic != 0u) || (p->usb_msi_base != 0u);
+    if (has_usb && (!p->dt_usb_pcie || !p->dt_usb_gic || !p->usb_msi_base || p->dt_bytes < 8u ||
+                    p->dt_usb_pcie > p->dt_bytes - 8u || (p->dt_usb_pcie & 3u) ||
+                    p->dt_usb_gic > p->dt_bytes - 8u || (p->dt_usb_gic & 3u)))
+        return 0;
     if (p->kernel_entry_off >= p->top_kd_off || p->tc_off >= p->top_kd_off) return 0;
     if ((p->dt_off & 3u) != 0u || p->dt_bytes < 32u || p->dt_off > p->top_kd_off ||
         p->dt_bytes > p->top_kd_off - p->dt_off)
@@ -449,6 +454,11 @@ static int check_or_write(const struct rk3588_ram_plan *p, volatile uint8_t *dt,
             dt_read64(dt, p->dt_trustcache) != tc_pa)
             return 0;
         if (p->has_ramdisk && dt_read64(dt, p->dt_ramdisk) != rd_pa) return 0;
+        if (p->dt_usb_pcie) {
+            if (p->usb_msi_base > ~0ULL - phys_base) return 0;
+            const uint64_t msi = p->usb_msi_base + phys_base;
+            if (dt_read64(dt, p->dt_usb_pcie) != msi || dt_read64(dt, p->dt_usb_gic) != msi) return 0;
+        }
         return 1;
     }
     ba[2] = phys_base;
@@ -461,6 +471,12 @@ static int check_or_write(const struct rk3588_ram_plan *p, volatile uint8_t *dt,
     dt_write64(dt, p->dt_memory + 8u, mem_size);
     dt_write64(dt, p->dt_trustcache, tc_pa);
     if (p->has_ramdisk) dt_write64(dt, p->dt_ramdisk, rd_pa);
+    if (p->dt_usb_pcie) {
+        if (p->usb_msi_base > ~0ULL - phys_base) return 0;
+        const uint64_t msi = p->usb_msi_base + phys_base;
+        dt_write64(dt, p->dt_usb_pcie, msi);
+        dt_write64(dt, p->dt_usb_gic, msi);
+    }
     return check_or_write(p, dt, ba, phys_base, mem_size, 0);
 }
 
@@ -473,6 +489,9 @@ int rk3588_ram_patch(const struct rk3588_ram_plan *plan, const struct rk3588_ram
         !offset_ok(plan->dt_trustcache, 16u, plan->dt_bytes))
         return RK3588_RAM_BAD_PACKED_LAYOUT;
     if (plan->has_ramdisk && !offset_ok(plan->dt_ramdisk, 16u, plan->dt_bytes))
+        return RK3588_RAM_BAD_PACKED_LAYOUT;
+    if (plan->dt_usb_pcie && (!offset_ok(plan->dt_usb_pcie, 8u, plan->dt_bytes) ||
+                              !offset_ok(plan->dt_usb_gic, 8u, plan->dt_bytes)))
         return RK3588_RAM_BAD_PACKED_LAYOUT;
     if (plan->dt_gpu &&
         (dt_read64(dt_mem, plan->dt_gpu) || dt_read64(dt_mem, plan->dt_gpu + 8) ||

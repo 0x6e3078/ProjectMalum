@@ -29,6 +29,13 @@ PCIE3_WINDOW = (0xF020_0000, 0xE0_0000)  # where the controller with four lanes 
 PCIE3_MEM64_WINDOW = (0x9_0000_0000, 0x4000_0000)  # 64-bit MEM window of pcie3x4 (PCI bus 0x40000000)
 BAR0_BYTES = 0x1_0000  # of an NVMe drive, as much as the driver maps
 ARM_IO = (0xF000_0000, 0x1000_0000)
+USB_XHCI0 = (0xFC40_0000, 0x10_0000)  # usb_host1_xhci (GIC_SPI 221 -> INTID 253)
+USB_XHCI1 = (0xFCD0_0000, 0x10_0000)  # usb_host2_xhci (GIC_SPI 222 -> INTID 254)
+USB_PCI_WINDOW = 0x4000_0000
+USB_RAM_ALIAS = 0x20_0000_0000
+USB_RAM_ALIAS_SIZE = 0x10_0000_0000
+USB_MSI_FRAME_SIZE = 0x1000
+USB_MODES = ("apple", "apple-poll")
 TIMER_HZ = 24_000_000
 A55_HZ = 1_800_000_000  # only what the kernel says; the core runs as the boot loader has set it
 
@@ -128,8 +135,8 @@ def add_gpu(dt: DeviceTree) -> None:
     dt.put(path, "interrupts", struct.pack("<6I", 124, 1, 125, 1, 126, 1))
 
 
-def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
-                        ramdisk_bytes: int = 0, from_drive: bool = False,
+def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0,
+                        from_drive: bool = False, apple_usb_frame_va: int | None = None,
                         *, gpu: bool = False) -> tuple[bytes, dict[str, int]]:
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
@@ -177,9 +184,34 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
 
     # The children of arm-io count from its start, which must not be 0.
     io = "/device-tree/arm-io"
-    dt.set(io, "ranges", struct.pack("<QQQ", 0, *ARM_IO))
+    arm_io_ranges = [(0, *ARM_IO)]
+    gic_regs = [(GICD[0] - ARM_IO[0], GICD[1]), (GICR[0] - ARM_IO[0], GICR[1]), (GIC_ITS[0] - ARM_IO[0], GIC_ITS[1])]
+    if apple_usb_frame_va is not None:
+        frame_pa = apple_usb_frame_va - VIRT_BASE + PHYS_BASE
+        if frame_pa % USB_MSI_FRAME_SIZE != 0 or not (0 < frame_pa < USB_RAM_ALIAS_SIZE):
+            raise LayoutError(f"invalid Apple USB MSI frame PA {frame_pa:#x} from VA {apple_usb_frame_va:#x}")
+        arm_io_ranges.append((USB_RAM_ALIAS, 0, USB_RAM_ALIAS_SIZE))
+        frame_armio = USB_RAM_ALIAS + frame_pa
+        gic_regs[2] = (frame_armio, USB_MSI_FRAME_SIZE)
+        dt.set(f"{io}/pcie", "reg", struct.pack("<QQ", frame_armio, USB_MSI_FRAME_SIZE))
+        # Two separate 1-MiB bridge ranges because xHCI0 (0xfc400000) and xHCI1 (0xfcd00000) are 9 MiB apart.
+        dt.set(
+            f"{io}/pcie",
+            "ranges",
+            struct.pack("<IQQQ", 0x02000000, USB_PCI_WINDOW, USB_XHCI0[0] - ARM_IO[0], USB_XHCI0[1])
+            + struct.pack(
+                "<IQQQ",
+                0x02000000,
+                USB_PCI_WINDOW + USB_XHCI0[1],
+                USB_XHCI1[0] - ARM_IO[0],
+                USB_XHCI1[1],
+            ),
+        )
+        dt.set(f"{io}/pcie", "msi-frame-index", struct.pack("<I", 2))
+
+    dt.set(io, "ranges", b"".join(struct.pack("<QQQ", c, p, s) for c, p, s in arm_io_ranges))
     dt.set(f"{io}/uart0", "reg", struct.pack("<QQ", UART2[0] - ARM_IO[0], UART2[1]))
-    dt.set(f"{io}/gic", "reg", b"".join(struct.pack("<QQ", at - ARM_IO[0], size) for at, size in (GICD, GICR, GIC_ITS)))
+    dt.set(f"{io}/gic", "reg", b"".join(struct.pack("<QQ", at, size) for at, size in gic_regs))
     if board.hdmi:
         if not board.dynamic_ram:
             raise LayoutError("scanout requires the loader's RAM reservation checks")
@@ -196,6 +228,8 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
         dt.put(node, "interrupt-parent", dt.get(f"{io}/gic", "AAPL,phandle"))
         dt.put(node, "interrupts", struct.pack("<II", 188, 1))
     for name in NOT_THERE:
+        if name == "pcie" and apple_usb_frame_va is not None:
+            continue
         _remove(dt, f"{io}/{name}")
     _remove(dt, "/device-tree/port-virtual-1")
     if gpu:
@@ -215,12 +249,18 @@ def device_tree_indexed(stock: bytes, board: Board, trustcache_bytes: int,
     }
     if gpu:
         offsets["gpu"] = locations[f"{io}/mali/firmware-region"][0]
+    if apple_usb_frame_va is not None:
+        offsets["usb_pcie"] = locations[f"{io}/pcie/reg"][0]
+        offsets["usb_gic"] = locations[f"{io}/gic/reg"][0] + 32
+        offsets["usb_msi_base"] = USB_RAM_ALIAS + (apple_usb_frame_va - VIRT_BASE)
     return blob, offsets
 
 
 def device_tree(stock: bytes, board: Board, trustcache_bytes: int, ramdisk_bytes: int = 0,
-                from_drive: bool = False, *, gpu: bool = False) -> bytes:
-    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive, gpu=gpu)[0]
+                from_drive: bool = False, apple_usb_frame_va: int | None = None,
+                *, gpu: bool = False) -> bytes:
+    return device_tree_indexed(stock, board, trustcache_bytes, ramdisk_bytes, from_drive,
+                               apple_usb_frame_va=apple_usb_frame_va, gpu=gpu)[0]
 
 
 def boot_args(device_tree_bytes: int, ramdisk_bytes: int = 0, extra: str = "") -> bytes:

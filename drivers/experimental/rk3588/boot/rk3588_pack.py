@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import struct
@@ -33,7 +34,8 @@ CFLAGS = ["-ffreestanding", "-nostdlib", "-Os", "-std=gnu11", "-Wall", "-Wextra"
 # struct plan, struct copy, and struct rk3588_ram_plan of rk3588_loader.c / rk3588_ram.h
 PLAN, PLAN_MAGIC = struct.Struct("<IIQQQQ"), 0x31534B52
 COPY, MOST_COPIES = struct.Struct("<QQQ"), 8
-RAM_PLAN, RAM_PLAN_MAGIC = struct.Struct("<II25Q"), 0x324D5252
+RAM_PLAN, RAM_PLAN_MAGIC = struct.Struct("<II28Q"), 0x334D5252
+RAM_PLAN_DT_GPU_INDEX = 26
 LINE = 64
 BEHIND = 0x1_0000  # what is copied starts at a multiple of this in the image
 FIRST_PA = data.EL2_PA - 0x10_0000
@@ -143,6 +145,9 @@ def make_ram_plan(dt_offsets: dict[str, int], dt_bytes: int, ramdisk_bytes: int 
         dt_offsets["ramdisk"] if ramdisk_bytes else 0,
         data.SCANOUT_PA,
         dt_offsets.get("gpu", 0),
+        dt_offsets.get("usb_pcie", 0),
+        dt_offsets.get("usb_gic", 0),
+        dt_offsets.get("usb_msi_base", 0),
     )
 
 
@@ -173,7 +178,7 @@ def pack(loader: tuple[bytes, int, int], pieces: list[Piece], entry: int = data.
         placed.append((first, last, piece.name))
         copies.append((len(image), first, size))
         image += piece.content + bytes(size - len(piece.content))
-    if bool(ram_plan and RAM_PLAN.unpack(ram_plan)[-1]) != (firmware is not None):
+    if bool(ram_plan and RAM_PLAN.unpack(ram_plan)[RAM_PLAN_DT_GPU_INDEX]) != (firmware is not None):
         raise PackError("firmware and GPU reservation must be provided together")
     if firmware is not None:
         g610_firmware.verify(firmware)
@@ -201,8 +206,9 @@ def trustcache(raw: bytes | None) -> bytes:
     return struct.pack("<II", 1, 8) + raw
 
 
-def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"", trusted: bytes | None = None,
-               extra_args: str = "", nvme_bar: int | None = None, firmware: bytes | None = None) -> bytes:
+def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, ramdisk: bytes = b"",
+               trusted: bytes | None = None, extra_args: str = "", nvme_bar: int | None = None,
+               firmware: bytes | None = None, apple_usb_frame_va: int | None = None) -> bytes:
     data.check_layout(len(ramdisk))
     if nvme_bar is not None:
         extra_args = f"malum_nvme_bar={nvme_bar:#x} {extra_args}"
@@ -216,10 +222,12 @@ def make_image(board: data.Board, kernel: bytes, stock_tree: bytes, work: Path, 
     from_drive = nvme_bar is not None and not ramdisk
     if board.dynamic_ram:
         tree, dt_offsets = data.device_tree_indexed(stock_tree, board, len(trust), len(ramdisk), from_drive,
+                                                    apple_usb_frame_va=apple_usb_frame_va,
                                                     gpu=firmware is not None)
         ram_plan = make_ram_plan(dt_offsets, len(tree), len(ramdisk))
     else:
-        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive)
+        tree = data.device_tree(stock_tree, board, len(trust), len(ramdisk), from_drive,
+                                apple_usb_frame_va=apple_usb_frame_va)
         ram_plan = None
     kernel = rk3588_console.patch_image(rk3588_timer_irq.patch_image(kernel))
     pieces = [Piece("EL2 stub", data.EL2_PA, build_el2(RK3588, work, dynamic_ram=board.dynamic_ram)),
@@ -250,11 +258,21 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
         ap.add_argument("--nvme-bar", type=_drive_address, metavar="ADDRESS",
                         help="look for an NVMe drive: BAR0 of U-Boot's `pci bar`, after `pci enum`. The kernel then starts from the macOS on it")
     ap.add_argument("--mali-firmware", type=Path, help="include the pinned arch10.8 mali_csffw.bin")
+    ap.add_argument("--apple-usb-layout", type=Path,
+                    help="apple_usb.json from build_malum_kext.py --apple-usb to expose RK3588 DWC3 xHCI")
+    ap.add_argument("--usb-mode", choices=data.USB_MODES, default="apple",
+                    help="malum_usb mode when --apple-usb-layout is given (default: %(default)s)")
     ap.add_argument("--extra-args", default="", help="more boot-args")
     ap.add_argument("--out", type=Path, default=Path(f"build/work/{name}/{name}.img"))
     args = ap.parse_args(argv)
     if (args.ramdisk is None) != (args.trustcache is None):
         ap.error("--ramdisk and --trustcache belong together")
+    apple_usb_frame_va: int | None = None
+    extra_args = args.extra_args
+    if args.apple_usb_layout is not None:
+        layout = json.loads(args.apple_usb_layout.read_text())
+        apple_usb_frame_va = int(layout["msi_frame_va"], 0)
+        extra_args = f"{extra_args} malum_usb={args.usb_mode}".strip()
     try:
         firmware = None
         if args.mali_firmware:
@@ -263,8 +281,8 @@ def main(board: data.Board, name: str, argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory() as work:
             image = make_image(board, args.kernel.read_bytes(), args.device_tree.read_bytes(), Path(work),
                                args.ramdisk.read_bytes() if args.ramdisk else b"",
-                               args.trustcache.read_bytes() if args.trustcache else None, args.extra_args,
-                               args.nvme_bar, firmware)
+                               args.trustcache.read_bytes() if args.trustcache else None, extra_args,
+                               args.nvme_bar, firmware, apple_usb_frame_va=apple_usb_frame_va)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,8 @@ sources = [
     "nvme_smart_uc.cpp",
     "osmetaclass_lock.cpp",
     "kext_runtime.cpp",
+    "rk3588_apple_usb.cpp",
+    "rk3588_apple_usb_dma.cpp",
     "rk3588_dwmmc.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",
@@ -18,6 +20,8 @@ sources = [
 ]
 
 fast = [
+    "rk3588_apple_usb.cpp",
+    "rk3588_apple_usb_dma.cpp",
     "rk3588_dwmmc.cpp",
     "rk3588_usb2_ohci.cpp",
 ]

@@ -174,6 +174,8 @@ static int run_patch(void) {
             if (i >= plan.dt_memory && i < plan.dt_memory + 16u) continue;
             if (i >= plan.dt_trustcache && i < plan.dt_trustcache + 8u) continue;
             if (plan.dt_gpu && i >= plan.dt_gpu && i < plan.dt_gpu + 16u) continue;
+            if (plan.dt_usb_pcie && i >= plan.dt_usb_pcie && i < plan.dt_usb_pcie + 8u) continue;
+            if (plan.dt_usb_gic && i >= plan.dt_usb_gic && i < plan.dt_usb_gic + 8u) continue;
             if (plan.has_ramdisk && i >= plan.dt_ramdisk && i < plan.dt_ramdisk + 8u) continue;
         }
         if (dt[i] != dt_orig[i]) stray_dt = 1;
@@ -267,6 +269,7 @@ def synthetic_apple_dt() -> bytes:
     arm_io = emit_node("arm-io", [("ranges", bytes(24))], [
         emit_node("uart0", [("reg", bytes(16))], []),
         emit_node("gic", [("reg", bytes(48)), ("AAPL,phandle", struct.pack("<I", 3))], []),
+        emit_node("pcie", [("reg", bytes(16)), ("ranges", bytes(28)), ("msi-frame-index", bytes(4))], []),
         emit_node("pl031-rtc", [("reg", bytes(16))], []),
     ])
     defaults = emit_node("defaults", [("has-xart", bytes(4)), ("force-sep-nonce", bytes(4))], [])
@@ -597,6 +600,31 @@ class Rk3588RamTests(unittest.TestCase):
         out2, patched_dt2 = self.run_patch(self.plan, choice, bytes(dt_bad), bytes(ba_blob))
         self.assertEqual(out2[:3], [BAD_PACKED_LAYOUT, 0, 0])
         self.assertEqual(patched_dt2, bytes(dt_bad))
+
+    def test_patch_relocates_apple_usb_msi_frame_to_high_bank(self) -> None:
+        frame_va = data.VIRT_BASE + 0x01DF_C000
+        dt_blob, dt_offsets = data.device_tree_indexed(
+            synthetic_apple_dt(), self.plus, 64, apple_usb_frame_va=frame_va
+        )
+        plan = pack.make_ram_plan(dt_offsets, len(dt_blob))
+        ba_blob = data.boot_args(len(dt_blob))
+        choice = self.select_one(fdt_tree([(0x0020_0000, 0xF000_0000), (0x1_0000_0000, 0x3_FC00_0000)]), plan=plan)
+        self.assertEqual(choice[0], OK)
+        self.assertEqual(choice[1], 1)
+        out, patched_dt = self.run_patch(plan, choice, dt_blob, ba_blob)
+        self.assertEqual(out[:3], [OK, 0, 0])
+        parsed = DeviceTree(patched_dt)
+        want_armio = data.USB_RAM_ALIAS + (frame_va - data.VIRT_BASE) + data.HIGH_PHYS_BASE
+        self.assertEqual(struct.unpack("<QQ", parsed.get("/device-tree/arm-io/pcie", "reg")),
+                         (want_armio, data.USB_MSI_FRAME_SIZE))
+        gic_regs = struct.unpack("<6Q", parsed.get("/device-tree/arm-io/gic", "reg"))
+        self.assertEqual((gic_regs[4], gic_regs[5]), (want_armio, data.USB_MSI_FRAME_SIZE))
+        # Corrupt pcie/reg and confirm patch rejects cleanly without writing.
+        dt_bad = bytearray(dt_blob)
+        dt_bad[dt_offsets["usb_pcie"]] ^= 1
+        out_bad, patched_bad = self.run_patch(plan, choice, bytes(dt_bad), ba_blob)
+        self.assertEqual(out_bad[:3], [BAD_PACKED_LAYOUT, 0, 0])
+        self.assertEqual(patched_bad, bytes(dt_bad))
 
     def test_a_drive_reaches_all_ram_that_the_loader_may_choose(self) -> None:
         platform = (ROOT / "drivers/experimental/rk3588/malum_platform.hpp").read_text()

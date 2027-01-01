@@ -333,3 +333,36 @@ https://github.com/edk2-porting/edk2-rk3588 and have these SHA-256 digests.
     c9ac1c257497f99d21a53f161b126b6900e410701099593310bb5af087539f84  DwHdmiQpLib.h
     6565c721d33026569440f6e80df4a30cbb6eb003d54605b45d7173b3c8667156  Vop2Dxe.h
     d3a9458e1ca4f442692c745122f47916214b8161287bbe2db9be8d2d2ea0d94a  Vop2Regs.h
+
+## RK3588 DWC3 USB 3.0 register definitions
+
+`drivers/experimental/rk3588/rk3588_usb3_proto.hpp` takes its DWC3 global register offsets and
+bit fields (`DWC3_IP_ID`, `DWC3_1_IP_ID`, `DWC3_GCTL`, `DWC3_GUCTL1`, `DWC3_GSNPSID`,
+`DWC3_GUSB2PHYCFG0`, `DWC3_GUSB3PIPECTL0`) from FreeBSD's `sys/dev/usb/controller/dwc3/dwc3.h`
+(BSD-2-Clause, SHA-256 `af4532925e8721558927764e0ee0e7acea71c85ebadb64f3faebf2cacd23e5b3`).
+Malum additions are MIT; the combined file is marked `MIT AND BSD-2-Clause`.
+
+```text
+Copyright (c) 2019 Emmanuel Vadot <manu@FreeBSD.Org>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+```
