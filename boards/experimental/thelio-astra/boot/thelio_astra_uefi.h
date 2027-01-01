@@ -60,6 +60,20 @@ struct efi_boot_services { /* 4.4 */
     efi_status (*stall)(uint64_t microseconds);
 };
 
+struct efi_time { /* 8.3, EFI_TIME */
+    uint16_t year;
+    uint8_t month, day, hour, minute, second, pad1;
+    uint32_t nanosecond;
+    int16_t zone; /* minutes that UTC is ahead of this time */
+    uint8_t daylight, pad2;
+};
+enum { EFI_UNSPECIFIED_TIMEZONE = 0x7ff };
+
+struct efi_runtime_services { /* 4.5 */
+    struct efi_table_header header;
+    efi_status (*get_time)(struct efi_time *time, void *capabilities);
+};
+
 struct efi_configuration_table {
     struct efi_guid guid;
     const void *table;
@@ -74,7 +88,8 @@ struct efi_system_table { /* 4.3 */
     efi_handle console_out_handle;
     struct efi_text_output *console_out;
     efi_handle standard_error_handle;
-    void *standard_error, *runtime_services;
+    void *standard_error;
+    struct efi_runtime_services *runtime_services;
     struct efi_boot_services *boot_services;
     uint64_t tables;
     const struct efi_configuration_table *table;

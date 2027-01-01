@@ -233,7 +233,7 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
     dt.set(io, "ranges", struct.pack("<6Q", 0, machine.io, WINDOW, WINDOW, at.rtc, RTC_BYTES))
     dt.set(f"{io}/uart0", "reg", struct.pack("<QQ", machine.uart - machine.io, 0x1000))
     dt.set(f"{io}/gic", "reg", struct.pack("<4Q", machine.gicd - machine.io, 0x1_0000, machine.gicr - machine.io, machine.gicr_bytes))
-    # The kernel waits a minute for a PL031. The Altra has none, so it gets a page of zeros, which reads as 1970.
+    # The kernel waits a minute for a PL031. The Altra has none, so it gets a page where the loader writes the time.
     dt.set(f"{io}/pl031-rtc", "reg", struct.pack("<QQ", WINDOW, 0x1000))
     for gone in NOT_THERE:
         _remove(dt, f"{io}/{gone}")

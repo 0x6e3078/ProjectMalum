@@ -30,8 +30,8 @@ CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-Os", "-std=gnu11", "-Wall"
           "-fno-tree-loop-distribute-patterns", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-Wl,--build-id=none",
           "-Wl,-z,noexecstack"]
 # struct payload and struct payload_piece of altra_payload.h
-HEADER, PIECE, MOST_PIECES = struct.Struct("<QII11Q"), struct.Struct("<3Q"), 8
-MAGIC, VERSION = int.from_bytes(b"MALUMALT", "little"), 1
+HEADER, PIECE, MOST_PIECES = struct.Struct("<QII12Q"), struct.Struct("<3Q"), 8
+MAGIC, VERSION = int.from_bytes(b"MALUMALT", "little"), 2
 PAGE = 4096
 KERNEL_BYTES = 81_674_240  # vma2_arm64.img of 26B131
 
@@ -95,8 +95,8 @@ def pack(machine: data.Machine, at: data.Layout, pieces: list[Piece]) -> bytes:
         if piece.at < last or piece.at + len(piece.content) > at.free:
             raise PackError(f"{piece.name} at {piece.at:#x} runs into {before} or over the end")
         last, before = piece.at + len(piece.content), piece.name
-    header = HEADER.pack(MAGIC, VERSION, len(pieces), at.start, at.end - at.start, loaded, at.el2, machine.uart, machine.gicd,
-                         machine.gicr, machine.gicr_bytes, machine.boot_frame, machine.boot_mpidr, machine.timer_hz)
+    header = HEADER.pack(MAGIC, VERSION, len(pieces), at.start, at.end - at.start, loaded, at.el2, at.rtc, machine.uart,
+                         machine.gicd, machine.gicr, machine.gicr_bytes, machine.boot_frame, machine.boot_mpidr, machine.timer_hz)
     table, body = bytearray(), bytearray()
     for piece in pieces:
         body += bytes(-len(body) % PAGE)

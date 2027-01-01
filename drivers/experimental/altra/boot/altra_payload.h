@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define PAYLOAD_MAGIC 0x544c414d554c414dULL /* "MALUMALT" */
-#define PAYLOAD_VERSION 1u
+#define PAYLOAD_VERSION 2u
 #define PAYLOAD_MOST_PIECES 8u
 
 struct payload_piece {
@@ -22,6 +22,7 @@ struct payload {
     uint64_t region_bytes;
     uint64_t loaded_bytes; /* how much of it the pieces and the kernel's first page tables take */
     uint64_t entry;        /* of the EL2 stub, with the MMU off */
+    uint64_t clock;        /* where the loader writes the time for the kernel: seconds since 1970, 32 bits */
     /* What the payload was made for. The loader refuses another machine, as the addresses are in the kernel's device tree. */
     uint64_t uart;
     uint64_t gicd;
@@ -32,4 +33,4 @@ struct payload {
     uint64_t timer_hz;
     struct payload_piece piece[PAYLOAD_MOST_PIECES];
 };
-_Static_assert(sizeof(struct payload) == 296u, "altra_pack.py has the same layout");
+_Static_assert(sizeof(struct payload) == 304u, "altra_pack.py has the same layout");

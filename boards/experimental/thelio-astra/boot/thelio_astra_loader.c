@@ -140,6 +140,7 @@ static int good_header(const struct payload *p) {
     if (p->region + p->region_bytes < p->region || p->loaded_bytes > p->region_bytes) return 0;
     for (uint32_t i = 0; i < p->pieces; ++i)
         if (!inside(p->piece[i].to, p->piece[i].bytes, p->region, p->loaded_bytes)) return 0;
+    if (p->clock % 4u != 0u || !inside(p->clock, 4u, p->region, p->loaded_bytes)) return 0;
     return inside(p->entry, 4u, p->region, p->loaded_bytes);
 }
 
@@ -161,6 +162,22 @@ static efi_status read_at(struct efi_file *file, uint64_t from, void *to, uint64
     if (!EFI_ERROR(status)) status = file->read(file, &got, to);
     if (EFI_ERROR(status)) return status;
     return got == bytes ? 0 : EFI_END_OF_FILE;
+}
+
+/* Seconds since 1970, or 0. A clock without a time zone is taken as UTC, which is how Linux sets it. */
+static uint32_t now(void) {
+    struct efi_time t;
+    if (EFI_ERROR(g_system->runtime_services->get_time(&t, 0))) return 0;
+    if (t.year < 1970u || t.year > 2105u || t.month < 1u || t.month > 12u || t.day < 1u || t.day > 31u)
+        return 0;
+    if (t.hour > 23u || t.minute > 59u || t.second > 59u) return 0;
+    /* Years from March on, so that the leap day is the last one */
+    const uint64_t year = t.month > 2u ? t.year : t.year - 1u, month = (t.month + 9u) % 12u;
+    const uint64_t days =
+        year * 365u + year / 4u - year / 100u + year / 400u + (month * 153u + 2u) / 5u + t.day - 1u;
+    int64_t seconds = (int64_t)(days - 719468u) * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+    if (t.zone != EFI_UNSPECIFIED_TIMEZONE) seconds += t.zone * 60;
+    return seconds > 0 ? (uint32_t)seconds : 0;
 }
 
 /* The kernel starts with its caches off. */
@@ -240,6 +257,9 @@ static efi_status start(efi_handle image) {
     }
     file->close(file);
     if (!EFI_ERROR(status)) {
+        const uint32_t seconds = now();
+        if (!seconds) put("UEFI has no time: macOS starts in 1970\n");
+        *(volatile uint32_t *)p.clock = seconds;
         put("leaving UEFI\n");
         status = leave_uefi(image, p.region, p.region_bytes);
     }

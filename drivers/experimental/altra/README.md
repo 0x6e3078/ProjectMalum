@@ -21,6 +21,9 @@ for an NVMe drive.
 **Interrupts.** The kernel wants to use the GIC's Group 0, and its timer as an FIQ. On the Altra Group 0 belongs to the firmware at EL3. So every interrupt goes to
 the EL2 stub as Group 1, and from there to the kernel through the GIC's virtual CPU interface, in the group that the kernel expects.
 
+**The time.** The kernel expects a PL031 clock, which an Altra doesn't have. Its device tree points at a page of RAM instead, and the loader writes UEFI's time there just before it
+leaves UEFI. The kernel reads it once and counts on from there, so it's slow by the seconds in between: 9 on a Thelio Astra, most of them in the loader. A UEFI clock without a time zone is taken as UTC.
+
 **Core numbers.** Apple's kernel tells cores apart by the lowest 16 bits of `MPIDR_EL1`. Those repeat on the Altra. The stub shows each core the number of its
 GIC redistributor there. The device tree has the same numbers, and three instructions in the kernel find a redistributor by its number instead of its
 affinity. The kernel's SGIs name their target by that number, so they stop at the stub, which sends them to the real one.
@@ -54,7 +57,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - The drive's interrupt
 - More than 126 cores: the kernel's ticket locks count those who wait in 7 bits
 - Turning cores off, when there are more than 64
-- A clock: the kernel reads 1970
+- Setting the clock from macOS: it's lost at the next start
 - USB, network, and everything with a picture
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors

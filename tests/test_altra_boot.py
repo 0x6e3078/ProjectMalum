@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -192,8 +193,8 @@ class Payload(unittest.TestCase):
         at = data.Layout.of(ASTRA, 8)
         payload = pack.pack(ASTRA, at, [pack.Piece("a", at.el2, b"stub"), pack.Piece("b", at.kernel, b"kernel")])
         fields = pack.HEADER.unpack_from(payload)
-        self.assertEqual(fields, (pack.MAGIC, 1, 2, at.start, at.end - at.start, at.free + 0x40_0000 - at.start, at.el2, ASTRA.uart, ASTRA.gicd,
-                                  ASTRA.gicr, ASTRA.gicr_bytes, 36, 0x12_0000, 25_000_000))
+        self.assertEqual(fields, (pack.MAGIC, 2, 2, at.start, at.end - at.start, at.free + 0x40_0000 - at.start, at.el2, at.rtc, ASTRA.uart,
+                                  ASTRA.gicd, ASTRA.gicr, ASTRA.gicr_bytes, 36, 0x12_0000, 25_000_000))
         start, to, size = pack.PIECE.unpack_from(payload, pack.HEADER.size + pack.PIECE.size)
         self.assertEqual((to, payload[start:start + size]), (at.kernel, b"kernel"))
 
@@ -422,7 +423,8 @@ class Boot(unittest.TestCase):
         cls.work = Path(folder.name)
         cls.at = data.Layout(VIRT.ram, 0x3000_0000)
         elf, program = cls.work / "el1.elf", cls.work / "el1.bin"
-        subprocess.run([GCC, *pack.CFLAGS, f"-DUART_BASE={VIRT.uart:#x}ULL", f"-DGICR_BASE={VIRT.gicr:#x}ULL", f"-Wl,--defsym=el2_pa={cls.at.entry:#x}",
+        subprocess.run([GCC, *pack.CFLAGS, f"-DUART_BASE={VIRT.uart:#x}ULL", f"-DGICR_BASE={VIRT.gicr:#x}ULL", f"-DCLOCK={cls.at.rtc:#x}ULL",
+                        f"-Wl,--defsym=el2_pa={cls.at.entry:#x}",
                         "-Wl,-T", CHIP / "boot/altra_el2.ld", ROOT / "tests/altra_el1_check.c", "-o", elf], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", elf, program], check=True)
         cls.program = program.read_bytes() + bytes(0x1_0000)  # its .bss
@@ -456,6 +458,8 @@ class Boot(unittest.TestCase):
         shown = self.start(self.payload(VIRT), "EL1 PASSED")
         for text in ("leaving UEFI", "[ALTRA-EL2] caches on", f"EL1 boot_args.physBase {self.at.phys_base:016x}", "EL1 PASSED"):
             self.assertIn(text, shown, shown[-4000:])
+        clock = int(re.search(r"EL1 clock (\w{16})", shown)[1], 16)
+        self.assertLess(abs(time.time() - clock), 60, "the kernel's time")
 
     @unittest.skipUnless(QEMU and UEFI, "needs qemu-system-aarch64 and qemu-efi-aarch64")
     def test_a_payload_for_another_machine(self) -> None:

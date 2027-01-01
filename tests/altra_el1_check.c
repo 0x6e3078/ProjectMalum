@@ -120,6 +120,7 @@ static const char *run(void) {
 
 void check(const uint64_t *boot_args) {
     put_number("EL1 boot_args.physBase ", boot_args[2]);
+    put_number("EL1 clock ", *(volatile uint32_t *)CLOCK);
     put_number("EL1 VMPIDR ", READ(mpidr_el1));
     const char *const wrong = run();
     put(wrong ? "EL1 FAILED: " : "EL1 PASSED\n");

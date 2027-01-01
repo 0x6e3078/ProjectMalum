@@ -1,7 +1,7 @@
 # System76 Thelio Astra
 
 Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 126 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. There is no picture, USB or network yet. Most setups were started only once, on 2026-12-31;
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. There is no picture, USB or network yet. Most setups were started only once, on 2026-12-31;
 two starts before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
