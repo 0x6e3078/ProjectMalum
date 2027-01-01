@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CHIP = ROOT / "drivers/experimental/altra"
@@ -22,6 +24,7 @@ import altra_cpus  # noqa: E402
 import altra_kernel  # noqa: E402
 import altra_machine as machine  # noqa: E402
 import altra_pack as pack  # noqa: E402
+import altra_psets  # noqa: E402
 from appledt import DeviceTree  # noqa: E402
 
 GCC, QEMU = shutil.which("aarch64-linux-gnu-gcc"), shutil.which("qemu-system-aarch64")
@@ -63,7 +66,8 @@ class Description(unittest.TestCase):
         gaps = dataclasses.replace(ASTRA, frames=(2, 3, 36, 40))
         self.assertEqual(gaps.cpus(4), (36, 40, 2, 3))
         self.assertEqual(ASTRA.cpus(64), tuple(range(36, 100)))
-        for one, count in ((ASTRA, 0), (ASTRA, 65), (gaps, 5)):
+        self.assertEqual(ASTRA.cpus(126), (*range(36, 128), *range(34)))
+        for one, count in ((ASTRA, 0), (ASTRA, 127), (gaps, 5)):
             with self.assertRaisesRegex(data.LayoutError, "possible"):
                 one.cpus(count)
 
@@ -278,7 +282,6 @@ class MoreCpus(unittest.TestCase):
         self.assertLessEqual(spans[-1][1], altra_cpus.POOL + altra_cpus.POOL_BYTES)
         for before, after in zip(spans, spans[1:]):
             self.assertLessEqual(before[1], after[0])
-        self.assertEqual(data.MOST_CPUS, altra_cpus.CPUS)
 
     def test_every_place_names_the_new_array(self) -> None:
         kernel = self.kernel()
@@ -310,6 +313,78 @@ class MoreCpus(unittest.TestCase):
                 altra_cpus.make_room(bytes(wrong))
         with self.assertRaisesRegex(altra_kernel.PatchError, "cut off"):
             altra_cpus.make_room(bytes(good[:-1]))
+
+
+@mock.patch.object(altra_psets, "CODE_CRC", zlib.crc32(bytes(altra_psets.CODE_SIZE)))
+class SecondSet(MoreCpus):
+    """altra_psets.py on such an image"""
+    DETOURS = (*altra_psets.BASE_SITES, *altra_psets.LOAD_SITES, altra_psets.CHOOSE_NEXT_PSET, altra_psets.DEADLINE_RECOMMENDED,
+               altra_psets.DEADLINE_ARRAY, altra_psets.SIGNAL_IDLE, altra_psets.PICK_PSET, altra_psets.SCHED_INIT)
+    SETS = ((altra_psets.PSETS_SITES, altra_psets.PSETS_OLD, "psets"),
+            (altra_psets.PSET_ARRAY_SITES, altra_psets.PSET_ARRAY_OLD, "pset_array"))
+
+    def kernel(self) -> bytearray:
+        out = super().kernel()
+        for sites, old, _ in self.SETS:
+            for va in sites:
+                struct.pack_into("<2I", out, va - self.BASE, adrp(va, old), 0x91000129 | (old & 0xFFF) << 10)
+        for va, old, *_ in altra_psets.PATCHES + self.DETOURS:
+            struct.pack_into("<I", out, va - self.BASE, old)
+        struct.pack_into("<2I", out, altra_psets.MSGBUF - self.BASE, *altra_psets.MSGBUF_HEAD)
+        out[altra_psets.NUM_PSETS - self.BASE] = 0xFF
+        return out
+
+    def test_places(self) -> None:
+        sizes = {name: size * altra_psets.ENTRIES for name, (_, size, _) in altra_cpus.ARRAYS.items()}
+        sizes |= {"psets": 2 * altra_psets.PSET_SIZE, "pset_array": 16}
+        spans = sorted((at, at + sizes[name]) for name, at in altra_psets.places().items())
+        for before, after in zip(spans, spans[1:]):
+            self.assertLessEqual(before[1], after[0])
+        for start, end in spans:
+            self.assertTrue(altra_cpus.POOL + altra_cpus.POOL_BYTES // 2 <= start and end <= altra_cpus.POOL + altra_cpus.POOL_BYTES
+                            or altra_psets.MSG_FREE <= start and end <= altra_psets.MSG_END)
+        self.assertEqual(data.MOST_CPUS, altra_psets.CPUS)
+
+    def test_every_place_names_the_new_array(self) -> None:
+        out, new = altra_psets.make_room(bytes(self.kernel())), altra_psets.places()
+
+        def word(va: int) -> int:
+            return struct.unpack_from("<I", out, va - self.BASE)[0]
+
+        def target(va: int) -> int:
+            return va + (((word(va) & 0x3FF_FFFF) ^ 0x200_0000) - 0x200_0000) * 4
+
+        for at, _, name, offset in altra_cpus.SITES:
+            self.assertEqual(word(self.BASE + at), adrp(self.BASE + at, new[name] + offset))
+        for sites, _, name in self.SETS:
+            for va in sites:
+                self.assertEqual((word(va), word(va + 4)), (adrp(va, new[name]), 0x91000129 | (new[name] & 0xFFF) << 10))
+        for va, _, now in altra_psets.PATCHES + altra_cpus.NUMBERS:
+            self.assertEqual(word(va), now, hex(va))
+        for va, now in (altra_psets.WIDER | altra_psets.WIDER_WINDOWS).items():
+            self.assertEqual(word(va), now, hex(va))
+        self.assertEqual((word(altra_psets.MSGBUF + 4), out[altra_psets.NUM_PSETS - self.BASE]), (0x1_0000, 2))
+        # Each detour goes to code of its own, which comes back to the instruction after it
+        code = range(altra_psets.CODE, altra_psets.CODE + altra_psets.CODE_SIZE, 4)
+        backs = {target(va) for va in code if word(va) >> 26 == 5}  # b, not bl
+        for va, *_ in self.DETOURS:
+            self.assertIn(target(va), code)
+            if va != altra_psets.SCHED_INIT[0]:
+                self.assertIn(va + (8 if va == altra_psets.SIGNAL_IDLE[0] else 4), backs)
+        self.assertEqual(len({target(va) for va, *_ in self.DETOURS}), len(self.DETOURS))
+
+    def test_another_kernel(self) -> None:
+        good, new = self.kernel(), altra_psets.places()
+        for va, why in ((altra_psets.PATCHES[0][0], "another kernel"), (altra_psets.SCHED_INIT[0], "another kernel"),
+                        (altra_psets.BASE_SITES[0][0], "no add|does not name|unexpected"), (altra_psets.PSETS_SITES[0], "adrp"),
+                        (new["psets"], "not empty"), (altra_psets.PSETS_OLD, "not empty"), (altra_psets.MSGBUF, "msgbuf"),
+                        (altra_psets.CODE, "page for our code")):
+            wrong = bytearray(good)
+            wrong[va - self.BASE:va - self.BASE + 4] = b"\1\2\3\4"
+            with self.subTest(hex(va)), self.assertRaisesRegex(altra_kernel.PatchError, why):
+                altra_psets.make_room(bytes(wrong))
+        with self.assertRaisesRegex(altra_kernel.PatchError, "cut off"):
+            altra_psets.make_room(bytes(good[:-1]))
 
 
 class Driver(unittest.TestCase):

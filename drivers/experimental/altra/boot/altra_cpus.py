@@ -3,7 +3,7 @@
 
 Six of its arrays have one entry for each CPU. They move into the upper half of internal_call_storage, a pool of 768 thread calls, of
 which the kernel then sets up only the lower half, and every instruction and pointer that names them is changed. 64 is the end of this:
-the scheduler keeps a set of CPUs in one 64-bit word. Everything is checked before it is changed.
+the scheduler keeps a set of CPUs in one 64-bit word. altra_psets.py goes on from here. Everything is checked before it is changed.
 """
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ def places() -> dict[str, int]:
     return out
 
 
-def _word(out: bytearray, va: int) -> int:
+def word(out: bytearray, va: int) -> int:
     return struct.unpack_from("<I", out, va - KERNEL_BASE_VA)[0]
 
 
@@ -115,8 +115,8 @@ def _put(out: bytearray, va: int, value: int) -> None:
     struct.pack_into("<I", out, va - KERNEL_BASE_VA, value)
 
 
-def _adrp(out: bytearray, va: int, old: int, new: int) -> None:
-    x = _word(out, va)
+def adrp(out: bytearray, va: int, old: int, new: int) -> None:
+    x = word(out, va)
     if x & 0x9F000000 != 0x90000000:
         raise PatchError(f"no adrp at {va:#x}")
     imm = ((x >> 29) & 3) | (((x >> 5) & 0x7FFFF) << 2)
@@ -127,9 +127,9 @@ def _adrp(out: bytearray, va: int, old: int, new: int) -> None:
     _put(out, va, (x & 0x9F00001F) | ((imm & 3) << 29) | (((imm >> 2) & 0x7FFFF) << 5))
 
 
-def _low(out: bytearray, va: int, old: int, new: int) -> None:
+def low(out: bytearray, va: int, old: int, new: int) -> None:
     """Rewrite the low 12 bits of an add or an unsigned-offset load or store."""
-    x = _word(out, va)
+    x = word(out, va)
     if x & 0xFFC00000 == 0x91000000:  # add, 64-bit, unshifted
         scale = 0
     elif x & 0x3B000000 == 0x39000000:
@@ -143,23 +143,30 @@ def _low(out: bytearray, va: int, old: int, new: int) -> None:
     _put(out, va, (x & ~(0xFFF << 10)) | (((new & 0xFFF) >> scale) << 10))
 
 
-def _move_arrays(out: bytearray) -> None:
-    new = places()
+def move_arrays(out: bytearray, new: dict[str, int], cpus: int) -> None:
+    """Change every place that names one of ARRAYS to the array's address in new, where it has an entry for each of cpus."""
     for name, (old, size, _) in ARRAYS.items():
-        for start, count in ((old, STOCK_CPUS), (new[name], CPUS)):
+        for start, count in ((old, STOCK_CPUS), (new[name], cpus)):
             if any(out[start - KERNEL_BASE_VA:start - KERNEL_BASE_VA + size * count]):
                 raise PatchError(f"{name} or its new place is not empty")
     for at, distance, name, offset in SITES:
         if distance:
-            _low(out, KERNEL_BASE_VA + at + distance, ARRAYS[name][0] + offset, new[name] + offset)
+            low(out, KERNEL_BASE_VA + at + distance, ARRAYS[name][0] + offset, new[name] + offset)
         elif (new[name] + offset) & 0xFFF:
             raise PatchError(f"{name} has to start a page")
     for at, name, offset in sorted({(at, name, offset) for at, _, name, offset in SITES}):  # some have two users
-        _adrp(out, KERNEL_BASE_VA + at, ARRAYS[name][0] + offset, new[name] + offset)
+        adrp(out, KERNEL_BASE_VA + at, ARRAYS[name][0] + offset, new[name] + offset)
     (pointer,) = struct.unpack_from("<Q", out, TOPOLOGY_CPUS - KERNEL_BASE_VA)
     if pointer & 0x3FFFFFFF != ARRAYS[TOPO][0] - KERNEL_BASE_VA:
         raise PatchError("topology_info.cpus doesn't point at topology_cpu_array")
     struct.pack_into("<Q", out, TOPOLOGY_CPUS - KERNEL_BASE_VA, pointer & ~0x3FFFFFFF | new[TOPO] - KERNEL_BASE_VA)
+
+
+def replace(out: bytearray, patches: tuple[tuple[int, int, int], ...]) -> None:
+    for va, old, new in patches:
+        if word(out, va) != old:
+            raise PatchError(f"{va:#x} has {word(out, va):#x} and not {old:#x}: another kernel, or patched already")
+        _put(out, va, new)
 
 
 def make_room(kernel: bytes) -> bytes:
@@ -167,9 +174,6 @@ def make_room(kernel: bytes) -> bytes:
     if len(kernel) < POOL + POOL_BYTES - KERNEL_BASE_VA:
         raise PatchError("the kernel is cut off")
     out = bytearray(kernel)
-    _move_arrays(out)
-    for va, old, new in LIMITS + WINDOWS + NUMBERS:
-        if _word(out, va) != old:
-            raise PatchError(f"{va:#x} has {_word(out, va):#x} and not {old:#x}: another kernel, or patched already")
-        _put(out, va, new)
+    move_arrays(out, places(), CPUS)
+    replace(out, LIMITS + WINDOWS + NUMBERS)
     return bytes(out)

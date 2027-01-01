@@ -1,7 +1,7 @@
 # System76 Thelio Astra
 
-Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 64 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. There is no picture, USB or network yet. Each setup was started once, on 2026-12-31;
+Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 126 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. There is no picture, USB or network yet. Most setups were started only once, on 2026-12-31;
 two starts before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
@@ -9,7 +9,7 @@ that have an Ampere Altra is in [`drivers/experimental/altra/`](../../../drivers
 
 | | |
 |---|---|
-| For | Thelio Astra with an Ampere Altra Max with 128 cores, of which macOS gets 64, and 512 GB |
+| For | Thelio Astra with an Ampere Altra Max with 128 cores, of which macOS gets 126, and 512 GB |
 | Serial console | The BMC's serial over LAN, 115,200 baud 8N1 |
 | Needs | Linux on another drive, for the steps below and as the way back |
 
@@ -89,7 +89,7 @@ hw.memsize: 274877906944
 
 ## More than 32 cores
 
-Apple's kernel is built for 32. For more, the packer changes it ([`altra_cpus.py`](../../../drivers/experimental/altra/boot/altra_cpus.py)). Without `--cpus` macOS gets 64;
+Apple's kernel is built for 32. For more, the packer changes it ([`altra_cpus.py`](../../../drivers/experimental/altra/boot/altra_cpus.py), and [`altra_psets.py`](../../../drivers/experimental/altra/boot/altra_psets.py) above 64). Without `--cpus` macOS gets 126;
 `--cpus 32` leaves the kernel as it is.
 
 Tested with the Base System and a write-protected drive, on 2026-12-31:
@@ -97,12 +97,17 @@ Tested with the Base System and a write-protected drive, on 2026-12-31:
 | Cores | Starts | Busy loops for 30 s, one for each core | Checksums, two jobs for each core |
 |---|---|---|---|
 | 64 | 1 | 63.9 cores' worth of time | 51 GB in memory: right |
+| 96 | 1 | 93.3 | 77 GB in memory and 34,276 files: right |
+| 126 | 3 | 121.2, 125.2 and 125.1 | 101 GB in memory and 34,276 files: right |
 
-An installed macOS hasn't been started with more than 32 cores yet.
+More cores don't make everything faster: the jobs in memory got through about 5 GB/s with 64 cores and 1.4 GB/s with 126.
+
+An installed macOS has been started once with 126 cores and [writing](#writing-to-the-drive) on, for about five minutes. It did the test described there, and 126 processes at once
+wrote 32 MiB and 20 small files each. All checksums were right, also under another kernel, and all volumes were without errors.
 
 ## Writing to the drive
 
-An installed macOS needs it. **It has worked in one start of about five minutes, with 32 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
+An installed macOS needs it. **It has worked in two starts of about five minutes, with 32 and with 126 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
 
 `lsblk -d -o NAME,SERIAL,MODEL` shows the serial numbers. Describe the machine again with the drive's own, and make the payload again:
 
@@ -113,7 +118,7 @@ sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.
 The kernel asks the drive for its serial number, too, and only writes if it's the same. The number is then in `machine.json` and `payload.bin`. The packer leaves
 `-s` out, so `launchd` starts all of macOS.
 
-In that start a program on the installed macOS wrote 1 GiB and 2,000 small files, emptied the file cache and read them back. All checksums were right, and again
+In the first start a program on the installed macOS wrote 1 GiB and 2,000 small files, emptied the file cache and read them back. All checksums were right, and again
 later under another kernel. A read-only check of all volumes found no errors before or after. From the serial console (shortened):
 
 ```text

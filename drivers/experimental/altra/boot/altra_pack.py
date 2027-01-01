@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE))
 import altra_boot_data as data  # noqa: E402
 import altra_cpus  # noqa: E402
 import altra_kernel  # noqa: E402
+import altra_psets  # noqa: E402
 from extract_ipsw import unwrap_im4p  # noqa: E402  (core/kernel, which altra_boot_data adds to the path)
 
 DEVICE_TREE = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
@@ -113,7 +114,9 @@ def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: by
     if volume and not from_drive:
         raise PackError("--volume is for a start from the NVMe drive")
     kernel, room = altra_kernel.patch(kernel), altra_cpus.STOCK_CPUS
-    if cpus > room:
+    if cpus > altra_cpus.CPUS:
+        kernel, room = altra_psets.make_room(kernel), altra_psets.ENTRIES
+    elif cpus > room:
         kernel, room = altra_cpus.make_room(kernel), altra_cpus.CPUS
     tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume)
     pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work, kernel_cpus=room)),

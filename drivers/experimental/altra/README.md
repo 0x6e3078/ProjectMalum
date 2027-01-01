@@ -1,6 +1,6 @@
 # Ampere Altra
 
-What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 64 cores, and
+What the machines with Ampere's Altra and Altra Max share. So far it is enough for a kernel that prints to the serial console, on up to 126 cores, and
 for an NVMe drive.
 
 | File | What it does |
@@ -13,7 +13,8 @@ for an NVMe drive.
 | `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
 | `boot/altra_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
 | `boot/altra_kernel.py` | The 11 places that are different in the kernel |
-| `boot/altra_cpus.py` | Makes room for 64 cores in the kernel, which is built for 32. Only used with `--cpus` above 32, or without it on a machine that has more |
+| `boot/altra_cpus.py` | Makes room for 64 cores in the kernel, which is built for 32. Used for more than 32 cores |
+| `boot/altra_psets.py` | Makes room for 126, with a second processor set for the cores from 64 on. Used for more than 64 cores |
 | `boot/altra_el2.S`, `altra_el2.c` | The EL2 stub: passes interrupts on, gives the cores numbers that Apple's kernel can use, starts cores, and answers what the kernel asks of a hypervisor |
 | `boot/altra_payload.h` | The first bytes of `payload.bin`, which the loader reads |
 
@@ -51,7 +52,8 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 ## Not there yet
 
 - The drive's interrupt
-- More than 64 cores: the scheduler keeps a set of cores in one 64-bit word
+- More than 126 cores: the kernel's ticket locks count those who wait in 7 bits
+- Turning cores off, when there are more than 64
 - A clock: the kernel reads 1970
 - USB, network, and everything with a picture
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
