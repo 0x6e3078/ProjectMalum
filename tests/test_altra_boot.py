@@ -31,6 +31,8 @@ from appledt import DeviceTree  # noqa: E402
 GCC, QEMU = shutil.which("aarch64-linux-gnu-gcc"), shutil.which("qemu-system-aarch64")
 UEFI = next((p for p in map(Path, ("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/edk2/aarch64/QEMU_EFI.fd")) if p.is_file()), None)
 DRIVE = data.Nvme(ecam=0x3FFF_F000_0000, smmu=0x3FFF_E000_0000, root_port="0000:00:01.0", drive="0000:01:00.0", root_port_id=0xE101_1DEF)
+USB = data.Usb(ecam=0x27FF_F000_0000, smmu=0x27FF_E000_0000, root_port="0003:00:03.0", controller="0003:04:00.0", root_port_id=0xE101_1DEF,
+               controller_id=0x3042_1B21, bar=0x1130_0000, intid=148)
 WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
@@ -48,7 +50,7 @@ def table(size: int, *fields: tuple[int, str, tuple[int, ...]]) -> bytes:
 
 class Description(unittest.TestCase):
     def test_file(self) -> None:
-        for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE)):
+        for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE), dataclasses.replace(ASTRA, usb=USB)):
             self.assertEqual(data.Machine.from_json(one.to_json()), one)
         for wrong in ("", "[]", "{}", ASTRA.to_json().replace('"uart"', '"wart"'), ASTRA.to_json().replace('"ecam"', '"x"')):
             with self.subTest(wrong[:20]), self.assertRaisesRegex(data.LayoutError, "altra_machine.py"):
@@ -130,6 +132,32 @@ class Description(unittest.TestCase):
             self.assertEqual(machine.nvme_drive(DRIVE.drive, spaces, through, devices), DRIVE)
             with self.assertRaisesRegex(machine.MachineError, "serial number"):
                 machine.nvme_drive(DRIVE.drive, spaces, through, devices, "AB1")
+
+    def test_usb_controller(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            devices, irqs, port = Path(folder) / "devices", Path(folder) / "irq", Path(folder) / "pci0003:00" / USB.root_port
+            controller = port / USB.controller
+            controller.mkdir(parents=True)
+            devices.mkdir()
+            (irqs / "77").mkdir(parents=True)
+            for at, values in ((port, {"vendor": "0x1def", "device": "0xe101", "class": "0x060400"}),
+                               (controller, {"vendor": "0x1b21", "device": "0x3042", "class": "0x0c0330", "irq": "77",
+                                             "resource": "0x0000000011300000 0x0000000011307fff 0x0000000000140204"}),
+                               (irqs / "77", {"hwirq": "148", "chip_name": "GICv3"})):
+                if at.parent != irqs:
+                    (devices / at.name).symlink_to(at)
+                for name, value in values.items():
+                    (at / name).write_text(value + "\n")
+            spaces, through = {3: USB.ecam}, {3: USB.smmu}
+            self.assertEqual(machine.usb_controller(USB.controller, spaces, through, devices, irqs), USB)
+            with self.assertRaisesRegex(machine.MachineError, "not an NVMe"):
+                machine.nvme_drive(USB.controller, spaces, through, devices)
+            (irqs / "77/chip_name").write_text("ITS-PCI-MSI\n")
+            with self.assertRaisesRegex(machine.MachineError, "which interrupt"):
+                machine.usb_controller(USB.controller, spaces, through, devices, irqs)
+        for change in ({"bar": 0x1130_8000}, {"bar": 1 << 32}, {"bar": 0}, {"intid": 31}, {"intid": 1020}):
+            with self.subTest(change), self.assertRaises(data.LayoutError):
+                dataclasses.replace(USB, **change)
 
     def test_serial_number(self) -> None:
         for wrong in (" AB", "AB ", "A" * 21, "A\0B", "\u00e4"):
@@ -223,6 +251,31 @@ class Payload(unittest.TestCase):
         with self.assertRaisesRegex(pack.PackError, "cut off"):
             pack.make_payload("A machine", ASTRA, bytes(100), b"", Path("nowhere"), cpus=1, ram_gib=8)
 
+    def test_usb_needs_both_files(self) -> None:
+        for one, frame, why in ((ASTRA, data.KERNEL_BASE_VA, "--usb"), (dataclasses.replace(ASTRA, usb=USB), data.VIRT_BASE, "not in the kernel")):
+            with self.assertRaisesRegex(pack.PackError, why):
+                pack.make_payload("A machine", one, bytes(pack.KERNEL_BYTES), b"", Path("nowhere"), cpus=1, ram_gib=8, msi_frame_va=frame)
+
+    def test_usb_nodes(self) -> None:
+        def node(name: str, props: dict[str, bytes], *children: bytes) -> bytes:
+            out = struct.pack("<2I", len(props) + 1, len(children))
+            for key, value in ({"name": name.encode() + b"\0"} | props).items():
+                out += key.encode().ljust(32, b"\0") + struct.pack("<I", len(value)) + value + bytes(-len(value) & 3)
+            return out + b"".join(children)
+
+        io, one = "/device-tree/arm-io", dataclasses.replace(ASTRA, usb=USB)
+        tree = DeviceTree(node("device-tree", {}, node("defaults", {}), node(
+            "arm-io", {"ranges": bytes(48)}, node("gic", {"reg": bytes(32), "AAPL,phandle": b"\x39\0\0\0"}), node("pcie", {}))))
+        data._usb(tree, one, 0x801_0400_0000)
+        self.assertEqual(struct.unpack("<6Q", tree.get(io, "ranges")[48:]),
+                         (data.MSI_FRAME, 0x801_0400_0000, 0x4000, data.USB_BAR, USB.bar, 1 << 20))
+        self.assertEqual(tree.get(f"{io}/gic", "reg")[32:], tree.get(f"{io}/pcie", "reg"))
+        self.assertEqual(struct.unpack("<I3Q", tree.get(f"{io}/pcie", "ranges")), (0x0200_0000, USB.bar, data.USB_BAR, 1 << 20))
+        self.assertEqual(tree.get(f"{io}/pcie", "device-interrupt-parent"), b"\x39\0\0\0")
+        self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-usb"), USB.place(ASTRA.gicd, ASTRA.boot_mpidr))
+        with self.assertRaisesRegex(data.LayoutError, "page"):
+            data._usb(tree, one, 0x801_0400_1000)
+
     def test_cpu_nodes(self) -> None:
         def node(props: dict[str, bytes], *children: bytes) -> bytes:
             out = struct.pack("<2I", len(props), len(children))
@@ -253,6 +306,9 @@ class Payload(unittest.TestCase):
         writable = data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", dataclasses.replace(ASTRA, nvme=WRITABLE), at, 32, 32, from_drive=True)
         self.assertEqual(DeviceTree(writable).get("/device-tree/defaults", "malum-altra-nvme-writes"), b"AB12".ljust(21, b"\0"))
         self.assertFalse(set(tree.nodes) & {f"/device-tree/arm-io/{name}" for name in data.NOT_THERE})
+        usb = DeviceTree(data.device_tree(pack.DEVICE_TREE.read_bytes(), "A machine", dataclasses.replace(ASTRA, usb=USB), at, 32, 32,
+                                          msi_frame=at.kernel))
+        self.assertEqual(usb.get("/device-tree/arm-io/pcie", "compatible"), b"pcie,vmapple1\0")
 
 
 def adrp(at: int, target: int) -> int:
@@ -404,14 +460,23 @@ class Driver(unittest.TestCase):
         self.assertIn('"malum-altra-nvme-writes"', (CHIP / "boot/altra_boot_data.py").read_text())
         self.assertIn(f"kSerialBytes = {data.SERIAL_BYTES}u;", (CHIP / "pci_altra.hpp").read_text())
 
+    def test_usb_place(self) -> None:
+        text = (CHIP / "usb_altra.cpp").read_text()
+        self.assertEqual(USB.place(1, 2), struct.pack("<10Q", USB.ecam, USB.smmu, 3 << 15, 4 << 20, USB.root_port_id, USB.controller_id, USB.bar, 148, 1, 2))
+        names = re.sub(r"/\*.*?\*/|uint64_t|\s", "", text[text.index("struct Place {") + 14:text.index("static_assert")]).split("}")[0]
+        self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "function", "root_port_id", "id", "bar", "intid", "gicd", "boot_mpidr"])
+        for file in (CHIP / "boot/altra_boot_data.py", CHIP / "usb_altra.cpp"):
+            self.assertIn('"malum-altra-usb"', file.read_text())
+
     def test_configuration_space(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         with tempfile.TemporaryDirectory() as folder:
             driver = Path(folder) / "driver"
-            subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / "tests/pci_altra_driver.cpp", "-o", driver], check=True)
-            self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
+            for name in ("pci_altra_driver", "usb_bridge_altra_driver"):
+                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / f"tests/{name}.cpp", "-o", driver], check=True)
+                self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
 
 
 @unittest.skipUnless(GCC and shutil.which("clang") and shutil.which("lld-link"), "needs aarch64-linux-gnu-gcc, clang and lld-link")

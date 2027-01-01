@@ -8,6 +8,7 @@ for an NVMe drive.
 | `malum_platform.hpp` | How devices reach memory. There are no addresses in it: they come from ACPI |
 | `altra_entry.cpp`, `altra_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
 | `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only unless `altra_machine.py --allow-writes` got the drive's serial number. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
+| `usb_altra.cpp`, `usb_bridge_altra.hpp` | Gives an xHCI controller to Apple's own USB driver ([how](../../../docs/APPLE-USB-STACK.md)). Only if the kernel and the payload are made for it |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
 | `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
@@ -34,6 +35,9 @@ affinity. The kernel's SGIs name their target by that number, so they stop at th
 **DMA.** The PCI Express root ports snoop the processor's caches, but not for requests with the No Snoop bit, so the driver turns that off in the drive. The SMMU is off
 when UEFI ends. If one isn't, the driver leaves the drive alone.
 
+**USB.** Apple's driver for PCI xHCI controllers is in the kernel, and Apple's bridge for virtual machines leads to it. `usb_altra.cpp` answers for that bridge's configuration
+space, with one controller in it. Its interrupt doesn't arrive, and the reason isn't known. So a thread looks every millisecond if the controller has something, and makes the interrupt pending.
+
 ## Where the details come from
 
 | What | From |
@@ -58,6 +62,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - More than 126 cores: the kernel's ticket locks count those who wait in 7 bits
 - Turning cores off, when there are more than 64
 - Setting the clock from macOS: it's lost at the next start
-- USB, network, and everything with a picture
+- The USB controller's own interrupt, and more than one controller
+- Network, and everything with a picture
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors

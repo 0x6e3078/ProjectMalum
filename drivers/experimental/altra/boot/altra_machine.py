@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Writes down what the packer has to know about an Ampere Altra machine. Run it on that machine, in Linux, as root:
 
-    altra_machine.py --nvme 0000:01:00.0 > machine.json
+    altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 > machine.json
 
 It only reads: the ACPI tables MADT (GIC, CPUs), SPCR (UART), MCFG (configuration space) and IORT (SMMU), /proc/iomem, sysfs, and the
 kernel's log for the timer's frequency and each CPU's redistributor, which no table has. ACPI 6.5; Arm DEN0049 (IORT).
@@ -17,10 +17,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from altra_boot_data import GICR_FRAME, LayoutError, Machine, Nvme  # noqa: E402
+from altra_boot_data import GICR_FRAME, LayoutError, Machine, Nvme, Usb  # noqa: E402
 
 TABLES = Path("/sys/firmware/acpi/tables")
-DEVICES = Path("/sys/bus/pci/devices")
+DEVICES, IRQS = Path("/sys/bus/pci/devices"), Path("/sys/kernel/irq")
 BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
 
 
@@ -107,24 +107,43 @@ def timer_hz(log: str) -> int:
     return round(float(found[1]) * 1e6)
 
 
-def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES, writes: str = "") -> Nvme:
+def pci_id(device: Path) -> int:
+    return int((device / "device").read_text(), 16) << 16 | int((device / "vendor").read_text(), 16)
+
+
+def pci_function(bdf: str, kind: str, what: str, spaces: dict[int, int], through: dict[int, int], devices: Path) -> tuple[int, int, str, int]:
+    """Its segment's configuration space and SMMU, and its root port with that one's ID"""
     device = devices / bdf
     if not BDF.fullmatch(bdf) or not device.is_dir():
         raise MachineError(f"there is no PCI device {bdf}; `lspci -D` lists them")
-    if (device / "class").read_text().strip() != "0x010802":
-        raise MachineError(f"{bdf} is not an NVMe drive")
+    if (device / "class").read_text().strip() != kind:
+        raise MachineError(f"{bdf} is not {what}")
     above = [part for part in device.resolve().parts[:-1] if BDF.fullmatch(part)]
     if len(above) != 1:
-        raise MachineError(f"{bdf} has {len(above)} PCI bridges above it; the driver only knows a drive directly at a root port")
+        raise MachineError(f"{bdf} has {len(above)} PCI bridges above it; the driver only knows a device directly at a root port")
     segment, port = int(bdf[:4], 16), devices / above[0]
     if segment not in spaces or segment not in through:
         raise MachineError(f"ACPI has no configuration space or no SMMUv3 for PCI segment {segment}")
-    port_id = int((port / "device").read_text(), 16) << 16 | int((port / "vendor").read_text(), 16)
+    return spaces[segment], through[segment], above[0], pci_id(port)
+
+
+def nvme_drive(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES, writes: str = "") -> Nvme:
+    ecam, smmu, port, port_id = pci_function(bdf, "0x010802", "an NVMe drive", spaces, through, devices)
     if writes:
-        serials = [f.read_text().strip() for f in device.glob("nvme/nvme*/serial")]
+        serials = [f.read_text().strip() for f in (devices / bdf).glob("nvme/nvme*/serial")]
         if serials != [writes]:
             raise MachineError(f"{bdf} doesn't have the serial number {writes}; `lsblk -d -o NAME,SERIAL,MODEL` lists them")
-    return Nvme(spaces[segment], through[segment], above[0], bdf, port_id, writes)
+    return Nvme(ecam, smmu, port, bdf, port_id, writes)
+
+
+def usb_controller(bdf: str, spaces: dict[int, int], through: dict[int, int], devices: Path = DEVICES, irqs: Path = IRQS) -> Usb:
+    ecam, smmu, port, port_id = pci_function(bdf, "0x0c0330", "an xHCI controller", spaces, through, devices)
+    device = devices / bdf
+    irq = irqs / (device / "irq").read_text().strip()
+    if not irq.is_dir() or not (irq / "chip_name").read_text().startswith("GIC"):
+        raise MachineError(f"Linux doesn't say which interrupt of the GIC {bdf} has")
+    return Usb(ecam, smmu, port, bdf, port_id, pci_id(device), int((device / "resource").read_text().split()[0], 16),
+               int((irq / "hwirq").read_text()))
 
 
 def kernel_log() -> str:
@@ -136,6 +155,7 @@ def main() -> int:
     ap.add_argument("--nvme", metavar="ADDRESS", help="the PCI address of the drive with macOS, as `lspci -D` shows it")
     ap.add_argument("--allow-writes", metavar="SERIAL", default="",
                     help="let macOS change what is on that drive, which must have this serial number (default: write-protected)")
+    ap.add_argument("--usb", metavar="ADDRESS", help="the PCI address of the USB controller for macOS")
     args = ap.parse_args()
     if args.allow_writes and not args.nvme:
         ap.error("--allow-writes needs --nvme")
@@ -144,13 +164,14 @@ def main() -> int:
         log = kernel_log()
         frames, boot = redistributors(log, gicr, gicr_bytes, cpus)
         ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
-        nvme = None
-        if args.nvme:
-            nvme = nvme_drive(args.nvme, config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes()),
-                              writes=args.allow_writes)
+        nvme = usb = None
+        if args.nvme or args.usb:
+            spaces, through = config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes())
+            nvme = nvme_drive(args.nvme, spaces, through, writes=args.allow_writes) if args.nvme else None
+            usb = usb_controller(args.usb, spaces, through) if args.usb else None
         machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
                           boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
-                          ram_bytes=ram_bytes, nvme=nvme)
+                          ram_bytes=ram_bytes, nvme=nvme, usb=usb)
     except (OSError, subprocess.CalledProcessError, MachineError, LayoutError) as error:
         sys.exit(f"altra_machine.py: {error}")
     sys.stdout.write(machine.to_json())

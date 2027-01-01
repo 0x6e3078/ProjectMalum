@@ -1,7 +1,7 @@
 # System76 Thelio Astra
 
 Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 126 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. There is no picture, USB or network yet. Most setups were started only once, on 2026-12-31;
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. [USB](#usb) devices are found. There is no picture or network yet. Most setups were started only once, on 2026-12-31;
 two starts before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
@@ -57,6 +57,24 @@ sudo efibootmgr --create-only --disk /dev/nvme1n1 --part 1 --label Malum --loade
 ```
 
 `sudo efibootmgr --bootnext` with the number that this shows starts it at the next restart only. After that, or if the machine is switched off and on, Linux is back.
+
+## USB
+
+macOS found all 13 devices and hubs that Linux shows, in one start on 2026-12-31, within about 28 seconds: two hubs at 5 Gb/s, a USB Ethernet adapter, a keyboard and a mouse
+receiver among them. The drivers for keyboard and receiver started, but nobody typed. The Base System has no network interface for the Ethernet adapter.
+
+Describe the machine with the USB controller, too (`lspci -D | grep -i xhci`), and make the kernel and the payload for it:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 > machine.json
+```
+
+Add `--apple-usb-coherent --build-dir build/work/thelio-astra/kext` to `build_malum_kext.py`, and `--usb-layout build/work/thelio-astra/kext/apple_usb.json` to
+`pack_thelio_astra.py`. Apple's driver then has the controller to itself:
+
+```text
+[MALUM-AUSB] xHCI 1.1, id=0x30421b21
+```
 
 ## What it looks like
 

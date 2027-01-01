@@ -7,6 +7,7 @@ boot = "uefi"
 sources = [
     "boot_device_altra.cpp",
     "nvme_altra.cpp",
+    "usb_altra.cpp",
     "nvme_smart_uc.cpp",
     "osmetaclass_lock.cpp",
     "kext_runtime.cpp",

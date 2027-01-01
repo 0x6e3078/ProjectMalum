@@ -28,6 +28,8 @@ GICR_FRAME = 0x2_0000
 MOST_FRAMES = 128  # MAX_CPUS in altra_el2.c
 WINDOW = 1 << 36  # of the device tree's arm-io, for the UART and the GIC together
 RTC_BYTES = 0x4000
+USB_BAR_BYTES = 1 << 20  # kBarMask in usb_bridge_altra.hpp
+MSI_FRAME, USB_BAR = WINDOW + USB_BAR_BYTES, WINDOW + 2 * USB_BAR_BYTES  # more addresses in arm-io
 GIB = 1 << 30
 SERIAL_BYTES = 21  # kSerialBytes in pci_altra.hpp
 # Nodes of the virtual machine that an Altra has nothing for
@@ -78,6 +80,30 @@ class Nvme:
 
 
 @dataclass(frozen=True)
+class Usb:
+    """An xHCI controller"""
+    ecam: int
+    smmu: int
+    root_port: str
+    controller: str
+    root_port_id: int
+    controller_id: int
+    bar: int
+    intid: int  # the GIC's number of its INTA
+
+    def __post_init__(self) -> None:
+        if self.bar <= 0 or self.bar % USB_BAR_BYTES or self.bar >= 1 << 32:
+            raise LayoutError(f"the USB controller's registers at {self.bar:#x} are not at a multiple of 1 MiB below 4 GiB")
+        if not 32 <= self.intid < 1020:
+            raise LayoutError(f"{self.intid} is not the interrupt of a device")
+
+    def place(self, gicd: int, boot_mpidr: int) -> bytes:
+        """struct Place of usb_altra.cpp"""
+        return struct.pack("<10Q", self.ecam, self.smmu, config_offset(self.root_port), config_offset(self.controller),
+                           self.root_port_id, self.controller_id, self.bar, self.intid, gicd, boot_mpidr)
+
+
+@dataclass(frozen=True)
 class Machine:
     uart: int
     gicd: int
@@ -90,6 +116,7 @@ class Machine:
     ram: int  # the largest block
     ram_bytes: int
     nvme: Nvme | None = None
+    usb: Usb | None = None
 
     def __post_init__(self) -> None:
         frames = self.frames
@@ -123,7 +150,8 @@ class Machine:
             if set(values) != {f.name for f in fields(cls)}:
                 raise ValueError("other fields than altra_machine.py writes")
             nvme = Nvme(**values.pop("nvme")) if values["nvme"] else values.pop("nvme")
-            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme)
+            usb = Usb(**values.pop("usb")) if values["usb"] else values.pop("usb")
+            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb)
         except (TypeError, ValueError, AttributeError) as error:
             raise LayoutError(f"not a file from altra_machine.py: {error}") from None
 
@@ -187,8 +215,26 @@ def _cpus(dt: DeviceTree, frames: tuple[int, ...], timer_hz: int) -> None:
             dt.put_u64(path, name, timer_hz)
 
 
+def _usb(dt: DeviceTree, machine: Machine, msi_frame: int) -> None:
+    """Makes the virtual machine's PCI bridge lead to the USB controller. usb_altra.cpp answers for its configuration space."""
+    io, pcie, gic = "/device-tree/arm-io", "/device-tree/arm-io/pcie", "/device-tree/arm-io/gic"
+    if msi_frame % 0x4000:
+        raise LayoutError(f"the MSI frame at {msi_frame:#x} is not at the start of a page")
+    bar = machine.usb.bar
+    dt.set(io, "ranges", dt.get(io, "ranges") + struct.pack("<6Q", MSI_FRAME, msi_frame, 0x4000, USB_BAR, bar, USB_BAR_BYTES))
+    dt.set(gic, "reg", dt.get(gic, "reg") + struct.pack("<QQ", MSI_FRAME, 0x1000))
+    dt.set(pcie, "reg", struct.pack("<QQ", MSI_FRAME, 0x1000))  # for configuration space, but nobody reads it there
+    dt.set(pcie, "ranges", struct.pack("<I3Q", 0x0200_0000, bar, USB_BAR, USB_BAR_BYTES))
+    dt.set(pcie, "bus-range", struct.pack("<II", 0, 8))
+    dt.set(pcie, "dev-range", struct.pack("<II", 0, 0xFF))
+    dt.set_u32(pcie, "msi-frame-index", 2)
+    dt.set(pcie, "device-interrupt-parent", dt.get(gic, "AAPL,phandle"))
+    dt.put("/device-tree/defaults", "malum-altra-usb", machine.usb.place(machine.gicd, machine.boot_mpidr))
+
+
 def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int, trustcache_bytes: int,
-                from_drive: bool = False, volume: str = "") -> bytes:
+                from_drive: bool = False, volume: str = "", msi_frame: int = 0) -> bytes:
+    """msi_frame: where the page is that usb_altra.cpp has for Apple's PCI bridge; 0 without USB"""
     if from_drive and not machine.nvme:
         raise LayoutError("the machine's file names no NVMe drive")
     dt = DeviceTree(stock)
@@ -235,8 +281,11 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
     dt.set(f"{io}/gic", "reg", struct.pack("<4Q", machine.gicd - machine.io, 0x1_0000, machine.gicr - machine.io, machine.gicr_bytes))
     # The kernel waits a minute for a PL031. The Altra has none, so it gets a page where the loader writes the time.
     dt.set(f"{io}/pl031-rtc", "reg", struct.pack("<QQ", WINDOW, 0x1000))
+    if msi_frame:
+        _usb(dt, machine, msi_frame)
     for gone in NOT_THERE:
-        _remove(dt, f"{io}/{gone}")
+        if gone != "pcie" or not msi_frame:
+            _remove(dt, f"{io}/{gone}")
     _remove(dt, "/device-tree/port-virtual-1")
     blob = dt.serialize()
     if len(blob) > at.boot_args - at.device_tree:

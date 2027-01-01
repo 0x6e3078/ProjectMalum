@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import struct
 import subprocess
@@ -106,19 +107,24 @@ def pack(machine: data.Machine, at: data.Layout, pieces: list[Piece]) -> bytes:
 
 
 def make_payload(name: str, machine: data.Machine, kernel: bytes, stock_tree: bytes, work: Path, *, cpus: int, ram_gib: int,
-                 ramdisk: bytes = b"", trusted: list[bytes] | None = None, volume: str = "", extra_args: str = "") -> bytes:
+                 ramdisk: bytes = b"", trusted: list[bytes] | None = None, volume: str = "", extra_args: str = "", msi_frame_va: int = 0) -> bytes:
     if len(kernel) < KERNEL_BYTES:
         raise PackError(f"the kernel has {len(kernel)} bytes, and macOS 27.2.1 (26B131) at least {KERNEL_BYTES}: the file is cut off")
     at, trust = data.Layout.of(machine, ram_gib, len(ramdisk)), trustcache(trusted or [])
     from_drive = machine.nvme is not None and not ramdisk
     if volume and not from_drive:
         raise PackError("--volume is for a start from the NVMe drive")
+    if msi_frame_va and not machine.usb:
+        raise PackError("the machine's file names no USB controller: run altra_machine.py with --usb")
+    if msi_frame_va and not 0 <= msi_frame_va - data.KERNEL_BASE_VA < len(kernel):
+        raise PackError(f"the MSI frame at {msi_frame_va:#x} is not in the kernel")
+    msi_frame = msi_frame_va and at.phys_base + msi_frame_va - data.VIRT_BASE
     kernel, room = altra_kernel.patch(kernel), altra_cpus.STOCK_CPUS
     if cpus > altra_cpus.CPUS:
         kernel, room = altra_psets.make_room(kernel), altra_psets.ENTRIES
     elif cpus > room:
         kernel, room = altra_cpus.make_room(kernel), altra_cpus.CPUS
-    tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume)
+    tree = data.device_tree(stock_tree, name, machine, at, cpus, len(trust), from_drive, volume, msi_frame)
     pieces = [Piece("the clock", at.rtc, bytes(data.RTC_BYTES)), Piece("the EL2 stub", at.el2, build_el2(machine, at, work, kernel_cpus=room)),
               Piece("the trust cache", at.trustcache, trust), Piece("the kernel", at.kernel, kernel),
               Piece("the device tree", at.device_tree, tree),
@@ -139,6 +145,8 @@ def main(name: str, folder: str, argv: list[str] | None = None) -> int:
     ap.add_argument("--trustcache", type=Path, action="append", default=[],
                     help="of the RAM disk or of the system on the drive, as Apple gives it; can be repeated")
     ap.add_argument("--volume", default="", metavar="UUID", help="the APFS volume to start from (default: the first with the role System)")
+    ap.add_argument("--usb-layout", type=Path, metavar="FILE",
+                    help="USB, with apple_usb.json from build_malum_kext.py --apple-usb-coherent (default: no USB)")
     ap.add_argument("--cpus", type=int, help=f"default: all, but at most {data.MOST_CPUS}")
     ap.add_argument("--ram", type=int, metavar="GIB", help="default: the largest block of RAM, but at most 256")
     ap.add_argument("--extra-args", default="", help="more boot-args")
@@ -153,8 +161,9 @@ def main(name: str, folder: str, argv: list[str] | None = None) -> int:
                                    cpus=min(data.MOST_CPUS, len(machine.frames)) if args.cpus is None else args.cpus,
                                    ram_gib=min(256, machine.ram_bytes // data.GIB) if args.ram is None else args.ram,
                                    ramdisk=args.ramdisk.read_bytes() if args.ramdisk else b"",
-                                   trusted=[p.read_bytes() for p in args.trustcache], volume=args.volume, extra_args=args.extra_args)
-    except (OSError, ValueError) as error:
+                                   trusted=[p.read_bytes() for p in args.trustcache], volume=args.volume, extra_args=args.extra_args,
+                                   msi_frame_va=int(json.loads(args.usb_layout.read_text())["msi_frame_va"], 0) if args.usb_layout else 0)
+    except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"{Path(sys.argv[0]).name}: {error}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)
     new = args.out.with_name(args.out.name + ".new")
