@@ -22,6 +22,8 @@ inline constexpr uint64_t kRamEnd = 36ULL << 30; /* no board's RAM ends later: M
 inline constexpr uint64_t kPcie3Dbi = 0xA40000000ULL;
 inline constexpr uint64_t kPcie3Window = 0xF0200000ULL;
 inline constexpr uint64_t kPcie3WindowBytes = 0xE00000ULL;
+inline constexpr uint64_t kPcie3Mem64Window = 0x900000000ULL;
+inline constexpr uint64_t kPcie3Mem64WindowBytes = 0x40000000ULL;
 /* Memory has the same address for a device behind it as for the processor. Measured: a drive's reads arrive. */
 inline constexpr dma_addr_t phys_to_dma(phys_addr_t phys) noexcept {
     return phys;

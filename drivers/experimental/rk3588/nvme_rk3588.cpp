@@ -66,13 +66,21 @@ const char *setup_interrupt(NvmeDriver &) noexcept {
     return "no interrupt on this chip yet";
 }
 
+static bool in_pcie3_window(uint64_t bar) noexcept {
+    if (bar % kBar0Bytes != 0u) return false;
+    const bool in_mem32 = bar >= platform::kPcie3Window &&
+                          bar - platform::kPcie3Window <= platform::kPcie3WindowBytes - kBar0Bytes;
+    const bool in_mem64 = bar >= platform::kPcie3Mem64Window &&
+                          bar - platform::kPcie3Mem64Window <= platform::kPcie3Mem64WindowBytes - kBar0Bytes;
+    return in_mem32 || in_mem64;
+}
+
 /* The boot-arg says where U-Boot put the drive. A read of the PCIe controller's registers never comes back if U-Boot has not started
  * it (`pci enum`), so that is looked up first. */
 static bool find_drive(Endpoint &ep) noexcept {
     uint64_t bar = 0u;
     if (!kpi_PE_parse_boot_argn("malum_nvme_bar", &bar, sizeof(bar))) return false;
-    if (bar < platform::kPcie3Window || bar % kBar0Bytes != 0u ||
-        bar - platform::kPcie3Window > platform::kPcie3WindowBytes - kBar0Bytes) {
+    if (!in_pcie3_window(bar)) {
         klog(MALUM_NVME_LOG " malum_nvme_bar=0x%llx is not in the PCIe controller's window\n", bar);
         return false;
     }

@@ -5,8 +5,11 @@ drivers = ["experimental/rk3588"]
 boot = "u-boot"
 
 sources = [
-    "kext_runtime.cpp",
+    "boot_device_rk3588.cpp",
+    "nvme_rk3588.cpp",
+    "nvme_smart_uc.cpp",
     "osmetaclass_lock.cpp",
+    "kext_runtime.cpp",
     "rk3588_dwmmc.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",

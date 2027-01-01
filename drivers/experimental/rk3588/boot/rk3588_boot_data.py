@@ -25,7 +25,8 @@ UART2 = (0xFEB5_0000, 0x1000)
 GICD = (0xFE60_0000, 0x1_0000)
 GICR = (0xFE68_0000, 0x10_0000)  # eight cores, 128 KiB each
 GIC_ITS = (0xFE64_0000, 0x2_0000)
-PCIE3_WINDOW = (0xF020_0000, 0xE0_0000)  # where the controller with four lanes passes accesses on
+PCIE3_WINDOW = (0xF020_0000, 0xE0_0000)  # where the controller with four lanes passes 32-bit MEM accesses on
+PCIE3_MEM64_WINDOW = (0x9_0000_0000, 0x4000_0000)  # 64-bit MEM window of pcie3x4 (PCI bus 0x40000000)
 BAR0_BYTES = 0x1_0000  # of an NVMe drive, as much as the driver maps
 ARM_IO = (0xF000_0000, 0x1000_0000)
 TIMER_HZ = 24_000_000
@@ -74,10 +75,16 @@ class LayoutError(ValueError):
 
 
 def drive_address(text: str) -> int:
-    """BAR0 of an NVMe drive as nvme_rk3588.cpp takes it"""
-    address, (first, size) = int(text, 0), PCIE3_WINDOW
-    if address % BAR0_BYTES or not first <= address <= first + size - BAR0_BYTES:
-        raise ValueError(f"{address:#x} is not in the PCIe controller's window, {first:#x} to {first + size:#x}, or not at a multiple of {BAR0_BYTES:#x}")
+    """BAR0 of an NVMe drive as nvme_rk3588.cpp takes it (32-bit or 64-bit pcie3x4 CPU MMIO window)."""
+    address = int(text, 0)
+    in_window = any(first <= address <= first + size - BAR0_BYTES for first, size in (PCIE3_WINDOW, PCIE3_MEM64_WINDOW))
+    if address % BAR0_BYTES or not in_window:
+        raise ValueError(
+            f"{address:#x} is not in a pcie3x4 window "
+            f"({PCIE3_WINDOW[0]:#x}..{PCIE3_WINDOW[0] + PCIE3_WINDOW[1]:#x} or "
+            f"{PCIE3_MEM64_WINDOW[0]:#x}..{PCIE3_MEM64_WINDOW[0] + PCIE3_MEM64_WINDOW[1]:#x}), "
+            f"or not at a multiple of {BAR0_BYTES:#x}"
+        )
     return address
 
 

@@ -46,10 +46,13 @@ class Layout(unittest.TestCase):
         self.assertTrue(data.FDT_PA + data.FDT_MAX <= data.DMA_PA and data.DMA_PA + there["kDmaBytes"] <= data.PHYS_BASE)
         self.assertEqual(there["kLowRamEnd"], data.LOW_RAM_END)
         self.assertEqual((there["kPcie3Window"], there["kPcie3WindowBytes"]), data.PCIE3_WINDOW)
+        self.assertEqual((there["kPcie3Mem64Window"], there["kPcie3Mem64WindowBytes"]), data.PCIE3_MEM64_WINDOW)
 
     def test_drive_address(self) -> None:
         self.assertEqual(data.drive_address("0xf0300000"), 0xF030_0000)
-        for wrong in ("0xf0308000", "0xf0100000", "0xf1000000", "0", "0xffffffffffffffff", "disk"):
+        self.assertEqual(data.drive_address("0x900100000"), 0x9_0010_0000)
+        self.assertEqual(data.drive_address("0x93fff0000"), 0x9_3FFF_0000)
+        for wrong in ("0xf0308000", "0xf0100000", "0xf1000000", "0x8ffff0000", "0x940000000", "0x900108000", "0", "0xffffffffffffffff", "disk"):
             with self.assertRaises(ValueError, msg=wrong):
                 data.drive_address(wrong)
 
@@ -65,7 +68,7 @@ class Layout(unittest.TestCase):
 
     def test_only_a_board_with_the_driver_takes_the_address(self) -> None:
         """Without the driver the kernel would wait for a disk for ever."""
-        for name, wanted in (("orange-pi-5", False), ("orange-pi-5-plus", True)):
+        for name, wanted in (("orange-pi-5", False), ("orange-pi-5-plus", True), ("rock-5b", True)):
             board = ROOT / "boards/experimental" / name
             with self.subTest(board=name):
                 self.assertEqual("nvme_rk3588.cpp" in (board / "board.toml").read_text(), wanted)
