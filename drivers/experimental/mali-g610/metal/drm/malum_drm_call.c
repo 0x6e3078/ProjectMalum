@@ -6,9 +6,8 @@
 #include "malum_drm_chain.h"
 #include "malum_drm_internal.h"
 
-/* The kernel takes one call at a time per connection and answers any other with kIOReturnBusy, maps and unmaps
- * too, for as long as a stream runs. So they wait here. In turn, because the thread that submits asks again at
- * once and would keep everybody else out. */
+/* The kernel takes one call at a time per connection. The others wait here already, in turn. Streams don't take part:
+ * they run beside the other calls, so that a thread can allocate while the GPU works. */
 static pthread_mutex_t g_kernel_lock;
 
 static void init_kernel_lock(void) {
@@ -73,10 +72,8 @@ static bool run_stream(struct malum_drm_stream stream, uint32_t latest_flush, bo
     };
     uint64_t out[2] = {0, 0};
     uint32_t count = 2u;
-    malum_drm_kernel_enter();
     const kern_return_t kr = IOConnectCallMethod(g_malum_drm_conn, MALUM_MALI_SUBMIT_STREAM, NULL, 0, &req,
                                                  sizeof(req), out, &count, NULL, NULL);
-    malum_drm_kernel_leave();
     if (kr != KERN_SUCCESS)
         fprintf(stderr, "malum_drm_mali: stream submit failed (kr=0x%x va=0x%llx sz=%u)\n", (unsigned)kr,
                 (unsigned long long)stream.va, stream.size);

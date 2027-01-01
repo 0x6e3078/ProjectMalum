@@ -23,6 +23,13 @@ constexpr char client_name[] = "IOAccelRk3588UserClient";
 struct Client {
     Access access;
     uintptr_t owner;
+    unsigned waiting; // calls that sleep until another one leaves
+};
+struct VmLock {
+    void lock() noexcept { kpi_IOLockLock(vm_lock()); }
+    void unlock() noexcept { kpi_IOLockUnlock(vm_lock()); }
+    void sleep(void *event) noexcept { vm_sleep_locked(event); }
+    void wake(void *event) noexcept { vm_wake_locked(event); }
 };
 CustomMetaClass service_meta{}, client_meta{};
 uint64_t *methods{};
@@ -201,13 +208,15 @@ Client &state(void *self) noexcept {
     return *reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + client_offset);
 }
 bool enter(Client &c, task_t caller) noexcept {
-    return c.access.enter(caller);
+    return enter(c.access, c.waiting, caller, VmLock{});
 }
 void leave(Client &c) noexcept {
     c.access.leave();
+    wake(c.waiting, VmLock{});
 }
 void shutdown(Client &c) noexcept {
     c.access.close();
+    wake(c.waiting, VmLock{});
 }
 IOReturn method(void *self, uint32_t selector, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
                 OSObject *, void *) noexcept {
@@ -215,8 +224,9 @@ IOReturn method(void *self, uint32_t selector, IOExternalMethodArguments *a, IOE
     auto &c = state(self);
     auto caller = kpi_current_task();
     if (!caller || c.access.task != caller) return kIOReturnNotPrivileged;
-    if (only_waits(selector)) return c.access.open(caller) ? dispatch(c, selector, *a) : kIOReturnAborted;
-    if (!enter(c, caller)) return kIOReturnBusy;
+    if (only_waits(selector) || runs_beside(selector))
+        return c.access.open(caller) ? dispatch(c, selector, *a) : kIOReturnAborted;
+    if (!enter(c, caller)) return kIOReturnAborted;
     const auto rc = dispatch(c, selector, *a);
     leave(c);
     return rc;
@@ -227,7 +237,7 @@ IOReturn memory(void *self, uint32_t type, IOOptionBits *options, IOMemoryDescri
     auto &c = state(self);
     auto caller = kpi_current_task();
     if (!caller || c.access.task != caller) return kIOReturnNotPrivileged;
-    if (!enter(c, caller)) return kIOReturnBusy;
+    if (!enter(c, caller)) return kIOReturnAborted;
     const auto rc = map_buffer(c.owner, type, options, md);
     leave(c);
     return rc;

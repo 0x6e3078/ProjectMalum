@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 #define CHECK(x)                                                                                             \
     do {                                                                                                     \
@@ -25,8 +29,44 @@ constexpr IOReturn kIOReturnSuccess = 0, kIOReturnNoMemory = 1, kIOReturnBadArgu
 uint64_t kpi_max_mem;
 
 struct IOLock {
-    bool held{};
+    std::mutex real;
+    std::condition_variable woken;
+    struct Held { // by the thread that asks
+        std::atomic<std::thread::id> by;
+        operator bool() const { return by == std::this_thread::get_id(); }
+    } held;
+    void lock() {
+        CHECK(!held);
+        real.lock();
+        held.by = std::this_thread::get_id();
+    }
+    void unlock() {
+        CHECK(held);
+        held.by = std::thread::id{};
+        real.unlock();
+    }
 };
+constexpr uint32_t kThreadUnint = 0;
+inline uint64_t kpi_mach_absolute_time() {
+    return 0;
+}
+inline void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *out) {
+    *out = ns;
+}
+// Long enough that a wakeup that is forgotten fails the test.
+inline int kpi_IOLockSleepDeadline(IOLock *l, void *, uint64_t, uint32_t) {
+    CHECK(l->held);
+    l->held.by = std::thread::id{};
+    std::unique_lock<std::mutex> own(l->real, std::adopt_lock);
+    CHECK(l->woken.wait_for(own, std::chrono::seconds(4)) == std::cv_status::no_timeout);
+    own.release();
+    l->held.by = std::this_thread::get_id();
+    return 0;
+}
+inline void kpi_IOLockWakeup(IOLock *l, void *, bool) {
+    CHECK(l->held);
+    l->woken.notify_all();
+}
 IOLock mutex;
 IOLock *kpi_IOLockAlloc() {
     return &mutex;

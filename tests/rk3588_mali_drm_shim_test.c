@@ -57,7 +57,8 @@ static pthread_mutex_t g_mock_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct mock_kbo g_kbos[MOCK_MAX_BO];
 static uint32_t g_next_kh = MALUM_MALI_BO_HANDLE_BASE;
 static uint32_t g_next_heap_h = 1u;
-static _Atomic uint32_t g_bo_allocs = 0;
+static _Atomic uint32_t g_bo_allocs = 0, g_held_at = 0;
+static _Atomic int g_hold_stream = 0; /* 1: the next stream waits for an allocation, -1: it waited in vain */
 static _Atomic uint32_t g_bo_frees = 0;
 static _Atomic uint32_t g_map_calls = 0;
 static _Atomic uint32_t g_vm_binds = 0;
@@ -243,6 +244,12 @@ static kern_return_t mock_dispatch(uint32_t sel, const uint64_t *in_s, uint32_t 
         if (((const MalumMaliStreamSubmit *)in_st)->flags) return kIOReturnNotPrivileged;
         submitted_flush = ((const MalumMaliStreamSubmit *)in_st)->latest_flush;
         usleep(2000); /* Exercise real async worker thread + condvar wait path */
+        if (atomic_load(&g_hold_stream)) { /* a slow one: until a buffer is made, or 2 s */
+            const uint32_t before = atomic_load(&g_held_at);
+            for (unsigned i = 0u; i < 2000u && atomic_load(&g_bo_allocs) == before; ++i)
+                usleep(1000);
+            atomic_store(&g_hold_stream, atomic_load(&g_bo_allocs) == before ? -1 : 0);
+        }
         uint32_t seq = atomic_fetch_add(&g_submits, 1u) + 1u;
         int failure = atomic_exchange(&g_fail_next_submit, 0);
         if (failure) return failure == 1 ? kIOReturnTimeout : failure;
@@ -278,7 +285,8 @@ static kern_return_t mock_dispatch(uint32_t sel, const uint64_t *in_s, uint32_t 
     }
 }
 
-/* As Access in g610_client.hpp: a call beside another one is refused, unless it only waits. */
+/* As g610_client.hpp has it: one call at a time, but streams and waits run beside the others. The kernel would let a second
+ * call wait. Here it fails, because the layer keeps them apart itself. */
 static _Atomic bool g_in_kernel = false;
 static _Atomic uint32_t g_busy = 0;
 static bool mock_enter(void) {
@@ -294,7 +302,7 @@ kern_return_t IOConnectCallMethod(mach_port_t c, uint32_t sel, const uint64_t *i
                                   const void *in_st, size_t in_st_sz, uint64_t *out_s, uint32_t *out_sc,
                                   void *out_st, size_t *out_st_sz) {
     (void)c;
-    if (sel == MALUM_MALI_SURFACE_WAIT)
+    if (sel == MALUM_MALI_SURFACE_WAIT || sel == MALUM_MALI_SUBMIT_STREAM)
         return mock_dispatch(sel, in_s, in_sc, in_st, in_st_sz, out_s, out_sc, out_st, out_st_sz);
     if (!mock_enter()) return kIOReturnBusy;
     const kern_return_t kr =
@@ -931,6 +939,27 @@ int main(void) {
           atomic_load(&g_surf_waits) == 1u);
 
     CHECK(wait_us == 500000 && sync_offset == 0);
+
+    /* A buffer can be made while a stream runs. */
+    {
+        struct drm_panthor_queue_create queue = {.ringbuf_size = 65536u};
+        struct drm_panthor_group_create g = {
+            .vm_id = 1u, .queues = {.stride = sizeof(queue), .count = 1u, .array = (uintptr_t)&queue}};
+        uint32_t tl = 0u;
+        uint64_t point = 1u;
+        CHECK(drmIoctl(fd, DRM_IOCTL_PANTHOR_GROUP_CREATE, &g) == 0 && drmSyncobjCreate(fd, 0, &tl) == 0);
+        atomic_store(&g_held_at, atomic_load(&g_bo_allocs));
+        atomic_store(&g_hold_stream, 1);
+        CHECK(submit_point(fd, g.group_handle, tl, 0u, 1u) == 0);
+        usleep(20000); /* the stream is in the kernel by now */
+        struct drm_panthor_bo_create bo = {.size = 16384u};
+        CHECK(drmIoctl(fd, DRM_IOCTL_PANTHOR_BO_CREATE, &bo) == 0);
+        CHECK(drmSyncobjTimelineWait(fd, &tl, &point, 1u, INT64_MAX, 0u, NULL) == 0);
+        CHECK(atomic_load(&g_hold_stream) == 0);
+        struct drm_panthor_group_destroy destroy = {.group_handle = g.group_handle};
+        CHECK(drmCloseBufferHandle(fd, bo.handle) == 0 && drmSyncobjDestroy(fd, tl) == 0 &&
+              drmIoctl(fd, DRM_IOCTL_PANTHOR_GROUP_DESTROY, &destroy) == 0);
+    }
     CHECK(atomic_load(&g_busy) == 0u);
 
     {

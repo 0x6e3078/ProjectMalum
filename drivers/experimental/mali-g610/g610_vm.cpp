@@ -40,7 +40,7 @@ struct Vm {
     rk3588_hdmi::BackBuffer back;
     uint64_t acquired_at;
     bool picture_lost;
-    uint32_t next;
+    uint32_t next, exclusive; // of begin_exclusive_locked()
     bool active, poisoned, has_state;
     IOBufferMemoryDescriptor *failed_chunk;
 
@@ -115,8 +115,25 @@ bool vm_ensure_ready() noexcept {
 bool client_is_closing(uintptr_t owner) noexcept {
     return vm(owner).poisoned;
 }
-bool submission_active_locked(uintptr_t owner) noexcept {
-    return vm(owner).active;
+void vm_sleep_locked(void *event) noexcept {
+    uint64_t delta = 0;
+    kpi_nanoseconds_to_absolutetime(20000000ULL, &delta);
+    (void)kpi_IOLockSleepDeadline(lock, event, kpi_mach_absolute_time() + delta, kThreadUnint);
+}
+void vm_wake_locked(void *event) noexcept {
+    kpi_IOLockWakeup(lock, event, false);
+}
+// Between the two no stream of `owner` runs, and none starts, even if the VM lock is dropped. Waits for the one that
+// runs, which ends by its own timeout.
+void begin_exclusive_locked(uintptr_t owner) noexcept {
+    auto &v = vm(owner);
+    ++v.exclusive;
+    while (v.active)
+        vm_sleep_locked(&v.active);
+}
+void end_exclusive_locked(uintptr_t owner) noexcept {
+    auto &v = vm(owner);
+    if (!--v.exclusive) vm_wake_locked(&v.active);
 }
 uint64_t memory_limit() noexcept {
     return limit;
@@ -428,7 +445,11 @@ IOReturn bind_buffer(uintptr_t owner, const MalumMaliVmBind &op) noexcept {
     {
         ScopedIoLock guard(lock);
         // Addresses that are in use can't be mapped again, so only an unmap has to wait for the GPU.
-        if ((!op.bo_handle && v.active) || v.poisoned) return kIOReturnNotReady;
+        if (!op.bo_handle) {
+            begin_exclusive_locked(owner);
+            end_exclusive_locked(owner); // the lock is held to the end
+        }
+        if (v.poisoned) return kIOReturnNotReady;
         if (op.bo_handle && !(op.flags & (MALUM_MALI_BIND_READONLY | MALUM_MALI_BIND_NOEXEC)))
             return kIOReturnBadArgument;
         auto *b = v.find(op.bo_handle);
@@ -466,7 +487,7 @@ bool holds_back(uintptr_t owner) noexcept {
 IOReturn acquire_scanout(uintptr_t owner, uint64_t swap, uint64_t *out) noexcept {
     auto &v = vm(owner);
     if (holds_back(owner)) return kIOReturnBusy;
-    if (v.poisoned || v.active) return kIOReturnNotReady;
+    if (v.poisoned) return kIOReturnNotReady;
     rk3588_hdmi::BackBuffer back{};
     if (auto rc = rk3588_hdmi::reserve_back(swap, back)) return rc;
     {
@@ -499,15 +520,18 @@ IOReturn acquire_scanout(uintptr_t owner, uint64_t swap, uint64_t *out) noexcept
 IOReturn finish_scanout(uintptr_t owner, uint64_t ticket, uint64_t seq) noexcept {
     auto &v = vm(owner);
     if (!ticket || ticket != v.back.ticket) return kIOReturnBadArgument;
+    bool show = false;
     {
         ScopedIoLock guard(lock);
-        if (v.active || v.poisoned) return kIOReturnNotReady;
+        begin_exclusive_locked(owner);
+        end_exclusive_locked(owner); // the lock is held to the end
+        if (v.poisoned) return kIOReturnNotReady;
+        show = seq && seq == v.sequence && seq > v.acquired_at && !v.picture_lost;
         v.tree.remove(back_va, v.back.bytes);
         // On failure only confirmed eviction at close may return the bank.
         if (!revoke_client(owner)) return kIOReturnIOError;
         v.back = {};
     }
-    const bool show = seq && seq == v.sequence && seq > v.acquired_at && !v.picture_lost;
     const auto rc = rk3588_hdmi::release_back(ticket, show);
     return seq && !show && !rc ? kIOReturnAborted : rc;
 }
@@ -517,7 +541,10 @@ IOReturn run_pinned_submit(uintptr_t owner, uint32_t priority, const JobPayload 
     auto &v = vm(owner);
     {
         ScopedIoLock guard(lock);
-        if (v.active || v.poisoned || !v.tree.root()) return kIOReturnNotReady;
+        // Threads of one connection take turns.
+        while ((v.active || v.exclusive) && !v.poisoned)
+            vm_sleep_locked(&v.active);
+        if (v.poisoned || !v.tree.root()) return kIOReturnNotReady;
         if (!v.bindings.stream(job.call_va, job.call_size)) return kIOReturnBadArgument;
         v.active = true;
     }
@@ -528,6 +555,7 @@ IOReturn run_pinned_submit(uintptr_t owner, uint32_t priority, const JobPayload 
     const auto result = g610::run(space, job, timeout, elapsed);
     ScopedIoLock guard(lock);
     v.active = false;
+    vm_wake_locked(&v.active);
     if (result == JobResult::Done) {
         seq = ++v.sequence;
         __atomic_add_fetch(&submitted, 1, __ATOMIC_RELAXED);

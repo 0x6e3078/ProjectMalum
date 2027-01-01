@@ -6,13 +6,10 @@ namespace malum::platform {
 struct ScopedIoLock {
     IOLock *lock;
     explicit ScopedIoLock(IOLock *l) : lock(l) {
-        if (lock) {
-            CHECK(!lock->held);
-            lock->held = true;
-        }
+        if (lock) lock->lock();
     }
     ~ScopedIoLock() {
-        if (lock) lock->held = false;
+        if (lock) lock->unlock();
     }
 };
 

@@ -171,12 +171,19 @@ static void scanout() {
     CHECK(finish_scanout(a, ticket + 1, seq) == kIOReturnBadArgument && screen.held == ticket);
     CHECK(finish_scanout(a, ticket, seq) == kIOReturnAborted && !flips && !screen.held);
     CHECK(!acquire_scanout(a, 0, out) && ticket != out[1]);
+    // The bank stays mapped until the stream that draws into it is done.
+    static std::thread finish;
+    static IOReturn finish_rc;
     during_run = [](uintptr_t owner) {
-        CHECK(finish_scanout(owner, screen.held, 0) == kIOReturnNotReady);
+        finish = std::thread([owner] { finish_rc = finish_scanout(owner, screen.held, 0); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         CHECK(pte(owner, back_va) && screen.held);
     };
     CHECK(!run());
+    finish.join();
     during_run = nullptr;
+    CHECK(!finish_rc && !flips && !screen.held && !pte(a, va));
+    CHECK(!acquire_scanout(a, 0, out) && !run());
     auto before = revocations;
     CHECK(!finish_scanout(a, out[1], seq) && flips == 1 && !screen.held);
     CHECK(revocations == before + 1 && !pte(a, va) && !pte(a, va + kFrameBytes - 4096));
@@ -382,6 +389,91 @@ static void rollback() {
     empty();
 }
 
+// While a stream runs, another thread can map. An unmap waits, and goes before the stream that waits as well.
+static void threads() {
+    static std::atomic<bool> unmapped_it, second_done;
+    static IOReturn unmap_rc, second_rc;
+    static std::thread first, second;
+    unmapped_it = second_done = false;
+    auto id = open_client();
+    auto h = make_bo(id);
+    CHECK(!map_bo(id, h));
+    during_run = [](uintptr_t owner) {
+        during_run = nullptr;
+        const auto waits = [owner](unsigned n) { // until the thread is where it sleeps
+            for (;;) {
+                {
+                    platform::ScopedIoLock guard(vm_lock());
+                    if (vm(owner).exclusive == n) break;
+                }
+                std::this_thread::yield();
+            }
+        };
+        first = std::thread([owner] {
+            unmap_rc = unmap(owner);
+            unmapped_it = true;
+        });
+        waits(1);
+        second = std::thread([owner] {
+            uint64_t seq = 0;
+            uint32_t us = 0;
+            second_rc = run_pinned_submit(owner, 0, {nullptr, 0, base, 8}, 1000, seq, us);
+            second_done = true;
+        });
+        CHECK(!map_bo(owner, vm(owner).maps[0].bo_handle, base + page));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(!unmapped_it && !second_done && pte(owner, base));
+    };
+    uint64_t seq = 0;
+    uint32_t us = 0;
+    const auto before = executions;
+    CHECK(!run_pinned_submit(id, 0, {nullptr, 0, base, 8}, 1000, seq, us));
+    first.join();
+    second.join();
+    // The second stream found its memory gone, so the unmap was first. One stream ran.
+    CHECK(!unmap_rc && !pte(id, base) && pte(id, base + page));
+    CHECK(second_rc == kIOReturnBadArgument && executions == before + 1);
+    // Streams of two threads don't meet either.
+    CHECK(!map_bo(id, h));
+    during_run = [](uintptr_t owner) {
+        during_run = nullptr;
+        second_done = false;
+        second = std::thread([owner] {
+            uint64_t s = 0;
+            uint32_t t = 0;
+            second_rc = run_pinned_submit(owner, 0, {nullptr, 0, base, 8}, 1000, s, t);
+            second_done = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(!second_done);
+    };
+    CHECK(!run_pinned_submit(id, 0, {nullptr, 0, base, 8}, 1000, seq, us));
+    second.join();
+    CHECK(!second_rc && executions == before + 3);
+    // None starts while a tiler heap is made, which drops the lock in between.
+    {
+        platform::ScopedIoLock guard(vm_lock());
+        begin_exclusive_locked(id);
+    }
+    during_run = [](uintptr_t owner) { CHECK(!vm(owner).exclusive); };
+    second = std::thread([id] {
+        uint64_t s = 0;
+        uint32_t t = 0;
+        second_rc = run_pinned_submit(id, 0, {nullptr, 0, base, 8}, 1000, s, t);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+        platform::ScopedIoLock guard(vm_lock());
+        end_exclusive_locked(id);
+    }
+    second.join();
+    during_run = nullptr;
+    CHECK(!second_rc && executions == before + 4);
+    CHECK(!unmap(id) && !unmap(id, base + page));
+    close_vm(id);
+    empty();
+}
+
 static void submission() {
     auto id = open_client();
     auto h = make_bo(id);
@@ -393,9 +485,8 @@ static void submission() {
     during_run = [](uintptr_t owner) {
         {
             platform::ScopedIoLock guard(vm_lock());
-            CHECK(submission_active_locked(owner));
+            CHECK(vm(owner).active);
         }
-        CHECK(unmap(owner) == kIOReturnNotReady && pte(owner, base));
         CHECK(!map_bo(owner, vm(owner).maps[0].bo_handle, base + page));
     };
     auto count = submit_count(), failed = fault_count();
@@ -527,6 +618,7 @@ int main() {
     rollback();
     submission();
     scanout();
+    threads();
     open_errors();
     buffer_errors();
 }

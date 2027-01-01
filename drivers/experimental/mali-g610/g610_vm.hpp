@@ -8,6 +8,10 @@
 
 namespace malum::rk3588_mali {
 bool csf_ready() noexcept;
+IOLock *vm_lock() noexcept;
+// Sleeps until `event` is woken, 20 ms at most, without the VM lock meanwhile.
+void vm_sleep_locked(void *event) noexcept;
+void vm_wake_locked(void *event) noexcept;
 bool init_vm(unsigned pa_bits) noexcept;
 uintptr_t open_vm(task_t task) noexcept;
 void close_vm(uintptr_t owner) noexcept;

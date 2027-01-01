@@ -42,6 +42,33 @@ constexpr bool plane_rights(uint32_t uid, const char *name) noexcept {
     return true;
 }
 
+// A stream is checked and pinned under the VM lock, not here. If it held the gate, every other thread of the program
+// would have to wait for the GPU.
+constexpr bool runs_beside(uint32_t selector) noexcept {
+    return selector == MALUM_MALI_SUBMIT_STREAM;
+}
+
+// Calls that find another one inside sleep until it leaves. `lock` only guards the sleep.
+// Lock: lock(), unlock(), sleep(event) for a limited time, wake(event).
+template <class Lock> bool enter(Access &a, unsigned &waiting, void *caller, Lock lock) noexcept {
+    if (a.enter(caller)) return true;
+    lock.lock();
+    __atomic_add_fetch(&waiting, 1u, __ATOMIC_SEQ_CST);
+    bool in = false;
+    while (!(in = a.enter(caller)) && a.open(caller)) // false only after close()
+        lock.sleep(&waiting);
+    __atomic_sub_fetch(&waiting, 1u, __ATOMIC_SEQ_CST);
+    lock.unlock();
+    return in;
+}
+template <class Lock> void wake(unsigned &waiting, Lock lock) noexcept {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&waiting, __ATOMIC_SEQ_CST)) return;
+    lock.lock();
+    lock.wake(&waiting);
+    lock.unlock();
+}
+
 template <class Args>
 bool shape(const Args &a, unsigned in, unsigned out, unsigned data_in = 0, unsigned data_out = 0) noexcept {
     return !a.asyncWakePort && !a.asyncReferenceCount && !a.structureInputDescriptor &&

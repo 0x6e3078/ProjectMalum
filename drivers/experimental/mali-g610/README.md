@@ -26,7 +26,7 @@ the bank along with the VM. Reconnection waits for any outstanding reservation t
 become calls from `rk3588_mali_uapi.h`. No bundle links it yet.
 An Orange Pi 5 has run it with Mesa on top. What to know about it:
 
-- The kernel takes one call at a time per connection, so an allocation waits while a stream runs.
+- The kernel takes one call at a time per connection, and streams beside them. An unmap waits while a stream runs.
 - The registers of the command stream belong to the connection. Only one Mesa context at a time can use it.
 - When a stream fails, everything queued behind it is lost too. The program replaces its Panthor group and then
   calls `malum_drm_clear_loss()`.

@@ -40,7 +40,7 @@ class TestMali(unittest.TestCase):
             exe = Path(td) / "mali_vm_test"
             for flags in (["-O0", "-g"], ["-O2", "-DNDEBUG"], ["-O1", "-fsanitize=address,undefined"]):
                 with self.subTest(flags=flags):
-                    subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags,
+                    subprocess.run(["clang++", "-std=c++20", "-pthread", "-Wall", "-Wextra", "-Werror", *flags,
                                     "-fno-sanitize-recover=all", f"-I{fakes}", f"-I{DRIVER}", f"-I{MALI}", f"-I{ROOT / 'core/kext'}",
                                     str(source), "-o", str(exe)], env=clean_env(), check=True)
                     subprocess.run([str(exe)], env=clean_env(), check=True, timeout=5)

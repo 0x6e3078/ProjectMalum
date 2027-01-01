@@ -13,7 +13,8 @@
 namespace malum::rk3588_mali {
 
 bool csf_ready() noexcept;
-bool submission_active_locked(uintptr_t owner) noexcept;
+void begin_exclusive_locked(uintptr_t owner) noexcept;
+void end_exclusive_locked(uintptr_t owner) noexcept;
 bool vm_ensure_ready() noexcept;
 IOLock *vm_lock() noexcept;
 bool vm_try_reserve_bytes_locked(uintptr_t, uint64_t bytes, bool allow_spare) noexcept;
@@ -64,7 +65,7 @@ struct KernelHeapAlloc {
         if (io_va_cursor < kHeapVaBase || io_va_cursor + span > kHeapVaLimit) return false;
         if (!vm_try_reserve_bytes_locked(owner, chunk_size, /*allow_spare=*/true)) return false;
 
-        // Access serializes client methods. Creation is refused while a stream runs,
+        // Access serializes client methods. Creation keeps streams out (begin_exclusive_locked),
         // and only that one stream can grow a heap on OOM.
         // The caller pins the pool and cursor across this unlocked interval.
         void *kv = nullptr;
@@ -178,18 +179,17 @@ IOReturn create_tiler_heap(uintptr_t owner, uint32_t chunk_size, uint32_t initia
         kpi_IOLockUnlock(lock);
         return kIOReturnAborted;
     }
-    if (submission_active_locked(owner)) {
-        kpi_IOLockUnlock(lock);
-        return kIOReturnBusy;
-    }
+    begin_exclusive_locked(owner);
     auto *entry = ensure_client_heaps_locked(owner);
     if (!entry) {
+        end_exclusive_locked(owner);
         kpi_IOLockUnlock(lock);
         return kIOReturnNoMemory;
     }
     KernelHeapAlloc alloc{owner};
     const HeapCreateStatus st =
         entry->pool->create(alloc, chunk_size, initial_chunks, max_chunks, target_in_flight, out);
+    end_exclusive_locked(owner);
     kpi_IOLockUnlock(lock);
     return (st == HeapCreateStatus::Ok)       ? kIOReturnSuccess
            : (st == HeapCreateStatus::BadArg) ? kIOReturnBadArgument
@@ -200,18 +200,17 @@ IOReturn destroy_tiler_heap(uintptr_t owner, uint32_t handle) noexcept {
     IOLock *lock = vm_lock();
     if (!lock || !owner) return kIOReturnNotFound;
     kpi_IOLockLock(lock);
-    if (submission_active_locked(owner)) {
-        kpi_IOLockUnlock(lock);
-        return kIOReturnBusy;
-    }
+    begin_exclusive_locked(owner);
     auto *entry = find_client_heaps_locked(owner);
     if (!entry) {
+        end_exclusive_locked(owner);
         kpi_IOLockUnlock(lock);
         return kIOReturnNotFound;
     }
     KernelHeapAlloc alloc{owner};
     const bool ok = entry->pool->destroy(alloc, handle);
     const bool failed = client_is_closing(owner);
+    end_exclusive_locked(owner);
     kpi_IOLockUnlock(lock);
     if (failed) return kIOReturnIOError;
     return ok ? kIOReturnSuccess : kIOReturnNotFound;

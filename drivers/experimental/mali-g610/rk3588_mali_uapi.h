@@ -30,8 +30,9 @@ static inline int malum_mali_client_type_matches(uint32_t type) {
 
 /* Mali-G610 IOKit externalMethod selectors on MalumRk3588Accelerator.
  *
- * One call at a time per connection: while a stream runs, every other one gets kIOReturnBusy, a mapping or an unmap
- * too. Only SURFACE_WAIT and WAIT_SWAP run beside it. A program that wants to do more at once opens another connection.
+ * Any thread of the program can call at any time. One call at a time per connection; the others wait for their turn.
+ * Streams, SURFACE_WAIT and WAIT_SWAP run beside them, one stream at a time. What takes memory away from the GPU (an
+ * unmap, FINISH_SCANOUT, a tiler heap that is made or destroyed) waits for the stream that runs and goes before the next.
  *
  * A connection can have 1 GiB mapped with VM_BIND, or less if the addresses are far apart: kIOReturnNoMemory. All
  * connections of a program together get half of memory_bytes in MalumMaliPanthorInfo. The last 1/64 of memory_bytes is
