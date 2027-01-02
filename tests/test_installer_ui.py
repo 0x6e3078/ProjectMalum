@@ -376,7 +376,9 @@ class TestScreens(Folder):
         return found
 
     def test_screens(self) -> None:
-        found = self.all_screens()
+        # The reference screens are for a separate computer. The Pi's shutdown advice is tested below.
+        with mock.patch.object(ui, "on_pi", return_value=False):
+            found = self.all_screens()
         text = "".join(f"===== {name} =====\n{body}" for name, body in found.items()).rstrip("\n") + "\n"
         if os.environ.get("MALUM_UPDATE_SCREENS") == "1":
             EXPECTED.write_text(text, encoding="utf-8")
