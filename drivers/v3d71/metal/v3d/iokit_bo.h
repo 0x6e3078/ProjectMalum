@@ -4,6 +4,8 @@
 // How the plug-in reaches the GPU's kernel driver: its names, and what it does with buffers. Create and import
 // return the handle, the GPU's address and the real size.
 
+#define MALUM_GPU_DEVICE_CLASS "MalumV3DMTLDevice"
+#define MALUM_GPU_SERVICE_NAME "MalumV3DAccelerator"
 #define MALUM_GPU_VENDOR_NAME "Broadcom"
 #define MALUM_GPU_FAMILY_NAME "VideoCore VII"
 #define MALUM_GPU_PRODUCT_NAME "Broadcom VideoCore VII"

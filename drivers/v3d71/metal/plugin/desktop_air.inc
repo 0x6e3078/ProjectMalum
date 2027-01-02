@@ -1194,6 +1194,7 @@ static BOOL rv_ws_air_pass_open(MalumV3DRenderCommandEncoder *e, const struct mf
         ca->pixel_format = (uint32_t)t->_pixelFormat;
         ca->handle = m->handle;
         ca->va = m->va;
+        if (MALUM_GPU_BINDS_BY_HANDLE) ca->alias = m->alias;
         ca->offset = m->offset;
         ca->width = m->width;
         ca->height = m->height;
@@ -1371,7 +1372,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                 sb->buffers[i].va = bva;
                 sb->buffers[i].owned_bo = rv_owned_buffer(b);
                 if (b->_iosurface) sb->buffers[i].surface_id = IOSurfaceGetID(b->_iosurface);
-                sb->buffers[i].offset = (uint32_t)off;
+                sb->buffers[i].offset = rv_bind_offset(b, off);
                 sb->buffers[i].size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
                 if (s && b->_contents && off < b->_length)
                     sb->buffers[i].contents = (const uint8_t *)b->_contents + off;
@@ -1448,7 +1449,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         dr.index_type = (uint8_t)(it == 1u ? 1 : 0);
         dr.index.handle = bh;
         dr.index.va = bva;
-        dr.index.offset = (uint32_t)ibo;
+        dr.index.offset = rv_bind_offset((MalumV3DBuffer *)ibObj, ibo);
         dr.index.owned_bo = rv_owned_buffer((MalumV3DBuffer *)ibObj);
         void *surface = ((MalumV3DBuffer *)ibObj)->_iosurface;
         if (surface) dr.index.surface_id = IOSurfaceGetID(surface);

@@ -98,7 +98,8 @@ class TestMaliMetal(unittest.TestCase):
 
         cls.sdk = ["-arch", "arm64", "-isysroot",
                    subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()]
-        headers = [flag[2:] for flag in (out / "panfrost.flags").read_text().split()]
+        headers = [out / flag.split("/out-mali/", 1)[1] for flag in (out / "panfrost.flags").read_text().split()
+                   if "/out-mali/" in flag]
         cls.flags = ["-D_GNU_SOURCE", *(out / "panfrost.defs").read_text().split()]
         for path in [out / "mesa-src/src/panfrost/shared", *headers]:
             cls.flags += ["-isystem", str(path)]
@@ -167,9 +168,21 @@ class TestMaliMetal(unittest.TestCase):
                                 "fs_two_sources"),
                         "shader_cache": ("vs_main", "fs_tex")})
 
+    def test_scanout(self):
+        for build in self.BUILDS:
+            for source in ("show_test.m", "present_test.c"):
+                with self.subTest(build=build, source=source):
+                    exe = self.tmp / "scanout"
+                    self.run_tool("xcrun", "clang", *self.sdk, "-Wall", "-Werror", *self.BUILDS[build],
+                                  f"-I{METAL}", f"-I{METAL / 'drm/include'}", f"-I{MALI}", f"-I{self.runtime}",
+                                  f"-I{ROOT / 'drivers/v3d71/metal/v3d'}", *self.flags,
+                                  ROOT / f"tests/rk3588_mali_{source}", self.mesa, "-Wl,-dead_strip",
+                                  "-lobjc", "-o", exe)
+                    self.run_tool(exe, timeout=30)
+
     def test_backend(self):
         # Without metal/drm: the tests put a model of the kernel under its queues.
-        self.run_tests(sorted(METAL.glob("mali_*.c")),
+        self.run_tests(sorted(set(METAL.glob("mali_*.c")) - {METAL / "mali_gallium_present.c"}),
                        {"compute": ("cs_levels", "cs_block"),
                         "gallium_backend": ("vs_main", "fs_tex", "fs_fbfetch", "fs_builtins", "vs" + self.LONG,
                                             "fs" + self.LONG),

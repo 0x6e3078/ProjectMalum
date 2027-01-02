@@ -306,13 +306,17 @@ static void malum_note_present_reject(MalumV3DTexture *t, const char *where) {
                       (unsigned)IOSurfaceGetID(t->_iosurface), gDisplay.mode.width, gDisplay.mode.height);
 }
 
+/* rv_tex_reback can set the handle on another thread: what it wrote before that must be visible too. */
+static inline uint32_t rv_tex_handle(const MalumV3DTexture *t) {
+    return MALUM_GPU_BINDS_BY_HANDLE ? __atomic_load_n(&t->_boHandle, __ATOMIC_ACQUIRE) : t->_boHandle;
+}
 static uint32_t rv_tex_reback(MalumV3DTexture *tex);
 static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     if (!tex) return 0u;
-    if (tex->_gpuVa) return tex->_gpuVa;
+    if (malum_gpu_storage(rv_tex_handle(tex), tex->_gpuVa)) return tex->_gpuVa;
     if (tex->_viewOf) {
         tex->_gpuVa = malum_tex_ensure_gpu_va(tex->_viewOf);
-        tex->_boHandle = tex->_viewOf->_boHandle;
+        tex->_boHandle = rv_tex_handle(tex->_viewOf);
         return tex->_gpuVa;
     }
     if (tex->_rvTooLarge) return 0;
@@ -328,6 +332,11 @@ static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     /* made in host memory because the kernel refused its BO: ask again */
     if (tex->_rvBoMissed) return rv_tex_reback(tex);
     return 0u;
+}
+
+static inline BOOL rv_tex_ensure_bo(MalumV3DTexture *t) {
+    const uint32_t va = malum_tex_ensure_gpu_va(t);
+    return t && malum_gpu_storage(rv_tex_handle(t), va);
 }
 
 /* Raster storage of mip level 'level' of a texture (level 0: _contents/_pitch). NO for a
@@ -496,6 +505,7 @@ static void rv_tex_ms_cpu_refused(MalumV3DTexture *t, const char *what) {
     malum_public_log(b);
 }
 static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
+    if (!MALUM_GPU_HAS_UIF_SHADOWS) return 0;
     if (!tex || !gDev.conn || (tex->_pixelFormat != 80u && tex->_pixelFormat != 81u)) return 0u;
     if (tex->_viewOf) return 0u; /* a view's own sampling copy would miss writes through the root */
     if (tex->_width < 64 || tex->_height < 64 || (tex->_width & 15u) != 0 || (tex->_height & 7u) != 0) return 0u;
@@ -583,6 +593,7 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
 @end
 
 static BOOL v3d_hw_rcl_clear_bgra(mach_port_t conn, MalumV3DTexture *tex, uint32_t bgra, double *outSec) {
+    if (!MALUM_GPU_HAS_V3D_RENDERER) return NO;
     return tex && malum_clear(&gDev.clear, conn,
                               (MalumRenderTarget){
                                   .address = tex->_gpuVa,

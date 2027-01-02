@@ -39,13 +39,15 @@ static rv_lock_t gRvRebackLock;
 /* A texture made in host memory because the kernel refused its BO (a transient shortage) moves into
  * a BO the next time the GPU needs it, so one refusal does not leave it without GPU memory for good.
  * At most every 100 ms per texture while the kernel keeps refusing. The host memory stays until
- * -dealloc: a caller may still hold a pointer into it. Returns the GPU address, 0 if none yet. */
+ * -dealloc: a caller may still hold a pointer into it. Returns the VA where available. Check the handle on a late-binding GPU. */
 static uint32_t rv_tex_reback(MalumV3DTexture *t) {
-    if (!t || t->_gpuVa || !t->_rvBoMissed || !t->_contents || !gDev.conn) return t ? t->_gpuVa : 0u;
+    if (!t || malum_gpu_storage(rv_tex_handle(t), t->_gpuVa) || !t->_rvBoMissed || !t->_contents ||
+        !gDev.conn)
+        return t ? t->_gpuVa : 0u;
     const uint64_t now = rv_uptime_ns();
     if (now < __atomic_load_n(&t->_rvBoRetryNs, __ATOMIC_RELAXED)) return 0u;
     rv_heap_lock(&gRvRebackLock);
-    if (t->_gpuVa || !t->_rvBoMissed) {
+    if (malum_gpu_storage(t->_boHandle, t->_gpuVa) || !t->_rvBoMissed) {
         rv_heap_unlock(&gRvRebackLock);
         return t->_gpuVa;
     }
@@ -72,10 +74,17 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
             t->_rvHostMem = t->_contents;
             t->_ownedBoMap = addr;
             t->_contents = (void *)(uintptr_t)addr;
-            t->_boHandle = (uint32_t)out3[0];
-            t->_rvBoMissed = 0;
-            rv_tex_mark_cpu_wrote(t); /* the GPU reads it from memory first */
-            __atomic_store_n(&t->_gpuVa, (uint32_t)out3[1], __ATOMIC_RELEASE);
+            if (MALUM_GPU_BINDS_BY_HANDLE) {
+                /* Other threads take the handle as ready without the lock, so it comes after everything else. */
+                rv_tex_mark_cpu_wrote(t);
+                __atomic_store_n(&t->_boHandle, (uint32_t)out3[0], __ATOMIC_RELEASE);
+                t->_rvBoMissed = 0;
+            } else {
+                t->_boHandle = (uint32_t)out3[0];
+                t->_rvBoMissed = 0;
+                rv_tex_mark_cpu_wrote(t); /* the GPU reads it from memory first */
+                __atomic_store_n(&t->_gpuVa, (uint32_t)out3[1], __ATOMIC_RELEASE);
+            }
             static int sLogs = 0;
             if (sLogs < 16) {
                 ++sLogs;
@@ -191,7 +200,7 @@ static int rv_set_owner(uint32_t identity) {
         uint64_t out3[3] = {0, 0, 0};
         if (rv_create_bo(_conn, _length, out3)) {
             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];
-            if (noMap && _boHandle && _gpuVa) {
+            if (noMap && _boHandle && (MALUM_GPU_BINDS_BY_HANDLE || _gpuVa)) {
                 _rvNoMap = YES;
                 rv_note_alloc((int64_t)_length);
                 return self;
@@ -245,7 +254,7 @@ static int rv_set_owner(uint32_t identity) {
         _mirVa = 0;
         _mirMap = NULL;
     }
-    if (_iosurface) {
+    if (_iosurface && !(MALUM_GPU_BINDS_BY_HANDLE && _isNoCopy)) {
         /* the surface's memory: drop the V3D import, unlock, release; nothing to free */
         if (_boHandle && _conn) {
             if (MALUM_GPU_CACHES_BUFFER_BOS) mfrp_wait_resource(_boHandle);
@@ -286,7 +295,10 @@ static int rv_set_owner(uint32_t identity) {
     return rv_buf_client(self);
 }
 - (NSUInteger)length { return _length; }
-- (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
+- (uint64_t)gpuAddress {
+    if (MALUM_GPU_BINDS_BY_HANDLE) return 0; // No stable GPU pointer before or across bindings.
+    return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents;
+}
 /* MPSGraphTensorData asks buffers for their surface (Geekbench GPU crashed on the missing
  * selector). Only newBufferWithIOSurface: buffers have one; the rest answer NULL, like Apple's. */
 - (void *)iosurface {
@@ -310,7 +322,8 @@ static int rv_set_owner(uint32_t identity) {
     /* -synchronizeResource: comes with an empty range and means all of it, as does a range that is not one */
     const BOOL part = range.length && range.location < _length && range.length <= _length - range.location;
     rv_set_cleaning();
-    mfcs_clean(_conn, _boHandle, _gpuVa + (uint32_t)(part ? range.location : 0),
+    mfcs_clean(_conn, _boHandle,
+               MALUM_GPU_BINDS_BY_HANDLE ? 0 : _gpuVa + (uint32_t)(part ? range.location : 0),
                part ? (uint32_t)range.length : 0, 1);
 }
 - (id)device { return _device; }
@@ -414,10 +427,26 @@ static inline void rv_mir_lock(void) {
 static inline void rv_mir_unlock(void) {
     os_unfair_lock_unlock(&gMirLock);
 }
+static inline BOOL rv_buffer_bound(const MalumV3DBuffer *b) {
+    return b->_boHandle && (MALUM_GPU_BINDS_BY_HANDLE || b->_gpuVa);
+}
+
+// V3D already includes the heap displacement in its VA. Gallium needs it in the BO offset.
+static inline uint32_t rv_heap_base(const MalumV3DBuffer *b) {
+    return MALUM_GPU_BINDS_BY_HANDLE ? (uint32_t)b->_rvHeapOff : 0;
+}
+
+// The BO offset of a binding. Past the end of a heap's buffer come its neighbours, and the sum could wrap:
+// UINT32_MAX is past every BO, so the back end refuses it.
+static inline uint32_t rv_bind_offset(const MalumV3DBuffer *b, NSUInteger off) {
+    if (MALUM_GPU_BINDS_BY_HANDLE && b->_rvHeap && off >= b->_length) return UINT32_MAX;
+    return rv_heap_base(b) + (uint32_t)off;
+}
+
 // Shared GPU reads need one stable allocation identity. Imported
 // surfaces can have multiple handles and a mirror upload is a CPU write.
 static BOOL rv_owned_buffer(MalumV3DBuffer *b) {
-    return b && b->_boHandle && b->_gpuVa && !b->_isNoCopy && !b->_iosurface && !b->_rvHeap;
+    return b && rv_buffer_bound(b) && !b->_isNoCopy && !b->_iosurface && !b->_rvHeap;
 }
 static BOOL rv_owned_texture(MalumV3DTexture *t) {
     MalumV3DTexture *root = rv_tex_root(t);
@@ -428,7 +457,7 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
     *handle = 0;
     *va = 0;
     if (!b) return NO;
-    if (b->_boHandle && b->_gpuVa) {
+    if (rv_buffer_bound(b)) {
         *handle = b->_boHandle;
         *va = b->_gpuVa;
         return YES;
@@ -473,7 +502,7 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
     return *handle != 0;
 }
 static void rv_buf_upload(MalumV3DBuffer *b) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return;
     rv_mir_lock();
     memcpy(b->_mirMap, b->_contents, b->_length);
     rv_mir_unlock();
@@ -484,7 +513,7 @@ static void rv_buf_upload(MalumV3DBuffer *b) {
  * memory holds the same, and otherwise is overwritten once that pass is done. Called with the
  * render back end locked only after it drained (rp_split), when nothing is queued. */
 static void rv_buf_upload_ordered(MalumV3DBuffer *b) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return;
     if (mfrp_resource_busy(b->_mirHandle)) {
         rv_mir_lock();
         const int same = !memcmp(b->_mirMap, b->_contents, b->_length);
@@ -495,7 +524,7 @@ static void rv_buf_upload_ordered(MalumV3DBuffer *b) {
     rv_buf_upload(b);
 }
 static void rv_buf_writeback(MalumV3DBuffer *b) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return;
     /* only what differs: the application's memory may be read-only (a constant table) */
     rv_mir_lock();
     const uint8_t *g = (const uint8_t *)b->_mirMap;
@@ -510,7 +539,7 @@ static void rv_buf_writeback(MalumV3DBuffer *b) {
 /* How many 4 KB chunks of [r.lo, r.hi) rv_buf_writeback would copy back (diag for skipped
  * read-only writebacks; "rpwbdiag" in malum_on). */
 static NSUInteger rv_buf_stale_chunks(MalumV3DBuffer *b, MalumByteRange r) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return 0;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return 0;
     r = malum_range_clip(r.lo, r.hi, b->_length);
     if (malum_range_is_empty(r)) return 0;
     rv_mir_lock();
@@ -527,7 +556,7 @@ static NSUInteger rv_buf_stale_chunks(MalumV3DBuffer *b, MalumByteRange r) {
 }
 /* Copies [r.lo, r.hi) of a host buffer into its mirror. The caller syncs the mirror. */
 static void rv_buf_upload_range(MalumV3DBuffer *b, MalumByteRange r) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return;
     r = malum_range_clip(r.lo, r.hi, b->_length);
     if (malum_range_is_empty(r)) return;
     rv_mir_lock();
@@ -539,7 +568,7 @@ static void rv_buf_upload_range(MalumV3DBuffer *b, MalumByteRange r) {
  * otherwise overwritten once that pass is done. Returns whether it wrote to the mirror (the
  * caller syncs it then). */
 static int rv_buf_upload_range_ordered(MalumV3DBuffer *b, MalumByteRange r, int ordered) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return 0;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return 0;
     r = malum_range_clip(r.lo, r.hi, b->_length);
     if (malum_range_is_empty(r)) return 0;
     if (ordered && mfrp_range_busy(b->_mirHandle, r.lo, r.hi)) {
@@ -583,7 +612,7 @@ struct rv_mirror_set {
 };
 /* b's entry, added if new (-1: not mirrored, or out of memory) */
 static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
-    if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return -1;
+    if (!b || !b->_mirHandle || rv_buffer_bound(b)) return -1;
     for (NSUInteger i = 0; i < ms->n; ++i)
         if (ms->b[i] == b) return (NSInteger)i;
     if (ms->n == ms->cap) {

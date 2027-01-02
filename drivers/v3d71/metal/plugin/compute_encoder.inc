@@ -406,7 +406,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             b->buffers[i].handle = bh;
             b->buffers[i].owned_bo = rv_owned_buffer(bb);
             b->buffers[i].va = bva;
-            b->buffers[i].offset = (uint32_t)_boundOffs[i];
+            b->buffers[i].offset = rv_bind_offset(bb, _boundOffs[i]);
+            if (MALUM_GPU_BINDS_BY_HANDLE && bb->_iosurface)
+                b->buffers[i].alias = IOSurfaceGetID(bb->_iosurface);
             if (i < 2) b->buffers[i].touch_bytes = _rvTouch[i];
             b->buffers[i].size = _boundOffs[i] < bb->_length ? (uint32_t)(bb->_length - _boundOffs[i]) : 0;
         }
@@ -420,10 +422,10 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             if (rv_buf_gpu(t->_parentBuf, &bh, &bva)) rv_mirror_note(&mir, t->_parentBuf);
             mt->handle = bh;
             mt->va = bva;
-            mt->offset = (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
+            mt->offset = rv_heap_base(t->_parentBuf) + (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
         } else {
             (void)malum_tex_ensure_gpu_va(t); /* IOSurface: imported into the GPU address space */
-            mt->handle = t->_boHandle;
+            mt->handle = rv_tex_handle(t);
             mt->va = t->_gpuVa;
             if (t->_iosurface && IOSurfaceGetBaseAddress(t->_iosurface))
                 mt->offset =
@@ -431,9 +433,9 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             else
                 mt->offset = (uint32_t)t->_rvViewBaseOff;
         }
-        if (!mt->va) mt->handle = 0;
-        if (!mt->va && rv_cs_tex_mirror(mt, t)) texMir |= 1u << i;
-        if (!mt->va) {
+        if (!MALUM_GPU_BINDS_BY_HANDLE && !mt->va) mt->handle = 0;
+        if (!malum_gpu_storage(mt->handle, mt->va) && rv_cs_tex_mirror(mt, t)) texMir |= 1u << i;
+        if (!malum_gpu_storage(mt->handle, mt->va)) {
             /* the kernel log says why a buffer or import was refused */
             const char *why = t->_parentBuf   ? "its buffer has none"
                               : t->_iosurface ? "IOSurface not imported, no mirror"
@@ -646,7 +648,7 @@ fail:
         }
     }
     /* Real V3D 7.1.7 16-QPU Hardware Compute Dispatch (CSD Selector 6) for Mesa-compiled CS kernels! */
-    if (gDev.hwCtx.initialized && _pso->_fnName) {
+    if (MALUM_GPU_HAS_V3D_RENDERER && gDev.hwCtx.initialized && _pso->_fnName) {
         const char *fn = [_pso->_fnName UTF8String];
         int isSaxpy =
             fn && (!strcmp(fn, "cs_saxpy_f32") || !strcmp(fn, "malum_cs_saxpy") || !strcmp(fn, "saxpy"));

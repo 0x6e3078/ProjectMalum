@@ -6,7 +6,7 @@ boot-args and a verified arch10.8 `mali_csffw.bin` image is packed via `--mali-f
 ## What it does
 
 Programs use the GPU through the IOKit service `MalumRk3588Accelerator`; `rk3588_mali_uapi.h` has its
-calls. Each connection has its own page tables, buffers and tiler heap. Mesa and Metal userspace are separate.
+calls. Each connection has its own page tables, buffers and tiler heap. The programs that use it are in `metal/`.
 
 ## Direct HDMI scanout
 
@@ -23,7 +23,7 @@ loading the VOP address. If revocation fails, close the connection. Failed evict
 the bank along with the VM. Reconnection waits for any outstanding reservation to be returned.
 
 `metal/drm/` is the part of libdrm that Mesa's Panfrost needs, on top of that service: Mesa's Panthor requests
-become calls from `rk3588_mali_uapi.h`. No bundle links it yet.
+become calls from `rk3588_mali_uapi.h`.
 An Orange Pi 5 has run it with Mesa on top. What to know about it:
 
 - The kernel takes one call at a time per connection, and streams beside them. An unmap waits while a stream runs.
@@ -46,12 +46,40 @@ patch says why at its top.
 The other files in `metal/` implement the compute and render interface of `../../v3d71/air2v3d/runtime/mfcs.h` with
 that driver. Metal shaders come as AIR, `air2nir.c` makes NIR of them, and `mali_air_nir.c` turns what is meant for V3D
 into what Panfrost takes. `air.patch` has the changes that `air2nir.c` needs for this GPU. It's applied to a copy, so
-the Pi's shaders stay as they are. There is no Metal plug-in for this GPU yet: only the tests build these files.
+the Pi's shaders stay as they are.
+
+## Build the experimental Metal bundle
+
+Build Panfrost as above. The shared plug-in still includes the Pi renderer, so it needs the generated shader
+and packet headers from the Pi build. Run these commands from the repository root on the same Mac:
+
+```sh
+bash drivers/v3d71/metal/mesa/build.sh
+bash drivers/v3d71/metal/build_graphics.sh
+python3 drivers/experimental/mali-g610/metal/build_mali_metal.py
+python3 -m unittest tests.test_mali_bundle
+```
+
+With existing Pi headers, set `MALUM_V3D_GRAPHICS` to that build's `build/graphics` directory and skip the
+two shell scripts. The builder uses the Pi builder's `LLVM_CONFIG`, `MALUM_CLANG` and `MALUM_LD64_LLD`
+overrides. The ad hoc signed arm64/arm64e bundle and CDHashes go to `build/mali-metal/` or `MALUM_OUT_DIR`.
+
+Metal discovery requires the accelerator service to publish `MetalPluginName` as `MalumMaliMetal` and
+`MetalPluginClassName` as `MalumMaliMTLDevice`. The host test loads the bundle and checks that the class
+rejects an unrelated service. Starting WindowServer and checking the display still require the board.
+
+The plug-in checks for an online G610 with Panthor VM support and ABI v3. Allocation and IOSurface import
+return handles. Panfrost binds them later, so the plug-in passes BO-relative offsets and returns zero for
+`MTLBuffer.gpuAddress`. Its argument encoder uses tokens resolved on the CPU. The kernel limits each BO to
+256 MiB and each connection to at most 1 GiB of bindings. No-copy client memory still needs a GPU mirror.
+
+WindowServer retains up to four pictures for matching by IOSurface ID on WAIT_SWAP. Only whole linear
+single-plane RGBA8, BGRA8 (including their sRGB variants) and RGBA16Float sources with the display's aspect
+ratio are candidates for the blit. The first fallback of each kind prints `Mali scanout:` to stderr.
 
 What is known to be wrong or missing:
 
 - `MTLPixelFormatBGR10_XR` (554) is refused.
-- Nothing is shown on a display: that needs kernel calls which are not in `rk3588_mali_uapi.h`.
 
 The host tests run the libdrm layer and the Metal code against models of the kernel. They skip what isn't built:
 

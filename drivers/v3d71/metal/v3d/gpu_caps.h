@@ -8,6 +8,11 @@
 // Capabilities of the V3D 7.1 back end and hardware. Each constant lets the compiler drop
 // paths that a GPU without that feature cannot reach, leaving the V3D object code unchanged.
 enum {
+    MALUM_GPU_HAS_V3D_RENDERER = 1,
+    MALUM_GPU_BINDS_BY_HANDLE = 0,
+    MALUM_GPU_REQUIRE_REGISTRY_ID = 0,
+    MALUM_GPU_VM_LIMIT = 0,
+    MALUM_GPU_BUFFER_LIMIT = 0,
     MALUM_GPU_HAS_TFU = 1,
     MALUM_GPU_HAS_COMPOSITOR = 1,
     MALUM_GPU_HAS_PASS_MERGE = 1,
@@ -35,6 +40,11 @@ enum {
     // mfcs_bindings.queue_behind value when all compute buffers are GPU BOs without mirrors (0 = off).
     MALUM_GPU_CS_QUEUE_GPU_BUFFERS = 0,
 };
+
+// The binding field that identifies GPU storage for a texture.
+static inline uint32_t malum_gpu_storage(uint32_t handle, uint32_t va) {
+    return va;
+}
 
 // Keep the Pi's placement expression intact, including the lazy usage query for
 // RG8, R16 and RG16 recording targets. Only usage may have side effects.

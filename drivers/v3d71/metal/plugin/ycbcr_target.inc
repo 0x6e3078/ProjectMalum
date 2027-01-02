@@ -45,7 +45,7 @@ static MalumV3DTexture *rv_ycc_picture(MalumV3DMTLDevice *dev, NSUInteger w, NSU
         /* WindowServer's textures that are small or above 40 MB (this one at 4K) start in host memory */
         p->_rvBoMissed = 1;
         p->_rvBoRetryNs = 0;
-        if (!malum_tex_ensure_gpu_va(p)) {
+        if (!rv_tex_ensure_bo(p)) {
             [p release];
             return nil;
         }
@@ -104,7 +104,7 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
     MalumV3DBuffer *rgb = pso ? rv_tex_mem(picture, rv_tex_plane(picture, 0), 0, 0, 0, t->_width * 8,
                                            t->_height, !store, &off, &pitch, &host, why, sizeof(why))
                               : nil;
-    if (rgb && (!t->_boHandle || !t->_gpuVa || host))
+    if (rgb && (!t->_boHandle || (!MALUM_GPU_BINDS_BY_HANDLE && !t->_gpuVa) || host))
         snprintf(why, sizeof(why), "%s has no GPU memory", host ? "the picture" : "the surface");
     else if (rgb && ((luma | chroma | off | t->_pitch | t->_alphaPitch | pitch) & 3u))
         snprintf(why, sizeof(why), "rows that do not start at a word");
@@ -116,6 +116,7 @@ static BOOL rv_ycc_run(MalumV3DCommandBuffer *cb, int kernel, MalumV3DTexture *t
                                              deallocator:nil];
         planes->_boHandle = t->_boHandle; /* not owned, as in rv_tex_mem */
         planes->_gpuVa = t->_gpuVa;
+        if (MALUM_GPU_BINDS_BY_HANDLE) planes->_iosurface = t->_iosurface;
         id m = (id)IOSurfaceCopyValue(t->_iosurface, (void *)@"IOSurfaceYCbCrMatrix");
         struct malum_ycbcr_planes p =
             malum_ycbcr_planes(f, m && [m isKindOfClass:[NSString class]] ? [(NSString *)m UTF8String] : NULL,

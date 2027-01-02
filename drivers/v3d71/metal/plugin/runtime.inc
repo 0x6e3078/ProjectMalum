@@ -98,7 +98,6 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 
 #include "rv_handlers.h"
 #include "rv_overlap.h"
-#include "v3d/iokit_probe.h"
 #include "v3d/iokit_bo.h"
 #include "v3d/gpu_caps.h"
 #include "desktop_gpu.h"
@@ -139,6 +138,9 @@ _Static_assert(MALUM_GPU_MAX_SAMPLE_COUNT == 1u || MALUM_GPU_MAX_SAMPLE_COUNT ==
 /* -rvFlushForDispatch then returns before it flushes the compositor. */
 _Static_assert(!MALUM_GPU_BACKEND_ORDERS_CS_SYNC || !MALUM_GPU_HAS_COMPOSITOR,
                "the compositor needs its flush before a dispatch");
+_Static_assert(!MALUM_GPU_BINDS_BY_HANDLE ||
+                   (!MALUM_GPU_HAS_V3D_RENDERER && !MALUM_GPU_HAS_COMPOSITOR && !MALUM_GPU_HAS_TFU),
+               "the V3D renderer, the compositor and the TFU need GPU addresses");
 static inline NSUInteger rv_max_compute_threads(void) {
     return MALUM_GPU_MAX_COMPUTE_THREADS ? MALUM_GPU_MAX_COMPUTE_THREADS : mfcs_pipeline_max_threads(NULL);
 }

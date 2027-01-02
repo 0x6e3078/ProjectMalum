@@ -1,0 +1,1241 @@
+Mesa 26.3.2 Panfrost (MIT)
+
+Copyright (C) 2008 VMware, Inc.
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_resource.c
+  src/gallium/drivers/panfrost/pan_screen.c
+  src/panfrost/lib/pan_afbc.h
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_format.h
+  src/panfrost/lib/pan_image.h
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/lib/pan_texture.c
+  src/panfrost/lib/pan_texture.h
+
+Copyright (C) 2012 Rob Clark <robclark@freedesktop.org>
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_resource.c
+  src/gallium/drivers/panfrost/pan_screen.c
+
+Copyright (C) 2014 Broadcom
+  src/gallium/drivers/panfrost/pan_blitter.c
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_screen.c
+  src/panfrost/lib/pan_afbc.h
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_format.h
+  src/panfrost/lib/pan_image.h
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/lib/pan_texture.c
+  src/panfrost/lib/pan_texture.h
+
+Copyright (C) 2014 Rob Clark <robclark@freedesktop.org>
+  src/panfrost/compiler/bifrost/cmdline.c
+
+Copyright (C) 2014 Valve Corporation
+  src/panfrost/compiler/bifrost/bi_opt_cse.c
+
+Copyright (C) 2014-2017 Broadcom
+  src/gallium/drivers/panfrost/pan_job.c
+  src/gallium/drivers/panfrost/pan_job.h
+  src/gallium/drivers/panfrost/pan_resource.c
+  src/panfrost/lib/pan_jc.h
+
+Copyright (C) 2016 Broadcom
+  src/panfrost/compiler/bifrost/valhall/valhall.py
+  src/panfrost/genxml/gen_pack.py
+
+Copyright (C) 2016 Intel Corporation
+  src/panfrost/compiler/bifrost/bifrost_nir_algebraic.py
+  src/panfrost/compiler/bifrost/valhall/valhall.py
+  src/panfrost/compiler/midgard/midgard_nir_algebraic.py
+  src/panfrost/genxml/gen_pack.py
+
+Copyright (C) 2017 Intel Corporation
+  src/gallium/drivers/panfrost/pan_context.c
+
+Copyright (C) 2017-2018 Lyude Paul
+  src/panfrost/genxml/decode_common.c
+
+Copyright (C) 2017-2019 Alyssa Rosenzweig
+  src/panfrost/genxml/decode.c
+  src/panfrost/genxml/decode.h
+  src/panfrost/genxml/decode_jm.c
+  src/panfrost/lib/wrap.h
+
+Copyright (C) 2017-2019 Connor Abbott
+  src/panfrost/genxml/decode.c
+  src/panfrost/genxml/decode_jm.c
+
+Copyright (C) 2017-2019 Lyude Paul
+  src/panfrost/genxml/decode.h
+  src/panfrost/lib/wrap.h
+
+Copyright (C) 2018 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_blend_cso.c
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+  src/gallium/drivers/panfrost/pan_cmdstream.h
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_jm.c
+  src/gallium/drivers/panfrost/pan_public.h
+  src/gallium/drivers/panfrost/pan_screen.c
+  src/gallium/drivers/panfrost/pan_shader.c
+  src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
+  src/panfrost/compiler/bifrost/bi_opt_dce.c
+  src/panfrost/compiler/midgard/midgard_nir_algebraic.py
+  src/panfrost/compiler/midgard/midgard_opt_copy_prop.c
+  src/panfrost/compiler/midgard/midgard_opt_dce.c
+  src/panfrost/lib/pan_blend.c
+  src/panfrost/lib/pan_blend.h
+
+Copyright (C) 2018 Rob Clark
+  src/panfrost/compiler/bifrost/valhall/meson.build
+
+Copyright (C) 2018-2019 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_resource.c
+  src/panfrost/compiler/bifrost/bi_liveness.c
+  src/panfrost/compiler/bifrost/bifrost_compile.h
+  src/panfrost/compiler/midgard/midgard_compile.c
+  src/panfrost/compiler/midgard/midgard_compile.h
+  src/panfrost/compiler/midgard/midgard_emit.c
+  src/panfrost/compiler/midgard/midgard_liveness.c
+  src/panfrost/compiler/midgard/midgard_print.c
+  src/panfrost/compiler/midgard/midgard_print_constant.c
+  src/panfrost/compiler/midgard/midgard_ra.c
+  src/panfrost/compiler/midgard/midgard_schedule.c
+  src/panfrost/lib/pan_afbc.h
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_format.h
+  src/panfrost/lib/pan_image.h
+  src/panfrost/lib/pan_layout.c
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/lib/pan_mod.c
+  src/panfrost/lib/pan_texture.c
+  src/panfrost/lib/pan_texture.h
+
+Copyright (C) 2018-2020 Collabora, Ltd.
+  src/panfrost/compiler/midgard/midgard_nir_lower_writeout.c
+
+Copyright (C) 2019 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_job.c
+  src/gallium/drivers/panfrost/pan_job.h
+  src/panfrost/compiler/midgard/compiler.h
+  src/panfrost/compiler/midgard/disassemble.h
+  src/panfrost/compiler/midgard/midgard_ra_pipeline.c
+  src/panfrost/compiler/midgard/mir.c
+  src/panfrost/genxml/decode_common.c
+  src/panfrost/lib/pan_clear.c
+  src/panfrost/lib/pan_jc.h
+
+Copyright (C) 2019 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_blend_cso.h
+  src/gallium/drivers/panfrost/pan_blitter.c
+  src/gallium/drivers/panfrost/pan_device.c
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_mempool.c
+  src/gallium/drivers/panfrost/pan_resource.c
+  src/gallium/drivers/panfrost/pan_screen.c
+  src/panfrost/compiler/midgard/midgard_address.c
+  src/panfrost/compiler/midgard/midgard_derivatives.c
+  src/panfrost/compiler/midgard/midgard_errata_lod.c
+  src/panfrost/compiler/midgard/midgard_helper_invocations.c
+  src/panfrost/compiler/midgard/midgard_opt_copy_prop.c
+  src/panfrost/compiler/midgard/midgard_opt_dce.c
+  src/panfrost/compiler/midgard/midgard_opt_perspective.c
+  src/panfrost/compiler/midgard/midgard_quirks.h
+  src/panfrost/compiler/midgard/midgard_ra.c
+  src/panfrost/compiler/midgard/midgard_ra_pipeline.c
+  src/panfrost/compiler/midgard/mir_promote_uniforms.c
+  src/panfrost/compiler/midgard/mir_squeeze.c
+  src/panfrost/genxml/decode.c
+  src/panfrost/genxml/decode_common.c
+  src/panfrost/genxml/decode_jm.c
+  src/panfrost/lib/pan_encoder.h
+  src/panfrost/lib/pan_format.c
+  src/panfrost/lib/pan_props.c
+  src/panfrost/lib/pan_props.h
+  src/panfrost/lib/pan_samples.c
+  src/panfrost/lib/pan_samples.h
+  src/panfrost/lib/pan_scratch.c
+  src/panfrost/lib/pan_tiler.c
+  src/panfrost/lib/pan_util.c
+  src/panfrost/model/pan_model.c
+  src/panfrost/model/pan_model.h
+  src/panfrost/vulkan/panvk_mempool.c
+
+Copyright (C) 2019 Connor Abbott <cwabbott0@gmail.com>
+  src/panfrost/compiler/bifrost/bi_debug.h
+  src/panfrost/compiler/bifrost/bi_print.c
+  src/panfrost/compiler/bifrost/bi_print_common.c
+  src/panfrost/compiler/bifrost/bi_print_common.h
+  src/panfrost/compiler/bifrost/bifrost/bi_disasm.h
+  src/panfrost/compiler/bifrost/bifrost/disassemble.c
+  src/panfrost/compiler/bifrost/bifrost/disassemble.h
+  src/panfrost/compiler/bifrost/bifrost.h
+
+Copyright (C) 2019 Google LLC
+  src/panfrost/drm-shim/panfrost_noop.c
+
+Copyright (C) 2019 Lyude Paul <thatslyude@gmail.com>
+  src/panfrost/compiler/bifrost/bi_debug.h
+  src/panfrost/compiler/bifrost/bi_print.c
+  src/panfrost/compiler/bifrost/bi_print_common.c
+  src/panfrost/compiler/bifrost/bi_print_common.h
+  src/panfrost/compiler/bifrost/bifrost/bi_disasm.h
+  src/panfrost/compiler/bifrost/bifrost/disassemble.c
+  src/panfrost/compiler/bifrost/bifrost/disassemble.h
+  src/panfrost/compiler/bifrost/bifrost.h
+
+Copyright (C) 2019 Red Hat Inc.
+  src/gallium/drivers/panfrost/pan_shader.c
+
+Copyright (C) 2019 Ryan Houdek <Sonicadvance1@gmail.com>
+  src/panfrost/compiler/bifrost/bi_debug.h
+  src/panfrost/compiler/bifrost/bi_print.c
+  src/panfrost/compiler/bifrost/bi_print_common.c
+  src/panfrost/compiler/bifrost/bi_print_common.h
+  src/panfrost/compiler/bifrost/bifrost/bi_disasm.h
+  src/panfrost/compiler/bifrost/bifrost/disassemble.c
+  src/panfrost/compiler/bifrost/bifrost/disassemble.h
+  src/panfrost/compiler/bifrost/bifrost.h
+  src/panfrost/compiler/bifrost/cmdline.c
+
+Copyright (C) 2019-2020 Collabora Ltd.
+  src/panfrost/lib/pan_jc.h
+
+Copyright (C) 2019-2020 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_context.c
+  src/gallium/drivers/panfrost/pan_job.c
+  src/panfrost/compiler/bifrost/bi_opt_copy_prop.c
+  src/panfrost/compiler/bifrost/bi_opt_dce.c
+  src/panfrost/compiler/bifrost/bi_print.c
+  src/panfrost/compiler/bifrost/bi_print_common.c
+  src/panfrost/compiler/bifrost/bi_quirks.h
+  src/panfrost/compiler/midgard/compiler.h
+  src/panfrost/compiler/midgard/disassemble.c
+  src/panfrost/compiler/midgard/helpers.h
+  src/panfrost/compiler/midgard/midgard.h
+  src/panfrost/compiler/midgard/midgard_compile.c
+  src/panfrost/compiler/midgard/midgard_compile.h
+  src/panfrost/compiler/midgard/midgard_derivatives.c
+  src/panfrost/compiler/midgard/midgard_emit.c
+  src/panfrost/compiler/midgard/midgard_liveness.c
+  src/panfrost/compiler/midgard/midgard_nir_algebraic.py
+  src/panfrost/compiler/midgard/midgard_ops.c
+  src/panfrost/compiler/midgard/midgard_ops.h
+  src/panfrost/compiler/midgard/midgard_print.c
+  src/panfrost/compiler/midgard/midgard_print_constant.c
+  src/panfrost/compiler/midgard/midgard_schedule.c
+  src/panfrost/compiler/midgard/mir.c
+  src/panfrost/lib/pan_afbc.h
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_format.h
+  src/panfrost/lib/pan_image.h
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/lib/pan_texture.c
+  src/panfrost/lib/pan_texture.h
+
+Copyright (C) 2019-2020 Icecream95
+  src/panfrost/compiler/midgard/midgard_nir_lower_writeout.c
+
+Copyright (C) 2019-2021 Collabora, Ltd.
+  src/panfrost/compiler/bifrost/bi_helper_invocations.c
+  src/panfrost/lib/pan_blend.c
+  src/panfrost/lib/pan_blend.h
+  src/panfrost/lib/pan_clear.c
+
+Copyright (C) 2019-2022 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_shader.c
+  src/panfrost/lib/pan_layout.c
+
+Copyright (C) 2019-2022,2026 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_collect_varyings.c
+
+Copyright (C) 2019-2025 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_blend_cso.c
+  src/panfrost/lib/pan_mod.c
+
+Copyright (C) 2020 Collabora Ltd.
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+  src/gallium/drivers/panfrost/pan_cmdstream.h
+  src/gallium/drivers/panfrost/pan_helpers.c
+  src/gallium/drivers/panfrost/pan_jm.c
+  src/panfrost/compiler/bifrost/bi_debug.c
+  src/panfrost/compiler/bifrost/bi_lower_swizzle.c
+  src/panfrost/compiler/bifrost/bi_opt_constant_fold.c
+  src/panfrost/compiler/bifrost/bi_print_common.h
+  src/panfrost/compiler/bifrost/bifrost/ISA.xml
+  src/panfrost/compiler/bifrost/bifrost/bi_schedule.c
+  src/panfrost/compiler/bifrost/bifrost/bi_scoreboard.c
+  src/panfrost/compiler/bifrost/bir.c
+  src/panfrost/compiler/bifrost/compiler.h
+  src/panfrost/genxml/v10.xml
+  src/panfrost/genxml/v4.xml
+  src/panfrost/genxml/v5.xml
+  src/panfrost/genxml/v6.xml
+  src/panfrost/genxml/v7.xml
+  src/panfrost/genxml/v9.xml
+
+Copyright (C) 2020 Collabora, Ltd.
+  src/panfrost/compiler/bifrost/__pycache__/bifrost_isa.cpython-315.pyc
+  src/panfrost/compiler/bifrost/bi_builder.h.py
+  src/panfrost/compiler/bifrost/bi_layout.c
+  src/panfrost/compiler/bifrost/bi_liveness.c
+  src/panfrost/compiler/bifrost/bi_opcodes.c.py
+  src/panfrost/compiler/bifrost/bi_opcodes.h.py
+  src/panfrost/compiler/bifrost/bi_packer.c.py
+  src/panfrost/compiler/bifrost/bi_printer.c.py
+  src/panfrost/compiler/bifrost/bifrost/bi_pack.c
+  src/panfrost/compiler/bifrost/bifrost_isa.py
+  src/panfrost/compiler/bifrost/gen_disasm.py
+  src/panfrost/compiler/bifrost/test/test-pack-formats.cpp
+  src/panfrost/compiler/bifrost/valhall/test-assembly.py
+  src/panfrost/compiler/bifrost/valhall/valhall.py
+  src/panfrost/compiler/midgard/midgard_nir_lower_image_bitsize.c
+  src/panfrost/compiler/midgard/nir_fuse_io_16.c
+  src/panfrost/compiler/pan_nir_lower_framebuffer.c
+  src/panfrost/genxml/gen_pack.py
+
+Copyright (C) 2020,2025 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_ra.c
+
+Copyright (C) 2020,2026 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bifrost_compile.c
+  src/panfrost/compiler/bifrost/bifrost_nir.c
+
+Copyright (C) 2020-2021 Collabora
+  src/panfrost/compiler/bifrost/valhall/meson.build
+
+Copyright (C) 2020-2021 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_test.h
+
+Copyright (C) 2020-2021 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_fb_preload.c
+
+Copyright (C) 2020-2023 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
+
+Copyright (C) 2021 Alyssa Rosenzweig
+  src/panfrost/compiler/bifrost/bi_opt_mod_props.c
+
+Copyright (C) 2021 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bifrost_nir.h
+  src/panfrost/compiler/bifrost/valhall/ISA.xml
+  src/panfrost/compiler/bifrost/valhall/disassemble.h
+  src/panfrost/compiler/bifrost/valhall/va_compiler.h
+  src/panfrost/compiler/bifrost/valhall/va_lower_constants.c
+  src/panfrost/compiler/bifrost/valhall/va_lower_isel.c
+  src/panfrost/compiler/bifrost/valhall/va_lower_split_64bit.c
+  src/panfrost/compiler/bifrost/valhall/va_optimize.c
+  src/panfrost/compiler/bifrost/valhall/va_perf.c
+  src/panfrost/compiler/bifrost/valhall/va_validate.c
+  src/panfrost/compiler/bifrost/valhall/valhall.h
+  src/panfrost/genxml/common.xml
+
+Copyright (C) 2021 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_fb_preload.h
+  src/panfrost/compiler/bifrost/bi_lower_divergent_indirects.c
+  src/panfrost/compiler/bifrost/bi_opt_cse.c
+  src/panfrost/compiler/bifrost/bi_opt_dual_tex.c
+  src/panfrost/compiler/bifrost/bi_opt_mod_props.c
+  src/panfrost/compiler/bifrost/bi_opt_push_ubo.c
+  src/panfrost/compiler/bifrost/bi_validate.c
+  src/panfrost/compiler/bifrost/bifrost/bi_opt_message_preload.c
+  src/panfrost/compiler/bifrost/bifrost_nir_algebraic.py
+  src/panfrost/compiler/bifrost/cmdline.c
+  src/panfrost/compiler/bifrost/test/test-constant-fold.cpp
+  src/panfrost/compiler/bifrost/test/test-dual-texture.cpp
+  src/panfrost/compiler/bifrost/test/test-optimizer.cpp
+  src/panfrost/compiler/bifrost/test/test-packing.cpp
+  src/panfrost/compiler/bifrost/test/test-scheduler-predicates.cpp
+  src/panfrost/compiler/bifrost/valhall/asm.py
+  src/panfrost/compiler/bifrost/valhall/disasm.py
+  src/panfrost/compiler/bifrost/valhall/test/test-add-imm.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-disassembler.c
+  src/panfrost/compiler/bifrost/valhall/test/test-lower-constants.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-lower-isel.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-packing.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-validate-fau.cpp
+  src/panfrost/compiler/bifrost/valhall/va_pack.c
+  src/panfrost/compiler/bifrost/valhall/valhall.c.py
+  src/panfrost/compiler/bifrost/valhall/valhall_enums.h.py
+  src/panfrost/compiler/pan_nir_lower_helper_invocation.c
+  src/panfrost/compiler/pan_nir_lower_sample_position.c
+  src/panfrost/lib/pan_desc.c
+  src/panfrost/lib/pan_desc.h
+  src/panfrost/lib/pan_shader.h
+  src/panfrost/lib/tests/test-blend.c
+  src/panfrost/lib/tests/test-clear.c
+  src/panfrost/tools/panfrostdump.c
+
+Copyright (C) 2021 Icecream95
+  src/panfrost/compiler/bifrost/nodearray.h
+  src/panfrost/drm-shim/meson.build
+  src/panfrost/drm-shim/panfrost_noop.c
+
+Copyright (C) 2021-2026 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_opt_push_ubo.c
+
+Copyright (C) 2022 Alyssa Rosenzweig
+  src/panfrost/compiler/bifrost/bi_debug.c
+  src/panfrost/compiler/bifrost/bifrost_compile.c
+  src/panfrost/compiler/bifrost/bifrost_nir.c
+
+Copyright (C) 2022 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_pressure_schedule.c
+  src/panfrost/compiler/bifrost/valhall/va_insert_flow.c
+  src/panfrost/compiler/bifrost/valhall/va_mark_last.c
+  src/panfrost/compiler/bifrost/valhall/va_merge_flow.c
+  src/panfrost/genxml/cs_builder.h
+
+Copyright (C) 2022 Collabora, Ltd.
+  src/panfrost/compiler/bifrost/test/test-lower-swizzle.cpp
+  src/panfrost/compiler/bifrost/test/test-message-preload.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-insert-flow.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-mark-last.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-merge-flow.cpp
+  src/panfrost/lib/pan_earlyzs.c
+  src/panfrost/lib/pan_earlyzs.h
+  src/panfrost/lib/tests/test-earlyzs.cpp
+  src/panfrost/lib/tests/test-layout.cpp
+  src/panfrost/shared/test/test-tiling.cpp
+
+Copyright (C) 2022-2023 Collabora, Ltd.
+  src/panfrost/genxml/decode_csf.c
+
+Copyright (C) 2023 Amazon.com, Inc. or its affiliates
+  src/gallium/drivers/panfrost/pan_mod_conv_cso.c
+  src/gallium/drivers/panfrost/pan_mod_conv_cso.h
+  src/gallium/drivers/panfrost/pan_resource.c
+
+Copyright (C) 2023 Amazon.com, Inc. or its affiliates.
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+
+Copyright (C) 2023 Collabora Ltd.
+  src/gallium/drivers/panfrost/pan_csf.c
+  src/gallium/drivers/panfrost/pan_csf.h
+  src/gallium/drivers/panfrost/pan_jm.h
+
+Copyright (C) 2023 Collabora ltd.
+  include/drm-uapi/panthor_drm.h
+
+Copyright (C) 2023 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_nir_remove_fragcolor_stores.c
+  src/panfrost/lib/pan_afrc.h
+
+Copyright (C) 2024 Arm Ltd.
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_texture.c
+
+Copyright (C) 2024 Collabora Ltd.
+  src/panfrost/compiler/bifrost/IR_pseudo.xml
+
+Copyright (C) 2024 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_lower_image_ms.c
+  src/panfrost/compiler/pan_nir_lower_vertex_id.c
+  src/panfrost/drm-shim/panfrost_noop.c
+
+Copyright (C) 2025 Arm Ltd.
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+  src/gallium/drivers/panfrost/pan_shader.c
+  src/panfrost/compiler/bifrost/bi_debug.c
+  src/panfrost/compiler/bifrost/bifrost_compile.c
+  src/panfrost/compiler/bifrost/bifrost_nir.c
+  src/panfrost/compiler/bifrost/valhall/va_lower_constants.c
+  src/panfrost/compiler/bifrost/valhall/va_lower_split_64bit.c
+  src/panfrost/genxml/cs_builder.h
+  src/panfrost/genxml/test/cs_builder.cpp
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_texture.h
+  src/panfrost/vulkan/panvk_cmd_ts.h
+
+Copyright (C) 2025 Collabora Ltd.
+  src/panfrost/genxml/v12.xml
+  src/panfrost/genxml/v13.xml
+  src/panfrost/genxml/v14.xml
+
+Copyright (C) 2025 Collabora, Ltd.
+  src/panfrost/compiler/pan_compiler.c
+  src/panfrost/compiler/pan_compiler.h
+  src/panfrost/compiler/pan_nir.h
+  src/panfrost/compiler/pan_nir_lower_fs_inputs.c
+  src/panfrost/lib/pan_mod.h
+
+Copyright (C) 2025 Google LLC.
+  src/panfrost/compiler/bifrost/bi_iterator_schedule.c
+  src/panfrost/compiler/bifrost/bi_opt_control_flow.c
+
+Copyright (C) 2025-2026 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_lower_vs_outputs.c
+
+Copyright (C) 2026 Amazon.com, Inc. or its affiliates
+  src/gallium/drivers/panfrost/pan_blitter.h
+
+Copyright (C) 2026 Amazon.com, Inc. or its affiliates.
+  src/panfrost/compiler/pan_nir_fuse_io_cvt.c
+
+Copyright (C) 2026 Arm Ltd.
+  src/gallium/drivers/panfrost/pan_csf.c
+  src/panfrost/compiler/bifrost/bi_helper_invocations.c
+  src/panfrost/compiler/bifrost/bi_printer.c.py
+  src/panfrost/compiler/bifrost/valhall/ISA.xml
+  src/panfrost/compiler/bifrost/valhall/disasm.py
+  src/panfrost/compiler/bifrost/valhall/test/test-insert-flow.cpp
+  src/panfrost/compiler/bifrost/valhall/test/test-packing.cpp
+  src/panfrost/compiler/bifrost/valhall/va_gather_hsr_info.c
+  src/panfrost/compiler/bifrost/valhall/va_insert_flow.c
+  src/panfrost/compiler/kraid/isa-v15.xml
+  src/panfrost/compiler/kraid/isa-v9-v14.xml
+  src/panfrost/genxml/decode_csf.c
+  src/panfrost/genxml/v10.xml
+  src/panfrost/genxml/v12.xml
+  src/panfrost/genxml/v13.xml
+  src/panfrost/genxml/v14.xml
+  src/panfrost/genxml/v9.xml
+  src/panfrost/lib/pan_afbc.h
+  src/panfrost/lib/pan_afrc.h
+  src/panfrost/lib/pan_buffer.c
+  src/panfrost/lib/pan_buffer.h
+  src/panfrost/lib/pan_desc.c
+  src/panfrost/lib/pan_fb.c
+  src/panfrost/lib/pan_fb.h
+  src/panfrost/lib/pan_format.c
+  src/panfrost/model/pan_model.c
+  src/panfrost/model/pan_model.h
+
+Copyright (C) 2026 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_lower_mkvec_swz.c
+  src/panfrost/genxml/v11.xml
+
+Copyright (C) 2026 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_lower_fs_outputs.c
+  src/panfrost/compiler/pan_nir_lower_image.c
+  src/panfrost/compiler/pan_nir_lower_mem_to_global.c
+  src/panfrost/compiler/pan_nir_lower_tex.c
+  src/panfrost/compiler/pan_nir_lower_vs_inputs.c
+  src/panfrost/lib/pan_fb.c
+  src/panfrost/lib/pan_fb.h
+  src/panfrost/lib/pan_fb_nir.c
+
+Copyright (C) 2026 Google LLC
+  src/panfrost/lib/pan_format.c
+  src/panfrost/lib/pan_format.h
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/lib/pan_texture.c
+
+Copyright (C) 2026 NXP
+  src/gallium/drivers/panfrost/pan_blitter.c
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+  src/gallium/drivers/panfrost/pan_csf.c
+  src/panfrost/lib/pan_layout.c
+  src/panfrost/lib/pan_layout.h
+  src/panfrost/vulkan/panvk_image.c
+
+Copyright (c) 2011-2013 Luc Verhaegen <libv@skynet.be>
+  src/panfrost/shared/pan_tiling.c
+  src/panfrost/shared/pan_tiling.h
+
+Copyright (c) 2013 Connor Abbott (connor@abbott.cx)
+  src/panfrost/compiler/midgard/disassemble.c
+  src/panfrost/compiler/midgard/midgard.h
+
+Copyright (c) 2018 Alyssa Rosenzweig
+  src/panfrost/compiler/midgard/disassemble.c
+  src/panfrost/compiler/midgard/midgard.h
+  src/panfrost/shared/pan_tiling.c
+  src/panfrost/shared/pan_tiling.h
+
+Copyright (c) 2018 Vasily Khoruzhick <anarsoul@gmail.com>
+  src/panfrost/shared/pan_tiling.c
+  src/panfrost/shared/pan_tiling.h
+
+Copyright (c) 2018-2019 Alyssa Rosenzweig
+  src/panfrost/compiler/midgard/helpers.h
+  src/panfrost/compiler/midgard/midgard_ops.c
+  src/panfrost/compiler/midgard/midgard_ops.h
+
+Copyright (c) 2019 Alyssa Rosenzweig
+  src/panfrost/compiler/midgard/midgard_nir.h
+
+Copyright (c) 2019 Collabora, Ltd.
+  src/panfrost/shared/pan_tiling.c
+
+Copyright (c) 2019-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G31.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G51.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G52.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G71.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G72.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G76.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G77.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-G78.xml
+
+Copyright (c) 2019-2026 Arm Limited.
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-00-Constants.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-01a-GPUFrontEnd-Scheduling.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-01b-GPUFrontEnd-Workload.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-01c-GPUFrontEnd-Subsystem.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-02a-Memory-External.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-02b-Memory-L2Cache.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-02c-Memory-L1-to-L2.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-02d-Memory-MMU.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-03a-Tiler-Vertices.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-03b-Tiler-Primitives.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-03d-Tiler-Subsystem.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04a-ShaderCore-Frontend.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04b-ShaderCore-FrontendPrimitives.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04c-ShaderCore-FrontendRastAndZS.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04d-ShaderCore-Program.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04e-ShaderCore-Backpressure.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04f-ShaderCore-TextureUnit.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04h-ShaderCore-OtherUnits.xml
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-05-Content.xml
+
+Copyright (c) 2020 Collabora, Ltd.
+  src/panfrost/shared/pan_minmax_cache.c
+  src/panfrost/shared/pan_minmax_cache.h
+
+Copyright (c) 2020-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G710.xml
+
+Copyright (c) 2020-2026 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-T720.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-T760.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-T830.xml
+  src/panfrost/perf/database/hardwarelayout/Mali-T880.xml
+
+Copyright (c) 2021 Collabora, Ltd.
+  src/panfrost/perf/mali_gen_perf.py
+
+Copyright (c) 2021-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G715.xml
+
+Copyright (c) 2021-2026 Arm Limited.
+  src/panfrost/perf/database/counterinfo/Mali-CounterInfo-04g-ShaderCore-RayTracingUnit.xml
+
+Copyright (c) 2022 Amazon.com, Inc. or its affiliates.
+  src/gallium/drivers/panfrost/pan_disk_cache.c
+  src/gallium/drivers/panfrost/pan_fence.c
+  src/gallium/drivers/panfrost/pan_fence.h
+  src/gallium/drivers/panfrost/pan_shader.c
+  src/panfrost/compiler/pan_nir_collect_varyings.c
+
+Copyright (c) 2022-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G720.xml
+
+Copyright (c) 2023-2025 Arm Limited
+  src/panfrost/perf/mali_gen_perf.py
+
+Copyright (c) 2023-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G725.xml
+
+Copyright (c) 2024-2025 Arm Limited.
+  src/panfrost/perf/database/hardwarelayout/Mali-G1.xml
+
+Copyright (c) 2025 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_resize_varying_io.c
+
+Copyright (c) 2026 Arm Ltd.
+  src/panfrost/compiler/kraid/decode.rs
+  src/panfrost/compiler/kraid/proc/isa/decoder.rs
+  src/panfrost/compiler/kraid/tools/disassembler.rs
+  src/panfrost/perf/mali_gen_perf.py
+  src/panfrost/perf/mali_perf.h
+
+Copyright (c) 2026 Collabora Ltd.
+  src/panfrost/perf/mali_perf.h
+
+Copyright (c) 2026 Collabora, Ltd.
+  src/panfrost/compiler/pan_nir_xfb.c
+
+Copyright 2017 Intel Corporation
+  src/panfrost/clc/meson.build
+
+Copyright 2018-2019 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_device.h
+  src/gallium/drivers/panfrost/pan_fence.h
+  src/gallium/drivers/panfrost/pan_screen.h
+
+Copyright 2018-2019 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_device.h
+  src/gallium/drivers/panfrost/pan_fence.h
+  src/gallium/drivers/panfrost/pan_screen.h
+
+Copyright 2019 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_bo.c
+  src/panfrost/lib/pan_util.h
+
+Copyright 2020 Intel Corporation
+  src/panfrost/clc/pan_compile.c
+
+Copyright 2022 Alyssa Rosenzweig
+  src/panfrost/vulkan/panvk_vX_precomp_cache.c
+
+Copyright 2022 Amazon.com, Inc. or its affiliates.
+  src/panfrost/tools/panfrost_texfeatures.c
+
+Copyright 2022 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_ra_ssa.c
+  src/panfrost/compiler/bifrost/bi_repair_ssa.c
+
+Copyright 2022 Collabora, Ltd.
+  src/panfrost/tools/panfrost_texfeatures.c
+
+Copyright 2022,2025 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_spill_ssa.c
+
+Copyright 2023 Alyssa Rosenzweig
+  src/panfrost/clc/pan_compile.c
+  src/panfrost/compiler/bifrost/bi_repair_ssa.c
+
+Copyright 2023 Valve Corporation
+  src/panfrost/compiler/bifrost/bi_repair_ssa.c
+  src/panfrost/compiler/midgard/midgard_nir_type_csel.c
+  src/panfrost/compiler/midgard/midgard_opt_prop.c
+
+Copyright 2023-2024 Alyssa Rosenzweig
+  src/panfrost/compiler/bifrost/bi_ra_ssa.c
+  src/panfrost/compiler/bifrost/bi_spill_ssa.c
+
+Copyright 2023-2024 Valve Corporation
+  src/panfrost/compiler/bifrost/bi_ra_ssa.c
+  src/panfrost/compiler/bifrost/bi_spill_ssa.c
+
+Copyright 2024 Collabora
+  src/panfrost/clc/meson.build
+
+Copyright 2024 Collabora Ltd
+  src/panfrost/clc/pan_compile.c
+
+Copyright 2024 Collabora Ltd.
+  src/panfrost/genxml/gen_pack.py
+  src/panfrost/genxml/pan_pack_helpers.h
+  src/panfrost/libpan/indirect_dispatch.cl
+  src/panfrost/libpan/libpan.h
+  src/panfrost/libpan/libpan_dgc.h
+  src/panfrost/libpan/libpan_shaders.h
+  src/panfrost/libpan/query_pool.cl
+
+Copyright 2024 Google LLC
+  src/panfrost/vulkan/csf/panvk_vX_utrace.c
+  src/panfrost/vulkan/panvk_tracepoints.py
+  src/panfrost/vulkan/panvk_utrace.c
+  src/panfrost/vulkan/panvk_utrace.h
+  src/panfrost/vulkan/panvk_utrace_perfetto.cc
+  src/panfrost/vulkan/panvk_utrace_perfetto.h
+
+Copyright 2024 Valve Corporation
+  src/panfrost/compiler/bifrost/bi_reindex_ssa.c
+  src/panfrost/libpan/libpan_copy.cl
+
+Copyright 2025 Arm Ltd.
+  src/panfrost/compiler/bifrost/bi_lower_spill.c
+  src/panfrost/compiler/bifrost/bi_spill_ssa.c
+  src/panfrost/libpan/query_pool.cl
+  src/panfrost/vulkan/csf/panvk_instr.h
+  src/panfrost/vulkan/csf/panvk_vX_instr.c
+  src/panfrost/vulkan/csf/panvk_vX_utrace.c
+  src/panfrost/vulkan/panvk_utrace.c
+  src/panfrost/vulkan/panvk_utrace_perfetto.cc
+
+Copyright 2025 Collabora Limited
+  src/panfrost/lib/kmod/panfrost_kmod.h
+  src/panfrost/lib/kmod/virtio/panfrost_proto.h
+
+Copyright 2025 Collabora Ltd
+  src/panfrost/genxml/test/cs_builder.cpp
+
+Copyright 2025 Collabora Ltd.
+  src/panfrost/lib/tests/test-attribute.c
+  src/panfrost/libpan/draw_helper.cl
+  src/panfrost/libpan/draw_helper.h
+
+Copyright 2025 Google LLC
+  src/panfrost/vulkan/panvk_android.c
+  src/panfrost/vulkan/panvk_android.h
+
+Copyright 2026 Google LLC
+  src/panfrost/libpan/libpan_copy.cl
+  src/panfrost/libpan/libpan_copy.h
+  src/panfrost/vulkan/panvk_nir_lower_tile_image.c
+
+Copyright 2026 NXP
+  src/panfrost/vulkan/csf/panvk_vX_utrace.c
+  src/panfrost/vulkan/panvk_utrace.c
+  src/panfrost/vulkan/panvk_utrace.h
+
+Copyright © 2014 Broadcom
+  src/gallium/winsys/panfrost/drm/panfrost_drm_public.h
+  src/gallium/winsys/panfrost/drm/panfrost_drm_winsys.c
+
+Copyright © 2014 Intel Corporation
+  src/panfrost/compiler/bifrost/bi_dominance.c
+  src/panfrost/compiler/bifrost/bi_liveness.c
+
+Copyright © 2014-2017 Broadcom
+  src/gallium/drivers/panfrost/pan_context.c
+
+Copyright © 2015 Intel Corporation
+  src/gallium/drivers/panfrost/pan_device.h
+  src/panfrost/genxml/gen_macros.h
+  src/panfrost/vulkan/csf/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/panvk_cmd_pool.c
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_instance.c
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_vX_buffer_view.c
+  src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+  src/panfrost/vulkan/panvk_vX_device.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+  src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+  src/panfrost/vulkan/panvk_vX_nir_lower_input_attachment_loads.c
+  src/panfrost/vulkan/panvk_vX_physical_device.c
+  src/panfrost/vulkan/panvk_vX_shader.c
+  src/panfrost/vulkan/panvk_wsi.c
+
+Copyright © 2015 Red Hat
+  src/panfrost/compiler/bifrost/cmdline.c
+
+Copyright © 2016 Bas Nieuwenhuizen
+  src/panfrost/vulkan/csf/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/panvk_cmd_pool.c
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_instance.c
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_vX_buffer_view.c
+  src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+  src/panfrost/vulkan/panvk_vX_device.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+  src/panfrost/vulkan/panvk_vX_physical_device.c
+
+Copyright © 2016 Red Hat
+  src/panfrost/vulkan/panvk_wsi.c
+
+Copyright © 2016 Red Hat.
+  src/panfrost/vulkan/csf/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/panvk_cmd_pool.c
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_instance.c
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_vX_buffer_view.c
+  src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+  src/panfrost/vulkan/panvk_vX_device.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+  src/panfrost/vulkan/panvk_vX_physical_device.c
+
+Copyright © 2017 Broadcom
+  src/gallium/winsys/panfrost/drm/meson.build
+
+Copyright © 2017 Intel Corporation
+  src/gallium/drivers/panfrost/meson.build
+  src/gallium/drivers/panfrost/pan_cmdstream.c
+  src/gallium/drivers/panfrost/pan_cmdstream.h
+  src/gallium/drivers/panfrost/pan_jm.c
+  src/panfrost/vulkan/meson.build
+
+Copyright © 2017-2018 Alyssa Rosenzweig
+  src/panfrost/vulkan/panvk_mempool.h
+
+Copyright © 2018 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/meson.build
+  src/gallium/winsys/panfrost/drm/panfrost_drm_public.h
+  src/gallium/winsys/panfrost/drm/panfrost_drm_winsys.c
+  src/panfrost/vulkan/panvk_mempool.c
+
+Copyright © 2018 Intel Corporation
+  src/gallium/drivers/panfrost/pan_disk_cache.c
+  src/panfrost/compiler/pan_nir_lower_bool_to_bitsize.c
+  src/panfrost/compiler/pan_nir_lower_divergent_scratch.c
+
+Copyright © 2018 Rob Clark
+  src/panfrost/compiler/bifrost/meson.build
+  src/panfrost/compiler/midgard/meson.build
+  src/panfrost/genxml/meson.build
+  src/panfrost/lib/meson.build
+  src/panfrost/meson.build
+  src/panfrost/model/meson.build
+  src/panfrost/shared/meson.build
+
+Copyright © 2019 Collabora
+  src/panfrost/compiler/bifrost/meson.build
+  src/panfrost/compiler/midgard/meson.build
+  src/panfrost/genxml/meson.build
+  src/panfrost/lib/meson.build
+  src/panfrost/meson.build
+  src/panfrost/model/meson.build
+  src/panfrost/shared/meson.build
+
+Copyright © 2019 Google LLC
+  src/panfrost/vulkan/panvk_vX_nir_lower_input_attachment_loads.c
+
+Copyright © 2019-2021 Collabora, Ltd.
+  src/panfrost/ds/pan_pps_driver.cpp
+
+Copyright © 2019-2026 Google LLC
+  src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+  src/panfrost/vulkan/panvk_vX_shader.c
+
+Copyright © 2020 Collabora, Ltd.
+  src/panfrost/ds/meson.build
+
+Copyright © 2020-2021 Collabora, Ltd.
+  src/panfrost/ds/pan_pps_driver.h
+
+Copyright © 2021 Collabora
+  src/panfrost/tools/meson.build
+
+Copyright © 2021 Collabora Ltd.
+  src/panfrost/vulkan/csf/panvk_queue.h
+  src/panfrost/vulkan/csf/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+  src/panfrost/vulkan/jm/panvk_event.h
+  src/panfrost/vulkan/jm/panvk_queue.h
+  src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/jm/panvk_vX_event.c
+  src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/meson.build
+  src/panfrost/vulkan/panvk_buffer.c
+  src/panfrost/vulkan/panvk_buffer.h
+  src/panfrost/vulkan/panvk_buffer_view.h
+  src/panfrost/vulkan/panvk_cmd_frame_shaders.h
+  src/panfrost/vulkan/panvk_cmd_meta.h
+  src/panfrost/vulkan/panvk_cmd_pool.c
+  src/panfrost/vulkan/panvk_cmd_pool.h
+  src/panfrost/vulkan/panvk_device.h
+  src/panfrost/vulkan/panvk_device_memory.c
+  src/panfrost/vulkan/panvk_device_memory.h
+  src/panfrost/vulkan/panvk_drirc_gen.py
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_image.h
+  src/panfrost/vulkan/panvk_image_view.h
+  src/panfrost/vulkan/panvk_instance.c
+  src/panfrost/vulkan/panvk_instance.h
+  src/panfrost/vulkan/panvk_macros.h
+  src/panfrost/vulkan/panvk_meta.h
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_physical_device.h
+  src/panfrost/vulkan/panvk_priv_bo.c
+  src/panfrost/vulkan/panvk_priv_bo.h
+  src/panfrost/vulkan/panvk_sampler.h
+  src/panfrost/vulkan/panvk_shader.h
+  src/panfrost/vulkan/panvk_vX_buffer_view.c
+  src/panfrost/vulkan/panvk_vX_cmd_frame_shaders.c
+  src/panfrost/vulkan/panvk_vX_cmd_meta.c
+  src/panfrost/vulkan/panvk_vX_device.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+  src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+  src/panfrost/vulkan/panvk_vX_nir_lower_input_attachment_loads.c
+  src/panfrost/vulkan/panvk_vX_physical_device.c
+  src/panfrost/vulkan/panvk_vX_sampler.c
+  src/panfrost/vulkan/panvk_vX_shader.c
+  src/panfrost/vulkan/panvk_wsi.c
+  src/panfrost/vulkan/panvk_wsi.h
+
+Copyright © 2021 Collabora, Ltd.
+  src/panfrost/ds/pan_pps_dev.cpp
+  src/panfrost/ds/pan_pps_perf.cpp
+  src/panfrost/ds/pan_pps_perf.h
+  src/panfrost/perf/meson.build
+  src/panfrost/perf/pan_perf.c
+  src/panfrost/perf/pan_perf.h
+  src/panfrost/perf/quick.c
+
+Copyright © 2022-2026 Collabora, Ltd.
+  src/panfrost/compiler/kraid/liveness.rs
+
+Copyright © 2023 Bas Nieuwenhuizen
+  src/panfrost/vulkan/panvk_nir_lower_cooperative_matrix.c
+
+Copyright © 2023 Collabora
+  src/panfrost/lib/kmod/meson.build
+
+Copyright © 2023 Collabora, Ltd.
+  src/panfrost/compiler/kraid/repair_ssa.rs
+  src/panfrost/compiler/pan_nir_lower_divergent_scratch.c
+  src/panfrost/lib/kmod/pan_kmod.c
+  src/panfrost/lib/kmod/pan_kmod.h
+  src/panfrost/lib/kmod/pan_kmod_backend.h
+  src/panfrost/lib/kmod/panfrost_kmod.c
+  src/panfrost/lib/kmod/panthor_kmod.c
+  src/panfrost/lib/kmod/panthor_kmod.h
+
+Copyright © 2023-2025 Amazon.com, Inc. or its affiliates.
+  src/panfrost/lib/pan_afbc.c
+
+Copyright © 2024 Arm Ltd.
+  src/panfrost/vulkan/csf/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/csf/panvk_vX_exception_handler.c
+  src/panfrost/vulkan/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/panvk_vX_device.c
+
+Copyright © 2024 Collabora
+  src/panfrost/libpan/meson.build
+
+Copyright © 2024 Collabora Ltd.
+  src/gallium/drivers/panfrost/pan_nir_lower_res_indices.c
+  src/panfrost/compiler/pan_nir_lower_noperspective.c
+  src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+  src/panfrost/vulkan/csf/panvk_cmd_buffer.h
+  src/panfrost/vulkan/csf/panvk_event.h
+  src/panfrost/vulkan/csf/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_precomp.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_query.c
+  src/panfrost/vulkan/csf/panvk_vX_event.c
+  src/panfrost/vulkan/csf/panvk_vX_exception_handler.c
+  src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_precomp.c
+  src/panfrost/vulkan/panvk_async_bind.c
+  src/panfrost/vulkan/panvk_bind_queue.c
+  src/panfrost/vulkan/panvk_blend.h
+  src/panfrost/vulkan/panvk_cmd_alloc.h
+  src/panfrost/vulkan/panvk_cmd_desc_state.h
+  src/panfrost/vulkan/panvk_cmd_dispatch.h
+  src/panfrost/vulkan/panvk_cmd_draw.h
+  src/panfrost/vulkan/panvk_cmd_precomp.h
+  src/panfrost/vulkan/panvk_cmd_push_constant.h
+  src/panfrost/vulkan/panvk_cmd_query.h
+  src/panfrost/vulkan/panvk_descriptor_set.h
+  src/panfrost/vulkan/panvk_descriptor_set_layout.h
+  src/panfrost/vulkan/panvk_precomp_cache.h
+  src/panfrost/vulkan/panvk_query_pool.h
+  src/panfrost/vulkan/panvk_vX_blend.c
+  src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+  src/panfrost/vulkan/panvk_vX_cmd_dispatch.c
+  src/panfrost/vulkan/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
+  src/panfrost/vulkan/panvk_vX_precomp_cache.c
+  src/panfrost/vulkan/panvk_vX_query_pool.c
+
+Copyright © 2024 Collabora Ltd. and Red Hat Inc.
+  src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+
+Copyright © 2024 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_precomp.c
+  src/gallium/drivers/panfrost/pan_precomp.h
+  src/panfrost/vulkan/panvk_nir_lower_cooperative_matrix.c
+
+Copyright © 2024,2026 Collabora Ltd.
+  src/panfrost/compiler/pan_nir_lower_var_special.c
+
+Copyright © 2025 Arm Ltd.
+  src/panfrost/model/meson.build
+  src/panfrost/vulkan/csf/panvk_cmd_buffer.h
+  src/panfrost/vulkan/csf/panvk_vX_cmd_query.c
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_vX_cmd_meta.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+  src/panfrost/vulkan/panvk_vX_query_pool.c
+  src/panfrost/vulkan/panvk_vX_shader.c
+  src/panfrost/vulkan/panvk_wsi.c
+
+Copyright © 2025 Collabora
+  src/panfrost/compiler/bifrost/test/meson.build
+  src/panfrost/compiler/bifrost/valhall/test/meson.build
+
+Copyright © 2025 Collabora Ltd.
+  src/panfrost/compiler/bifrost/bi_swizzles.c.py
+  src/panfrost/compiler/bifrost/bi_swizzles.h
+  src/panfrost/vulkan/panvk_host_copy.c
+
+Copyright © 2025 Collabora, Ltd.
+  src/panfrost/compiler/meson.build
+
+Copyright © 2025 Red Hat Inc.
+  src/panfrost/vulkan/panvk_nir.h
+
+Copyright © 2026 Amazon.com, Inc. or its affiliates.
+  src/panfrost/lib/pan_trace.c
+  src/panfrost/lib/pan_trace.h
+
+Copyright © 2026 Arm Ltd.
+  src/panfrost/compiler/kraid/ir.rs
+  src/panfrost/compiler/kraid/isa.rs
+  src/panfrost/compiler/kraid/meson.build
+  src/panfrost/compiler/kraid/message_slots.rs
+  src/panfrost/compiler/kraid/opt_flow.rs
+  src/panfrost/compiler/kraid/opt_normalize_consts.rs
+  src/panfrost/compiler/kraid/opt_promote_consts.rs
+  src/panfrost/compiler/kraid/proc/isa/instr.rs
+  src/panfrost/compiler/kraid/small_constants.rs
+  src/panfrost/compiler/pan_nir_lower_divergent_scratch.c
+  src/panfrost/lib/kmod/pan_kmod.h
+  src/panfrost/perf/pan_perf.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_buffer.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_event.c
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_physical_device.h
+
+Copyright © 2026 Arm, Ltd.
+  src/panfrost/ds/pan_pps_perf.cpp
+
+Copyright © 2026 Collabora Ltd.
+  src/gallium/drivers/panfrost/pan_nir_lower_pls.c
+
+Copyright © 2026 Collabora, Ltd.
+  src/panfrost/compiler/kraid/bindings.h
+  src/panfrost/compiler/kraid/builder.rs
+  src/panfrost/compiler/kraid/compile.rs
+  src/panfrost/compiler/kraid/data_type.rs
+  src/panfrost/compiler/kraid/dst_mod_prop.rs
+  src/panfrost/compiler/kraid/encode_v9.rs
+  src/panfrost/compiler/kraid/flow.rs
+  src/panfrost/compiler/kraid/foldable.rs
+  src/panfrost/compiler/kraid/hw_runner/device.rs
+  src/panfrost/compiler/kraid/hw_runner/hw_runner.c
+  src/panfrost/compiler/kraid/hw_runner/hw_runner.h
+  src/panfrost/compiler/kraid/hw_runner/hw_runner_bindings.h
+  src/panfrost/compiler/kraid/hw_runner/hw_runner_vX.c
+  src/panfrost/compiler/kraid/hw_runner/lib.rs
+  src/panfrost/compiler/kraid/hw_runner/meson.build
+  src/panfrost/compiler/kraid/ir.rs
+  src/panfrost/compiler/kraid/isa.rs
+  src/panfrost/compiler/kraid/jump_thread.rs
+  src/panfrost/compiler/kraid/kraid.h
+  src/panfrost/compiler/kraid/legalize.rs
+  src/panfrost/compiler/kraid/legalize_src_swizzles.rs
+  src/panfrost/compiler/kraid/lib.rs
+  src/panfrost/compiler/kraid/lower_blend_call.rs
+  src/panfrost/compiler/kraid/lower_copy.rs
+  src/panfrost/compiler/kraid/lower_mkvec_swz.rs
+  src/panfrost/compiler/kraid/meson.build
+  src/panfrost/compiler/kraid/message_slots.rs
+  src/panfrost/compiler/kraid/model.rs
+  src/panfrost/compiler/kraid/nir.rs
+  src/panfrost/compiler/kraid/ops.rs
+  src/panfrost/compiler/kraid/opt_copy_prop.rs
+  src/panfrost/compiler/kraid/opt_dce.rs
+  src/panfrost/compiler/kraid/opt_exec_units.rs
+  src/panfrost/compiler/kraid/opt_flow.rs
+  src/panfrost/compiler/kraid/opt_var.rs
+  src/panfrost/compiler/kraid/parallel_copy.rs
+  src/panfrost/compiler/kraid/phi.rs
+  src/panfrost/compiler/kraid/proc/data_type.rs
+  src/panfrost/compiler/kraid/proc/ir.rs
+  src/panfrost/compiler/kraid/proc/isa/encoder.rs
+  src/panfrost/compiler/kraid/proc/isa/enums.rs
+  src/panfrost/compiler/kraid/proc/isa/expr.rs
+  src/panfrost/compiler/kraid/proc/isa/instr.rs
+  src/panfrost/compiler/kraid/proc/isa/mod.rs
+  src/panfrost/compiler/kraid/proc/isa/xml.rs
+  src/panfrost/compiler/kraid/proc/lib.rs
+  src/panfrost/compiler/kraid/proc/macros.rs
+  src/panfrost/compiler/kraid/proc/swizzle.rs
+  src/panfrost/compiler/kraid/ra.rs
+  src/panfrost/compiler/kraid/reconvergence.rs
+  src/panfrost/compiler/kraid/remat_constants.rs
+  src/panfrost/compiler/kraid/required_waits.rs
+  src/panfrost/compiler/kraid/schedule.rs
+  src/panfrost/compiler/kraid/small_constants.rs
+  src/panfrost/compiler/kraid/spill.rs
+  src/panfrost/compiler/kraid/ssa_value.rs
+  src/panfrost/compiler/kraid/stats.rs
+  src/panfrost/compiler/kraid/swizzle.rs
+  src/panfrost/compiler/kraid/tools/isa-gen.rs
+  src/panfrost/compiler/kraid/validate.rs
+  src/panfrost/compiler/kraid/widen_alu_ops.rs
+
+Copyright © 2026 Google LLC
+  src/panfrost/vulkan/panvk_image.c
+  src/panfrost/vulkan/panvk_image.h
+  src/panfrost/vulkan/panvk_physical_device.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set.c
+  src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
+  src/panfrost/vulkan/panvk_vX_image_view.c
+
+Copyright © 2026 Google LLC.
+  src/panfrost/vulkan/panvk_nir.h
+  src/panfrost/vulkan/panvk_nir_lower_cooperative_matrix.c
+
+Copyright © 2026 Igalia S.L.
+  src/gallium/drivers/panfrost/panfrost_perfetto.cc
+  src/gallium/drivers/panfrost/panfrost_perfetto.h
+  src/gallium/drivers/panfrost/panfrost_tracepoints.py
+  src/panfrost/compiler/pan_nir_lower_image_64bit.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_cond_render.c
+
+Copyright © 2026 NXP
+  src/panfrost/lib/kmod/panthor_kmod.c
+  src/panfrost/lib/pan_trace.c
+  src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+  src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+  src/panfrost/vulkan/panvk_async_bind.c
+  src/panfrost/vulkan/panvk_bind_queue.c
+  src/panfrost/vulkan/panvk_instance.c
+
+Copyright ©2021 Collabora Ltd.
+  src/panfrost/genxml/gen_macros.h
+
+© Copyright 2017-2018 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_mempool.h
+  src/panfrost/lib/pan_pool.h
+
+© Copyright 2018 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_context.c
+  src/gallium/drivers/panfrost/pan_context.h
+  src/gallium/drivers/panfrost/pan_mempool.c
+
+© Copyright 2018-2019 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_resource.h
+
+© Copyright 2019 Alyssa Rosenzweig
+  src/gallium/drivers/panfrost/pan_bo.h
+
+© Copyright 2019 Collabora, Ltd.
+  src/gallium/drivers/panfrost/pan_bo.h
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

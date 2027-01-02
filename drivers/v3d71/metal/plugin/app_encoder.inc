@@ -63,10 +63,10 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
         if (rv_buf_gpu(t->_parentBuf, &bh, &bva)) rv_mirror_note(mir, t->_parentBuf);
         mt->handle = bh;
         mt->va = bva;
-        mt->offset = (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
+        mt->offset = rv_heap_base(t->_parentBuf) + (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
     } else {
         (void)malum_tex_ensure_gpu_va(t); /* IOSurface: imported into the GPU address space */
-        mt->handle = t->_boHandle;
+        mt->handle = rv_tex_handle(t);
         mt->va = t->_gpuVa;
         if (t->_iosurface && IOSurfaceGetBaseAddress(t->_iosurface))
             mt->offset =
@@ -74,7 +74,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
         else
             mt->offset = (uint32_t)t->_rvViewBaseOff;
     }
-    if (!mt->va) mt->handle = 0;
+    if (!MALUM_GPU_BINDS_BY_HANDLE && !mt->va) mt->handle = 0;
     mt->width = (uint32_t)t->_width;
     mt->height = (uint32_t)t->_height;
     mt->pitch = (uint32_t)t->_pitch;
@@ -751,7 +751,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     mb->owned_bo = rv_owned_buffer(b);
     mb->alias = b->_iosurface ? IOSurfaceGetID(b->_iosurface) : 0;
     mb->va = bva;
-    mb->offset = (uint32_t)off;
+    mb->offset = rv_bind_offset(b, off);
     mb->size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
 }
 /* attributeStride: of a binding; MTLAttributeStrideStatic (RV_NSU_MAX) is none: 0, as the
@@ -769,7 +769,7 @@ static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) 
     if (!mb->handle) return;
     /* from the buffer, not from the last offset: that may have been past the end */
     const MalumV3DBuffer *b = _bufObj[s ? 1 : 0][idx];
-    mb->offset = (uint32_t)off;
+    mb->offset = rv_bind_offset(b, off);
     mb->size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
 }
 - (void)rvSetBytes:(const void *)bytes length:(NSUInteger)len index:(NSUInteger)idx stage:(int)s {
@@ -1082,14 +1082,14 @@ static void rv_app_note_draw(MalumV3DAppRenderEncoder *e, const struct mfrp_draw
         const struct mfrp_stage_bindings *sb = s ? &e->_st.fs : &e->_st.vs;
         for (unsigned i = 0; i < MFCS_MAX_BUFFERS; ++i) {
             MalumV3DBuffer *b = e->_bufObj[s][i];
-            if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa) || !sb->buffers[i].handle) continue;
+            if (!b || !b->_mirHandle || rv_buffer_bound(b) || !sb->buffers[i].handle) continue;
             NSUInteger k = 0;
             while (k < n && bufs[k] != b)
                 ++k;
             if (k == n) bufs[n++] = b;
         }
     }
-    if (ib && ib->_mirHandle && !(ib->_boHandle && ib->_gpuVa)) {
+    if (ib && ib->_mirHandle && !rv_buffer_bound(ib)) {
         NSUInteger k = 0;
         while (k < n && bufs[k] != ib)
             ++k;
@@ -1111,8 +1111,8 @@ static void rv_app_draw_config(MalumV3DAppRenderEncoder *e) {
     MalumV3DBuffer *b = e->_bufObj[1][slot];
     if (mb->bytes && mb->bytes_len >= size)
         e->_st.config = mb->bytes;
-    else if (b && b->_contents && (uint64_t)mb->offset + size <= b->_length)
-        e->_st.config = (const uint8_t *)b->_contents + mb->offset;
+    else if (b && b->_contents && (uint64_t)mb->offset - rv_heap_base(b) + size <= b->_length)
+        e->_st.config = (const uint8_t *)b->_contents + (mb->offset - rv_heap_base(b));
     if (e->_st.config) e->_st.config_size = size;
     static int used, missing;
     if (e->_st.config && !__atomic_exchange_n(&used, 1, __ATOMIC_RELAXED))
@@ -1137,10 +1137,10 @@ struct rv_indirect_texture {
 - (BOOL)rvIndirectEntry:(unsigned)ident ofBuffer:(unsigned)buffer stage:(unsigned)s value:(uint64_t *)value {
     const struct mfcs_buffer *ab = &rv_stage(self, (int)s)->buffers[buffer];
     MalumV3DBuffer *abo = _bufObj[s][buffer];
-    const uint8_t *field = abo ? malum_argument_slot(abo->_contents, abo->_length, ab->offset, ident)
-                           : ab->bytes
-                               ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
-                               : NULL;
+    const uint8_t *field =
+        abo         ? malum_argument_slot(abo->_contents, abo->_length, ab->offset - rv_heap_base(abo), ident)
+        : ab->bytes ? malum_argument_slot((void *)(uintptr_t)ab->bytes, ab->bytes_len, 0, ident)
+                    : NULL;
     if (field) memcpy(value, field, sizeof(*value));
     return field != NULL;
 }
@@ -1190,7 +1190,7 @@ struct rv_indirect_texture {
             MalumV3DBuffer *to = nil;
             for (NSUInteger k = _nkeep; value && k && !to; --k) {
                 MalumV3DBuffer *b = malum_is_cls(_keep[k - 1], "MalumV3DBuffer") ? _keep[k - 1] : nil;
-                const uint64_t base = b ? [b gpuAddress] : 0;
+                const uint64_t base = b ? RV_ARGUMENT_BASE(b) : 0;
                 if (b && value >= base && value - base < b->_length) to = b;
             }
             if (value && !to) {
@@ -1201,7 +1201,7 @@ struct rv_indirect_texture {
             }
             struct mfcs_buffer *mb = &rv_stage(self, (int)s)->buffers[slot];
             was[n++] = (struct rv_indirect){*mb, _bufObj[s][slot], (uint8_t)s, (uint8_t)slot};
-            [self rvSetBuffer:to offset:to ? value - [to gpuAddress] : 0 index:slot stage:(int)s];
+            [self rvSetBuffer:to offset:to ? value - RV_ARGUMENT_BASE(to) : 0 index:slot stage:(int)s];
             if (_failed) return n;
         }
     }
@@ -1310,9 +1310,10 @@ struct rv_indirect_texture {
             ibuf = b;
         }
         dr.index.handle = bh;
+        if (MALUM_GPU_BINDS_BY_HANDLE && b->_iosurface) dr.index.alias = IOSurfaceGetID(b->_iosurface);
         dr.index.owned_bo = rv_owned_buffer(b);
         dr.index.va = bva;
-        dr.index.offset = (uint32_t)ibo;
+        dr.index.offset = rv_bind_offset(b, ibo);
         dr.index.size = ibo < b->_length ? (uint32_t)(b->_length - ibo) : 0;
     }
     [self rvDraw:&dr index:ibuf];

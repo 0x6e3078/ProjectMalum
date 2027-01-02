@@ -5,6 +5,7 @@
 
 #include "malum_drm_chain.h"
 #include "malum_drm_internal.h"
+#include "../mali_scanout_internal.h"
 
 /* The kernel takes one call at a time per connection. The others wait here already, in turn. Streams don't take part:
  * they run beside the other calls, so that a thread can allocate while the GPU works. */
@@ -62,6 +63,14 @@ kern_return_t malum_drm_call_struct(io_connect_t conn, uint32_t selector, const 
     return kr;
 }
 
+// A group's worker stores this before its job's fence completes. Only the replay thread submits between the
+// queue drain and scanout finish, and it reads this after that fence. The kernel shows nothing for any other number.
+static _Atomic uint64_t stream_sequence;
+
+uint64_t malum_drm_stream_sequence(void) {
+    return atomic_load(&stream_sequence);
+}
+
 /* Whether the kernel ran it. Returns when the GPU is done with it. */
 static bool run_stream(struct malum_drm_stream stream, uint32_t latest_flush, bool *timed_out) {
     const MalumMaliStreamSubmit req = {
@@ -74,6 +83,7 @@ static bool run_stream(struct malum_drm_stream stream, uint32_t latest_flush, bo
     uint32_t count = 2u;
     const kern_return_t kr = IOConnectCallMethod(g_malum_drm_conn, MALUM_MALI_SUBMIT_STREAM, NULL, 0, &req,
                                                  sizeof(req), out, &count, NULL, NULL);
+    atomic_store(&stream_sequence, kr == KERN_SUCCESS && count == 2 ? out[0] : 0);
     if (kr != KERN_SUCCESS)
         fprintf(stderr, "malum_drm_mali: stream submit failed (kr=0x%x va=0x%llx sz=%u)\n", (unsigned)kr,
                 (unsigned long long)stream.va, stream.size);

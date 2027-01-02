@@ -179,7 +179,7 @@ static int rv_ws_gpu_report(char *buf, size_t cap, double seconds, uint64_t fram
     static int looked;
     if (!looked) {
         looked = 1;
-        void *m = IOServiceMatching("MalumV3DAccelerator");
+        void *m = IOServiceMatching(MALUM_GPU_SERVICE_NAME);
         if (m) svc = IOServiceGetMatchingService(0u, m);
     }
     if (!svc || seconds <= 0 || !frames) return 0;

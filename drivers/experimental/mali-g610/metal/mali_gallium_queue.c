@@ -6,6 +6,7 @@
  * memory itself, to copy a texture the GPU can't use in place, and to clean its cache over a GPU write.
  */
 #include "mali_gallium_queue.h"
+#include "mali_scanout_internal.h"
 
 #include <errno.h>
 #include <pthread/qos.h>
@@ -567,6 +568,10 @@ void mfrp_desktop_barrier(void) {
     if (mali_gpu_child()) return;
     mali_batch_drain();
     mali_gpu_access(0, 0, 0, UINT64_MAX, true, MALI_ACCESS_BYTES);
+    mali_queue_wait_submitted();
+}
+
+void mali_queue_wait_submitted(void) {
     if (idle()) return;
     pthread_mutex_lock(&g_q.lock);
     wait_seq_locked(g_q.last_seq);

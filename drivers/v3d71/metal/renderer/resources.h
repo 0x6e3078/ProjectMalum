@@ -1,7 +1,7 @@
 #pragma once
 #include "context.h"
 #include "programs.h"
-#include "../v3d/iokit_bo.h"
+#include "v3d/iokit_bo.h"
 
 static inline bool malum_buffer(mach_port_t connection, unsigned method, uint64_t value,
                                 MalumGpuBuffer *buffer) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "resources.h"
+#include "v3d/gpu_caps.h"
 #include "packets.h"
 
 #include "../v3d/grid.h"
@@ -184,7 +185,7 @@ static inline MalumClBatch malum_batch(MalumRenderer *ctx) {
 }
 
 static inline int malum_end_pass(MalumRenderer *ctx, uint64_t *duration) {
-    if (!ctx || !ctx->pass.active) return 0;
+    if (!MALUM_GPU_HAS_V3D_RENDERER || !ctx || !ctx->pass.active) return 0;
     ctx->pass.active = 0;
     const MalumClBatch batch = malum_batch(ctx);
     uint64_t elapsed = 0;

@@ -1,5 +1,7 @@
 /* MTLCommandBuffer: ordering, presentation, commit.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+#include "v3d/scanout.h"
+
 @interface MalumV3DCommandBuffer (MalumDefer)
 - (void)rvFinishDeferred;
 @end
@@ -317,8 +319,8 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                                 ((uint32_t)(clamp01((float)cc.blue)  * 255.0f));
                 NSUInteger bpp = malum_bpp(tex->_pixelFormat);
                 /* Client 3D Metal apps (MALUM_METAL_APP): open a real batched Hardware V3D 7.1.7 3D pass! */
-                if (!gIsWindowServer && getenv("MALUM_METAL_APP") && gDev.hwCtx.initialized && bpp == 4 &&
-                    (tex->_pitch & 3u) == 0) {
+                if (MALUM_GPU_HAS_V3D_RENDERER && !gIsWindowServer && getenv("MALUM_METAL_APP") &&
+                    gDev.hwCtx.initialized && bpp == 4 && (tex->_pitch & 3u) == 0) {
                     uint32_t dstVa = malum_tex_ensure_gpu_va(tex);
                     const MalumRenderTarget target = {
                         .address = dstVa,
@@ -338,7 +340,7 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                 if (gIsWindowServer && !rv_off_word("targets"))
                     e->_planes = rv_ws_more_targets(e, atts) || pf == 20u || pf == 30u || pf == 60u;
                 if (!MALUM_GPU_HAS_COMPOSITOR && gIsWindowServer && !e->_targets &&
-                    (loadAct == 2 || loadAct == 0) && malum_tex_ensure_gpu_va(tex) && tex->_boHandle) {
+                    (loadAct == 2 || loadAct == 0) && rv_tex_ensure_bo(tex) && tex->_boHandle) {
                     e->_targets = 1;
                     e->_loads[0] = (uint8_t)loadAct;
                     e->_clears[0][0] = cc.red;
@@ -1343,13 +1345,13 @@ static int malum_present_timing_fd(void) {
         (void)malum_tex_ensure_gpu_va(_presentTex);
         if (_presentTex->_boHandle) malum_bo_sync(gDev.conn, _presentTex->_boHandle);
     }
-    if (gDev.isWindowServer && !gDev.displayDirectedSwaps)
+    if (malum_scanout_mapped() && gDev.isWindowServer && !gDev.displayDirectedSwaps)
         malum_fb_follow(_presentTex && (_presentTex->_width != gDisplay.mode.width ||
                                         _presentTex->_height != gDisplay.mode.height));
     // With two outputs, IOMobileFramebuffer SwapSubmit carries the
     // authoritative IOSurface and display ID and performs the hardware flip.
-    BOOL doPresent = (!gDev.displayDirectedSwaps && gDisplay.cpu[0] && _presentTex &&
-                      _presentTex->_contents && _presentTex->_width && _presentTex->_height);
+    BOOL doPresent = (malum_scanout_mapped() && !gDev.displayDirectedSwaps && gDisplay.cpu[0] &&
+                      _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height);
     if (doPresent) {
         static uint64_t gLastHighRankTick = 0;
         static NSUInteger gPendR1W = 0, gPendR1H = 0;
@@ -1452,6 +1454,8 @@ static int malum_present_timing_fd(void) {
     if (!overlapJob) {
         if (MALUM_GPU_HAS_COMPOSITOR) mfws_flush();
         if (folded) rv_render_barrier(self);
+        if (!malum_scanout_mapped() && gIsWindowServer && _presentTex)
+            malum_scanout_publish(gDev.conn, _presentTex, _rvErr[0] != 0);
     }
     if (gDev.displayDirectedSwaps) {
         /* The IOMFB route bypasses doPresent. Count one CA framebuffer

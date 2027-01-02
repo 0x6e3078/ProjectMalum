@@ -188,7 +188,7 @@ static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, int plane, NSUInteger leve
         return [t->_parentBuf retain];
     }
     (void)malum_tex_ensure_gpu_va(t); /* IOSurface: imported into the GPU address space */
-    if (t->_boHandle && t->_gpuVa) {
+    if (rv_tex_handle(t) && (MALUM_GPU_BINDS_BY_HANDLE || t->_gpuVa)) {
         NSUInteger base = t->_rvViewBaseOff; /* t->_contents in the BO */
         if (t->_iosurface && IOSurfaceGetBaseAddress(t->_iosurface))
             base = (NSUInteger)((uint8_t *)t->_contents - (uint8_t *)IOSurfaceGetBaseAddress(t->_iosurface));
@@ -198,6 +198,7 @@ static MalumV3DBuffer *rv_tex_mem(MalumV3DTexture *t, int plane, NSUInteger leve
                                                              deallocator:nil];
         b->_boHandle = t->_boHandle; /* not owned: _isNoCopy, no _conn */
         b->_gpuVa = t->_gpuVa;
+        if (MALUM_GPU_BINDS_BY_HANDLE) b->_iosurface = t->_iosurface; // Borrow the alias with the handle.
         *off = base + at;
         return b;
     }

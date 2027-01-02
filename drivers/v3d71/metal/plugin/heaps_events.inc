@@ -54,6 +54,7 @@ static BOOL rv_heap_gap(MalumV3DHeap *h, NSUInteger len, NSUInteger align, NSUIn
     return found;
 }
 static id rv_heap_buffer(MalumV3DHeap *h, NSUInteger length, BOOL placed, NSUInteger off) {
+    if (MALUM_GPU_BUFFER_LIMIT && length > MALUM_GPU_BUFFER_LIMIT) return nil;
     const NSUInteger len = ((length ? length : 4) + RV_HEAP_ALIGN - 1) & ~(NSUInteger)(RV_HEAP_ALIGN - 1);
     MalumV3DBuffer *b = nil;
     rv_heap_lock(&h->_lock);
@@ -87,7 +88,7 @@ static id rv_heap_buffer(MalumV3DHeap *h, NSUInteger length, BOOL placed, NSUInt
         b->_conn = back->_conn;
         b->_length = length ? length : 4;
         b->_boHandle = back->_boHandle;
-        b->_gpuVa = back->_gpuVa + (uint32_t)off;
+        b->_gpuVa = MALUM_GPU_BINDS_BY_HANDLE ? 0 : back->_gpuVa + (uint32_t)off;
         b->_rvHeap = [h retain];
         b->_rvHeapOff = off;
         /* a new BO is zero; memory of a heap holds whatever was there, as Metal says */
