@@ -9,8 +9,10 @@ for an NVMe drive.
 | `altra_entry.cpp`, `altra_board.hpp` | Where our code starts in the kernel. It calls the board's own file in `kext/`, which starts and stops the drivers |
 | `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only unless `altra_machine.py --allow-writes` got the drive's serial number. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
 | `usb_altra.cpp`, `usb_bridge_altra.hpp` | Gives an xHCI controller to Apple's own USB driver ([how](../../../docs/APPLE-USB-STACK.md)). Only if the kernel and the payload are made for it |
+| `i210_altra.cpp`, `i210_altra.hpp`, `i210_function_altra.hpp` | Gives an Intel I210 network port to Apple's own driver, next to the USB controller. Only if the machine's file has the port |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
+| `boot/altra_interrupts.py` | Finds an interrupt that no device uses, in ACPI, for the network port |
 | `boot/altra_pack.py` | Makes `payload.bin` for the UEFI loader. Each board has a small script that calls it |
 | `boot/altra_boot_data.py` | Where everything goes in memory, Apple's device tree and `boot_args` |
 | `boot/altra_kernel.py` | The 11 places that are different in the kernel |
@@ -39,11 +41,18 @@ when UEFI ends. If one isn't, the driver leaves the drive alone.
 **USB.** Apple's driver for PCI xHCI controllers is in the kernel, and Apple's bridge for virtual machines leads to it. `usb_altra.cpp` answers for that bridge's configuration
 space, with one controller in it. Its interrupt doesn't arrive, and the reason isn't known. So a thread looks every millisecond if the controller has something, and makes the interrupt pending.
 
+**Network.** macOS has a driver for the I210, `AppleEthernetE1000.dext`, which runs in user space. `i210_altra.cpp` shows the port to it on the same bridge as the USB controller, with
+only the PCI Express capability, so that the driver takes the wired interrupt. That is made pending by hand, too: every 0.25 ms while frames flow, and otherwise about every 10 ms. It is one that
+no device uses, because the port's own may be the USB controller's as well. XNU gives the driver one physical address for each segment of packet buffers; the boot-arg
+`skmem_drv_buf_seg_size=16384` makes a segment as long as a page, because without an IOMMU no more than that is contiguous.
+
 ## Where the details come from
 
 | What | From |
 |---|---|
 | Addresses of the UART, the GIC, PCI Express configuration space and the SMMU; which cores there are | The machine's own ACPI tables (SPCR, MADT, MCFG, IORT), read by `altra_machine.py`. None is in the code |
+| Which interrupt no device uses | `_PRT` in the machine's DSDT, and Linux's list of interrupts |
+| Where the I210 counts its frames | FreeBSD's `e1000_regs.h` (BSD); only the two addresses |
 | The timer's frequency, and which redistributor belongs to which core | The log of the machine's own Linux |
 | Layout of the ACPI tables | ACPI 6.5, Microsoft's SPCR specification, Arm DEN0049 (IORT) |
 | UEFI's structures and calls | UEFI Specification 2.10 |
@@ -63,6 +72,7 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - Turning cores off, when there are more than 64
 - Setting the clock from macOS: it's lost at the next start
 - The USB controller's own interrupt, and more than one controller
-- Network, and everything with a picture
+- Everything with a picture
+- The network port's own interrupt
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors

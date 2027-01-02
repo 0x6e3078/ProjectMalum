@@ -4,6 +4,7 @@
  *
  * Only with a kernel made with --apple-usb-coherent and a device tree that names the controller (altra_machine.py --usb). */
 
+#include "i210_altra.hpp"
 #include "malum_platform.hpp"
 #include "pci_altra.hpp"
 #include "usb_bridge_altra.hpp"
@@ -79,6 +80,16 @@ bool ready() noexcept {
     return state == 1;
 }
 
+uint32_t config_read(uint32_t space, uint32_t offset, uint32_t width) noexcept {
+    if (i210_altra::ours(space)) return i210_altra::read(space, offset, width);
+    return ready() ? g_bridge.read(space, offset, width) : usb_altra::Bridge::ones(width);
+}
+
+void config_write(uint32_t space, uint32_t offset, uint32_t width, uint32_t value) noexcept {
+    if (i210_altra::ours(space)) return i210_altra::write(space, offset, width, value);
+    if (ready()) g_bridge.write(space, offset, width, value);
+}
+
 /* The controller's own interrupt doesn't reach the kernel yet. So it is made pending by hand when there is something to do, and
  * Apple's handler runs as usual. */
 void raise_interrupts(void *) {
@@ -149,25 +160,25 @@ const uint32_t malum_apple_usb_msi_frame[4096] = {0u, 0u, kMsiTyper};
 #define MALUM_HOOK __attribute__((section(".text.malum_hooks"), used))
 
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read32(void *, uint32_t space, uint32_t offset) {
-    return ready() ? g_bridge.read(space, offset & 0xFCu, 4u) : 0xFFFFFFFFu;
+    return config_read(space, offset & 0xFCu, 4u);
 }
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read16(void *, uint32_t space, uint32_t offset) {
-    return ready() ? g_bridge.read(space, offset & 0xFEu, 2u) : 0xFFFFu;
+    return config_read(space, offset & 0xFEu, 2u);
 }
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read8(void *, uint32_t space, uint32_t offset) {
-    return ready() ? g_bridge.read(space, offset, 1u) : 0xFFu;
+    return config_read(space, offset, 1u);
 }
 extern "C" MALUM_HOOK void malum_apple_usb_cfg_write32(void *, uint32_t space, uint32_t offset,
                                                        uint32_t value) {
-    if (ready()) g_bridge.write(space, offset & 0xFCu, 4u, value);
+    config_write(space, offset & 0xFCu, 4u, value);
 }
 extern "C" MALUM_HOOK void malum_apple_usb_cfg_write16(void *, uint32_t space, uint32_t offset,
                                                        uint32_t value) {
-    if (ready()) g_bridge.write(space, offset & 0xFEu, 2u, value);
+    config_write(space, offset & 0xFEu, 2u, value);
 }
 extern "C" MALUM_HOOK void malum_apple_usb_cfg_write8(void *, uint32_t space, uint32_t offset,
                                                       uint32_t value) {
-    if (ready()) g_bridge.write(space, offset, 1u, value);
+    config_write(space, offset, 1u, value);
 }
 
 extern "C" MALUM_HOOK IOReturn malum_apple_usb_resolve_irq(void *, void *, uint32_t device, uint32_t pin,

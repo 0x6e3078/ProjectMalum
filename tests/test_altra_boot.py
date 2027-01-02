@@ -22,6 +22,7 @@ BOARD = ROOT / "boards/experimental/thelio-astra"
 sys.path.insert(0, str(CHIP / "boot"))
 import altra_boot_data as data  # noqa: E402
 import altra_cpus  # noqa: E402
+import altra_interrupts as interrupts  # noqa: E402
 import altra_kernel  # noqa: E402
 import altra_machine as machine  # noqa: E402
 import altra_pack as pack  # noqa: E402
@@ -34,6 +35,8 @@ UEFI = next((p for p in map(Path, ("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/
 DRIVE = data.Nvme(ecam=0x3FFF_F000_0000, smmu=0x3FFF_E000_0000, root_port="0000:00:01.0", drive="0000:01:00.0", root_port_id=0xE101_1DEF)
 USB = data.Usb(ecam=0x27FF_F000_0000, smmu=0x27FF_E000_0000, root_port="0003:00:03.0", controller="0003:04:00.0", root_port_id=0xE101_1DEF,
                controller_id=0x3042_1B21, bar=0x1130_0000, intid=148)
+I210 = data.I210(ecam=USB.ecam, smmu=USB.smmu, root_port="0003:00:04.0", port="0003:05:00.0", root_port_id=0xE101_1DEF,
+                 bar=0x1120_0000, intid=149)
 WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
@@ -49,9 +52,26 @@ def table(size: int, *fields: tuple[int, str, tuple[int, ...]]) -> bytes:
     return bytes(out)
 
 
+def aml_package(op: bytes, content: bytes) -> bytes:
+    length = len(content) + 2  # a PkgLength of two bytes
+    return op + bytes([0x40 | length & 0xF, length >> 4]) + content
+
+
+def aml_bridge(segment: int, intids: tuple[bytes, ...]) -> bytes:
+    """A host bridge whose root port 4 has these interrupts"""
+    entries = b"".join(aml_package(b"\x12", b"\x04\x0c\xff\xff\x04\0" + (bytes([pin]) if pin < 2 else bytes([0x0A, pin])) + b"\0" + intid)
+                       for pin, intid in enumerate(intids))
+    return aml_package(b"\x5b\x82", b"PCI0\x08_SEG\x0a" + bytes([segment]) + b"\x08_PRT" + aml_package(b"\x12", b"\x04" + entries))
+
+
+DSDT = bytes(36) + aml_package(b"\x5b\x82", b"SB00" + aml_bridge(2, (b"\x0a\x21",)) + aml_bridge(
+    3, (b"\x0a\x94", b"\x0b\x95\0", b"\x0c\x96\0\0\0", b"\x0b\xe8\x03")))
+
+
 class Description(unittest.TestCase):
     def test_file(self) -> None:
-        for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE), dataclasses.replace(ASTRA, usb=USB)):
+        for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE), dataclasses.replace(ASTRA, usb=USB),
+                    dataclasses.replace(ASTRA, usb=USB, i210=I210)):
             self.assertEqual(data.Machine.from_json(one.to_json()), one)
         for wrong in ("", "[]", "{}", ASTRA.to_json().replace('"uart"', '"wart"'), ASTRA.to_json().replace('"ecam"', '"x"')):
             with self.subTest(wrong[:20]), self.assertRaisesRegex(data.LayoutError, "altra_machine.py"):
@@ -159,6 +179,48 @@ class Description(unittest.TestCase):
         for change in ({"bar": 0x1130_8000}, {"bar": 1 << 32}, {"bar": 0}, {"intid": 31}, {"intid": 1020}):
             with self.subTest(change), self.assertRaises(data.LayoutError):
                 dataclasses.replace(USB, **change)
+
+    def test_network_port(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            devices, irqs, root = Path(folder) / "devices", Path(folder) / "irq", Path(folder) / "pci0003:00"
+            devices.mkdir()
+            for irq, hwirq, chip in (("1", "", "x"), ("2", "150", "GICv3"), ("3", "149", "ITS-PCI-MSI")):
+                (irqs / irq).mkdir(parents=True)
+                (irqs / irq / "hwirq").write_text(hwirq + "\n")
+                (irqs / irq / "chip_name").write_text(chip + "\n")
+            port = root / I210.root_port / I210.port
+            port.mkdir(parents=True)
+            for at, kind, ids, pin in ((port.parent, "0x060400", ("0x1def", "0xe101"), 0), (port, "0x020000", ("0x8086", "0x1533"), 1)):
+                (devices / at.name).symlink_to(at)
+                for name, value in (("class", kind), ("vendor", ids[0]), ("device", ids[1])):
+                    (at / name).write_text(value + "\n")
+                (at / "config").write_bytes(bytes(0x3D) + bytes([pin]) + bytes(0xC2))
+            log = "pci 0003:05:00.0: BAR 0 [mem 0x11200000-0x1127ffff]\npci 0003:05:00.0: BAR 0 [mem 0x11400000-0x1147ffff]: assigned\n"
+            args = {3: USB.ecam}, {3: USB.smmu}
+            self.assertEqual(machine.network_port(I210.port, *args, log, DSDT, devices, irqs), I210)
+            with self.assertRaisesRegex(interrupts.RouteError, "where UEFI"):
+                machine.network_port(I210.port, *args, log.split("\n")[1], DSDT, devices, irqs)
+            (port / "device").write_text("0x1539\n")
+            with self.assertRaisesRegex(machine.MachineError, "not an Intel I210"):
+                machine.network_port(I210.port, *args, log, DSDT, devices, irqs)
+        both = dataclasses.replace(ASTRA, usb=USB)
+        for change, why in (({"bar": 0x1110_0000}, "next to"), ({"intid": 148}, "same interrupt"), ({"bar": 0}, "1 MiB"), ({"intid": 7}, "interrupt")):
+            with self.subTest(change), self.assertRaisesRegex(data.LayoutError, why):
+                dataclasses.replace(both, i210=dataclasses.replace(I210, **change))
+        with self.assertRaisesRegex(data.LayoutError, "USB controller"):
+            dataclasses.replace(ASTRA, i210=I210)
+
+    def test_interrupt_routes(self) -> None:
+        found = interrupts.routes(DSDT, 3)
+        self.assertEqual(found, {(4, 0): 148, (4, 1): 149, (4, 2): 150, (4, 3): 1000})
+        for segment, wrong, why in ((5, DSDT, "no interrupts"), (3, DSDT.replace(b"\x0a\x94", b"\x5c\x94"), "plain number")):
+            with self.subTest(why), self.assertRaisesRegex(interrupts.RouteError, why):
+                interrupts.routes(wrong, segment)
+        self.assertEqual(interrupts.root_pin(0, [4, 0]), (4, 0))
+        self.assertEqual(interrupts.root_pin(3, [4, 0, 2]), (4, 1))
+        self.assertEqual(interrupts.spare(found, [(4, 0), (9, 0)], {149}), 150)
+        with self.assertRaisesRegex(interrupts.RouteError, "in use"):
+            interrupts.spare(found, [(4, 0)], {149, 150, 1000})
 
     def test_serial_number(self) -> None:
         for wrong in (" AB", "AB ", "A" * 21, "A\0B", "\u00e4"):
@@ -276,6 +338,11 @@ class Payload(unittest.TestCase):
         self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-usb"), USB.place(ASTRA.gicd, ASTRA.boot_mpidr))
         with self.assertRaisesRegex(data.LayoutError, "page"):
             data._usb(tree, one, 0x801_0400_1000)
+        self.assertNotIn("malum-altra-i210", tree.nodes["/device-tree/defaults"])
+        data._usb(tree, dataclasses.replace(one, i210=I210), 0x801_0400_0000)
+        self.assertEqual(struct.unpack("<I3Q", tree.get(f"{io}/pcie", "ranges")), (0x0200_0000, I210.bar, data.USB_BAR, 2 << 20))
+        self.assertEqual(struct.unpack("<3Q", tree.get(io, "ranges")[-24:]), (data.USB_BAR, I210.bar, 2 << 20))
+        self.assertEqual(tree.get("/device-tree/defaults", "malum-altra-i210"), I210.place(ASTRA.gicd, ASTRA.boot_mpidr))
 
     def test_cpu_nodes(self) -> None:
         def node(props: dict[str, bytes], *children: bytes) -> bytes:
@@ -485,13 +552,21 @@ class Driver(unittest.TestCase):
         for file in (CHIP / "boot/altra_boot_data.py", CHIP / "usb_altra.cpp"):
             self.assertIn('"malum-altra-usb"', file.read_text())
 
+    def test_i210_place(self) -> None:
+        text = (CHIP / "i210_altra.cpp").read_text()
+        self.assertEqual(I210.place(1, 2), struct.pack("<9Q", I210.ecam, I210.smmu, 4 << 15, 5 << 20, I210.root_port_id, I210.bar, 149, 1, 2))
+        names = re.sub(r"/\*.*?\*/|uint64_t|\s", "", text[text.index("struct Place {") + 14:text.index("static_assert")]).split("}")[0]
+        self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "function", "root_port_id", "bar", "intid", "gicd", "boot_mpidr"])
+        self.assertIn('"malum-altra-i210"', text)
+        self.assertIn(f"kId = {machine.I210_ID:#x}u;", (CHIP / "i210_function_altra.hpp").read_text())
+
     def test_configuration_space(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         with tempfile.TemporaryDirectory() as folder:
             driver = Path(folder) / "driver"
-            for name in ("pci_altra_driver", "usb_bridge_altra_driver"):
+            for name in ("pci_altra_driver", "usb_bridge_altra_driver", "i210_function_altra_driver"):
                 subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{CHIP}", ROOT / f"tests/{name}.cpp", "-o", driver], check=True)
                 self.assertEqual(subprocess.run([driver], capture_output=True, text=True, timeout=30).stdout, "ok\n")
 

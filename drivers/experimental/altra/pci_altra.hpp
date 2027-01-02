@@ -9,6 +9,7 @@ namespace malum::pci_altra {
 
 inline constexpr uint32_t kCommand = 0x04u, kMemory = 1u << 1, kBusMaster = 1u << 2;
 inline constexpr uint32_t kDeviceControl = 0x08u, kNoSnoop = 1u << 11; /* from the capability's start */
+inline constexpr uint32_t kRelaxedOrdering = 1u << 4;
 inline constexpr uint32_t kLinkControlStatus = 0x10u;
 inline constexpr uint32_t kSmmuCr0 = 0x20u, kSmmuGbpa = 0x44u;
 

@@ -4,8 +4,9 @@
 
     altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 > machine.json
 
-It only reads: the ACPI tables MADT (GIC, CPUs), SPCR (UART), MCFG (configuration space) and IORT (SMMU), /proc/iomem, sysfs, and the
-kernel's log for the timer's frequency and each CPU's redistributor, which no table has. ACPI 6.5; Arm DEN0049 (IORT).
+It only reads: the ACPI tables MADT (GIC, CPUs), SPCR (UART), MCFG (configuration space), IORT (SMMU) and DSDT (PCI interrupts),
+/proc/iomem, sysfs, and the kernel's log for the timer's frequency and each CPU's redistributor, which no table has. ACPI 6.5;
+Arm DEN0049 (IORT).
 """
 from __future__ import annotations
 
@@ -17,10 +18,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from altra_boot_data import GICR_FRAME, LayoutError, Machine, Nvme, Usb  # noqa: E402
+import altra_interrupts  # noqa: E402
+from altra_boot_data import GICR_FRAME, I210, LayoutError, Machine, Nvme, Usb  # noqa: E402
 
 TABLES = Path("/sys/firmware/acpi/tables")
 DEVICES, IRQS = Path("/sys/bus/pci/devices"), Path("/sys/kernel/irq")
+I210_ID = 0x1533_8086  # kId in i210_function_altra.hpp
 BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
 
 
@@ -146,6 +149,27 @@ def usb_controller(bdf: str, spaces: dict[int, int], through: dict[int, int], de
                int((irq / "hwirq").read_text()))
 
 
+def unused_interrupt(segment: int, dsdt: bytes, devices: Path, irqs: Path) -> int:
+    pins = []
+    for device in devices.glob(f"{segment:04x}:*"):
+        pin = altra_interrupts.interrupt_pin((device / "config").read_bytes()[:64])
+        if pin is not None:
+            way = [int(part[8:10], 16) for part in device.resolve().parts if BDF.fullmatch(part)]
+            pins.append(altra_interrupts.root_pin(pin, way))
+    taken = {int((irq / "hwirq").read_text()) for irq in irqs.iterdir()
+             if (irq / "hwirq").is_file() and (irq / "hwirq").read_text().strip() and (irq / "chip_name").read_text().startswith("GIC")}
+    return altra_interrupts.spare(altra_interrupts.routes(dsdt, segment), pins, taken)
+
+
+def network_port(bdf: str, spaces: dict[int, int], through: dict[int, int], log: str, dsdt: bytes, devices: Path = DEVICES,
+                 irqs: Path = IRQS) -> I210:
+    ecam, smmu, port, port_id = pci_function(bdf, "0x020000", "a network port", spaces, through, devices)
+    if pci_id(devices / bdf) != I210_ID:
+        raise MachineError(f"{bdf} is not an Intel I210 (8086:1533)")
+    return I210(ecam, smmu, port, bdf, port_id, altra_interrupts.firmware_bar(log, bdf),
+                unused_interrupt(int(bdf[:4], 16), dsdt, devices, irqs))
+
+
 def kernel_log() -> str:
     return subprocess.run(["journalctl", "-k", "-b", "0", "--no-pager"], capture_output=True, text=True, check=True).stdout
 
@@ -156,23 +180,27 @@ def main() -> int:
     ap.add_argument("--allow-writes", metavar="SERIAL", default="",
                     help="let macOS change what is on that drive, which must have this serial number (default: write-protected)")
     ap.add_argument("--usb", metavar="ADDRESS", help="the PCI address of the USB controller for macOS")
+    ap.add_argument("--i210", metavar="ADDRESS", help="the PCI address of the Intel I210 network port for macOS; needs --usb")
     args = ap.parse_args()
     if args.allow_writes and not args.nvme:
         ap.error("--allow-writes needs --nvme")
+    if args.i210 and not args.usb:
+        ap.error("--i210 needs --usb")
     try:
         gicd, gicr, gicr_bytes, cpus = interrupt_controller((TABLES / "APIC").read_bytes())
         log = kernel_log()
         frames, boot = redistributors(log, gicr, gicr_bytes, cpus)
         ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
-        nvme = usb = None
+        nvme = usb = i210 = None
         if args.nvme or args.usb:
             spaces, through = config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes())
             nvme = nvme_drive(args.nvme, spaces, through, writes=args.allow_writes) if args.nvme else None
             usb = usb_controller(args.usb, spaces, through) if args.usb else None
+            i210 = network_port(args.i210, spaces, through, log, (TABLES / "DSDT").read_bytes()) if args.i210 else None
         machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
                           boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
-                          ram_bytes=ram_bytes, nvme=nvme, usb=usb)
-    except (OSError, subprocess.CalledProcessError, MachineError, LayoutError) as error:
+                          ram_bytes=ram_bytes, nvme=nvme, usb=usb, i210=i210)
+    except (OSError, subprocess.CalledProcessError, MachineError, LayoutError, altra_interrupts.RouteError) as error:
         sys.exit(f"altra_machine.py: {error}")
     sys.stdout.write(machine.to_json())
     return 0

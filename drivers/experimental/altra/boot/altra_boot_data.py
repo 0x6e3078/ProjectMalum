@@ -31,6 +31,8 @@ RTC_BYTES = 0x4000
 USB_BAR_BYTES = 1 << 20  # kBarMask in usb_bridge_altra.hpp
 MSI_FRAME, USB_BAR = WINDOW + USB_BAR_BYTES, WINDOW + 2 * USB_BAR_BYTES  # more addresses in arm-io
 GIB = 1 << 30
+# XNU gives Apple's network driver one physical address for each segment of packet buffers. Without an IOMMU only a page is contiguous.
+I210_ARGS = "skmem_drv_buf_seg_size=16384"
 SERIAL_BYTES = 21  # kSerialBytes in pci_altra.hpp
 # Nodes of the virtual machine that an Altra has nothing for
 NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic", "iosurface-mapper")
@@ -79,6 +81,13 @@ class Nvme:
         return struct.pack("<5Q", self.ecam, self.smmu, config_offset(self.root_port), config_offset(self.drive), self.root_port_id)
 
 
+def _check_function(what: str, bar: int, intid: int) -> None:
+    if bar <= 0 or bar % USB_BAR_BYTES or bar >= 1 << 32:
+        raise LayoutError(f"the {what}'s registers at {bar:#x} are not at a multiple of 1 MiB below 4 GiB")
+    if not 32 <= intid < 1020:
+        raise LayoutError(f"{intid} is not the interrupt of a device")
+
+
 @dataclass(frozen=True)
 class Usb:
     """An xHCI controller"""
@@ -92,15 +101,32 @@ class Usb:
     intid: int  # the GIC's number of its INTA
 
     def __post_init__(self) -> None:
-        if self.bar <= 0 or self.bar % USB_BAR_BYTES or self.bar >= 1 << 32:
-            raise LayoutError(f"the USB controller's registers at {self.bar:#x} are not at a multiple of 1 MiB below 4 GiB")
-        if not 32 <= self.intid < 1020:
-            raise LayoutError(f"{self.intid} is not the interrupt of a device")
+        _check_function("USB controller", self.bar, self.intid)
 
     def place(self, gicd: int, boot_mpidr: int) -> bytes:
         """struct Place of usb_altra.cpp"""
         return struct.pack("<10Q", self.ecam, self.smmu, config_offset(self.root_port), config_offset(self.controller),
                            self.root_port_id, self.controller_id, self.bar, self.intid, gicd, boot_mpidr)
+
+
+@dataclass(frozen=True)
+class I210:
+    """An Intel I210 network port"""
+    ecam: int
+    smmu: int
+    root_port: str
+    port: str
+    root_port_id: int
+    bar: int  # where UEFI puts it; Linux may move it
+    intid: int  # one that no device uses, because i210_altra.cpp raises it by hand
+
+    def __post_init__(self) -> None:
+        _check_function("I210", self.bar, self.intid)
+
+    def place(self, gicd: int, boot_mpidr: int) -> bytes:
+        """struct Place of i210_altra.cpp"""
+        return struct.pack("<9Q", self.ecam, self.smmu, config_offset(self.root_port), config_offset(self.port), self.root_port_id,
+                           self.bar, self.intid, gicd, boot_mpidr)
 
 
 @dataclass(frozen=True)
@@ -117,6 +143,7 @@ class Machine:
     ram_bytes: int
     nvme: Nvme | None = None
     usb: Usb | None = None
+    i210: I210 | None = None
 
     def __post_init__(self) -> None:
         frames = self.frames
@@ -128,6 +155,14 @@ class Machine:
             raise LayoutError("the largest block of RAM does not start at a multiple of 32 MiB")
         if max(self.uart + 0x1000, self.gicd + 0x1_0000, self.gicr + self.gicr_bytes) > self.io + WINDOW:
             raise LayoutError(f"the UART and the GIC are not in one window of {WINDOW:#x} bytes")
+
+        if self.i210:
+            if not self.usb:
+                raise LayoutError("the I210 is only possible together with a USB controller")
+            if abs(self.i210.bar - self.usb.bar) != USB_BAR_BYTES:
+                raise LayoutError("the registers of the I210 and the USB controller are not next to each other")
+            if self.i210.intid == self.usb.intid:
+                raise LayoutError("the I210 and the USB controller have the same interrupt")
 
     @property
     def io(self) -> int:
@@ -151,7 +186,8 @@ class Machine:
                 raise ValueError("other fields than altra_machine.py writes")
             nvme = Nvme(**values.pop("nvme")) if values["nvme"] else values.pop("nvme")
             usb = Usb(**values.pop("usb")) if values["usb"] else values.pop("usb")
-            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb)
+            i210 = I210(**values.pop("i210")) if values["i210"] else values.pop("i210")
+            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210)
         except (TypeError, ValueError, AttributeError) as error:
             raise LayoutError(f"not a file from altra_machine.py: {error}") from None
 
@@ -216,20 +252,25 @@ def _cpus(dt: DeviceTree, frames: tuple[int, ...], timer_hz: int) -> None:
 
 
 def _usb(dt: DeviceTree, machine: Machine, msi_frame: int) -> None:
-    """Makes the virtual machine's PCI bridge lead to the USB controller. usb_altra.cpp answers for its configuration space."""
+    """Makes the virtual machine's PCI bridge lead to the USB controller, and the I210. usb_altra.cpp answers for its configuration space."""
     io, pcie, gic = "/device-tree/arm-io", "/device-tree/arm-io/pcie", "/device-tree/arm-io/gic"
     if msi_frame % 0x4000:
         raise LayoutError(f"the MSI frame at {msi_frame:#x} is not at the start of a page")
-    bar = machine.usb.bar
-    dt.set(io, "ranges", dt.get(io, "ranges") + struct.pack("<6Q", MSI_FRAME, msi_frame, 0x4000, USB_BAR, bar, USB_BAR_BYTES))
+    # The two fill the bridge's window, so that macOS has no room to move them.
+    bar, size = machine.usb.bar, USB_BAR_BYTES
+    if machine.i210:
+        bar, size = min(bar, machine.i210.bar), 2 * size
+    dt.set(io, "ranges", dt.get(io, "ranges") + struct.pack("<6Q", MSI_FRAME, msi_frame, 0x4000, USB_BAR, bar, size))
     dt.set(gic, "reg", dt.get(gic, "reg") + struct.pack("<QQ", MSI_FRAME, 0x1000))
     dt.set(pcie, "reg", struct.pack("<QQ", MSI_FRAME, 0x1000))  # for configuration space, but nobody reads it there
-    dt.set(pcie, "ranges", struct.pack("<I3Q", 0x0200_0000, bar, USB_BAR, USB_BAR_BYTES))
+    dt.set(pcie, "ranges", struct.pack("<I3Q", 0x0200_0000, bar, USB_BAR, size))
     dt.set(pcie, "bus-range", struct.pack("<II", 0, 8))
     dt.set(pcie, "dev-range", struct.pack("<II", 0, 0xFF))
     dt.set_u32(pcie, "msi-frame-index", 2)
     dt.set(pcie, "device-interrupt-parent", dt.get(gic, "AAPL,phandle"))
     dt.put("/device-tree/defaults", "malum-altra-usb", machine.usb.place(machine.gicd, machine.boot_mpidr))
+    if machine.i210:
+        dt.put("/device-tree/defaults", "malum-altra-i210", machine.i210.place(machine.gicd, machine.boot_mpidr))
 
 
 def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int, trustcache_bytes: int,

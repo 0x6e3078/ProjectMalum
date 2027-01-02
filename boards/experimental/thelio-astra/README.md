@@ -1,7 +1,7 @@
 # System76 Thelio Astra
 
 Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 128 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. [USB](#usb) devices are found. There is no picture or network yet. Most setups were started only once, on 2026-12-31;
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. [USB](#usb) devices are found, and the [network](#network) port works. There is no picture yet. Most setups were started only once, on 2026-12-31;
 two starts before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
@@ -76,6 +76,33 @@ Add `--apple-usb-coherent --build-dir build/work/thelio-astra/kext` to `build_ma
 [MALUM-AUSB] xHCI 1.1, id=0x30421b21
 ```
 
+## Network
+
+The built-in Intel I210 works with Apple's driver, in one start of an installed macOS with 128 cores on 2027-01-01, for about 12 minutes. It got its address by DHCP, at 1 Gb/s.
+
+| Test, with another computer | Result |
+|---|---|
+| 100 pings | none lost, 0.86 ms on average |
+| 10 GB in, to the drive | 711 Mb/s, checksum right |
+| 10 GB out, from the drive | 738 Mb/s, checksum right |
+| 3 GB from memory to memory | 936 Mb/s in, 723 Mb/s out |
+| The same in both directions at once | 915 Mb/s in, 676 Mb/s out |
+
+Why sending is slower isn't known. Receiving takes about one and a half cores. Sleep and pulling the cable weren't tried. `configd` and `audiomxd` stayed busy during the whole test, and the
+reason isn't known; WindowServer crashed again and again, probably because there is no picture.
+
+It needs USB as above, and an installed macOS with [writing](#writing-to-the-drive) allowed: the driver runs in user space and needs macOS's background programs, which a shell with `-s` doesn't start. Add the port to the machine's file (`lspci -D | grep I210`):
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --usb 0003:04:00.0 --i210 0003:05:00.0 > machine.json
+```
+
+The packer does the rest. The driver says so once macOS has found the port:
+
+```text
+[MALUM-I210] ready for Apple's driver
+```
+
 ## What it looks like
 
 After about two minutes (shortened, from a start with `--cpus 32`):
@@ -127,7 +154,7 @@ for each core, all at once, wrote 32 MiB and 20 small files. All checksums were 
 
 ## Writing to the drive
 
-An installed macOS needs it. **It has worked in three starts of about five minutes, with 32, 126 and 128 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
+An installed macOS needs it. **It has worked in four starts of 5 to 12 minutes, with 32, 126 and 128 cores.** A mistake in the driver could damage everything on that drive, so have a copy of what's on it.
 
 `lsblk -d -o NAME,SERIAL,MODEL` shows the serial numbers. Describe the machine again with the drive's own, and make the payload again:
 
