@@ -526,7 +526,9 @@ class TestScreens(Folder):
             with mock.patch.object(run.screen, "read", return_value=typed), self.assertRaises(events.InstallError) as error:
                 mi.confirm_erase(DRIVE, run.args, run.screen)
             self.assertEqual(error.exception.code, events.REFUSED)
-            self.assertRegex(words(run.take()), r"may not\n  start from it\.\n\n  \u250f")
+            warning, box = words(run.take()).split("\n\n", 1)
+            self.assertEqual(" ".join(warning.split()), f"Note: {mi.USB_START}.")
+            self.assertTrue(box.startswith("  \u250f"))
             run.screen.result(error.exception.code, str(error.exception))
             text = " ".join(re.sub(f"[{BLOCKS}]", "", words(run.take())).split())
             self.assertIn(want, text)

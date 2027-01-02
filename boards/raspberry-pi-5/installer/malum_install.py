@@ -422,9 +422,9 @@ def choose_target(args, drives: list) -> None:
 
 
 # What macOS has started from on a Pi. A Mac shows a card in a USB reader as a USB drive, so this is said for all of those.
-USB_START = ("so far macOS has only run from an SD card on the Pi. If this is a card in a USB reader, that's fine. Nobody "
-             "has tried a USB stick or a USB SSD as the start drive, and we have no NVMe drive to test with: the Pi may not "
-             "start from it")
+USB_START = ("the Pi may not start from this drive over USB. One Pi 5 started from a USB SSD with a custom image "
+             "written by another tool. USB sticks are unverified. If you're only using USB to write an SD card or "
+             "NVMe drive for the Pi's SD slot or PCIe adapter, this warning doesn't apply")
 
 
 def confirm_erase(drive, args, rep) -> None:
