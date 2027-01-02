@@ -73,44 +73,68 @@ def build_parser():
     ap.add_argument("--server-ip", default=os.environ.get("PI5_BIND", "192.168.77.1"))
     ap.add_argument("--client-ip", default=os.environ.get("PI5_HOST", "192.168.77.2"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PI5_DHCP_PORT", "67")))
+    ap.add_argument("--mac", default=os.environ.get("PI5_MAC"), help="Exact Pi MAC filter (overrides RPi OUI filter)")
+    ap.add_argument(
+        "--unicast",
+        action="store_true",
+        default=os.environ.get("PI5_DHCP_UNICAST") == "1",
+        help="Reply by unicast to client_ip:68 from UDP 67 (for direct link with static ARP)",
+    )
     return ap
+
+
+def mac_allowed(mac: str, exact_mac: str | None) -> bool:
+    RPI_OUIS = ("2c:cf:67", "d8:3a:dd", "e4:5f:01", "dc:a6:32", "b8:27:eb")
+    norm = mac.lower().replace("-", ":")
+    if exact_mac:
+        return norm == exact_mac.lower().replace("-", ":")
+    return norm.startswith(RPI_OUIS)
 
 
 def main():
     args = build_parser().parse_args()
 
     # Windows requires binding 0.0.0.0:67 to receive 255.255.255.255 DHCP DISCOVERs!
-    # Filter strictly to Raspberry Pi MAC OUIs so we never answer other LAN devices.
-    RPI_OUIS = ("2c:cf:67", "d8:3a:dd", "e4:5f:01", "dc:a6:32", "b8:27:eb")
+    # Filter strictly to exact MAC (if given) or Raspberry Pi MAC OUIs.
     rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     rx_sock.bind(("0.0.0.0", args.port))
 
-    tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    tx_sock.bind((args.server_ip, 0))
+    tx_sock = None
+    if not args.unicast:
+        tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        tx_sock.bind((args.server_ip, 0))
 
-    print(f"[DHCP] Listening 0.0.0.0:67 (RPi OUI only) -> offering {args.client_ip} from {args.server_ip}", flush=True)
+    scope = f"exact MAC {args.mac.lower()}" if args.mac else "RPi OUI only"
+    mode = "unicast" if args.unicast else "broadcast"
+    print(f"[DHCP] Listening 0.0.0.0:{args.port} ({scope}, {mode}) -> offering {args.client_ip} from {args.server_ip}", flush=True)
 
     while True:
-        data, addr = rx_sock.recvfrom(2048)
+        try:
+            data, addr = rx_sock.recvfrom(2048)
+        except ConnectionResetError:
+            continue
         if len(data) < 240 or data[236:240] != DHCP_MAGIC:
             continue
         mac = ":".join(f"{b:02x}" for b in data[28:34])
-        if not mac.startswith(RPI_OUIS):
+        if not mac_allowed(mac, args.mac):
             continue
         opts = parse_options(data[240:])
-        mtype = opts.get(53, b"\x00")[0]
+        opt53 = opts.get(53)
+        mtype = opt53[0] if opt53 else 0
+        dst = (args.client_ip, 68) if args.unicast else ("255.255.255.255", 68)
+        send_sock = rx_sock if args.unicast else tx_sock
         if mtype == 1:  # DISCOVER -> OFFER
             print(f"[DHCP] DISCOVER from RPi {mac} -> OFFER {args.client_ip} (gw/tftp={args.server_ip})", flush=True)
             reply = build_reply(data, 2, args.server_ip, args.client_ip)
-            tx_sock.sendto(reply, ("255.255.255.255", 68))
+            send_sock.sendto(reply, dst)
         elif mtype == 3:  # REQUEST -> ACK
             print(f"[DHCP] REQUEST  from RPi {mac} -> ACK   {args.client_ip} (gw/tftp={args.server_ip})", flush=True)
             reply = build_reply(data, 5, args.server_ip, args.client_ip)
-            tx_sock.sendto(reply, ("255.255.255.255", 68))
+            send_sock.sendto(reply, dst)
 
 if __name__ == "__main__":
     main()

@@ -120,6 +120,25 @@ precedence = "override"
 SPDX-FileCopyrightText = ["Apple Inc.", "2026 cam396"]
 SPDX-License-Identifier = "APSL-2.0"
 
+# Wiring pictures drawn on renders of Raspberry Pi's 3D model (MIT).
+[[annotations]]
+path = "malum-bmc/wiring-diagram.png"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Raspberry Pi Ltd", "2026 cam396"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "malum-bmc/wiring-diagram-basic.png"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Raspberry Pi Ltd", "2026 cam396"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "malum-bmc/j2-power-button.png"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Raspberry Pi Ltd", "2026 cam396"]
+SPDX-License-Identifier = "MIT"
+
 # Raspberry Pi 5 icon rendered from Raspberry Pi's 3D model (MIT).
 [[annotations]]
 path = "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"

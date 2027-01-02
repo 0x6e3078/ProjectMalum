@@ -310,6 +310,7 @@ patch's context lines do not change the result. Summary:
 | `drivers/experimental/mali-g610/metal/drm/` without `malum_drm_chain.c` and `.h` | `BSD-2-Clause-Patent` |
 | `boards/raspberry-pi-5/boot/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 | `boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
+| `malum-bmc/wiring-diagram.png`, `malum-bmc/wiring-diagram-basic.png`, `malum-bmc/j2-power-button.png` (renders of the same model and of a Pico WH built from Raspberry Pi's Pico W design files, whose datasheet permits use, copying and modification for any purpose; desk texture and light from Poly Haven, CC0; wires and labels are ours) | `MIT` |
 | `drivers/bcm2712/pcie_bringup_bcm2712.cpp`, `.hpp` (built into the Pi 5 kext) | `MIT AND ISC AND BSD-2-Clause-Patent` |
 
 Of these, only the Mesa and TF-A patches and the PCIe start-up feed a Pi 5 build. The rest are legacy

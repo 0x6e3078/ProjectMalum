@@ -25,6 +25,13 @@ OP_ACK   = 4
 OP_ERROR = 5
 OP_OACK  = 6
 
+_LOG_LOCK = threading.Lock()
+
+
+def _log(msg: str):
+    with _LOG_LOCK:
+        print(msg, flush=True)
+
 
 def send_error(sock, addr, code, msg):
     pkt = struct.pack("!HH", OP_ERROR, code) + msg.encode("ascii", "replace") + b"\x00"
@@ -38,14 +45,15 @@ def resolve_file(root: Path, filename: str):
     # A colon makes a Windows drive path, which would replace root altogether.
     if ".." in clean.split("/") or ":" in clean:
         return None
+    root_resolved = root.resolve()
     p = root / clean
-    if p.is_file():
+    if p.is_file() and p.resolve().is_relative_to(root_resolved):
         return p
     # Fallback: strip Pi 5 serial prefix (e.g., "12345678/config.txt" -> "config.txt")
     parts = clean.split("/", 1)
     if len(parts) == 2:
         p2 = root / parts[1]
-        if p2.is_file():
+        if p2.is_file() and p2.resolve().is_relative_to(root_resolved):
             return p2
     return None
 
@@ -75,7 +83,7 @@ def send_oack(tsock, client_addr, filename: str, confirm: dict) -> bool:
         tsock.sendto(oack, client_addr)
         try:
             resp, raddr = tsock.recvfrom(512)
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError):
             continue
         if raddr == client_addr and len(resp) >= 4:
             rop, rblk = struct.unpack("!HH", resp[:4])
@@ -83,7 +91,7 @@ def send_oack(tsock, client_addr, filename: str, confirm: dict) -> bool:
                 return True
             if rop == OP_ERROR:
                 return False
-    print(f"[TFTP] {client_addr[0]} '{filename}' OACK timeout", flush=True)
+    _log(f"[TFTP] {client_addr[0]} '{filename}' OACK timeout")
     return False
 
 
@@ -95,7 +103,7 @@ def wait_for_ack(tsock, client_addr, first: int, end: int):
     while True:
         try:
             resp, raddr = tsock.recvfrom(512)
-        except socket.timeout:
+        except (socket.timeout, ConnectionResetError):
             return first
         if raddr != client_addr or len(resp) < 4:
             continue
@@ -125,38 +133,41 @@ def send_blocks(tsock, client_addr, filename: str, data: bytes, blksize: int, wi
                 tsock.sendto(struct.pack("!HH", OP_DATA, (bi + 1) & 0xFFFF) + chunk, client_addr)
             first = wait_for_ack(tsock, client_addr, first, end)
             if first is None:
-                print(f"[TFTP] {client_addr[0]} aborted '{filename}'", flush=True)
+                _log(f"[TFTP] {client_addr[0]} aborted '{filename}'")
                 return False
             if first == end:
                 break
         else:
-            print(f"[TFTP] {client_addr[0]} timeout on '{filename}' @ block {first}", flush=True)
+            _log(f"[TFTP] {client_addr[0]} timeout on '{filename}' @ block {first}")
             return False
     return True
 
 
-def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
+def handle_rrq(root: Path, client_addr, filename: str, opts: dict, local_ip: str = "0.0.0.0"):
     t0 = time.monotonic()
     path = resolve_file(root, filename)
     tsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    tsock.bind(("0.0.0.0", 0))
-    tsock.settimeout(float(opts.get("timeout", "3")))
-
     try:
+        tsock.bind((local_ip or "0.0.0.0", 0))
+        tsock.settimeout(3.0)
         if path is None:
-            print(f"[TFTP] {client_addr[0]} RRQ '{filename}' -> NOT FOUND", flush=True)
+            _log(f"[TFTP] {client_addr[0]} RRQ '{filename}' -> NOT FOUND")
             send_error(tsock, client_addr, 1, f"File not found: {filename}")
             return
 
         data = path.read_bytes()
         fsize = len(data)
-        blksize, windowsize, confirm = negotiate(opts, fsize)
+        try:
+            blksize, windowsize, confirm = negotiate(opts, fsize)
+        except ValueError:
+            _log(f"[TFTP] {client_addr[0]} RRQ '{filename}' -> INVALID OPTIONS")
+            send_error(tsock, client_addr, 8, "Invalid TFTP options")
+            return
         if "timeout" in confirm:
             tsock.settimeout(float(confirm["timeout"]))
-        print(
+        _log(
             f"[TFTP] {client_addr[0]} RRQ '{filename}' -> {path.name} "
-            f"({fsize:,} B, blksize={blksize}, win={windowsize})",
-            flush=True,
+            f"({fsize:,} B, blksize={blksize}, win={windowsize})"
         )
         if confirm and not send_oack(tsock, client_addr, filename, confirm):
             return
@@ -165,7 +176,7 @@ def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
 
         dt = max(0.001, time.monotonic() - t0)
         mbps = (fsize / (1024 * 1024)) / dt
-        print(f"[TFTP] DONE '{filename}' ({fsize:,} B in {dt:.3f}s, {mbps:.1f} MiB/s)", flush=True)
+        _log(f"[TFTP] DONE '{filename}' ({fsize:,} B in {dt:.3f}s, {mbps:.1f} MiB/s)")
     finally:
         tsock.close()
 
@@ -173,9 +184,77 @@ def handle_rrq(root: Path, client_addr, filename: str, opts: dict):
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True, help="TFTP root directory")
-    ap.add_argument("--bind", default=os.environ.get("PI5_TFTP_BIND", "0.0.0.0"), help="Bind IP address")
+    ap.add_argument(
+        "--bind",
+        default=os.environ.get("PI5_TFTP_BIND", "0.0.0.0"),
+        help="Bind IP address (or comma-separated list, e.g. 192.0.2.10,192.168.77.1)",
+    )
+    ap.add_argument("--extra-bind", action="append", default=[], help="Additional bind IP address (repeatable)")
+    ap.add_argument("--allow-ip", default=os.environ.get("PI5_TFTP_ALLOW_IP"), help="Optional comma-separated client IP allowlist")
     ap.add_argument("--port", type=int, default=int(os.environ.get("PI5_TFTP_PORT", "69")), help="UDP port (default 69)")
     return ap
+
+
+def parse_bind_ips(bind: str, extra: list[str] | None = None) -> list[str]:
+    ips = [ip.strip() for ip in bind.split(",") if ip.strip()]
+    for item in extra or []:
+        ips.extend(ip.strip() for ip in item.split(",") if ip.strip())
+    seen = []
+    for ip in ips:
+        if ip not in seen:
+            seen.append(ip)
+    return seen or ["0.0.0.0"]
+
+
+def open_listener_socket(bind_ip: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((bind_ip, port))
+    except Exception:
+        sock.close()
+        raise
+    return sock
+
+
+def serve_listener(root: Path, bind_ip: str, port: int, allow_ips: set[str] | None, sock: socket.socket | None = None):
+    owned = sock is None
+    if sock is None:
+        sock = open_listener_socket(bind_ip, port)
+    scope = f" (allow={','.join(sorted(allow_ips))})" if allow_ips else ""
+    _log(f"[TFTP] Serving {root} on udp://{bind_ip}:{port}{scope}")
+
+    try:
+        while True:
+            try:
+                pkt, addr = sock.recvfrom(2048)
+            except ConnectionResetError:
+                continue
+            if allow_ips and addr[0] not in allow_ips:
+                continue
+            if len(pkt) < 4:
+                continue
+            op = struct.unpack("!H", pkt[:2])[0]
+            if op == OP_RRQ:
+                parts = pkt[2:].split(b"\x00")
+                if len(parts) < 2:
+                    continue
+                fname = parts[0].decode("ascii", "replace")
+                opts = {}
+                idx = 2
+                while idx + 1 < len(parts) and parts[idx]:
+                    k = parts[idx].decode("ascii", "replace").lower()
+                    v = parts[idx + 1].decode("ascii", "replace").lower()
+                    opts[k] = v
+                    idx += 2
+                threading.Thread(
+                    target=handle_rrq, args=(root, addr, fname, opts, bind_ip), daemon=True
+                ).start()
+            else:
+                send_error(sock, addr, 4, "Only RRQ supported")
+    finally:
+        if owned:
+            sock.close()
 
 
 def main():
@@ -183,34 +262,38 @@ def main():
 
     root = Path(args.root).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    allow_ips = {ip.strip() for ip in args.allow_ip.split(",") if ip.strip()} if args.allow_ip else None
+    bind_ips = parse_bind_ips(args.bind, args.extra_bind)
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((args.bind, args.port))
-    print(f"[TFTP] Serving {root} on udp://{args.bind}:{args.port}", flush=True)
+    sockets = []
+    try:
+        for ip in bind_ips:
+            sockets.append((ip, open_listener_socket(ip, args.port)))
+    except Exception:
+        for _, s in sockets:
+            s.close()
+        raise
 
-    while True:
-        pkt, addr = sock.recvfrom(2048)
-        if len(pkt) < 4:
-            continue
-        op = struct.unpack("!H", pkt[:2])[0]
-        if op == OP_RRQ:
-            parts = pkt[2:].split(b"\x00")
-            if len(parts) < 2:
-                continue
-            fname = parts[0].decode("ascii", "replace")
-            opts = {}
-            idx = 2
-            while idx + 1 < len(parts) and parts[idx]:
-                k = parts[idx].decode("ascii", "replace").lower()
-                v = parts[idx + 1].decode("ascii", "replace").lower()
-                opts[k] = v
-                idx += 2
+    try:
+        if len(sockets) == 1:
+            ip, sock = sockets[0]
+            serve_listener(root, ip, args.port, allow_ips, sock=sock)
+            return
+
+        threads = [
             threading.Thread(
-                target=handle_rrq, args=(root, addr, fname, opts), daemon=True
-            ).start()
-        else:
-            send_error(sock, addr, 4, "Only RRQ supported")
+                target=serve_listener, args=(root, ip, args.port, allow_ips, sock), daemon=True
+            )
+            for ip, sock in sockets
+        ]
+        for t in threads:
+            t.start()
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(0.5)
+    finally:
+        for _, s in sockets:
+            s.close()
 
 
 if __name__ == "__main__":

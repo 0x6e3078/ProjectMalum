@@ -44,7 +44,7 @@ class TestPicoCli(unittest.TestCase):
             self.client.timeout = kw["timeout"]
             return self.client
 
-        with mock.patch.object(sys, "argv", ["x", *argv]), mock.patch.object(self.bmc, "BMCClient", client), \
+        with mock.patch.object(sys, "path", [str(HOST_DIR), *sys.path]), mock.patch.object(sys, "argv", ["x", *argv]), mock.patch.object(self.bmc, "BMCClient", client), \
                 mock.patch.object(self.bmc, "cmd_boot_test", return_value={"ok": True}), \
                 mock.patch.object(self.bmc.time, "sleep", side_effect=SystemExit(0)), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

@@ -1,5 +1,6 @@
 """Host unit tests for malum-bmc MicroPython firmware (RingLog and Pi5PowerController)."""
 
+import ast
 import asyncio
 import importlib.util
 import sys
@@ -204,6 +205,15 @@ class TestPi5PowerController(unittest.TestCase):
         self.assertTrue(res.get("noop"))
         self.assertEqual(self.uasyncio.sleep_ms_calls, [])
 
+    def test_power_on_unknown_never_presses(self):
+        self.cfg.PWR_SENSE_ENABLED = False
+        ctl = self.fw.Pi5PowerController()
+        result = asyncio.run(ctl.power_on())
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["pi_power_on"])
+        self.assertEqual(self.uasyncio.sleep_ms_calls, [])
+        self.assertEqual(ctl._btn.history, [("init", FakePin.IN, None)])
+
     def test_power_on_taps_when_off(self):
         self.cfg.PWR_SENSE_ENABLED = True
         ctl = self.fw.Pi5PowerController()
@@ -232,13 +242,84 @@ class TestPi5PowerController(unittest.TestCase):
     def test_soft_and_hard_off(self):
         self.cfg.PWR_SENSE_ENABLED = True
         ctl = self.fw.Pi5PowerController()
-        ctl._sense._value = 0
+        ctl._sense._value = 1
         res_soft = asyncio.run(ctl.power_soft_off())
         self.assertEqual(res_soft["action"], "power_soft_off")
         self.assertEqual(res_soft["duration_ms"], self.cfg.PWR_TAP_MS)
         res_hard = asyncio.run(ctl.power_hard_off())
         self.assertEqual(res_hard["action"], "power_hard_off")
         self.assertEqual(res_hard["duration_ms"], self.cfg.PWR_HARD_OFF_MS)
+
+    def test_rpc_id_echo_rx_age_and_nonblocking_power_job(self):
+        self.cfg.PWR_SENSE_ENABLED = False
+        self.uasyncio.create_task = asyncio.create_task
+        bmc = self.fw.PicoBMC()
+        self.assertIsNone(bmc.status_dict()["uart_rx_age_ms"])
+        bmc.log.write(b"hello")
+        self.assertIsNotNone(bmc.status_dict()["uart_rx_age_ms"])
+
+        async def _exercise():
+            r_ping = await bmc.handle_command({"cmd": "ping", "id": 42}, local=True)
+            self.assertEqual(r_ping["id"], 42)
+            self.assertTrue(r_ping["ok"])
+
+            started = await bmc.handle_command({"cmd": "power_start", "action": "cycle", "id": 43}, local=True)
+            self.assertEqual(started["id"], 43)
+            self.assertTrue(started["ok"])
+            self.assertEqual(started["state"], "pending")
+            busy = await bmc.handle_command({"cmd": "power_start", "action": "cycle", "id": 44}, local=True)
+            self.assertFalse(busy["ok"])
+            self.assertEqual(busy["error"], "power_busy")
+
+            for _ in range(20):
+                await asyncio.sleep(0)
+                st = await bmc.handle_command({"cmd": "power_status", "job_id": started["job_id"], "id": 45}, local=True)
+                if st["state"] == "complete":
+                    break
+            self.assertEqual(st["id"], 45)
+            self.assertEqual(st["state"], "complete")
+            self.assertTrue(st["ok"])
+            self.assertEqual(st["action"], "power_cycle")
+
+        asyncio.run(_exercise())
+
+
+class TestMicroPythonCompatibility(unittest.TestCase):
+    """Guard malum-bmc/firmware/*.py against CPython-only syntax that breaks MicroPython 1.24."""
+
+    def test_firmware_avoids_cpython_only_syntax(self):
+        fw_files = sorted(FW_DIR.glob("*.py"))
+        self.assertGreater(len(fw_files), 0)
+        violations = []
+        for path in fw_files:
+            src = path.read_text(encoding="utf-8")
+            compile(src, str(path), "exec")
+            tree = ast.parse(src, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Dict) and any(k is None for k in node.keys):
+                    violations.append(f"{path.name}:{node.lineno}: dict unpacking {{**d}}")
+                elif isinstance(node, (ast.List, ast.Tuple, ast.Set)) and any(
+                    isinstance(elt, ast.Starred) for elt in node.elts
+                ):
+                    violations.append(f"{path.name}:{node.lineno}: starred literal unpacking")
+                elif hasattr(ast, "Match") and isinstance(node, ast.Match):
+                    violations.append(f"{path.name}:{node.lineno}: match/case statement")
+                elif hasattr(ast, "TryStar") and isinstance(node, ast.TryStar):
+                    violations.append(f"{path.name}:{node.lineno}: except* group")
+                elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+                    violations.append(f"{path.name}:{node.lineno}: PEP 695 type alias")
+                elif isinstance(node, ast.arguments) and getattr(node, "posonlyargs", None):
+                    violations.append(f"{path.name}: positional-only parameter '/'")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(
+                    node, "type_params", None
+                ):
+                    violations.append(f"{path.name}:{node.lineno}: PEP 695 type parameters")
+                elif isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                    violations.append(f"{path.name}:{node.lineno}: __future__ import")
+                elif isinstance(node, ast.Attribute) and node.attr in ("removeprefix", "removesuffix"):
+                    violations.append(f"{path.name}:{node.lineno}: CPython-only str.{node.attr}")
+        self.assertEqual(violations, [], "\n".join(violations))
+
 
 if __name__ == "__main__":
     unittest.main()
