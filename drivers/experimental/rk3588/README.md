@@ -17,7 +17,7 @@ the Orange Pi 5 Plus.
 | `boot/rk3588_console.py` | Lets the kernel's console use the chip's 16550 instead of a PL011 (7 instructions) |
 | `boot/rk3588_timer_irq.py` | Lets the kernel take the timer as an IRQ |
 | `rk3588_gmac*.?pp`, `rk3588_eth*.?pp` | Ethernet: GMAC1 with a YT8531, as `en0`. The pins and the PHY's reset are the Orange Pi 5's |
-| `rtc_*.?pp`, `i2c_rk3588.hpp` | Orange Pi 5 only. Read the HYM8563 on I2C6 at boot and save calendar corrections |
+| `rtc_*.?pp`, `i2c_rk3588.hpp` | Read the HYM8563 on I2C6 at boot (`I2C6_M3` on Orange Pi 5, `I2C6_M0` on Radxa ROCK 5B) and save calendar corrections |
 | `rk3588_gpu.cpp`, `rk3588_gpu_power.hpp` | Optional Orange Pi 5 Mali-G610 power, clocks, reset, ID and IRQ probe (off unless `malum_mali=1`) |
 | `rk3588_display.cpp`, `rk3588_hdmi_*`, `hdptx_rk3588.hpp` | TX0, DDC and VP0 on the Orange Pi 5. [Board test](../../../boards/experimental/orange-pi-5/README.md#hdmi) |
 | `rk3588_usb2*.?pp` | USB 2.0: companion OHCI (`0xfc840000`/`0xfc8c0000`) + native `IOHIDDevice` bridge for keyboards, mice, and 1-level hubs |

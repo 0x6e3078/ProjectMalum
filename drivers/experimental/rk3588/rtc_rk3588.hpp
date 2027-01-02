@@ -16,6 +16,12 @@ struct ChipTime {
     uint32_t epoch; /* valid when state == Valid */
     uint64_t at_us; /* the uptime at which this second began */
 };
+enum class I2c6Route : uint8_t {
+    M3, /* GPIO4_B0/B1 (Orange Pi 5 default) */
+    M0, /* GPIO0_C7/D0 via PMU2_IOC + BUS_IOC (Radxa ROCK 5B) */
+};
+
+void set_i2c6_route(I2c6Route route) noexcept;
 ChipTime read_chip() noexcept;
 bool store_chip(uint32_t epoch) noexcept;
 

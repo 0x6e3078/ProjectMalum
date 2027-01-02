@@ -130,5 +130,25 @@ int main() {
     CHECK(choose_start(good).from == From::Chip && choose_start(good).epoch == good);
     CHECK(choose_start(0u).from == From::None);
     CHECK(choose_start(946684800u).epoch == 0 && choose_start(4102444799u).epoch == 0);
+
+    // Verify I2C6_M0 routing (Radxa ROCK 5B: PMU2_IOC -> BUS_IOC -> I2C6_M0) leaves GPIO4_B0 untouched.
+    struct MaskedRegs {
+        uint32_t reg[0x1000 / 4]{};
+        uint32_t rd32(uint32_t off) const noexcept { return reg[off / 4]; }
+        void wr32(uint32_t off, uint32_t v) noexcept {
+            const uint32_t mask = (v >> 16) & 0xFFFFu;
+            reg[off / 4] = (reg[off / 4] & ~mask) | (v & mask);
+        }
+    };
+    MaskedRegs pmu2_ioc{}, bus_ioc{}, cru{};
+    bus_ioc.reg[malum::i2c::kBusIocGpio4BL / 4] = 0x1234u;
+    CHECK(malum::i2c::connect_i2c6_m0(pmu2_ioc, bus_ioc, cru));
+    CHECK((pmu2_ioc.rd32(malum::i2c::kPmu2IocGpio0CH) & malum::i2c::kGpio0C7Mask) ==
+          malum::i2c::kPmu2ToBusC7);
+    CHECK((pmu2_ioc.rd32(malum::i2c::kPmu2IocGpio0DL) & malum::i2c::kGpio0D0Mask) ==
+          malum::i2c::kPmu2ToBusD0);
+    CHECK((bus_ioc.rd32(malum::i2c::kBusIocGpio0CH) & malum::i2c::kGpio0C7Mask) == malum::i2c::kI2c6M0SdaVal);
+    CHECK((bus_ioc.rd32(malum::i2c::kBusIocGpio0DL) & malum::i2c::kGpio0D0Mask) == malum::i2c::kI2c6M0SclVal);
+    CHECK(bus_ioc.rd32(malum::i2c::kBusIocGpio4BL) == 0x1234u);
     return 0;
 }

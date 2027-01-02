@@ -15,6 +15,8 @@ sources = [
     "rk3588_dwmmc.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",
+    "rtc_boot.cpp",
+    "rtc_rk3588.cpp",
     "rk3588_entry.cpp",
     "rock_5b_entry.cpp",
 ]

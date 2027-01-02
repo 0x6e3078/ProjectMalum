@@ -11,17 +11,29 @@ namespace {
 using Bus = i2c::Master<MmioRegion, kpi_IODelay>;
 Bus g_bus{};
 Hym8563<Bus> g_chip{g_bus};
+I2c6Route g_route = I2c6Route::M3;
 
 bool connect() noexcept {
     MmioRegion ioc, cru;
     if (!ioc.map(i2c::kBusIocPhys, 0x1000u) || !cru.map(i2c::kCruPhys, 0x1000u) ||
-        !g_bus.regs.map(i2c::kI2c6Phys, 0x1000u) || !i2c::connect_i2c6(ioc, cru))
+        !g_bus.regs.map(i2c::kI2c6Phys, 0x1000u))
         return false;
+    if (g_route == I2c6Route::M0) {
+        MmioRegion pmu2_ioc;
+        if (!pmu2_ioc.map(i2c::kPmu2IocPhys, 0x1000u) || !i2c::connect_i2c6_m0(pmu2_ioc, ioc, cru))
+            return false;
+    } else if (!i2c::connect_i2c6(ioc, cru)) {
+        return false;
+    }
     g_bus.init();
     return true;
 }
 
 } // namespace
+
+void set_i2c6_route(I2c6Route route) noexcept {
+    g_route = route;
+}
 
 ChipTime read_chip() noexcept {
     if (!connect()) {

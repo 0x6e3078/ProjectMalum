@@ -8,14 +8,28 @@
 namespace malum::i2c {
 
 /* Physical base addresses (TRM Part 1 Table 1-1 pp.17-19, CRU p.29). I2C6 is in ALIVE(PD_BUS) (p.1097). */
-inline constexpr uint32_t kI2c6Phys = 0xFEC80000u;   /* p.19 */
-inline constexpr uint32_t kBusIocPhys = 0xFD5F8000u; /* p.17 */
-inline constexpr uint32_t kCruPhys = 0xFD7C0000u;    /* p.18, p.29 */
+inline constexpr uint32_t kI2c6Phys = 0xFEC80000u;    /* p.19 */
+inline constexpr uint32_t kPmu2IocPhys = 0xFD5F4000u; /* p.17: PMU2_IOC (GPIO0_B4..D7 route select) */
+inline constexpr uint32_t kBusIocPhys = 0xFD5F8000u;  /* p.17 */
+inline constexpr uint32_t kCruPhys = 0xFD7C0000u;     /* p.18, p.29 */
 
-/* BUS_IOC: GPIO4_B0 = I2C6_SDA_M3, GPIO4_B1 = I2C6_SCL_M3 (pp.984, 1003-1004, 1506). */
+/* BUS_IOC: GPIO4_B0 = I2C6_SDA_M3, GPIO4_B1 = I2C6_SCL_M3 (pp.984, 1003-1004, 1506; Orange Pi 5). */
 inline constexpr uint32_t kBusIocGpio4BL = 0x0088u; /* p.984, p.1003: BUS_IOC_GPIO4B_IOMUX_SEL_L */
 inline constexpr uint32_t kI2c6PinMask = 0x00FFu;   /* p.1004: gpio4b1_sel[7:4], gpio4b0_sel[3:0] */
 inline constexpr uint32_t kI2c6PinVal = 0x0099u;    /* p.1004, p.1506: 4'h9 for SCL_M3 and SDA_M3 */
+
+/* PMU2_IOC + BUS_IOC: GPIO0_C7 = I2C6_SDA_M0, GPIO0_D0 = I2C6_SCL_M0 (Radxa ROCK 5B).
+ * GPIO0_C4..D7 require PMU2_IOC=4'h8 (route to BUS_IOC) and BUS_IOC=4'h9 (I2C6_M0). */
+inline constexpr uint32_t kPmu2IocGpio0CH = 0x0008u; /* PMU2_IOC_GPIO0C_IOMUX_SEL_H */
+inline constexpr uint32_t kPmu2IocGpio0DL = 0x000Cu; /* PMU2_IOC_GPIO0D_IOMUX_SEL_L */
+inline constexpr uint32_t kBusIocGpio0CH = 0x0014u;  /* BUS_IOC_GPIO0C_IOMUX_SEL_H */
+inline constexpr uint32_t kBusIocGpio0DL = 0x0018u;  /* BUS_IOC_GPIO0D_IOMUX_SEL_L */
+inline constexpr uint32_t kGpio0C7Mask = 0xF000u;    /* gpio0c7_sel[15:12] */
+inline constexpr uint32_t kGpio0D0Mask = 0x000Fu;    /* gpio0d0_sel[3:0] */
+inline constexpr uint32_t kPmu2ToBusC7 = 0x8000u;    /* 4'h8 -> BUS_IOC */
+inline constexpr uint32_t kPmu2ToBusD0 = 0x0008u;    /* 4'h8 -> BUS_IOC */
+inline constexpr uint32_t kI2c6M0SdaVal = 0x9000u;   /* 4'h9 -> I2C6_SDA_M0 */
+inline constexpr uint32_t kI2c6M0SclVal = 0x0009u;   /* 4'h9 -> I2C6_SCL_M0 */
 
 /* CRU registers and bits for I2C6 (pp.72-73, 119-120, 172-173). */
 inline constexpr uint32_t kCruClkselCon38 = 0x0398u;   /* p.72 */
@@ -76,8 +90,8 @@ template <typename Regs> bool write_verify(Regs &r, uint32_t offset, uint32_t ma
 }
 
 /* Hold I2C6 in reset while switching its clock mux, ungate both clocks so synchronous reset propagates
- * (Fig. 2-2 p.31), release reset into idle state, then attach GPIO4_B0/B1 to I2C6_M3. */
-template <typename Ioc, typename Cru> bool connect_i2c6(Ioc &ioc, Cru &cru) noexcept {
+ * (Fig. 2-2 p.31), and release reset into idle state. */
+template <typename Cru> bool connect_i2c6_clocks(Cru &cru) noexcept {
     if (!write_verify(cru, kCruSoftrstCon10, kPresetnI2c6Bit, kPresetnI2c6Bit)) return false;
     if (!write_verify(cru, kCruSoftrstCon11, kResetnI2c6Bit, kResetnI2c6Bit)) return false;
     if (!write_verify(cru, kCruClkselCon38, kClkI2c6SelBit, 0u)) return false;
@@ -85,7 +99,24 @@ template <typename Ioc, typename Cru> bool connect_i2c6(Ioc &ioc, Cru &cru) noex
     if (!write_verify(cru, kCruGateCon11, kClkI2c6GateBit, 0u)) return false;
     if (!write_verify(cru, kCruSoftrstCon10, kPresetnI2c6Bit, 0u)) return false;
     if (!write_verify(cru, kCruSoftrstCon11, kResetnI2c6Bit, 0u)) return false;
+    return true;
+}
+
+/* Bring up I2C6 clocks and attach GPIO4_B0/B1 to I2C6_M3 (Orange Pi 5). */
+template <typename Ioc, typename Cru> bool connect_i2c6(Ioc &ioc, Cru &cru) noexcept {
+    if (!connect_i2c6_clocks(cru)) return false;
     if (!write_verify(ioc, kBusIocGpio4BL, kI2c6PinMask, kI2c6PinVal)) return false;
+    return true;
+}
+
+/* Bring up I2C6 clocks and attach GPIO0_C7/D0 to I2C6_M0 (Radxa ROCK 5B; leaves GPIO4_B0 untouched). */
+template <typename Pmu2Ioc, typename BusIoc, typename Cru>
+bool connect_i2c6_m0(Pmu2Ioc &pmu2_ioc, BusIoc &bus_ioc, Cru &cru) noexcept {
+    if (!connect_i2c6_clocks(cru)) return false;
+    if (!write_verify(pmu2_ioc, kPmu2IocGpio0CH, kGpio0C7Mask, kPmu2ToBusC7)) return false;
+    if (!write_verify(pmu2_ioc, kPmu2IocGpio0DL, kGpio0D0Mask, kPmu2ToBusD0)) return false;
+    if (!write_verify(bus_ioc, kBusIocGpio0CH, kGpio0C7Mask, kI2c6M0SdaVal)) return false;
+    if (!write_verify(bus_ioc, kBusIocGpio0DL, kGpio0D0Mask, kI2c6M0SclVal)) return false;
     return true;
 }
 
