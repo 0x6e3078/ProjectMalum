@@ -1,7 +1,8 @@
 # Third-Party Notices and Attribution
 
 Original tooling, build/verification scripts, and documentation authored in this lab repository are licensed under the MIT License (see `LICENSE`).
-Derived patches and companion source forks preserve their respective upstream licenses, attribution, and pinned source commits below.
+That license does not cover patches and source forks derived from other projects: they keep their own upstream
+licenses, attribution and pinned source commits, listed below.
 
 ## Pectin graphics
 
