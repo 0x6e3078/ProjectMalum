@@ -372,8 +372,12 @@ and checked first, and stays there for the next run.
 
 ## Resuming and cleaning up
 
-Every finished download and decrypted image gets a `.verified` stamp (size, mtime, inode, digest),
-so a rerun doesn't hash it again. A built or composed image gets a manifest with the inputs it was
+Every finished download and decrypted image gets a `.verified` stamp (size, mtime, inode, digest).
+A rerun skips hashing when those fields match. An in-place edit of the same length can go unnoticed
+if the modification time stays the same. Remove the download's or decrypted image's `.verified` file
+to have the installer check its contents again.
+
+A built or composed image gets a manifest with the inputs it was
 made from: kernel, armstub, config, device trees, options, base image, installer code. Running the
 same command again reuses an image whose inputs match and only does what's left, such as writing the
 drive. `--rebuild` builds it again. An unfinished `<out>.malum-partial` from a crash is removed and

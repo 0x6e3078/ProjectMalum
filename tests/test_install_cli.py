@@ -330,6 +330,7 @@ class TestComposeRuns(Contract):
         with self.assertRaises(compose.ComposeError):  # but it's no base for other computers
             compose.load_manifest(compose.manifest_path(image))
         image.write_bytes(b"other")
+        os.utime(image, ns=(1, 1))  # The size and inode are unchanged. Make the mtime change explicit.
         self.assertIsNone(compose.reusable(image, {"a": 1}))
 
     def test_a_dry_run_needs_no_target(self) -> None:

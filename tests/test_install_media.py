@@ -109,6 +109,9 @@ class TestVerified(unittest.TestCase):
         with mock.patch.object(media, "digest_stream", side_effect=AssertionError("rehashed")):
             self.assertTrue(media.verified(self.path, self.digest, "file"))
         self.path.write_bytes(b"PAYLOAD")
+        # An equal-length rewrite can land in the same filesystem clock tick.
+        os.utime(self.path, ns=(1, 1))
+        self.assertFalse(media.stamped(self.path, self.digest))
         self.assertFalse(media.verified(self.path, self.digest, "file"))
 
     def test_a_damaged_stamp_means_not_cached(self) -> None:
