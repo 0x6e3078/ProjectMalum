@@ -19,11 +19,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import altra_interrupts  # noqa: E402
-from altra_boot_data import GICR_FRAME, I210, LayoutError, Machine, Nvme, Usb  # noqa: E402
+from altra_boot_data import GICR_FRAME, I210, LayoutError, Machine, Nvme, Sfp, Usb  # noqa: E402
 
 TABLES = Path("/sys/firmware/acpi/tables")
 DEVICES, IRQS = Path("/sys/bus/pci/devices"), Path("/sys/kernel/irq")
 I210_ID = 0x1533_8086  # kId in i210_function_altra.hpp
+BNXT_ID = 0x16D7_14E4  # kId in bnxt.hpp
 BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
 
 
@@ -170,6 +171,15 @@ def network_port(bdf: str, spaces: dict[int, int], through: dict[int, int], log:
                 unused_interrupt(int(bdf[:4], 16), dsdt, devices, irqs))
 
 
+def sfp_ports(bdfs: list[str], spaces: dict[int, int], through: dict[int, int], log: str, devices: Path = DEVICES) -> Sfp:
+    above = [pci_function(bdf, "0x020000", "a network port", spaces, through, devices) for bdf in bdfs]
+    for bdf in bdfs:
+        if pci_id(devices / bdf) != BNXT_ID:
+            raise MachineError(f"{bdf} is not a Broadcom BCM57414 (14e4:16d7)")
+    regs, bells = (tuple(altra_interrupts.firmware_bar(log, bdf, number) for bdf in bdfs) for number in (0, 2))
+    return Sfp(*above[0], tuple(bdfs), regs, bells)
+
+
 def kernel_log() -> str:
     return subprocess.run(["journalctl", "-k", "-b", "0", "--no-pager"], capture_output=True, text=True, check=True).stdout
 
@@ -181,6 +191,7 @@ def main() -> int:
                     help="let macOS change what is on that drive, which must have this serial number (default: write-protected)")
     ap.add_argument("--usb", metavar="ADDRESS", help="the PCI address of the USB controller for macOS")
     ap.add_argument("--i210", metavar="ADDRESS", help="the PCI address of the Intel I210 network port for macOS; needs --usb")
+    ap.add_argument("--sfp", metavar="ADDRESS[,ADDRESS]", help="the PCI addresses of one or both SFP28 ports of a Broadcom BCM57414 for macOS")
     args = ap.parse_args()
     if args.allow_writes and not args.nvme:
         ap.error("--allow-writes needs --nvme")
@@ -191,15 +202,16 @@ def main() -> int:
         log = kernel_log()
         frames, boot = redistributors(log, gicr, gicr_bytes, cpus)
         ram, ram_bytes = largest_ram(Path("/proc/iomem").read_text())
-        nvme = usb = i210 = None
-        if args.nvme or args.usb:
+        nvme = usb = i210 = sfp = None
+        if args.nvme or args.usb or args.sfp:
             spaces, through = config_spaces((TABLES / "MCFG").read_bytes()), smmus((TABLES / "IORT").read_bytes())
             nvme = nvme_drive(args.nvme, spaces, through, writes=args.allow_writes) if args.nvme else None
             usb = usb_controller(args.usb, spaces, through) if args.usb else None
             i210 = network_port(args.i210, spaces, through, log, (TABLES / "DSDT").read_bytes()) if args.i210 else None
+            sfp = sfp_ports(args.sfp.split(","), spaces, through, log) if args.sfp else None
         machine = Machine(uart=uart((TABLES / "SPCR").read_bytes()), gicd=gicd, gicr=gicr, gicr_bytes=gicr_bytes, boot_mpidr=boot,
                           boot_frame=frames[boot], frames=tuple(sorted(frames.values())), timer_hz=timer_hz(log), ram=ram,
-                          ram_bytes=ram_bytes, nvme=nvme, usb=usb, i210=i210)
+                          ram_bytes=ram_bytes, nvme=nvme, usb=usb, i210=i210, sfp=sfp)
     except (OSError, subprocess.CalledProcessError, MachineError, LayoutError, altra_interrupts.RouteError) as error:
         sys.exit(f"altra_machine.py: {error}")
     sys.stdout.write(machine.to_json())

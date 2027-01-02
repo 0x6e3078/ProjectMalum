@@ -37,6 +37,8 @@ USB = data.Usb(ecam=0x27FF_F000_0000, smmu=0x27FF_E000_0000, root_port="0003:00:
                controller_id=0x3042_1B21, bar=0x1130_0000, intid=148)
 I210 = data.I210(ecam=USB.ecam, smmu=USB.smmu, root_port="0003:00:04.0", port="0003:05:00.0", root_port_id=0xE101_1DEF,
                  bar=0x1120_0000, intid=149)
+SFP = data.Sfp(ecam=0x23FF_F000_0000, smmu=0x23FF_E000_0000, root_port="0002:00:03.0", root_port_id=0xE103_1DEF,
+               ports=("0002:03:00.0", "0002:03:00.1"), regs=(0x2000_0021_0000, 0x2000_0020_0000), bells=(0x2000_0010_0000, 0x2000_0000_0000))
 WRITABLE = dataclasses.replace(DRIVE, writes="AB12")
 # The Thelio Astra with 128 cores, as altra_machine.py describes it
 ASTRA = data.Machine(uart=0x1000_0260_0000, gicd=0x1001_0000_0000, gicr=0x1001_0014_0000, gicr_bytes=0x100_0000, boot_mpidr=0x12_0000,
@@ -71,7 +73,7 @@ DSDT = bytes(36) + aml_package(b"\x5b\x82", b"SB00" + aml_bridge(2, (b"\x0a\x21"
 class Description(unittest.TestCase):
     def test_file(self) -> None:
         for one in (ASTRA, VIRT, dataclasses.replace(ASTRA, nvme=WRITABLE), dataclasses.replace(ASTRA, usb=USB),
-                    dataclasses.replace(ASTRA, usb=USB, i210=I210)):
+                    dataclasses.replace(ASTRA, usb=USB, i210=I210), dataclasses.replace(ASTRA, sfp=SFP)):
             self.assertEqual(data.Machine.from_json(one.to_json()), one)
         for wrong in ("", "[]", "{}", ASTRA.to_json().replace('"uart"', '"wart"'), ASTRA.to_json().replace('"ecam"', '"x"')):
             with self.subTest(wrong[:20]), self.assertRaisesRegex(data.LayoutError, "altra_machine.py"):
@@ -209,6 +211,30 @@ class Description(unittest.TestCase):
                 dataclasses.replace(both, i210=dataclasses.replace(I210, **change))
         with self.assertRaisesRegex(data.LayoutError, "USB controller"):
             dataclasses.replace(ASTRA, i210=I210)
+
+    def test_sfp_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            devices, port = Path(folder) / "devices", Path(folder) / "pci0002:00" / SFP.root_port
+            devices.mkdir()
+            for at, kind, ids in ((port, "0x060400", ("0x1def", "0xe103")), *((port / one, "0x020000", ("0x14e4", "0x16d7")) for one in SFP.ports)):
+                at.mkdir(parents=True)
+                (devices / at.name).symlink_to(at)
+                for name, value in (("class", kind), ("vendor", ids[0]), ("device", ids[1])):
+                    (at / name).write_text(value + "\n")
+            log = "".join(f"pci {one}: BAR {number} [mem {bar:#x}-{bar + 0xFFFF:#x} 64bit pref]\n"
+                          for number, bars in ((0, SFP.regs), (2, SFP.bells)) for one, bar in zip(SFP.ports, bars, strict=True))
+            args = {2: SFP.ecam}, {2: SFP.smmu}
+            self.assertEqual(machine.sfp_ports(list(SFP.ports), *args, log, devices), SFP)
+            self.assertEqual(machine.sfp_ports(list(SFP.ports), *args, re.sub(r"BAR (\d)", lambda m: f"reg {16 + 4 * int(m[1]):#x}:", log), devices), SFP)
+            with self.assertRaisesRegex(data.LayoutError, "different"):
+                machine.sfp_ports([SFP.ports[0]] * 2, *args, log, devices)
+            (port / SFP.ports[1] / "device").write_text("0x16d6\n")
+            with self.assertRaisesRegex(machine.MachineError, "not a Broadcom"):
+                machine.sfp_ports(list(SFP.ports), *args, log, devices)
+            self.assertEqual(machine.sfp_ports([SFP.ports[0]], *args, log, devices).regs, SFP.regs[:1])
+        for change in ({"ports": ()}, {"regs": SFP.regs[:1]}, {"bells": (0, 0x1000)}, {"ports": ("0002:03:00.0", "0002:04:00.0")}):
+            with self.subTest(change), self.assertRaises(data.LayoutError):
+                dataclasses.replace(SFP, **change)
 
     def test_interrupt_routes(self) -> None:
         found = interrupts.routes(DSDT, 3)
@@ -559,6 +585,16 @@ class Driver(unittest.TestCase):
         self.assertEqual(re.split("[,;]", names.strip(";")), ["ecam", "smmu", "root_port", "function", "root_port_id", "bar", "intid", "gicd", "boot_mpidr"])
         self.assertIn('"malum-altra-i210"', text)
         self.assertIn(f"kId = {machine.I210_ID:#x}u;", (CHIP / "i210_function_altra.hpp").read_text())
+
+    def test_sfp_place(self) -> None:
+        text = (CHIP / "sfp_altra.cpp").read_text()
+        ports = (3 << 20, SFP.regs[0], SFP.bells[0], 3 << 20 | 1 << 12, SFP.regs[1], SFP.bells[1])
+        self.assertEqual(SFP.place(), struct.pack("<11Q", SFP.ecam, SFP.smmu, 3 << 15, SFP.root_port_id, 2, *ports))
+        one = dataclasses.replace(SFP, ports=SFP.ports[:1], regs=SFP.regs[:1], bells=SFP.bells[:1])
+        self.assertEqual(one.place(), struct.pack("<11Q", SFP.ecam, SFP.smmu, 3 << 15, SFP.root_port_id, 1, *ports[:3], 0, 0, 0))
+        for wanted in ('"malum-altra-sfp"', f"kPorts = {data.MOST_SFP}u;", "sizeof(Place) == 88u"):
+            self.assertIn(wanted, text)
+        self.assertIn(f"kId = {machine.BNXT_ID:#x}".lower(), (CHIP / "bnxt.hpp").read_text().lower())
 
     def test_configuration_space(self) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")

@@ -33,6 +33,7 @@ MSI_FRAME, USB_BAR = WINDOW + USB_BAR_BYTES, WINDOW + 2 * USB_BAR_BYTES  # more 
 GIB = 1 << 30
 # XNU gives Apple's network driver one physical address for each segment of packet buffers. Without an IOMMU only a page is contiguous.
 I210_ARGS = "skmem_drv_buf_seg_size=16384"
+MOST_SFP = 2  # kPorts in sfp_altra.cpp
 SERIAL_BYTES = 21  # kSerialBytes in pci_altra.hpp
 # Nodes of the virtual machine that an Altra has nothing for
 NOT_THERE = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic", "iosurface-mapper")
@@ -130,6 +131,32 @@ class I210:
 
 
 @dataclass(frozen=True)
+class Sfp:
+    """One or two ports of a Broadcom BCM57414"""
+    ecam: int
+    smmu: int
+    root_port: str
+    root_port_id: int
+    ports: tuple[str, ...]
+    regs: tuple[int, ...]  # BAR 0 of each, where UEFI puts it
+    bells: tuple[int, ...]  # BAR 2
+
+    def __post_init__(self) -> None:
+        if not 1 <= len(self.ports) <= MOST_SFP or len(self.regs) != len(self.ports) or len(self.bells) != len(self.ports):
+            raise LayoutError(f"{len(self.ports)} SFP28 ports; 1 or {MOST_SFP} are possible, each with two blocks of registers")
+        if len(set(self.ports)) != len(self.ports) or len({port[:-2] for port in self.ports}) != 1:
+            raise LayoutError("the SFP28 ports are not different ports of one chip")
+        if any(bar <= 0 or bar % 0x1000 for bar in self.regs + self.bells):
+            raise LayoutError("the SFP28 ports' registers are not at the start of a page")
+
+    def place(self) -> bytes:
+        """struct Place of sfp_altra.cpp"""
+        each = [value for port in zip(map(config_offset, self.ports), self.regs, self.bells, strict=True) for value in port]
+        return struct.pack("<5Q", self.ecam, self.smmu, config_offset(self.root_port), self.root_port_id, len(self.ports)) + struct.pack(
+            f"<{3 * MOST_SFP}Q", *each, *[0] * (3 * MOST_SFP - len(each)))
+
+
+@dataclass(frozen=True)
 class Machine:
     uart: int
     gicd: int
@@ -144,6 +171,7 @@ class Machine:
     nvme: Nvme | None = None
     usb: Usb | None = None
     i210: I210 | None = None
+    sfp: Sfp | None = None
 
     def __post_init__(self) -> None:
         frames = self.frames
@@ -187,8 +215,10 @@ class Machine:
             nvme = Nvme(**values.pop("nvme")) if values["nvme"] else values.pop("nvme")
             usb = Usb(**values.pop("usb")) if values["usb"] else values.pop("usb")
             i210 = I210(**values.pop("i210")) if values["i210"] else values.pop("i210")
-            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210)
-        except (TypeError, ValueError, AttributeError) as error:
+            sfp = values.pop("sfp")
+            sfp = Sfp(**sfp | {name: tuple(sfp[name]) for name in ("ports", "regs", "bells")}) if sfp else sfp
+            return cls(**values | {"frames": tuple(values["frames"])}, nvme=nvme, usb=usb, i210=i210, sfp=sfp)
+        except (TypeError, ValueError, KeyError, AttributeError) as error:
             raise LayoutError(f"not a file from altra_machine.py: {error}") from None
 
 
@@ -308,6 +338,8 @@ def device_tree(stock: bytes, name: str, machine: Machine, at: Layout, cpus: int
         dt.put("/device-tree/defaults", "malum-altra-nvme", machine.nvme.place())
         if machine.nvme.writes:
             dt.put("/device-tree/defaults", "malum-altra-nvme-writes", machine.nvme.writes.encode().ljust(SERIAL_BYTES, b"\0"))
+    if machine.sfp:
+        dt.put("/device-tree/defaults", "malum-altra-sfp", machine.sfp.place())
 
     product = "/device-tree/product"
     dt.set(product, "product-name", name.encode() + b"\0")

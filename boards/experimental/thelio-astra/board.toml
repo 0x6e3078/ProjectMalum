@@ -9,6 +9,8 @@ sources = [
     "nvme_altra.cpp",
     "usb_altra.cpp",
     "i210_altra.cpp",
+    "sfp_altra.cpp",
+    "sfp_list_altra.cpp",
     "nvme_smart_uc.cpp",
     "osmetaclass_lock.cpp",
     "kext_runtime.cpp",

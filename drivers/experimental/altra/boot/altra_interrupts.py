@@ -76,9 +76,9 @@ def spare(of: dict[tuple[int, int], int], pins: Iterable[tuple[int, int]], taken
     return min(free)
 
 
-def firmware_bar(log: str, bdf: str) -> int:
-    """BAR 0 as UEFI left it, from Linux's log. Linux may move it, and macOS starts without Linux."""
-    found = re.search(re.escape(bdf) + r": (?:BAR 0|reg 0x10:) \[mem 0x([0-9a-f]+)-0x[0-9a-f]+(?: 64bit)?(?: pref)?\](?!: assigned)", log)
+def firmware_bar(log: str, bdf: str, number: int = 0) -> int:
+    """A BAR as UEFI left it, from Linux's log. Linux may move it, and macOS starts without Linux."""
+    found = re.search(re.escape(bdf) + rf": (?:BAR {number}|reg {0x10 + 4 * number:#x}:) \[mem 0x([0-9a-f]+)-0x[0-9a-f]+(?: 64bit)?(?: pref)?\](?!: assigned)", log)
     if not found:
         raise RouteError(f"the kernel's log doesn't say where UEFI put {bdf}: restart Linux and run this again")
     return int(found[1], 16)

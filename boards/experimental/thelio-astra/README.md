@@ -1,7 +1,7 @@
 # System76 Thelio Astra
 
 Experimental. macOS 27.2.1's Base System starts to a root shell on the serial console, with up to 128 cores and 256 GiB, from an NVMe drive that stays write-protected. `reboot` works.
-With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. [USB](#usb) devices are found, and the [network](#network) port works. There is no picture yet. Most setups were started only once, on 2026-12-31;
+With [writing](#writing-to-the-drive) allowed, an installed macOS 27.2.1 starts, too, and its background programs run. The clock is right, 9 seconds slow. [USB](#usb) devices are found, and the [network](#network) port and the [SFP28](#sfp28) ports work. There is no picture yet. Most setups were started only once, on 2026-12-31;
 two starts before them, set up differently, didn't get to a shell ([below](#what-it-looks-like)).
 
 The loader, the EL2 stub and the packer are made from the parts that start macOS on this machine in [macos-on-ampere](https://github.com/geerlingguy/macos-on-ampere). What this board shares with others
@@ -102,6 +102,20 @@ The packer does the rest. The driver says so once macOS has found the port:
 ```text
 [MALUM-I210] ready for Apple's driver
 ```
+
+## SFP28
+
+Both SFP28 ports work in an installed macOS 27.2.1 with 128 cores, tried in one start on 2027-01-01. The one with a cable got its address by DHCP over a 10 Gb/s switch; the other one, without a cable, shows as inactive.
+That start also had two changes that aren't here yet, joining received TCP frames and a thread for sending. With them, `iperf3` moved about 9.4 Gb/s in one direction at a time. This version alone has only received, in a write-protected shell:
+2607 frames in about 3 minutes, without an error.
+
+Add one or both ports to the machine's file (`lspci -D | grep BCM57414`). Linux's log since its start has to be there, as it says where UEFI put their registers:
+
+```bash
+sudo python3 drivers/experimental/altra/boot/altra_machine.py --nvme 0000:01:00.0 --sfp 0002:03:00.0,0002:03:00.1 > machine.json
+```
+
+macOS then has the interfaces `bnxt0` and `bnxt1`. The boot-arg `malum_sfp=0` leaves the ports alone. Don't reset the PCI bus of the ports in Linux: the chip was gone until the next power cycle.
 
 ## What it looks like
 
