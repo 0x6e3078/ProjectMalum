@@ -193,8 +193,9 @@ On Linux:
 
 - python3 3.9 or newer, standard library only, with `clang`, `liblzfse1`, `openssl` and `util-linux` (Debian's names).
   `install.sh` installs them; `./malum-install doctor` names what is missing. `sudo` to write a drive.
-  The oldest `clang` we've built the kernel with is 14, the one in Debian 12 and the Raspberry Pi OS based on it
-  (`./malum-install doctor` checks yours).
+  The oldest `clang` we've built the kernel with is 14. A Pi 5 running 64-bit Debian 12 built the full kernel
+  with Debian's `clang` 14.0.6 and a separately built `liblzfse`. `./malum-install doctor --offline` checks
+  that your compiler can assemble part of the kernel without downloading macOS.
 - About 1.5 GB of free space for a drive, about 20 GB more for an image file.
 - Network access: 13.8 GB from Apple, and Apple's key server.
 - With `--base-image`: free space for one composed image's data, about 18 GB, plus the unpacked base if it came packed
