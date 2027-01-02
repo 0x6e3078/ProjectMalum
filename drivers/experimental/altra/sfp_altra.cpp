@@ -3,13 +3,15 @@
  * ports, moves frames between them and XNU's network stack, and polls. The interface functions and the values they take follow
  * drivers/rp1/eth_rp1_macb.cpp. sfp_list_altra.cpp lists the ports for System Settings and configd, which asks for their addresses.
  *
- * Only if the device tree names the ports (altra_machine.py --sfp). The boot-arg malum_sfp=0 leaves them alone. */
+ * Only if the device tree names the ports (altra_machine.py --sfp). The boot-arg malum_sfp=0 leaves them alone;
+ * malum_sfp_join=0 passes every received TCP frame on by itself, and malum_sfp_send=0 sends without a thread of its own. */
 
 #include "bnxt.hpp"
 #include "malum_platform.hpp"
 #include "pci_altra.hpp"
 #include "sfp_altra.hpp"
 #include "sfp_list_altra.hpp"
+#include "tcp_join.hpp"
 #include "vma2_kpi.hpp"
 
 using namespace malum;
@@ -38,6 +40,11 @@ struct Io {
     void delay_us(uint32_t us) const { udelay(us); }
 };
 
+struct Outgoing {
+    mbuf_t m;
+    uint32_t length, large, mss;
+};
+
 struct Port {
     bnxt::Nic<Io>
         nic; /* receive() in poll(), start(), link() and listen() in run(), reserve() and send() under lock */
@@ -46,14 +53,26 @@ struct Port {
     uint32_t unit;
     bnxt::Link link;
     bool up, promiscuous, dead; /* what the stack wants; dead: the card has failed, for good */
-    uint32_t tx_full, no_mbuf;
+    uint32_t sends, tx_full, no_mbuf;
+    /* From the stack to send_queued(). queue_lock guards these, and is never held together with lock. */
+    IOLock *queue_lock;
+    Outgoing *queue;
+    uint32_t put, got, queued_bytes;
+    bool threaded; /* send_queued() takes the frames; else the stack's threads send them themselves */
     sfp_altra::ListedPort *listed;      /* nullptr until list() is done */
     uint32_t errors_told, no_mbuf_told; /* what the stack's counters have */
+    tcp_join::Batch batch;              /* receive()'s */
 };
 
 constexpr uint64_t kBusyUs = 1000u; /* after a frame, poll without sleeping for this long */
 constexpr uint32_t kRxBudget = 128u;
+constexpr uint32_t kGatherUs = 12u; /* between polls when frames come in numbers: 10 full ones at 10 Gbit/s */
+static_assert(tcp_join::kFrames >= bnxt::kRxHeld);
+constexpr uint32_t kQueue = 1024u, kQueueBytes = 4u << 20; /* frames, and their bytes: 3 ms at 10 Gbit/s */
+constexpr uint32_t kManySends = 16u;             /* in about 1 ms: worth a thread that doesn't sleep */
 constexpr uint32_t kNoWiredInterrupt = 1u << 10; /* in the PCI command register */
+
+uint32_t g_join = 1u, g_send = 1u;
 
 /* XNU: sys/sockio.h, net/if.h, net/if_media.h, net/kpi_interface.h, net/kpi_mbuf.h, net/net_kev.h, sys/kern_event.h */
 constexpr uint32_t kEther = 6u, kFamilyEthernet = 2u, kDltEthernet = 1u, kInet = 2u, kInet6 = 30u;
@@ -136,24 +155,22 @@ void add_tcp_length(uint8_t *f, uint32_t length, bool v6) {
     f[tcp + 17u] = static_cast<uint8_t>(sum);
 }
 
-struct Outgoing {
-    mbuf_t m;
-    uint32_t length, large, mss;
-};
-
-/* Copies a frame for the card and sends it. False if there was no room, after waiting for about as long as a full buffer takes to
- * send at 25 Gbit/s. */
-bool transmit(Port *p, const Outgoing &q) {
+/* Copies a frame for the card and sends it. False if there was no room, after waiting for it: with patience, as long as the link is up,
+ * else for about as long as a full buffer takes to send at 25 Gbit/s. */
+bool transmit(Port *p, const Outgoing &q, bool patient) {
     const uint32_t bytes = q.length < bnxt::kPadTo ? bnxt::kPadTo : q.length;
     kpi_IOLockLock(p->lock);
     uint8_t *buf = nullptr;
     bool open = false;
-    for (uint32_t i = 0; i < 100u; ++i) {
+    for (uint32_t i = 0; patient || i < 100u; ++i) {
         open = p->up && p->link.up && !p->dead;
         buf = open ? p->nic.reserve(bytes) : nullptr;
         if (buf || !open) break;
         kpi_IOLockUnlock(p->lock);
-        udelay(15u);
+        if (i < 100u)
+            udelay(15u);
+        else
+            kpi_IOSleep(1u);
         kpi_IOLockLock(p->lock);
     }
     bool bad = false;
@@ -180,12 +197,31 @@ bool transmit(Port *p, const Outgoing &q) {
             how.flags = sums_for(buf, bytes);
         }
         if (!bad) p->nic.send(bytes, how);
+        ++p->sends;
     }
     kpi_IOLockUnlock(p->lock);
     kpi_mbuf_freem(q.m);
     const bool full = open && !buf, sent = buf && !bad;
     kpi_ifnet_stat_increment_out(p->ifp, sent ? packets : 0u, sent ? q.length : 0u, full || bad ? 1u : 0u);
     return !full;
+}
+
+enum class Offer { taken, full, not_threaded };
+
+Offer enqueue(Port *p, const Outgoing &q) {
+    if (!__atomic_load_n(&p->threaded, __ATOMIC_ACQUIRE)) return Offer::not_threaded;
+    kpi_IOLockLock(p->queue_lock);
+    Offer offer = Offer::not_threaded;
+    if (p->threaded) {
+        offer = p->put - p->got < kQueue && p->queued_bytes + q.length <= kQueueBytes ? Offer::taken
+                                                                                      : Offer::full;
+        if (offer == Offer::taken) {
+            p->queue[p->put++ % kQueue] = q;
+            p->queued_bytes += q.length;
+        }
+    }
+    kpi_IOLockUnlock(p->queue_lock);
+    return offer;
 }
 
 errno_t output(ifnet_t ifp, mbuf_t m) {
@@ -202,7 +238,20 @@ errno_t output(ifnet_t ifp, mbuf_t m) {
         return 0;
     }
     kpi_bpf_tap_out(ifp, kDltEthernet, m, nullptr, 0u);
-    if (transmit(p, {m, static_cast<uint32_t>(length), large, mss})) return 0;
+    const Outgoing q{m, static_cast<uint32_t>(length), large, mss};
+    Offer offer = enqueue(p, q);
+    /* The stack doesn't wait for room, so a burst longer than the queue does. */
+    for (uint32_t i = 0; i < 100u && offer == Offer::full; ++i) {
+        udelay(15u);
+        offer = enqueue(p, q);
+    }
+    if (offer == Offer::taken) return 0;
+    if (offer == Offer::full) {
+        kpi_mbuf_freem(m);
+        kpi_ifnet_stat_increment_out(ifp, 0u, 0u, 1u);
+    } else if (transmit(p, q, false)) {
+        return 0;
+    }
     const uint32_t full = __atomic_add_fetch(&p->tx_full, 1u, __ATOMIC_RELAXED);
     if (worth_logging(full))
         klog("[MALUM-SFP] bnxt%u: transmit ring full, %u frames dropped\n", p->unit, full);
@@ -305,44 +354,56 @@ bool attach(Port *p) {
 
 /* ---- Polling ---- */
 
-/* A received frame as the stack wants it, or nullptr */
-mbuf_t packet(Port *p, const uint8_t *frame, uint32_t length, bool ip_good, bool l4_good) {
+/* A packet as the stack wants it, or nullptr */
+mbuf_t to_mbuf(Port *p, const tcp_join::Packet &packet) {
     mbuf_t m = nullptr;
     unsigned int chunks = 1u;
+    const uint32_t length = packet.bytes;
     if (kpi_mbuf_allocpacket(1u /* don't wait */, length + 2u, &chunks, &m) != 0 || !m) {
-        if (worth_logging(++p->no_mbuf))
+        const uint32_t before = p->no_mbuf;
+        p->no_mbuf += packet.frames;
+        if (before == 0u || worth_logging(p->no_mbuf))
             klog("[MALUM-SFP] bnxt%u: no mbuf, %u frames dropped\n", p->unit, p->no_mbuf);
         return nullptr;
     }
     /* the IP header lands on a 4-byte boundary; the stack wants the packet to start after the Ethernet header */
     uint8_t *at = static_cast<uint8_t *>(kpi_mbuf_data(m)) + 2;
-    ram_copy(at, frame, length);
+    p->batch.write(packet, at, [](uint8_t *to, const uint8_t *from, uint32_t n) { ram_copy(to, from, n); });
     kpi_mbuf_pkthdr_setheader(m, at);
     kpi_mbuf_setdata(m, at + 14, length - 14u);
     kpi_mbuf_pkthdr_setlen(m, length - 14u);
     kpi_mbuf_pkthdr_setrcvif(m, p->ifp);
     kpi_mbuf_setnextpkt(m, nullptr);
-    const uint32_t good = (ip_good ? kSumIpGood : 0u) | (l4_good ? kSumDataDone : 0u);
-    if (good != 0u) kpi_mbuf_set_csum_performed(m, good, l4_good ? 0xFFFFu : 0u);
+    const uint32_t good = (packet.ip_good ? kSumIpGood : 0u) | (packet.l4_good ? kSumDataDone : 0u);
+    if (good != 0u) kpi_mbuf_set_csum_performed(m, good, packet.l4_good ? 0xFFFFu : 0u);
     kpi_bpf_tap_in(p->ifp, kDltEthernet, m, at, 14u);
     return m;
 }
 
+/* Joined TCP frames count as one packet, as XNU wants the counts to match its list. */
 uint32_t receive(Port *p) {
     mbuf_t first = nullptr, last = nullptr;
     ifnet_stat_increment_param stats{};
-    const uint32_t n =
-        p->nic.receive(kRxBudget, [&](const uint8_t *frame, uint32_t length, bool ip_good, bool l4_good) {
-            mbuf_t m = packet(p, frame, length, ip_good, l4_good);
-            if (!m) return;
+    const bool join = g_join != 0u && !p->promiscuous; /* a bridge or tcpdump gets the frames as they came */
+    p->batch.clear();
+    const auto take = [&](const uint8_t *frame, uint32_t length, bool ip_good, bool l4_good) {
+        p->batch.add(frame, length, ip_good, l4_good, join);
+    };
+    const auto pass_on = [&] {
+        for (uint32_t i = 0; i < p->batch.count; ++i) {
+            mbuf_t m = to_mbuf(p, p->batch.packets[i]);
+            if (!m) continue;
             if (last)
                 kpi_mbuf_setnextpkt(last, m);
             else
                 first = m;
             last = m;
             ++stats.packets_in;
-            stats.bytes_in += length;
-        });
+            stats.bytes_in += p->batch.packets[i].bytes;
+        }
+        p->batch.clear();
+    };
+    const uint32_t n = p->nic.receive(kRxBudget, take, pass_on);
     if (!first) return n; /* the stack takes no counters without a frame */
     stats.errors_in = p->nic.rx_errors - p->errors_told;
     stats.dropped = p->no_mbuf - p->no_mbuf_told;
@@ -364,10 +425,47 @@ void poll(void *arg) {
         const uint64_t now = now_usec();
         if (n != 0u) last_frame = now;
         if (n == kRxBudget) continue;
+        /* Joining needs frames to join; a single one, as in a request and its answer, doesn't wait. */
         if (now - last_frame < kBusyUs)
-            udelay(2u);
+            udelay(n > 1u && g_join != 0u ? kGatherUs : 2u);
         else
             kpi_IOSleep(p->link.up ? 1u : 20u);
+    }
+}
+
+/* A port's send thread. While much is sent it takes that work, with its copying, off the stack's threads: XNU's one
+ * input thread per interface also sends, and is the first to be full. */
+void send_queued(void *arg) {
+    auto *p = static_cast<Port *>(arg);
+    const int kr = make_current_thread_realtime(2000u, 500u);
+    if (kr != 0) klog("[MALUM-SFP] no real-time policy: %d\n", kr);
+    while (!p->dead) {
+        const uint32_t before = p->sends;
+        kpi_IOSleep(p->link.up ? 1u : 20u);
+        if (p->sends - before < kManySends) continue;
+        kpi_IOLockLock(p->queue_lock);
+        __atomic_store_n(&p->threaded, true, __ATOMIC_RELEASE);
+        kpi_IOLockUnlock(p->queue_lock);
+        uint64_t last_frame = now_usec();
+        for (bool more = true; more;) {
+            kpi_IOLockLock(p->queue_lock);
+            const bool any = p->put != p->got;
+            const Outgoing q = p->queue[p->got % kQueue];
+            if (any) {
+                ++p->got;
+                p->queued_bytes -= q.length;
+            } else if (now_usec() - last_frame > kBusyUs) {
+                __atomic_store_n(&p->threaded, false, __ATOMIC_RELEASE);
+                more = false;
+            }
+            kpi_IOLockUnlock(p->queue_lock);
+            if (any) {
+                transmit(p, q, true);
+                last_frame = now_usec();
+            } else if (more) {
+                udelay(1u);
+            }
+        }
     }
 }
 
@@ -469,6 +567,7 @@ void run(void *arg) {
          static_cast<uint32_t>(nic.interface[1]), static_cast<uint32_t>(nic.interface[2]),
          nic.reserved ? 1u : 0u);
     kpi_IOCreateThread(poll, p);
+    if (g_send != 0u) kpi_IOCreateThread(send_queued, p);
     kpi_IOCreateThread(list, p);
 
     bool up = false, promiscuous = false;
@@ -530,13 +629,16 @@ void find(void *) {
         if (!open_port(at.ecam, at.ports[i], &io)) continue;
         bnxt::Memory memory{};
         auto *p = static_cast<Port *>(kpi_IOMallocData(sizeof(Port)));
-        IOLock *lock = kpi_IOLockAlloc();
-        if (!p || !lock || !allocate_all(&memory)) {
+        IOLock *lock = kpi_IOLockAlloc(), *queue_lock = kpi_IOLockAlloc();
+        auto *queue = static_cast<Outgoing *>(kpi_IOMallocData(sizeof(Outgoing) * kQueue));
+        if (!p || !lock || !queue_lock || !queue || !allocate_all(&memory)) {
             klog("[MALUM-SFP] no memory\n");
             return;
         }
         mem_zero(p, sizeof(Port));
         p->lock = lock;
+        p->queue_lock = queue_lock;
+        p->queue = queue;
         p->unit = i;
         p->nic.init(io, memory);
         kpi_IOCreateThread(run, p);
@@ -549,5 +651,7 @@ void find(void *) {
 void malum::sfp_altra::start() noexcept {
     uint32_t on = 1u;
     kpi_PE_parse_boot_argn("malum_sfp", &on, sizeof(on));
+    kpi_PE_parse_boot_argn("malum_sfp_join", &g_join, sizeof(g_join));
+    kpi_PE_parse_boot_argn("malum_sfp_send", &g_send, sizeof(g_send));
     if (on != 0u) kpi_IOCreateThread(find, nullptr);
 }

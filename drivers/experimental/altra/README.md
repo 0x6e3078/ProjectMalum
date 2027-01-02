@@ -10,7 +10,7 @@ for an NVMe drive.
 | `nvme_altra.cpp`, `pci_altra.hpp` | The chip's part of core's NVMe driver, read-only unless `altra_machine.py --allow-writes` got the drive's serial number. It uses the link and the addresses as UEFI leaves them, and asks the drive instead of waiting for an interrupt |
 | `usb_altra.cpp`, `usb_bridge_altra.hpp` | Gives an xHCI controller to Apple's own USB driver ([how](../../../docs/APPLE-USB-STACK.md)). Only if the kernel and the payload are made for it |
 | `i210_altra.cpp`, `i210_altra.hpp`, `i210_function_altra.hpp` | Gives an Intel I210 network port to Apple's own driver, next to the USB controller. Only if the machine's file has the port |
-| `sfp_altra.cpp`, `bnxt.hpp` | The driver for the two SFP28 ports of a Broadcom BCM57414, which macOS has none for. Only if the machine's file has the ports |
+| `sfp_altra.cpp`, `bnxt.hpp`, `tcp_join.hpp` | The driver for the two SFP28 ports of a Broadcom BCM57414, which macOS has none for. Only if the machine's file has the ports |
 | `sfp_list_altra.cpp` | Lists those ports in the I/O Registry, so that macOS gives them a place in System Settings and an address |
 | `boot_device_altra.cpp` | Tells core's driver that the kernel may start from the drive |
 | `boot/altra_machine.py` | Runs on the machine and writes down its addresses, from ACPI and Linux |
@@ -52,6 +52,10 @@ no device uses, because the port's own may be the USB controller's as well. XNU 
 fixed buffers: 2048 of 10 KB for receiving, and 4 MB for sending. The card does the checksums and cuts large TCP frames up. No interrupt reaches the kernel, so a thread for each port looks for frames: all
 the time for 1 ms after the last one, and otherwise every millisecond, or every 20 ms without a link. The firmware brings the link up by the settings in the card's flash, and the driver asks about it once a second.
 
+XNU has one input thread for each interface, which also sends answers, and with fast traffic both ways it is full. So received TCP frames of a connection that follow each other become one packet of up to
+16 KB, if nothing in their headers would be lost. And when 16 or more packets are sent in about a millisecond, a thread of the driver's takes over copying them for the card, until nothing was sent for 1 ms. The
+boot-args `malum_sfp_join=0` and `malum_sfp_send=0` turn these off. If macOS forwards packets to another network, joined ones may be too large there; that wasn't tested.
+
 ## Where the details come from
 
 | What | From |
@@ -81,6 +85,5 @@ owner is the owner of this port, and was sorted and partly written again by Clau
 - The USB controller's own interrupt, and more than one controller
 - Everything with a picture
 - The network ports' own interrupts
-- SFP28: joining received TCP frames, without which sending and receiving at the same time is slow
 - Page-by-page TLB flushes, which the Raspberry Pi's EL2 stub turns on
 - Machines with two processors

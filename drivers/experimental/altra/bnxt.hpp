@@ -20,7 +20,7 @@ inline constexpr uint32_t kRegsSize = 0x10000u,
 
 /* Ring entries are 16 bytes. A received frame takes two completions, a sent one takes one. */
 inline constexpr uint32_t kRxRing = 2048u, kTxRing = 2048u, kRxDone = 8192u, kTxDone = 2048u;
-inline constexpr uint32_t kRxHeld = 64u; /* received frames after which the card hears of free buffers */
+inline constexpr uint32_t kRxHeld = 64u; /* received frames handled before the card gets their buffers back */
 inline constexpr uint32_t kMaxMtu = 9000u;
 inline constexpr uint32_t kFrameMin = 14u, kPadTo = 60u;    /* without the CRC */
 inline constexpr uint32_t kRxFrameMax = kMaxMtu + 14u + 4u; /* with a VLAN tag */
@@ -225,8 +225,9 @@ template <typename Io> class Nic {
     uint64_t rx_bad() const { return counter(32u); }
 
     /* Passes up to budget received frames to take(const uint8_t *frame, uint32_t length, bool ip_good, bool l4_good),
-     * which may read them until it returns. Returns the number of completions handled. */
-    template <typename Take> uint32_t receive(uint32_t budget, Take &&take) {
+     * which may read them until the next done(): the card gets the buffers back after that, at most kRxHeld frames
+     * later. Returns the number of completions handled. */
+    template <typename Take, typename Done> uint32_t receive(uint32_t budget, Take &&take, Done &&done) {
         uint32_t n = 0, told = rx_seen_;
         for (; n < budget; ++n) {
             const Entry &a = rx_done_[rx_seen_ % kRxDone];
@@ -258,9 +259,13 @@ template <typename Io> class Nic {
             arm(buffer);
             if (rx_seen_ - told < 2u * kRxHeld) continue;
             told = rx_seen_;
+            done();
             tell_rx();
         }
-        if (told != rx_seen_) tell_rx();
+        if (told != rx_seen_) {
+            done();
+            tell_rx();
+        }
         return n;
     }
 

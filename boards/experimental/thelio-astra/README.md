@@ -106,8 +106,14 @@ The packer does the rest. The driver says so once macOS has found the port:
 ## SFP28
 
 Both SFP28 ports work in an installed macOS 27.2.1 with 128 cores, tried in one start on 2027-01-01. The one with a cable got its address by DHCP over a 10 Gb/s switch; the other one, without a cable, shows as inactive.
-That start also had two changes that aren't here yet, joining received TCP frames and a thread for sending. With them, `iperf3` moved about 9.4 Gb/s in one direction at a time. This version alone has only received, in a write-protected shell:
-2607 frames in about 3 minutes, without an error.
+
+| `iperf3`, 10 seconds, MTU 1500, two rounds | Sending | Receiving |
+|---|---|---|
+| One direction at a time | 9.40 and 9.36 Gb/s | 9.41 and 9.33 Gb/s |
+| Both at once | 9.03 and 7.76 Gb/s | 8.88 and 9.23 Gb/s |
+| Both at once, 4 streams each | 8.98 and 9.05 Gb/s | 8.76 and 9.01 Gb/s |
+
+10 GB each way, to and from a computer with 1 Gb/s, arrived with the right SHA-256. With 4 streams, 4 frames were dropped because the transmit ring was full. Why sending fell to 7.76 Gb/s once is unknown. 25 Gb/s hasn't been tried.
 
 Add one or both ports to the machine's file (`lspci -D | grep BCM57414`). Linux's log since its start has to be there, as it says where UEFI put their registers:
 
