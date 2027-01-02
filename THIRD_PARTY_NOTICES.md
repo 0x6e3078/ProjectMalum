@@ -122,9 +122,11 @@ and both projects' MIT notices.
 ## RK3588 device addresses
 
 The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp`,
-`drivers/experimental/rk3588/boot/rk3588_boot_data.py`, and `drivers/experimental/rk3588/rk3588_usb2_ohci_proto.hpp`
-(and the UART's in `rk3588_uart.h`) are those of Linux's `rk3588-base.dtsi`, `rk3588-extra.dtsi`, and
-`rk3588-rock-5b.dts`, Copyright (c) 2021-2022 Rockchip Electronics Co., Ltd. / Collabora Ltd., which are
+`drivers/experimental/rk3588/boot/rk3588_boot_data.py`, `drivers/experimental/rk3588/rk3588_usb2_ohci_proto.hpp`,
+and `drivers/experimental/rk3588/rk3588_fan_proto.hpp`
+(and the UART's in `rk3588_uart.h`) are those of Linux's `rk3588-base.dtsi`, `rk3588-base-pinctrl.dtsi`,
+`rk3588-extra.dtsi`, `rk3588-rock-5b.dts`, and `rk3588-rock-5b-5bp-5t.dtsi`, Copyright (c) 2021-2022 Rockchip
+Electronics Co., Ltd. / Collabora Ltd., which are
 "GPL-2.0+ OR MIT" and used here under the [MIT license](drivers/experimental/rk3588/rockchip.txt).
 
 ## Experimental Mali-G610 driver (Panthor)
@@ -367,4 +369,52 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
+```
+
+## RK3588 TSADC thermal sensor and PWM1 fan controller
+
+`drivers/experimental/rk3588/rk3588_fan_proto.hpp` and `drivers/experimental/rk3588/rk3588_fan.cpp`
+follow OpenBSD's ISC-licensed Rockchip FDT drivers (with public-domain `rkclock_clocks.h`) for
+TSADC V3 registers and `rk3588_temps[]`, PWM V2 register programming, CRU/PMUCRU clock/reset
+mapping, and `PMU2_IOC` pinmux layout. Malum additions are MIT; the combined files are marked
+`MIT AND ISC`. The OpenBSD reference files have these SHA-256 digests:
+
+    5abe1f9a5b38003a37162c90bc76f72fb7059938365371d3c4b5e8148e8a41a3  rktemp.c (rev 1.15)
+    692ccbb0526e274262de4bfceef161e3109802a9bb3bb45156eaddefc1dccb62  rkpwm.c (rev 1.4)
+    d5dd4100f7b93c6b412351eee1aa6044b50d822e66fadfc90bb8be05bb1e91dd  rkclock.c (rev 1.100)
+    03deeb9593da60884d85c5c7d83e6190776fbfab7066f5ffe62c4e159c8ceecc  rkclock_clocks.h (Public Domain)
+    b12d059eac0c4c062d8e7d726a5ef67ced4bec60969ab07449439a8dcbec5399  rkpinctrl.c (rev 1.18)
+
+```text
+Copyright (c) 2017 Mark Kettenis <kettenis@openbsd.org>
+Copyright (c) 2017, 2018 Mark Kettenis <kettenis@openbsd.org>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+```text
+Copyright (c) 2019 Krystian Lewandowski
+Copyright (c) 2019 Patrick Wildt <patrick@blueri.se>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```

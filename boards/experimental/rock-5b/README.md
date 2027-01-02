@@ -1,6 +1,6 @@
 # Radxa ROCK 5B
 
-Experimental: macOS's kernel starts with dynamic RAM sized from U-Boot's device tree (using RAM above 4 GiB when present), prints to the serial console, reads/stores the wall clock from the onboard HYM8563 RTC on `i2c6` (`I2C6_M0`, `GPIO0_C7`/`GPIO0_D0`), registers the RK3588 `dw_mmc` microSD slot (`0xfe2c0000`) as a read-only `IOBlockStorageDevice` (pass `malum_sdhci_rw=1` in boot-args to opt into writes), reads an M.2 NVMe drive on the 4-lane PCIe3 slot (read-only), brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs, and exposes both USB 3.0 DWC3 xHCI controllers (`0xfc400000` and `0xfcd00000`) through Apple's `AppleUSBXHCIPCI` stack. What this board shares with others
+Experimental: macOS's kernel starts with dynamic RAM sized from U-Boot's device tree (using RAM above 4 GiB when present), prints to the serial console, reads/stores the wall clock from the onboard HYM8563 RTC on `i2c6` (`I2C6_M0`, `GPIO0_C7`/`GPIO0_D0`), monitors the 7-channel RK3588 TSADC thermal sensor (`0xfec00000`, 120 °C CRU hardware thermal shutdown) to drive the 2-wire PWM1 fan header (`0xfd8b0010`, `GPIO0_C0` / `PWM1_M0`, 20 kHz), registers the RK3588 `dw_mmc` microSD slot (`0xfe2c0000`) as a read-only `IOBlockStorageDevice` (pass `malum_sdhci_rw=1` in boot-args to opt into writes), reads an M.2 NVMe drive on the 4-lane PCIe3 slot (read-only), brings up both USB 2.0 OHCI host controllers (`0xfc840000` and `0xfc8c0000`) with a native `IOHIDDevice` bridge (`MalumRk3588USB2Host` / `MalumRk3588USB2HIDDevice`) for keyboards, mice, and 1-level hubs, and exposes both USB 3.0 DWC3 xHCI controllers (`0xfc400000` and `0xfcd00000`) through Apple's `AppleUSBXHCIPCI` stack. What this board shares with others
 that have the RK3588 is in [`drivers/experimental/rk3588/`](../../../drivers/experimental/rk3588/README.md).
 
 | | |
@@ -42,4 +42,15 @@ load mmc 1:1 0x28000000 rock-5b.img
 booti 0x28000000 - ${fdtcontroladdr}
 ```
 
-The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[MALUM-RTC]` (with the HYM8563 clock registered, the kernel skips the 1-minute RTC wait), `[MALUM-NVME]`, `[RK3588-SDMMC]`, `[RK3588-USB2]` OHCI0/OHCI1 bring-up, `IOHIDDevice` publication, and `[RK3588-USB]` bring-up for `usb_host1_xhci` (`INTID 253`) and `usb_host2_xhci` (`INTID 254`).
+The console shows `[RK3588-LOADER]`, `[RK3588-EL2]`, and then the kernel's own log including `[MALUM-RTC]` (with the HYM8563 clock registered, the kernel skips the 1-minute RTC wait), `[RK3588-FAN]` (TSADC thermal polling and PWM1 fan duty), `[MALUM-NVME]`, `[RK3588-SDMMC]`, `[RK3588-USB2]` OHCI0/OHCI1 bring-up, `IOHIDDevice` publication, and `[RK3588-USB]` bring-up for `usb_host1_xhci` (`INTID 253`) and `usb_host2_xhci` (`INTID 254`).
+
+## Thermal and fan control
+
+`rk3588_fan.cpp` brings up the 7-channel RK3588 TSADC (`0xfec00000`, `CLK_TSADC` = 2 MHz, 120 °C active-low CRU hardware shutdown) and drives the 2-wire PWM1 fan header (`0xfd8b0010`, `GPIO0_C0` -> `PWM1_M0`, 20 kHz @ 24 MHz) using Malum's shared fan policy (`core/kext/fan_control.hpp`). After a 4 s 100% spin-up kick, a worker thread polls the hottest valid TSADC channel every 1 s and logs state changes under `[RK3588-FAN]`. Pass `malum_fan=<mode>` in boot-args to select a policy:
+
+- `pios` (default): stepped curve (`50 / 60 / 67.5 / 75 °C` -> `75 / 125 / 175 / 250` with 5 °C downward hysteresis)
+- `frosty`: 45 °C target, 40% (`102/255`) minimum duty
+- `quiet`: 60 °C target, `55/255` minimum duty
+- `max`: constant 100% (`255/255`)
+
+Host unit tests and kext cross-compilation pass; physical-board verification on a Radxa ROCK 5B is pending a real-board serial log.

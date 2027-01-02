@@ -13,6 +13,7 @@ sources = [
     "rk3588_apple_usb.cpp",
     "rk3588_apple_usb_dma.cpp",
     "rk3588_dwmmc.cpp",
+    "rk3588_fan.cpp",
     "rk3588_usb2_hid.cpp",
     "rk3588_usb2_ohci.cpp",
     "rtc_boot.cpp",
